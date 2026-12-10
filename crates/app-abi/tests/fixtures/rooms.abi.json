@@ -190,11 +190,6 @@
       "rooms": "table",
       "slots": "table"
     },
-    "search": {
-      "bookings": [],
-      "rooms": [],
-      "slots": []
-    },
     "version": 1
   },
   "types": {
@@ -257,5 +252,5 @@
       "kind": "record"
     }
   },
-  "world": "calimero:app@1.0.1"
+  "world": "calimero:app@1.0.2"
 }

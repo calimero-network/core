@@ -402,18 +402,6 @@ pub(crate) fn backend_fetch(
     backend::fetch(request)
 }
 
-/// Query the host's full-text index of `table` (views only). Prefer
-/// [`crate::Table::search`], which reads the records back.
-pub fn search_query(
-    table: &str,
-    text: &str,
-    mode: crate::SearchMode,
-    cursor: u32,
-    limit: u32,
-) -> std::result::Result<crate::search::RawPage, String> {
-    backend::search_query(table, text, mode, cursor, limit)
-}
-
 /// HMAC-SHA256 tag of `data` under this app's key, valid cluster-wide for this app only; `Crypto` over 64 KiB.
 /// Tags never expire: sign a purpose label and expiry, and keep a revocation counter in state to withdraw one.
 pub fn sign(data: &[u8]) -> Result<Vec<u8>> {

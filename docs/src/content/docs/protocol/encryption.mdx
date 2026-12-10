@@ -52,8 +52,6 @@ boot script under the same signed release policy, and the boot script opens the
 LUKS2 volume (`aes-xts-plain64`, `hmac-sha256` integrity) inside the TD. A node
 that takes its storage key from mero-kms refuses to start without that disk's
 record (`--kms-disk-evidence`) unless its data directory is in memory (tmpfs).
-Search indexes, derived data tantivy writes as it is, are kept the same way: on
-that disk when the node has its record, and in memory otherwise.
 A job node keeps its runs' files as they are on such a disk too, with a disk
 identity of its own rather than the replicas', so its key opens no replica's
 disk; it holds no K_r and no K_c. Without that disk's record and outside

@@ -73,7 +73,7 @@ fn set_get_len_remove() {
 - A stream answer: after a view answers `app::stream(..)`, `t.last_stream()` lists its parts and `t.last_stream_bytes()` returns the bytes a node would send.
   A ref the app does not hold, an empty, inverted or out-of-file range, and more than 1,024 parts fail the view as on the node.
   Both are empty after a call that is refused or does not stream.
-- Bytes egress is OFF by default in the harness, as on a node: call `t.set_bytes_egress(true)` to read bytes or serve a stream to a non-member.
+- "Allow public file links" (bytes egress) is OFF by default in the harness, as on a node: call `t.set_bytes_egress(true)` to read bytes or serve a stream to a non-member.
   Off, `files::open` answers `EGRESS_OFF`, and a stream to a guest, a guest's API key, a visitor or the public is `404 NOT_FOUND`.
   An owner's or a member's stream does not need it.
   A public view's JSON value over 64 KiB is `413 TOO_LARGE`, and its app errors are the app's own, as on the node.

@@ -33,7 +33,7 @@
 //! placeholder [`SECRET_PLACEHOLDER`], is refused. Any copy of a secret in the
 //! response is removed before the app sees the response.
 //!
-//! Like search, this is node-local: the request and the response are never
+//! This is node-local: the request and the response are never
 //! part of a log entry. Only the state the run writes because of them is.
 
 #[cfg(feature = "borsh")]

@@ -1,0 +1,18 @@
+{
+  "verdict": "accept",
+  "package": "com.example.module",
+  "version": "1.0.0",
+  "signerId": "did:key:z6MkghLt1e8m1fmANsdJJco3aCLV8Xnigr5UWwC3u5iZFPd3",
+  "slots": [
+    "compute",
+    "recipes"
+  ],
+  "services": [],
+  "pipelines": [],
+  "recipes": [
+    "recipe"
+  ],
+  "computeMethods": [
+    "summarize"
+  ]
+}

@@ -306,8 +306,7 @@ store ([Rollback protection](/protocol/encryption/#rollback-protection)).
 
 ## Known gaps
 
-No keys per app come from mero-kms, revoked session ids are not pruned, and search indexes are rebuilt from state at each
-start. A backup key covers only what is written after it is set: until the
+No keys per app come from mero-kms, and revoked session ids are not pruned. A backup key covers only what is written after it is set: until the
 operator or an organization sets one, nothing of its apps is on the recovery
 disk, and their data is lost with the last mero-kms that opens the cluster
 key. Sign-up is open by default; bound it with the `maxAccounts` quota, or

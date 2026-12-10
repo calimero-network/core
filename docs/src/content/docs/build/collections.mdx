@@ -23,7 +23,7 @@ Pick by how the data is read and how it grows.
 
 | You need | Use | Why |
 | --- | --- | --- |
-| Records found by more than their key: by owner, by date, by status; values that must be unique; counts per group; full-text search | `Table<R>` | Indexes, unique constraints and counts are kept on every write, so a lookup by any declared field is one range read, never a scan. |
+| Records found by more than their key: by owner, by date, by status; values that must be unique; counts per group | `Table<R>` | Indexes, unique constraints and counts are kept on every write, so a lookup by any declared field is one range read, never a scan. |
 | A value per key, read and written by that key | `UnorderedMap<K, V>` | One read or write per key, a stored count, and reads in key order (it is also the sorted map). Tuple keys give two-level keys. |
 | Whether something is in a group: members, tags, likes, seen ids | `Set<T>` | Membership is one read; elements come back sorted. |
 | Items in the order they arrived: a log, a feed, a history | `Vector<T>` | Append, read by position and the last items are one call each. Insert in the middle rewrites everything after it: keep it append-mostly. |
@@ -70,8 +70,7 @@ item however large it gets.
 ## Tables
 
 A `Table<R>` holds [records](/build/sdk-macros/#deriverecord-and-table):
-rows with a primary key, unique constraints, indexes, maintained counts and,
-optionally, full-text search.
+rows with a primary key, unique constraints, indexes and maintained counts.
 
 ```rust
 #[derive(Record)]
@@ -106,7 +105,6 @@ pub struct Booking {
 | `iter()` / `scan_iter(opts)` / `find_iter(index, &prefix, opts)` | The same reads over every page, as an iterator (see [Iterating](#iterating)). |
 | `count(name, &prefix)` | A maintained count: one read when `prefix` names every field of the count. |
 | `len()` / `is_empty()` | How many records the table holds / whether none: one read of a maintained length (see [The length](#the-length)). |
-| `search(text, SearchOpts)` | Full-text search over `#[table(search = [..])]` fields, best match first (views only). |
 
 Index and count names are camelCase (`by_start` → `"byStart"`); a name the
 table does not declare is `UnknownName`. Prefixes and bounds are `KeyPart`s:
@@ -267,7 +265,7 @@ element, its own stored length, reads through its own cursor. Nothing is
 serialized whole, as a `Vec<T>` value would be on every change. `insert`,
 `len`, `page` and `range` are for plain values; a map of collections keeps no
 count of its keys. A `Table` value keeps its indexes, unique constraints,
-counts and length, but full-text `search` covers only the state's own tables.
+counts and length.
 
 ```rust
 #[app::state(version = 1)]

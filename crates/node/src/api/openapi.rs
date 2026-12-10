@@ -527,6 +527,7 @@ const ERROR_DETAILS: &[(&str, &str)] = &[
     ("BYTES_UNAVAILABLE", "RetryAfter"),
     ("COMPILE_TIMEOUT", "ServiceRefused"),
     ("COMPUTE_ABI_MISMATCH", "ServiceRefused"),
+    ("PUBLIC_VIEW_NEEDS_EGRESS", "ServiceRefused"),
     ("CONFIRM_REQUIRED", "ConfirmRequired"),
     ("FEATURE_NOT_ACTIVE", "FeatureNotActive"),
     ("FOLLOW_UP_FAILED", "FollowUpFailed"),
@@ -1047,6 +1048,12 @@ fn components() -> Vec<Component> {
         )
         .of::<super::ops::OpsOrgs>(),
         component(
+            "OpsDeployment",
+            "`GET /ops/deployments/{id}`: a deployment and its owner's id.",
+            "{ id: string, owner: { kind: \"account\" | \"org\", id: string } }",
+        )
+        .of::<super::deployments::OpsDeployment>(),
+        component(
             "OpsGroups",
             "`GET /ops/groups`: a page of the control-plane groups node `node` hosts, by group id.",
             "{ node: uint, groups: { family: string, key: string, group: uint, role: string, leader: uint | null, term: uint, lastLog: uint | null, applied: uint, lag: uint, voters: uint[], learners: uint[], stateBytes: uint | null, stopped: bool }[], next: string | null }",
@@ -1360,13 +1367,13 @@ fn components() -> Vec<Component> {
         .of::<crate::component::XcallsReport>(),
         component(
             "BytesEgress",
-            "`GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress`, whether callers outside the organization may receive the app's bytes (declared and switched on), and the switch as last set (absent while it never was: off, and for a member).",
+            "`GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress` and whether \"Allow public file links\" is on: whether callers outside the instance's grants may receive the app's bytes (declared and switched on; callers its grants admit stream regardless), and the switch as last set (absent while it never was: off, and for a member).",
             "{ declared: bool, on?: bool, switch: { on: bool, by: string, atMs: uint, epoch: uint } | null }",
         )
         .of::<super::bytes_egress::BytesEgress>(),
         component(
             "BytesEgressLog",
-            "`GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the owner and the organization's members, oldest first (`GET /apps/{app}/export/log` answers the same shape for the exports of the owner and members, each row one export, with `whole` set on a whole-app export's): `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower.",
+            "`GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the instance (neither the owner, a member, nor a caller its grants admit), oldest first (`GET /apps/{app}/export/log` answers the same shape for the exports of the owner and members, each row one export, with `whole` set on a whole-app export's): `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower.",
             "{ rows: { seq: uint, refs: string[], refCount: uint, by: string, bytes: uint, atMs: uint, count: uint, whole?: bool }[], totals: { rows: uint, bytes: uint } }",
         )
         .of::<super::bytes_egress::BytesEgressLog>(),
@@ -1993,7 +2000,7 @@ fn components() -> Vec<Component> {
         ),
         component(
             "ServiceRefused",
-            "`details` of a `400 UNSUPPORTED_BUNDLE`, `400 BAD_BUNDLE`, `400 COMPUTE_ABI_MISMATCH` or `422 COMPILE_TIMEOUT` refusing one service of a release: the service, and `compute: true` when it was that service's compute component. Absent when the refusal is of a raw bundle.",
+            "`details` of a `400 UNSUPPORTED_BUNDLE`, `400 BAD_BUNDLE`, `400 COMPUTE_ABI_MISMATCH`, `400 PUBLIC_VIEW_NEEDS_EGRESS` or `422 COMPILE_TIMEOUT` refusing one service of a release: the service, and `compute: true` when it was that service's compute component. Absent when the refusal is of a raw bundle.",
             "{ service: string, compute?: bool }",
         ),
         component(
@@ -2654,7 +2661,7 @@ fn operations() -> Vec<Op> {
             .query::<super::UploadQuery>("{ org?: string }")
             .raw("application/octet-stream", "the `.mpk`")
             .ok("#PackageInstalled")
-            .errors(&[(400, "BAD_PACKAGE"), (400, "BAD_BUNDLE"), (400, "COMPUTE_ABI_MISMATCH"), (400, "UNSUPPORTED_BUNDLE"), (400, "ORG_REQUIRED"), (403, "UPLOADS_DISABLED"), (403, "DEPLOY_NOT_GRANTED"), (404, "NOT_FOUND"), (413, "TOO_LARGE"), (422, "COMPILE_TIMEOUT"), (429, "TOO_MANY_COMPILES"), (503, "BUSY")]),
+            .errors(&[(400, "BAD_PACKAGE"), (400, "BAD_BUNDLE"), (400, "COMPUTE_ABI_MISMATCH"), (400, "PUBLIC_VIEW_NEEDS_EGRESS"), (400, "UNSUPPORTED_BUNDLE"), (400, "ORG_REQUIRED"), (403, "UPLOADS_DISABLED"), (403, "DEPLOY_NOT_GRANTED"), (404, "NOT_FOUND"), (413, "TOO_LARGE"), (422, "COMPILE_TIMEOUT"), (429, "TOO_MANY_COMPILES"), (503, "BUSY")]),
         get("/packages", "package_list", SignedIn, "Installed packages")
             .about("Only the releases the caller may see.")
             .ok("#PackageList"),
@@ -2662,7 +2669,7 @@ fn operations() -> Vec<Op> {
             .about("For the organization `org` names (the caller a member, else `404`), else the caller's only one (`400 ORG_REQUIRED` in several). A release the registry serves without its credential is public: everyone here uses it. Else it is fetched with the credential and the caller's account, and is private: only the members of the organizations it was installed for use it, and an install for another adds that one; installed for none (the caller is in none), only the accounts that install it use it. `404` when the registry serves it to neither; `403 ACCOUNT_NOT_LINKED` when the registry refuses the caller's account as linked to no Calimero Cloud developer (link it in Calimero Cloud, under node accounts).")
             .json::<super::AccountInstallBody>("{ package: string, version: string, org?: string }")
             .ok("#PackageInstalled")
-            .errors(&[(400, "BAD_PACKAGE"), (400, "BAD_BUNDLE"), (400, "COMPUTE_ABI_MISMATCH"), (400, "UNSUPPORTED_BUNDLE"), (400, "NO_REGISTRY"), (400, "ORG_REQUIRED"), (403, "ACCOUNT_NOT_LINKED"), (403, "DEPLOY_NOT_GRANTED"), (404, "NOT_FOUND"), (413, "TOO_LARGE"), (422, "COMPILE_TIMEOUT"), (429, "TOO_MANY_COMPILES"), (503, "BUSY")]),
+            .errors(&[(400, "BAD_PACKAGE"), (400, "BAD_BUNDLE"), (400, "COMPUTE_ABI_MISMATCH"), (400, "PUBLIC_VIEW_NEEDS_EGRESS"), (400, "UNSUPPORTED_BUNDLE"), (400, "NO_REGISTRY"), (400, "ORG_REQUIRED"), (403, "ACCOUNT_NOT_LINKED"), (403, "DEPLOY_NOT_GRANTED"), (404, "NOT_FOUND"), (413, "TOO_LARGE"), (422, "COMPILE_TIMEOUT"), (429, "TOO_MANY_COMPILES"), (503, "BUSY")]),
         get("/packages/{package}", "package_get", SignedIn, "One package")
             .about("The versions the caller may see; `404` when none.")
             .ok("#Package")
@@ -2747,8 +2754,8 @@ fn operations() -> Vec<Op> {
         get("/apps/{app}/presence/stream", "presence_stream", AppAccess, "Presence as server-sent events")
             .events("a `snapshot`, then `presence` diffs"),
         post("/apps/{app}/intents", "intents", AppAccess, "Call a method")
-            .about("A logged call: the result, the events of the call the caller receives, and the answering node's receipt. A `confirm` method answers `412` first. An app error is `422 APP_ERROR` with `details { index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. An `idempotencyKey` starting `node:apikey:` (an API key's follow-ups) or `page:` (a page session's keys) is the node's own: `400 RESERVED_IDEMPOTENCY_KEY`.")
-            .json::<super::IntentBody>("{ method: string, args?: any, idempotencyKey?: string, confirm?: #Confirm }")
+            .about("A logged call: the result, the events of the call the caller receives, and the answering node's receipt. A `confirm` method answers `412` first. An app error is `422 APP_ERROR` with `details { index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. An `idempotencyKey` starting `node:apikey:` (an API key's follow-ups) or `page:` (a page session's keys) is the node's own: `400 RESERVED_IDEMPOTENCY_KEY`. `maxUsage` (two decimal strings) is the compute the call allows what it starts: the one run group the call may create gets at most this budget, and no xcall carries it on; a figure that is zero, not a decimal string, past its bound (10^18 fuel, 10^11 ms) or missing is `400 BAD_MAX_USAGE`.")
+            .json::<super::IntentBody>("{ method: string, args?: any, idempotencyKey?: string, confirm?: #Confirm, maxUsage?: { fuel: u64, wallMs: u64 } }")
             .ok("#IntentResult")
             .errors(&[(400, "EGRESS_NOT_LOGGABLE"), (400, "RESERVED_IDEMPOTENCY_KEY"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (409, "RELEASE_DEADLINE"), (412, "CONFIRM_REQUIRED"), (413, "ARGS_TOO_LARGE"), (422, "APP_ERROR"), (422, "TRAP"), (429, "QUOTA_EXCEEDED"), (429, "RATE_LIMITED"), (503, "TIMEOUT"), (503, "UNAVAILABLE")])
             .step_up_when("the method is a `confirm` method of the app's ABI")
@@ -2766,7 +2773,7 @@ fn operations() -> Vec<Op> {
             .retry_safe(),
         post("/apps/{app}/methods/{method}", "app_method", AppAccess, "Call a method by its path")
             .about("The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI document lists it: a view the running bundle's ABI declares (without `confirm`) is answered as `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A body of any media type but JSON is the call's byte body, up to 16 MiB: a method marked `acceptsBody` in the ABI takes it (any other is `400 NO_BODY_EXPECTED`, a view included), the node stores it as a file of the app, charged to the app's payer, on a majority of its replicas before the method runs, and `bytes.body` answers the file's id in that run. The args go in the `X-Calimero-Args` header (base64url JSON, at most 8 KiB; `400 BAD_ARGS_HEADER`) and the idempotency key in `Idempotency-Key`. A body no majority took is `503 BYTES_UNAVAILABLE` with `Retry-After`: nothing is logged and the key is not spent. A key already spent answers only the body it was spent on: another body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an unreferenced file is, and each such body counts as at least 16 MiB: an account whose bodies no call kept came to 256 MiB in the last day, per app, is refused another, as is any account once the app's came to 4 GiB: `429 TOO_MANY_UNUSED_BODIES`. A view that answers a stream is answered as `/views` does.")
-            .json_or_bytes::<super::MethodBody>(r#"{ args?: any, idempotencyKey?: string, confirm?: #Confirm, consistency?: "strong" | "stale", minIndex?: uint }"#)
+            .json_or_bytes::<super::MethodBody>(r#"{ args?: any, idempotencyKey?: string, confirm?: #Confirm, consistency?: "strong" | "stale", minIndex?: uint, maxUsage?: { fuel: u64, wallMs: u64 } }"#)
             .ok("#MethodResult")
             .or_stream()
             .errors(&[(400, "BAD_ARGS_HEADER"), (400, "BAD_BODY"), (400, "EGRESS_NOT_LOGGABLE"), (400, "NO_BODY_EXPECTED"), (400, "RESERVED_IDEMPOTENCY_KEY"), (400, "RESERVED_METHOD"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (409, "KEY_BODY_MISMATCH"), (409, "RELEASE_DEADLINE"), (412, "CONFIRM_REQUIRED"), (413, "ARGS_TOO_LARGE"), (413, "TOO_LARGE"), (422, "APP_ERROR"), (422, "STREAM_TOO_SPARSE"), (422, "TRAP"), (429, "QUOTA_EXCEEDED"), (429, "RATE_LIMITED"), (429, "TOO_MANY_BODIES"), (429, "TOO_MANY_UNUSED_BODIES"), (503, "BYTES_UNAVAILABLE"), (503, "NOT_CAUGHT_UP"), (503, "TIMEOUT"), (503, "UNAVAILABLE")])
@@ -2971,7 +2978,7 @@ fn operations() -> Vec<Op> {
             .stream("the stream, `application/vnd.calimero.stream`")
             .errors(&[(400, "BAD_REQUEST"), (401, "UNAUTHENTICATED"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (429, "TOO_MANY_EXPORTS"), (429, "RATE_LIMITED"), (503, "BUSY")]),
         get("/apps/{app}/public/{method}", "public_view_read", Anyone, "Read a public view")
-            .about("A view the app's release marks `public_view`, run as an anonymous visitor with no credentials: a value answers as JSON (at most 64 KiB, `413 TOO_LARGE`), a stream as its bytes with the first file's content type (`application/octet-stream` for none). Egress: the release declares `bytes.egress` and the owner has it on, else `404` with no hint whether the method exists, as for a method not marked `public_view`. `args` is the view's arguments as URL-encoded JSON (at most 16 KiB of query; `400 BAD_QUERY`), `minIndex` an entry the view waits for (`503 NOT_CAUGHT_UP`). Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; every answer carries `Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options: nosniff`, and a success is cached at most 60 s. A stream is logged in the egress log as `public` and is cut when the owner turns egress off. A read that reaches a marked method of an app this node holds open takes from 600 a minute per app on each node and 6,000 per node (`429 TOO_MANY_READS`); each default read is served through the app's leader, which carries the sum over nodes. A value is not logged or counted, so with the switch on up to about 37.5 MiB a minute per app per node (600 values of 64 KiB) leave unlogged; streams are logged. The operator rate-limits per client at the TLS front. A `HEAD` of a stream sends its headers only: no body, no stream slot, no log row. Anything short of a declaring app, a marked method and the switch on (as this node holds it) is the same `404`, before `args` is read and before a read token is taken. Any other method is `405`; `Range` is not supported.")
+            .about("A view the app's release marks `public_view`, run as an anonymous visitor with no credentials: a value answers as JSON (at most 64 KiB, `413 TOO_LARGE`), a stream as its bytes with the first file's content type (`application/octet-stream` for none). Egress: the release declares `bytes.egress` and the owner has \"Allow public file links\" on, else `404` with no hint whether the method exists, as for a method not marked `public_view`. `args` is the view's arguments as URL-encoded JSON (at most 16 KiB of query; `400 BAD_QUERY`), `minIndex` an entry the view waits for (`503 NOT_CAUGHT_UP`). Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; every answer carries `Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options: nosniff`, and a success is cached at most 60 s. A stream is logged in the egress log as `public` and is cut when the owner turns egress off. A read that reaches a marked method of an app this node holds open takes from 600 a minute per app on each node and 6,000 per node (`429 TOO_MANY_READS`); each default read is served through the app's leader, which carries the sum over nodes. A value is not logged or counted, so with the switch on up to about 37.5 MiB a minute per app per node (600 values of 64 KiB) leave unlogged; streams are logged. The operator rate-limits per client at the TLS front. A `HEAD` of a stream sends its headers only: no body, no stream slot, no log row. Anything short of a declaring app, a marked method and the switch on (as this node holds it) is the same `404`, before `args` is read and before a read token is taken. Any other method is `405`; `Range` is not supported.")
             .query::<super::public_views::PublicViewQuery>("{ args?: string, minIndex?: uint }")
             .any_bytes("the view's value as JSON, or the stream's bytes")
             .errors(&[(400, "BAD_QUERY"), (404, "NOT_FOUND"), (413, "TOO_LARGE"), (429, "TOO_MANY_READS"), (503, "NOT_CAUGHT_UP")]),
@@ -3176,18 +3183,18 @@ fn operations() -> Vec<Op> {
             .ok("#EgressSet")
             .step_up()
             .errors(&[(403, "FORBIDDEN"), (403, "CONSENT_PAGE_REQUIRED"), (404, "NOT_FOUND")]),
-        get("/apps/{app}/egress/bytes", "bytes_egress_read", AccountHolder, "An app's bytes egress switch")
-            .about("Whether the app's release declares `bytes.egress`, whether callers outside the organization may receive the app's bytes (declared and switched on; members and the owner stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`.")
+        get("/apps/{app}/egress/bytes", "bytes_egress_read", AccountHolder, "Whether an app allows public file links")
+            .about("Whether the app's release declares `bytes.egress` and whether \"Allow public file links\" is on: whether callers outside the instance's grants may receive the app's bytes (`on`: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`.")
             .ok("#BytesEgress")
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
-        post("/apps/{app}/egress/bytes", "bytes_egress_set", AccountHolder, "Turn an app's bytes egress on or off")
-            .about("Whether a view's stream may go to a caller who is neither the app's owner nor a member of its organization: off on every new install, even when the release declares `bytes.egress`; while off or undeclared such a stream is `404`, and the owner's and members' streams are never affected. The app's owner or an admin of its organization, with a passkey over `{ on }` either way (`412` first; the retry's body adds `confirm`). Turning it on for a release that does not declare it is `409 BYTES_EGRESS_NOT_DECLARED`.")
+        post("/apps/{app}/egress/bytes", "bytes_egress_set", AccountHolder, "Allow or stop public file links for an app")
+            .about("\"Allow public file links\": whether a view's stream may go to a caller outside the instance, one neither the owner, a member of its organization nor admitted by its grants (an account its `team`, `account` or `anyone` grant reaches, a `site` session): off on every new install, even when the release declares `bytes.egress`; while off or undeclared such a stream is `404`, and the streams of callers inside are never affected, logged or limited. The app's owner or an admin of its organization, with a passkey over `{ on }` either way (`412` first; the retry's body adds `confirm`). Turning it on for a release that does not declare it is `409 BYTES_EGRESS_NOT_DECLARED`.")
             .json::<super::bytes_egress::EgressBody>("{ on: bool, confirm?: #Confirm }")
             .ok("#Logged")
             .step_up()
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "BYTES_EGRESS_NOT_DECLARED")]),
         get("/apps/{app}/egress/bytes/log", "bytes_egress_log", AccountHolder, "An app's bytes egress log")
-            .about("Every stream that started to a caller who is neither the app's owner nor a member of its organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app's owner or an admin of its organization.")
+            .about("Every stream that started to a caller outside the instance, as core logged it (the app cannot write or drop a row), the last 1,000; the app's owner or an admin of its organization.")
             .ok("#BytesEgressLog")
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         post("/apps/{app}/egress", "app_set_egress", AccountHolder, "Turn one app's egress off or on")
@@ -3426,6 +3433,10 @@ fn operations() -> Vec<Op> {
             .proof_body()
             .ok("#DeployerRevoked")
             .operator(),
+        get("/ops/deployments/{id}", "ops_deployment", Ops, "Whose deployment it is")
+            .about("The owner usage from the deployment's instances is billed to: an organization's id, or an account's id (`kind: account`).")
+            .ok("#OpsDeployment")
+            .errors(&[(404, "NOT_FOUND")]),
         post("/ops/deployments/granted", "ops_deployments_granted", Ops, "Require deployer grants")
             .about("From now on only granted deployers install; once.")
             .proof_body()
@@ -3488,12 +3499,12 @@ fn operations() -> Vec<Op> {
         post("/ops/packages", "ops_package_upload", Ops, "Install an uploaded release as the operator")
             .raw("application/octet-stream", "the `.mpk`")
             .ok("#PackageInstalled")
-            .errors(&[(400, "BAD_PACKAGE"), (400, "BAD_BUNDLE"), (400, "COMPUTE_ABI_MISMATCH"), (400, "UNSUPPORTED_BUNDLE"), (413, "TOO_LARGE"), (422, "COMPILE_TIMEOUT"), (429, "TOO_MANY_COMPILES"), (503, "BUSY")]),
+            .errors(&[(400, "BAD_PACKAGE"), (400, "BAD_BUNDLE"), (400, "COMPUTE_ABI_MISMATCH"), (400, "PUBLIC_VIEW_NEEDS_EGRESS"), (400, "UNSUPPORTED_BUNDLE"), (413, "TOO_LARGE"), (422, "COMPILE_TIMEOUT"), (429, "TOO_MANY_COMPILES"), (503, "BUSY")]),
         get("/ops/packages", "ops_package_list", Ops, "The releases the operator installed").ok("#PackageList"),
         post("/ops/packages/install", "ops_package_install", Ops, "Install a release from the registry as the operator")
             .json::<super::InstallBody>("{ package: string, version: string }")
             .ok("#PackageInstalled")
-            .errors(&[(400, "BAD_BUNDLE"), (400, "COMPUTE_ABI_MISMATCH"), (400, "UNSUPPORTED_BUNDLE"), (413, "TOO_LARGE"), (422, "COMPILE_TIMEOUT"), (429, "TOO_MANY_COMPILES"), (503, "BUSY")]),
+            .errors(&[(400, "BAD_BUNDLE"), (400, "COMPUTE_ABI_MISMATCH"), (400, "PUBLIC_VIEW_NEEDS_EGRESS"), (400, "UNSUPPORTED_BUNDLE"), (413, "TOO_LARGE"), (422, "COMPILE_TIMEOUT"), (429, "TOO_MANY_COMPILES"), (503, "BUSY")]),
         delete("/ops/packages/{package}", "ops_package_uninstall", Ops, "Uninstall what the operator installed").ok("#Uninstalled"),
         delete("/ops/packages/{package}/{version}", "ops_package_version_uninstall", Ops, "Uninstall one operator-installed version").ok("#Uninstalled"),
         get("/ops/quotas", "ops_quotas_get", Ops, "The quotas")
@@ -5022,6 +5033,16 @@ mod tests {
             crate::packages::of_service(bundle(crate::node::BAD_BUNDLE), "svc", true),
             crate::packages::of_service(
                 bundle(crate::packages::COMPUTE_ABI_MISMATCH),
+                "svc",
+                false,
+            ),
+            crate::packages::of_service(
+                bundle(crate::packages::PUBLIC_VIEW_NEEDS_EGRESS),
+                "svc",
+                false,
+            ),
+            crate::packages::of_service(
+                bundle(crate::packages::PUBLIC_VIEW_NEEDS_EGRESS),
                 "svc",
                 false,
             ),

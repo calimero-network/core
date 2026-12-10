@@ -655,7 +655,14 @@ async fn a_step_up_after_an_app_origin_sign_in_is_answered_on_any_node() {
         // The very next step-up, through the typed client: the 412, then its retry.
         let done = in_app
             .apps()
-            .call(&app, "clear", Some(json!({})), None, Some(&mut in_app_pk))
+            .call(
+                &app,
+                "clear",
+                Some(json!({})),
+                None,
+                None,
+                Some(&mut in_app_pk),
+            )
             .await;
         assert!(
             done.is_ok(),

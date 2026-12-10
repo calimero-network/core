@@ -93,9 +93,12 @@ pub struct Holder {
 }
 
 impl Holder {
-    /// Whether the session is bound to an app's own page.
-    pub(crate) fn on_own_page(&self) -> bool {
-        self.session.as_ref().is_some_and(|s| s.app.is_some())
+    /// How the session reached the instance ([`crate::api::Reach`]).
+    pub(crate) fn reach(&self) -> crate::api::Reach {
+        crate::api::Reach {
+            site: self.session.as_ref().and_then(crate::api::site_of),
+            page: self.session.as_ref().is_some_and(|s| s.app.is_some()),
+        }
     }
 
     /// Whether `other` holds the same credential: the same caller through the same session

@@ -55,6 +55,7 @@ async fn a_client_following_leaders_sends_calls_to_the_leader_and_keeps_views() 
             Some(json!({ "key": "k", "value": v })),
             None,
             None,
+            None,
         )
     };
 

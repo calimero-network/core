@@ -1,0 +1,5 @@
+{
+  "verdict": "refuse",
+  "code": "BAD_PACKAGE",
+  "reason": "missing from the archive"
+}

@@ -21,10 +21,9 @@ clients read it to learn the methods, arguments and results.
 ```json
 {
   "abiVersion": 1,
-  "world": "calimero:app@1.0.1",
+  "world": "calimero:app@1.0.2",
   "state": {
     "fields": { "bookings": "table", "titles": "unorderedMap", "nextId": "counter" },
-    "search": { "bookings": [], "nextId": [], "titles": [] },
     "version": 3
   },
   "methods": {
@@ -73,7 +72,7 @@ clients read it to learn the methods, arguments and results.
   node does not check it. A compute method's own
   kind makes a node that does not know compute refuse the bundle rather than
   serve the method as a call.
-- **`state`**: each field's kind, the search fields of each table, and the
+- **`state`**: each field's kind and the
   `#[app::state(version = N)]`.
 - **`errors`** and **`events`**: each code or name with its fields.
 - **`types`**: the JSON shape of each app type the methods, errors and events
@@ -229,7 +228,7 @@ change; `--json` prints it as JSON. `meroctl app abi show <file>` prints one ABI
 | `confirm` added; `public`, `allowSystem` or an `allowApps` entry removed; `allow(action)` added | The reverse of each; parameters reordered (JSON passes them by name); `rate`, `every` or compute caps changed |
 | An error or event removed, or one of its fields removed or changed outside its old type | An error, event or field added |
 | `abiVersion` changed; `world` moved to another minor | `world` moved to another patch |
-| A state field removed or its collection kind changed; the state version going down or up by more than one | A state field added; the state version up by one; search fields changed |
+| A state field removed or its collection kind changed; the state version going down or up by more than one | A state field added; the state version up by one |
 | A type's shape in `types` changed in a way its callers notice (below) | A type gaining a shape (it was any JSON) |
 
 The app types the methods, errors and events name, and the types those name, are

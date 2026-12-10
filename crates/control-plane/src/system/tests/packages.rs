@@ -395,11 +395,9 @@ fn an_app_team_reads_only_the_releases_its_actor_may_use() {
     assert_eq!(team_name(&m, "dst", "p").as_deref(), Some("Open"));
 }
 
-/// A release of another signer's package pins a private module only while it is private to
-/// the module's own organizations, judged at apply on the release as the install leaves it
-/// (an install again for another organization included).
-#[test]
-fn a_private_module_is_pinned_only_into_a_release_private_to_its_organizations() {
+/// A world where `m@1.0.0`, signed `did:key:victim`, is private to org `v` (vic its owner, mia a
+/// member); mia owns org `a`.
+fn private_module_world() -> SystemMachine {
     let mut m = SystemMachine::default();
     let _ok = m.run_authorized(genesis(all(Authority::Owner))).unwrap();
     for who in ["vic", "mia"] {
@@ -413,23 +411,7 @@ fn a_private_module_is_pinned_only_into_a_release_private_to_its_organizations()
         id.clone_into(&mut o.org_id);
         let _prev = m.state.orgs.records.insert(id.into(), o);
     }
-    let install = |package: &str, signer: &str, by: &str, org: &str, extra: Value| {
-        let mut release = json!({
-            "version": "1.0.0", "mpk": package, "mpkSize": 1, "source": "upload",
-            "services": {}, "installedBy": by, "installedAt": 1,
-            "visibility": "private", "orgs": [org],
-        });
-        release
-            .as_object_mut()
-            .unwrap()
-            .extend(extra.as_object().unwrap().clone());
-        SystemCmd::InstallPackage {
-            package: package.into(),
-            signer_id: signer.into(),
-            release: serde_json::from_value(release).unwrap(),
-        }
-    };
-    let module = install(
+    let module = private_install(
         "m",
         "did:key:victim",
         "vic",
@@ -437,18 +419,48 @@ fn a_private_module_is_pinned_only_into_a_release_private_to_its_organizations()
         json!({ "compute": { "": "c" } }),
     );
     let _ok = m.run_authorized(module).unwrap();
+    m
+}
+
+/// An install of `package@1.0.0` by `by`, private to `org`, with `extra` fields on the release.
+fn private_install(package: &str, signer: &str, by: &str, org: &str, extra: Value) -> SystemCmd {
+    let mut release = json!({
+        "version": "1.0.0", "mpk": package, "mpkSize": 1, "source": "upload",
+        "services": {}, "installedBy": by, "installedAt": 1,
+        "visibility": "private", "orgs": [org],
+    });
+    release
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    SystemCmd::InstallPackage {
+        package: package.into(),
+        signer_id: signer.into(),
+        release: serde_json::from_value(release).unwrap(),
+    }
+}
+
+/// The pipelines of a release that pin `m@1.0.0`.
+fn pinning_m() -> Value {
+    json!({ "p1": { "hash": "h", "worstCaseFuel": "1", "modules": {
+        "m@1.0.0": { "package": "m", "version": "1.0.0", "compute": "c" }
+    } } })
+}
+
+/// A release of another signer's package pins a private module only while it is private to
+/// the module's own organizations, judged at apply on the release as the install leaves it
+/// (an install again for another organization included).
+#[test]
+fn a_private_module_is_pinned_only_into_a_release_private_to_its_organizations() {
+    let mut m = private_module_world();
+    let install = private_install;
     let q = |org: &str| {
         install(
             "q",
             "did:key:attacker",
             "mia",
             org,
-            json!({
-                "compute": { "": "cq" },
-                "pipelines": { "p1": { "hash": "h", "worstCaseFuel": "1", "modules": {
-                    "m@1.0.0": { "package": "m", "version": "1.0.0", "compute": "c" }
-                } } }
-            }),
+            json!({ "compute": { "": "cq" }, "pipelines": pinning_m() }),
         )
     };
 
@@ -468,9 +480,68 @@ fn a_private_module_is_pinned_only_into_a_release_private_to_its_organizations()
     );
 }
 
-/// A release recorded before `visibility` keeps the rule from before: whoever shares an
-/// organization with an installer, or reaches an app of it, uses it. Its entry writes back
-/// byte for byte; a private install of it again leaves that rule, a public one replaces it.
+/// A release private to no organization is no subset of the module's: its installer's own
+/// membership never lets it pin another signer's private module.
+#[test]
+fn a_release_private_to_no_organization_pins_no_other_signers_private_module() {
+    let mut m = private_module_world();
+    let personal = |signer: &str| {
+        private_install(
+            "q",
+            signer,
+            "mia",
+            "v",
+            json!({ "orgs": [], "compute": { "": "cq" }, "pipelines": pinning_m() }),
+        )
+    };
+    assert_eq!(
+        m.run_authorized(personal("did:key:attacker")),
+        Err("a module the pipelines use is no longer installed".into())
+    );
+    assert!(!m.state.packages.records.contains_key("q"));
+    let _ok = m.run_authorized(personal("did:key:victim")).unwrap();
+}
+
+/// A module recorded before `visibility`, seen through a shared organization, is pinned by no
+/// release of another signer: mia, a member of `v`, cannot pin vic's module into her own.
+#[test]
+fn a_module_recorded_before_visibility_is_pinned_only_by_its_own_signer() {
+    let mut m = private_module_world();
+    let legacy = SystemCmd::InstallPackage {
+        package: "lm".into(),
+        signer_id: "did:key:victim".into(),
+        release: serde_json::from_value(json!({
+            "version": "1.0.0", "mpk": "lm", "mpkSize": 1, "source": "upload",
+            "services": {}, "installedBy": "vic", "installedAt": 1,
+            "compute": { "": "c" },
+        }))
+        .unwrap(),
+    };
+    let _ok = m.run_authorized(legacy).unwrap();
+    let pinning = json!({ "p1": { "hash": "h", "worstCaseFuel": "1", "modules": {
+        "lm@1.0.0": { "package": "lm", "version": "1.0.0", "compute": "c" }
+    } } });
+    let mine = |signer: &str| {
+        private_install(
+            "q",
+            signer,
+            "mia",
+            "v",
+            json!({ "orgs": [], "compute": { "": "cq" }, "pipelines": pinning }),
+        )
+    };
+    assert_eq!(
+        m.run_authorized(mine("did:key:attacker")),
+        Err("a module the pipelines use is no longer installed".into())
+    );
+    assert!(!m.state.packages.records.contains_key("q"));
+    let _ok = m.run_authorized(mine("did:key:victim")).unwrap();
+}
+
+/// A release recorded before `visibility` keeps the rule from before for who sees it: whoever
+/// shares an organization with an installer, or reaches an app of it. Its entry writes back byte
+/// for byte; a private install of it again leaves that rule, a public one replaces it. As a
+/// module, only a release of its own signer or one the operator installed pins it.
 #[test]
 fn a_release_recorded_before_visibility_keeps_the_rule_from_before() {
     use super::{PackageVersion, Visibility};
@@ -518,6 +589,22 @@ fn a_release_recorded_before_visibility_keeps_the_rule_from_before() {
             .sees_release(&m.state.packages.records["p"].versions["1.0.0"], who)
     };
     assert!(seen(&m, "alice") && seen(&m, "bob") && !seen(&m, "carol"));
+    let pins = |m: &SystemMachine, signer: &str| {
+        let module = &m.state.packages.records["p"];
+        let orgs = BTreeSet::new();
+        m.state.may_pin(
+            module,
+            &module.versions["1.0.0"],
+            "bob",
+            signer,
+            Some(&orgs),
+        )
+    };
+    assert!(
+        !pins(&m, "did:key:other"),
+        "bob sees it, but another signer's release never pins it"
+    );
+    assert!(pins(&m, "did:key:z"), "its own signer's does");
     assert!(m.state.sees_release_from(
         &m.state.packages.records["p"].versions["1.0.0"],
         "carol",
@@ -576,6 +663,7 @@ fn a_compute_component_is_recorded_beside_its_service_and_never_run_as_an_app() 
             compute: job
                 .map(|j| BTreeMap::from([(String::new(), j.to_owned())]))
                 .unwrap_or_default(),
+            compute_methods: BTreeMap::new(),
             part_sizes: BTreeMap::new(),
             metadata: Value::Null,
             outbound: Vec::new(),
@@ -691,6 +779,7 @@ fn a_compute_release_is_charged_each_parts_own_size() {
             source: BundleSource::Upload,
             services: BTreeMap::from([(String::new(), main.to_owned())]),
             compute: BTreeMap::from([(String::new(), job.to_owned())]),
+            compute_methods: BTreeMap::new(),
             part_sizes: BTreeMap::from([(main.to_owned(), 30), (job.to_owned(), 7)]),
             metadata: Value::Null,
             outbound: Vec::new(),
@@ -741,6 +830,7 @@ fn a_release_whose_compute_component_an_app_still_uses_is_not_uninstalled() {
             source: BundleSource::Upload,
             services: BTreeMap::from([(String::new(), main.to_owned())]),
             compute: BTreeMap::from([(String::new(), job.to_owned())]),
+            compute_methods: BTreeMap::new(),
             part_sizes: BTreeMap::new(),
             metadata: Value::Null,
             outbound: Vec::new(),

@@ -4,7 +4,7 @@ Your app's whole backend, like Firebase. Except nobody can read your data, not e
 [Calimero](https://calimero-network.github.io/core/) gives an app auth (passkeys,
 sessions, scoped API keys), a database (replicated app state), functions (Rust app
 methods, compute jobs, timers, pipelines), realtime (events, presence), sealed file
-and blob storage, search, hosting for its frontend and typed clients, all running
+and blob storage, hosting for its frontend and typed clients, all running
 inside attested Intel TDX hardware. Clients check a node's attestation against
 Sigstore-signed releases before they send it anything, then talk to it over a sealed
 Noise channel.

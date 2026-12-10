@@ -1805,32 +1805,6 @@
      "index": 26,
      "key": "1f15f5f464b776622e43b6280a649b295e2eab5e20bd244a90a5ba5b6e9e714f",
      "node": 1,
-     "resultHash": "9fa4ac5245e40109c90f90079dcb7bef20fb64b4f46a2d595e7ef095b62b36fb",
-     "signature": "0909e336a9f170ed3f4668c6d5bdad95d0e50eca84676bad175e8ab0839c5d776de42d2ffbc63ca0b74287b434c143b3c276956f27c55b53311ba28564c36901"
-    },
-    "result": [
-     "n1"
-    ]
-   },
-   "as": "bob",
-   "body": {
-    "args": {
-     "text": "replay"
-    },
-    "method": "findNotes"
-   },
-   "method": "POST",
-   "path": "apps/EA5e7E8SZDXD_yvG8Kl_Rg/views",
-   "status": 200
-  },
-  {
-   "answer": {
-    "index": 26,
-    "receipt": {
-     "app": "EA5e7E8SZDXD_yvG8Kl_Rg",
-     "index": 26,
-     "key": "1f15f5f464b776622e43b6280a649b295e2eab5e20bd244a90a5ba5b6e9e714f",
-     "node": 1,
      "resultHash": "c417bd45f9966239ca744c4f1b5efc57fcc6ccb4de515623f4e41f3ea3032e65",
      "signature": "94834f17d146e19c4b7ca803c258da921c0621018ffe1bf35a929c8b226dfca14ef0c6fda7d0d7a035849585f4808b7d769e18e3c59f0dc1cede4979a14ffa0e"
     },

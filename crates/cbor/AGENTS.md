@@ -1,8 +1,7 @@
 # calimero-cbor - the one CBOR codec
 
 What apps store their values in. The SDK writes it inside every app (`calimero-sdk`'s
-`encoding::value`); the host (`calimero-app-host`: `storage.add`, blob references), the search
-index (`calimero-search`) and the node's log (`to_vec_in_order`) read or write it. No other
+`encoding::value`); the host (`calimero-app-host`: `storage.add`, blob references) and the node's log (`to_vec_in_order`) read or write it. No other
 CBOR library takes part (WebAuthn's attestation objects, an outside format, are
 `calimero-identity`'s own).
 
@@ -11,7 +10,7 @@ CBOR library takes part (WebAuthn's attestation objects, an outside format, are
  ┌────────────────────┐          ┌──────────────────────────────┐
  │ calimero-sdk       │  bytes   │ calimero-app-host            │
  │   to_vec(&value) ──┼────────▶ │   storage.add, blob refs     │──▶ Value
- │   from_slice(..)  ◀┼──────────│ calimero-search (records)    │──▶ Value
+ │   from_slice(..)  ◀┼──────────│                              │
  └────────────────────┘  stored  │ calimero-log, node (entries) │──▶ to_vec_in_order
                          rows    └──────────────────────────────┘
 ```
@@ -25,7 +24,7 @@ Spec: [Costs and limits](https://calimero-network.github.io/core/build/collectio
 | `to_vec(&v)` | Deterministic CBOR: one value, one encoding. For anything stored or hashed. |
 | `to_vec_in_order(&v)` | The same CBOR with maps in the value's own order. Faster; only for bytes written once and kept as written (log entries), never for a row or a hash. |
 | `from_slice::<T>(&b)` | The first item of `b` as a `T`. |
-| `Value` | Any item, for code that does not know the type (the blob scan, search records). |
+| `Value` | Any item, for code that does not know the type (the blob scan). |
 | `Tagged<T, TAG>` | `T` under a required tag (the SDK's `BlobRef` is tag `0xCA1B`). |
 | `fits_integer(n)` | Whether `n` needs no big-number tag: -2^64 to 2^64 - 1, what `storage.add` keeps. |
 | `MAX_DEPTH`, `Error` | Nesting limit (256) and why a value was not encoded or decoded. |

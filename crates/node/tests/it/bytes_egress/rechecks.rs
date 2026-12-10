@@ -45,3 +45,25 @@ async fn a_members_call_whose_member_was_removed_after_its_run_is_not_answered()
     assert_eq!(code(&e), (404, "NOT_FOUND".to_owned()), "{e}");
     assert!(log(&w).await.is_empty());
 }
+
+/// A guest the grants admitted at the run, and who left the list before the answer, is outside
+/// by then: its call carries no row, so the answer is withheld.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_guests_call_whose_guest_was_removed_after_its_run_is_not_answered() {
+    let mut w = open_inside(true).await;
+    let (gus, _pk, gus_id) = guest(&mut w, "gus").await;
+    with_grants(&mut w, json!([{ "kind": "account", "account": gus_id }])).await;
+    set(&mut w, true).await;
+    let got = answered_after(&mut w, gus, async |w| {
+        hold_mirrors(&w.c, true);
+        let _ok = (w.alice.apps())
+            .access(&w.app, typed(json!([])))
+            .await
+            .unwrap();
+    })
+    .await;
+    hold_mirrors(&w.c, false);
+    let e = got.expect_err("an outsider by the answer, with no row");
+    assert_eq!(code(&e), (404, "NOT_FOUND".to_owned()), "{e}");
+    assert!(log(&w).await.is_empty());
+}

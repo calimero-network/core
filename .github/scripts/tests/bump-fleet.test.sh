@@ -1381,6 +1381,42 @@ case "$code:$out" in
 esac
 expect_file "$D/Cargo.toml" 'tag = "0.11.0-rc.2"' "  ...onto the committed pins"
 
+# ─────────────────────────────────────────────────────────────────────────────
+echo "a major is crossed, and written to MAJORS_OUT for the breaking flag"
+# ─────────────────────────────────────────────────────────────────────────────
+D=$(mkfixture major-cargo); mkdir -p "$D/logic"
+cat > "$D/logic/Cargo.toml" <<'EOF'
+[dependencies]
+calimero-sdk = { git = "https://github.com/calimero-network/core", tag = "1.4.0" }
+
+[package.metadata.calimero]
+min-runtime-version = "1.4.0"
+EOF
+commit "$D"
+expect_exit 0 "a cargo pin moves across a major" \
+  env MAJORS_OUT="$ROOT/majors-cargo" bash "$BUMP" --surface cargo --version 2.0.0-rc.60 --dir "$D" --no-lock
+expect_file "$D/logic/Cargo.toml" 'tag = "2.0.0-rc.60"' "  the pin moved, not skipped"
+expect_file "$ROOT/majors-cargo" 'logic/Cargo.toml (calimero-network/core): 1.4.0 -> 2.0.0-rc.60' "  the crossing is recorded"
+
+D=$(mkfixture major-same); mkdir -p "$D/logic"
+cat > "$D/logic/Cargo.toml" <<'EOF'
+[dependencies]
+calimero-sdk = { git = "https://github.com/calimero-network/core", tag = "1.0.0-rc.44" }
+
+[package.metadata.calimero]
+min-runtime-version = "1.0.0-rc.44"
+EOF
+commit "$D"
+expect_exit 0 "a bump within a major" \
+  env MAJORS_OUT="$ROOT/majors-same" bash "$BUMP" --surface cargo --version 1.0.0 --dir "$D" --no-lock
+if [ -f "$ROOT/majors-same" ] && [ ! -s "$ROOT/majors-same" ]; then ok "  records no crossing"
+else bad "  records no crossing" "MAJORS_OUT: $(cat "$ROOT/majors-same" 2>/dev/null || echo missing)"; fi
+
+D=$(mkfixture major-tee); mkversions "$D" 2.3.56 1.9.0
+expect_exit 0 "the tee merod moves across a major" \
+  env MAJORS_OUT="$ROOT/majors-tee" bash "$BUMP" --surface tee --version 2.0.0-rc.61 --dir "$D"
+expect_file "$ROOT/majors-tee" 'mero-tee/versions.json merodVersion: 1.9.0 -> 2.0.0-rc.61' "  the crossing is recorded"
+
 echo
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

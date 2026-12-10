@@ -20,7 +20,7 @@ use tracing::{debug, warn};
 use super::app_export::Holder;
 use super::bytes_egress::EgressWatch;
 use super::files::sealed_file;
-use super::{may_handle_files, parse_blob_id, Principal};
+use super::{grants_admit, may_handle_files, parse_blob_id, Principal, Reach};
 use crate::component::blobs::FileSeal;
 use crate::error::ApiError;
 use crate::event_streams::{EventStreams, Full, Shares, StreamSlot};
@@ -221,8 +221,8 @@ struct Sending {
     /// Only the bytes, with no record and no trailer: a public view's answer.
     raw: bool,
     last: Option<(String, Bytes)>,
-    /// A logged stream (a non-member's, or any on the app's own page): its check that egress is
-    /// still open.
+    /// A stream asked about again as it goes: an outside caller's, and any whose bytes were received
+    /// from other apps: its check that egress is still open.
     egress: Option<EgressWatch>,
     /// A member's export: whose right to it is asked about again as it goes.
     holder: Option<Holder>,
@@ -455,16 +455,16 @@ fn refs_of(parts: &[Part]) -> Result<Vec<String>, ApiError> {
     Ok(refs)
 }
 
-/// The streamed answer for the signed-in `p`. A session opened on the app's own page runs the
-/// release's code, so its streams are logged whoever signed in, and a member's there needs the
-/// release to declare `bytes.egress` (not the owner's switch).
+/// The streamed answer for the signed-in `p`, inside the app when the organization or the
+/// instance's grants (a site grant, for a session opened on its site) admit it. On an app page
+/// even the owner and members need the origins of the bytes open.
 pub(super) async fn serve_session(
     node: &Arc<Node>,
     app: &AppRecord,
     p: &Principal,
     parts: &[Part],
 ) -> Result<Response, ApiError> {
-    answer(node, app, &p.caller, parts, false, p.bound_app().is_some()).await
+    answer(node, app, &p.caller, parts, false, &p.reach()).await
 }
 
 /// The streamed answer for `parts` of `app` to `caller`, who is on no page of the app.
@@ -475,12 +475,12 @@ pub(crate) async fn serve(
     parts: &[Part],
     raw: bool,
 ) -> Result<Response, ApiError> {
-    answer(node, app, caller, parts, raw, false).await
+    answer(node, app, caller, parts, raw, &Reach::default()).await
 }
 
-/// The streamed answer for `parts` of `app` to `caller`: refused before any byte unless a non-member
-/// has open, logged egress, or a member on the app's own page (`own_page`) a logged stream of a
-/// release that declares it ([Bytes egress](https://calimero-network.github.io/core/protocol/blobs/#bytes-egress)).
+/// The streamed answer for `parts` of `app` to `caller`: refused before any byte unless an outside
+/// caller has open, logged egress, and an inside one has the apps its bytes were received from open
+/// ([Bytes egress](https://calimero-network.github.io/core/protocol/blobs/#bytes-egress)).
 /// With `raw`, only the bytes, as the first file's content type and length.
 async fn answer(
     node: &Arc<Node>,
@@ -488,20 +488,21 @@ async fn answer(
     caller: &Caller,
     parts: &[Part],
     raw: bool,
-    own_page: bool,
+    via: &Reach,
 ) -> Result<Response, ApiError> {
     let slot = slot(node, caller.account(), &app.app_id)?;
-    require_caught_up(node.org_fresh(&app.org).await)?;
+    node.caught_up_in_org(app).await?;
     let member = may_handle_files(node, app, caller.account());
-    let member_on_page = own_page && member;
-    let egress = own_page || !member;
-    if egress && !node.declares_bytes_egress(&app.app_id, &app.bundle) {
+    let inside = member || grants_admit(node, app, caller.account(), via.site.as_ref());
+    if !inside && !node.declares_bytes_egress(&app.app_id, &app.bundle) {
         return Err(ApiError::not_found("no such stream"));
     }
     let (record, scoped, content_type, sources) = plan(node, app, parts).await?;
+    let origins_free = member && !via.page;
+    let egress = !inside || (!origins_free && !sources.is_empty());
     if egress {
         let refs = (refs_of(parts)?, sources.as_slice());
-        node.egress_stream(app, caller, refs, record.size, member_on_page)
+        node.egress_stream(app, caller, refs, record.size, inside)
             .await?;
     }
     let limits = time_limits(node, record.size);
@@ -518,7 +519,7 @@ async fn answer(
     let mut sending = Sending::new(node, app, slot, head, record.pieces);
     sending.scoped = scoped;
     sending.raw = raw;
-    sending.egress = egress.then(|| EgressWatch::new(app.clone(), sources, member_on_page));
+    sending.egress = egress.then(|| EgressWatch::new(app.clone(), sources, inside));
     let body = launch(sending, limits);
     if !raw {
         return Ok(([(header::CONTENT_TYPE, STREAM_CONTENT_TYPE)], body).into_response());

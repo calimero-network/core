@@ -1,6 +1,6 @@
 //! The node's integration tests in one test binary. Each module here was a
-//! `tests/*.rs` binary of its own, and each of those linked wasmtime, RocksDB and
-//! tantivy (about 1.5 GB apiece) and compiled `harness/` and `common/` again.
+//! `tests/*.rs` binary of its own, and each of those linked wasmtime and RocksDB
+//! (about 1.5 GB apiece) and compiled `harness/` and `common/` again.
 //!
 //! A test's name is `<module>::<test>`: `cargo test -p calimero-node --test it cluster::`
 //! runs one module, `cargo nextest run -p calimero-node -E 'binary(it) & test(/^cluster::/)'`
@@ -58,6 +58,7 @@ mod guests;
 mod instance_orgs;
 mod job_nodes;
 mod job_runs;
+mod jobs;
 mod key_follow_ups;
 mod leader_hints;
 mod lineage;

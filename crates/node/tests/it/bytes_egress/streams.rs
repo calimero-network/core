@@ -146,58 +146,30 @@ async fn a_removed_member_streams_as_a_non_member() {
     not_found(stream(&w, &w.bob).await, "a removed member");
 }
 
-/// The app's own page is the release's signed bundle, which the organization approved with its
-/// declaration: a member or an admin signed in there streams once the release declares egress,
-/// switch or no switch, and each such stream is logged; off the page nothing is logged.
+/// A member or an admin signed in on the app's own page is inside like anywhere else: it
+/// streams with the switch off, and no stream of it is logged.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_member_on_the_apps_own_page_streams_under_the_declaration_and_is_logged() {
+async fn a_member_on_the_apps_own_page_streams_with_the_switch_off_and_is_not_logged() {
     let mut w = open_with(true, |cfg| cfg.apps_domain = Some("localhost".into())).await;
-    let (dave, mut dave_pk) = signed_up(&w.c, 0, "dave").await;
-    join(&w.alice, &mut w.alice_pk, &w.org, "member", &dave).await;
-    let _s = dave.sign_in(&mut dave_pk).await;
-    let dave_id = s(&dave.auth().me().await.map(wire).unwrap()["accountId"]);
+    let (page, console) = member_on_page(&mut w).await;
     let (erin, mut erin_pk) = signed_up(&w.c, 0, "erin").await;
     join(&w.alice, &mut w.alice_pk, &w.org, "admin", &erin).await;
     let _s = erin.sign_in(&mut erin_pk).await;
-    let page = on_own_page(&w.c, 0, &dave_pk).await;
     let admins = on_own_page(&w.c, 0, &erin_pk).await;
     assert!(log_switch_off(&w).await, "the switch is off");
-    assert_eq!(
-        stream(&w, &page).await.unwrap(),
-        file_bytes(),
-        "a member, off"
-    );
-    assert_eq!(
-        stream(&w, &admins).await.unwrap(),
-        file_bytes(),
-        "an admin, off"
-    );
-    assert_eq!(stream(&w, &dave).await.unwrap(), file_bytes(), "console");
-    let rows = log(&w).await;
-    assert_eq!(rows.len(), 2, "only the page's streams: {rows:?}");
-    assert_eq!(rows[0].by, format!("account:{dave_id}"));
-
-    set(&mut w, true).await;
-    assert_eq!(stream(&w, &page).await.unwrap(), file_bytes(), "on");
-    set(&mut w, false).await;
-    assert_eq!(stream(&w, &page).await.unwrap(), file_bytes(), "off again");
-    let totals = w
-        .alice
-        .apps()
-        .bytes_egress_log(&w.app)
-        .await
-        .unwrap()
-        .totals;
-    assert_eq!(
-        totals.rows, 4,
-        "each page stream is logged, the console's none"
+    assert_eq!(stream(&w, &page).await.unwrap(), file_bytes(), "a member");
+    assert_eq!(stream(&w, &admins).await.unwrap(), file_bytes(), "an admin");
+    assert_eq!(stream(&w, &console).await.unwrap(), file_bytes(), "console");
+    assert!(
+        log(&w).await.is_empty(),
+        "no stream of an insider is logged"
     );
 }
 
-/// A non-member signed in on the app's own page is outside the organization: the declaration
+/// A caller the grants do not reach is outside, on the app's own page too: the declaration
 /// alone does not serve it, only the owner's switch on as well.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_non_member_on_the_apps_own_page_still_needs_the_switch() {
+async fn a_caller_the_grants_do_not_reach_on_the_apps_own_page_still_needs_the_switch() {
     let mut w = open_with(true, |cfg| cfg.apps_domain = Some("localhost".into())).await;
     let page = on_own_page(&w.c, 0, &w.carol_pk).await;
     not_found(stream(&w, &page).await, "a non-member on the page, off");
@@ -209,13 +181,12 @@ async fn a_non_member_on_the_apps_own_page_still_needs_the_switch() {
     not_found(stream(&w, &page).await, "off again");
 }
 
-/// A release that declares no egress streams nothing to its own page, a member's session there
-/// included, while the member streams off the page as before.
+/// A release that declares no egress still streams to a member's session on its own page.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn without_a_declaration_a_member_on_the_apps_own_page_streams_nothing() {
+async fn without_a_declaration_a_member_on_the_apps_own_page_streams() {
     let mut w = open_with(false, |cfg| cfg.apps_domain = Some("localhost".into())).await;
     let (page, console) = member_on_page(&mut w).await;
-    not_found(stream(&w, &page).await, "a member on the page, undeclared");
+    assert_eq!(stream(&w, &page).await.unwrap(), file_bytes(), "page");
     assert_eq!(stream(&w, &console).await.unwrap(), file_bytes(), "console");
     assert!(log(&w).await.is_empty());
 }
@@ -380,46 +351,30 @@ async fn a_loop_of_identical_streams_keeps_an_earlier_row_in_the_log() {
     assert_eq!(totals.rows, LOOP + 1, "totals still count every stream");
 }
 
-/// A member's starts on the app's own page count toward the caller's starts of the minute like
-/// anyone's logged stream: past the limit `429`, not logged; the same member off the page is not
-/// counted, limited or logged.
+/// A member's starts, on the app's own page or off it, are not counted, limited or logged.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_member_on_the_apps_own_page_past_the_start_limit_is_refused_and_off_it_is_not() {
+async fn a_member_on_the_apps_own_page_is_not_start_limited_or_logged() {
     let mut w = open_with(true, |cfg| {
         calimero_node::testing::egress_starts_per_minute(&cfg.data_dir, START_LIMIT);
         cfg.apps_domain = Some("localhost".into());
     })
     .await;
     let (page, console) = member_on_page(&mut w).await;
-    for _ in 0..START_LIMIT {
-        assert_eq!(stream(&w, &page).await.unwrap(), file_bytes(), "page");
-    }
-    let e = stream(&w, &page).await.unwrap_err();
-    assert_eq!(code(&e), (429, "RATE_LIMITED".to_owned()), "{e}");
     for _ in 0..=START_LIMIT {
-        assert_eq!(
-            stream(&w, &console).await.unwrap(),
-            file_bytes(),
-            "the same member on the console"
-        );
+        assert_eq!(stream(&w, &page).await.unwrap(), file_bytes(), "page");
+        assert_eq!(stream(&w, &console).await.unwrap(), file_bytes(), "console");
     }
-    let streams: u64 = log(&w).await.iter().map(|r| r.count).sum();
-    assert_eq!(
-        streams,
-        u64::from(START_LIMIT),
-        "only the page's served starts are logged"
-    );
+    assert!(log(&w).await.is_empty(), "nothing of a member is logged");
 }
 
-/// An upgrade from a release that declares nothing to one that declares `bytes.egress` lets a
-/// member's page play the files at once, the switch untouched (still never set); everyone else
-/// still waits for the switch.
+/// An upgrade from a release that declares nothing to one that declares `bytes.egress` changes
+/// nothing for a member's page, which streams before and after, the switch never set; a caller
+/// the grants do not reach still waits for the switch.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn an_upgrade_that_declares_egress_lets_a_member_on_the_apps_own_page_stream_without_the_switch(
-) {
+async fn an_upgrade_that_declares_egress_changes_nothing_for_a_member_on_the_apps_own_page() {
     let mut w = open_with(false, |cfg| cfg.apps_domain = Some("localhost".into())).await;
     let (page, _console) = member_on_page(&mut w).await;
-    not_found(stream(&w, &page).await, "undeclared");
+    assert_eq!(stream(&w, &page).await.unwrap(), file_bytes(), "undeclared");
     let key = ed25519_dalek::SigningKey::from_bytes(&common::PUBLISHER);
     let wasm = common::component("fixture-files");
     let declares = common::mpk_with_bytes_egress(PACKAGE, "1.1.0", &wasm, &key);
@@ -451,16 +406,16 @@ async fn an_upgrade_that_declares_egress_lets_a_member_on_the_apps_own_page_stre
         file_bytes(),
         "a member on the page, after the upgrade"
     );
-    assert_eq!(log(&w).await.len(), 1, "the page's stream is logged");
+    assert!(log(&w).await.is_empty(), "a member is not logged");
     for client in &w.carol {
-        not_found(stream(&w, client).await, "a non-member, switch off");
+        not_found(stream(&w, client).await, "outside, switch off");
     }
 }
 
-/// A guest of the organization may not handle its files: on the app's own page it is outside
-/// the organization, `404` while the switch is off, served and logged once it is on.
+/// A guest of the organization may not handle its files: a guest the grants do not reach is
+/// outside, `404` while the switch is off, served and logged once it is on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_guest_on_the_apps_own_page_needs_the_switch() {
+async fn a_guest_the_grants_do_not_reach_needs_the_switch() {
     let mut w = open_with(true, |cfg| cfg.apps_domain = Some("localhost".into())).await;
     let (gus, mut gus_pk) = signed_up(&w.c, 0, "gus").await;
     join(&w.alice, &mut w.alice_pk, &w.org, "guest", &gus).await;

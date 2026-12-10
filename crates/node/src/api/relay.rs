@@ -23,9 +23,9 @@
 //!
 //! An organization's request goes to the leader that last answered for its tenant group, then
 //! to its voters (root's `group_voters`); an app's to its replicas, each of which holds its
-//! organization. A read (`GET`, `HEAD`) that reaches no holder tries the next; any other
-//! request tries the next only past a holder it never reached (no channel, a refused
-//! connection), so a write that may have applied is never sent twice. A relayed request
+//! organization. A read (`GET`, `HEAD`, a view) that gets no answer from a holder tries the
+//! next; any other request tries the next only past a holder it never reached (no channel, a
+//! refused connection), so a write that may have applied is never sent twice. A relayed request
 //! carries [`RELAYED_HEADER`], and a node that receives one for an organization it holds no copy
 //! of answers `503` rather than relaying it on.
 
@@ -332,6 +332,9 @@ pub(crate) const NOT_SEEN_BY_THE_LAYER: &[(&str, &str, &str, Answered)] = &[
     ),
 ];
 
+/// The `POST` routes (templates) that only read, so the next holder may be asked when one fails.
+const READ_ONLY_POSTS: [&str; 1] = ["/apps/{app}/views"];
+
 /// How long a relayed request may wait for the holder's answer to begin: a write a passkey
 /// approved, or an upload, takes longer than a forwarded call.
 pub const RELAY_TIMEOUT: Duration = Duration::from_secs(120);
@@ -588,9 +591,9 @@ async fn pass_on(
 }
 
 /// Send a request to the first of `holders` that answers, and answer what it answered: a read
-/// (`GET`, `HEAD`) tries the next holder, any other request only the next past holders it
-/// never reached (`NotDelivered`: no channel, a refused connection), so a write that may have
-/// applied is never sent twice. Each relay is counted under `route`, the request's
+/// (`GET`, `HEAD`, a `POST` of [`READ_ONLY_POSTS`]) tries the next holder, any other request
+/// only the next past holders it never reached (`NotDelivered`: no channel, a refused
+/// connection), so a write that may have applied is never sent twice. Each relay is counted under `route`, the request's
 /// route template (`calimero_relayed_requests_total`).
 #[allow(
     clippy::too_many_arguments,
@@ -610,16 +613,21 @@ async fn send(
         .map_or_else(|| uri.path(), |p| p.as_str())
         .trim_start_matches('/')
         .to_owned();
-    let retries = method == Method::GET || method == Method::HEAD;
+    let retries = method == Method::GET
+        || method == Method::HEAD
+        || (method == Method::POST && READ_ONLY_POSTS.contains(&route));
     let method = reqwest::Method::from_bytes(method.as_str().as_bytes())
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
+    let wait = RELAY_TIMEOUT;
+    #[cfg(feature = "testing")]
+    let wait = crate::testing::relay_timeout_override(&node.config.public_url).unwrap_or(wait);
     let mut last = None;
     for id in holders {
         let Some(addr) = node.sys(|s| s.fleet.nodes.get(id).map(|n| n.addr.clone())) else {
             continue;
         };
         let sent = tokio::time::timeout(
-            RELAY_TIMEOUT,
+            wait,
             node.peer_relay(&addr, method.clone(), &path, headers.clone(), body.clone()),
         )
         .await;
@@ -652,7 +660,7 @@ async fn send(
                 }
             }
             Err(_) => {
-                last = Some(format!("no answer within {RELAY_TIMEOUT:?}"));
+                last = Some(format!("no answer within {wait:?}"));
                 if !retries {
                     break;
                 }

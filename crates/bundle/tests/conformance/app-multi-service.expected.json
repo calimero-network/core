@@ -1,0 +1,16 @@
+{
+  "verdict": "accept",
+  "package": "com.example.services",
+  "version": "1.0.0",
+  "signerId": "did:key:z6MkghLt1e8m1fmANsdJJco3aCLV8Xnigr5UWwC3u5iZFPd3",
+  "slots": [
+    "wasm"
+  ],
+  "services": [
+    "a",
+    "b"
+  ],
+  "pipelines": [],
+  "recipes": [],
+  "computeMethods": []
+}

@@ -50,6 +50,7 @@ import com.calimero.mero.api.models.OperatorSecretUsage
 import com.calimero.mero.api.models.OperatorSecretView
 import com.calimero.mero.api.models.OpsApps
 import com.calimero.mero.api.models.OpsClusterOwnerRequest
+import com.calimero.mero.api.models.OpsDeployment
 import com.calimero.mero.api.models.OpsGroups
 import com.calimero.mero.api.models.OpsManagedPackageSetRequest
 import com.calimero.mero.api.models.OpsOrgs
@@ -716,6 +717,79 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
         return RequestConfig(
             method = RequestMethod.POST,
             path = "/ops/deployers/{key}/revoke".replace("{"+"key"+"}", encodeURIComponent(key.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /ops/deployments/{id}
+     * Whose deployment it is
+     * The owner usage from the deployment&#39;s instances is billed to: an organization&#39;s id, or an account&#39;s id (&#x60;kind: account&#x60;).  **Who:** the ops token.
+     * @param id 
+     * @return OpsDeployment
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun opsDeployment(id: kotlin.String) : OpsDeployment = withContext(Dispatchers.IO) {
+        val localVarResponse = opsDeploymentWithHttpInfo(id = id)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as OpsDeployment
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /ops/deployments/{id}
+     * Whose deployment it is
+     * The owner usage from the deployment&#39;s instances is billed to: an organization&#39;s id, or an account&#39;s id (&#x60;kind: account&#x60;).  **Who:** the ops token.
+     * @param id 
+     * @return ApiResponse<OpsDeployment?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun opsDeploymentWithHttpInfo(id: kotlin.String) : ApiResponse<OpsDeployment?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsDeploymentRequestConfig(id = id)
+
+        return@withContext request<Unit, OpsDeployment>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation opsDeployment
+     *
+     * @param id 
+     * @return RequestConfig
+     */
+    fun opsDeploymentRequestConfig(id: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/ops/deployments/{id}".replace("{"+"id"+"}", encodeURIComponent(id.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,

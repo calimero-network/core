@@ -24,10 +24,17 @@ fn kv_wasm() -> Vec<u8> {
         .app
 }
 
+/// `apps/fixture-files` with its `publicView` marks cleared: it declares no `bytes.egress`,
+/// so the node refuses it while any view is marked public.
 fn files_wasm() -> Vec<u8> {
-    calimero_app_build::build_bytes_in_repo_cache(Path::new("apps/fixture-files"))
+    let wasm = calimero_app_build::build_bytes_in_repo_cache(Path::new("apps/fixture-files"))
         .unwrap_or_else(|e| panic!("build apps/fixture-files: {e}"))
-        .app
+        .app;
+    let mut abi = calimero_app_build::abi_of(&wasm).unwrap().unwrap();
+    for m in abi["methods"].as_object_mut().unwrap().values_mut() {
+        m["publicView"] = json!(false);
+    }
+    calimero_app_build::with_abi(&wasm, &abi).unwrap()
 }
 
 /// How many nodes the test cluster runs, on `base + 1 ..= base + NODES`.

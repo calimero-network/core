@@ -591,10 +591,15 @@ impl Files for NodeFiles {
     }
 
     fn may_send_ref(&self, id: &str) -> Result<(), String> {
-        match self.sealed(id) {
-            Some((_, seal)) if seal.scope.is_some() => Err(XCALL_REF_SCOPED.to_owned()),
-            _ => Ok(()),
+        if self.scoped(id) {
+            return Err(XCALL_REF_SCOPED.to_owned());
         }
+        Ok(())
+    }
+
+    fn scoped(&self, id: &str) -> bool {
+        self.sealed(id)
+            .is_some_and(|(_, seal)| seal.scope.is_some())
     }
 
     fn body(&self) -> Option<String> {

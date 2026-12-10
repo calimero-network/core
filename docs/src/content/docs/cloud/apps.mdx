@@ -1,6 +1,6 @@
 ---
 title: Writing apps for a cluster
-description: What an app sees on a cluster - packages, init arguments, identity, organizations and teams, files, search, xcalls, timers, actions, upgrades, outbound HTTPS, confirmations, ordering and limits.
+description: What an app sees on a cluster - packages, init arguments, identity, organizations and teams, files, xcalls, timers, actions, upgrades, outbound HTTPS, confirmations, ordering and limits.
 sidebar:
   order: 3
 ---
@@ -51,8 +51,6 @@ of one a node's data still holds; such an app can still be listed and deleted.
 - **Files.** A file belongs to the app that holds it, and reaches it as the
   byte body of a call. The app holds it through a `BlobRef` in its state. Files
   are sealed and replicated on the app's replicas.
-- **Search.** A table names its text fields (`#[table(search = [..])]`); views
-  query the app's own index, kept up to date from the log before the view runs.
 - **Xcalls.** A call can send a call into another app of the same organization
   delivered in order after its entry
   commits, or call or view one synchronously; the target's ABI says which apps

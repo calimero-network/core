@@ -15,7 +15,7 @@
 //! | `xcall_ops`     | `xcall.send`, `xcall.call`, `xcall.view`, `xcall.batch`  |
 //! | `action_ops`    | `start-action`, `action.*`, `wasi:http`                  |
 //! | `blob_ops`      | the check that a stored value refers only to held files  |
-//! | `search_ops`    | `search.query`                                           |
+//! | `search_ops`    | `search.query`, which answers that search moved          |
 //! | `crypto_ops`    | `crypto.sign`, `crypto.verify`                           |
 //! | `file_ops`      | `files.*`, `writer.*`, `reader.*`                        |
 //! | `compute_ops`   | `job.*`, `runs.start`, `runs.cancel`                     |
@@ -35,11 +35,10 @@ use sha2::{Digest, Sha256};
 use crate::abi::Abi;
 use crate::action::{ActionHost, ActionStart, HttpExchange, HttpHost, NoHttp};
 use crate::files::{Files, NoFiles, FILE_UNAVAILABLE};
-use crate::fuel::{per_byte, SearchBudget};
+use crate::fuel::per_byte;
 use crate::overlay::{Buffered, Cursor, Overlay};
 use crate::read_set::{CursorRead, ReadSet};
 use crate::runs::{ActiveRun, NoRuns, Runs, StartedRun};
-use crate::search::{NoSearch, SearchHost};
 use crate::state::StateView;
 use crate::time;
 use crate::types::{
@@ -56,6 +55,7 @@ pub(crate) mod context;
 pub(crate) mod crypto_ops;
 pub(crate) mod events;
 pub(crate) mod file_ops;
+pub(crate) mod job_ops;
 pub(crate) mod run_limit;
 pub(crate) mod search_ops;
 pub(crate) mod storage;
@@ -77,11 +77,12 @@ pub struct HostCore {
     dir: Arc<dyn Directory>,
     /// The app a person's call came through ([`HostCore::with_via`]).
     via: Option<String>,
+    /// The budget the caller stated for the work this call starts, as the entry records it.
+    max_usage: Option<crate::jobs::Units>,
 
     // --- the node's providers (each defaults to one that offers nothing) ----------
     /// The app's signing key ([`HostCore::with_mac_key`]); never handed to the guest.
     mac_key: Option<hmac::Key>,
-    search: Arc<dyn SearchHost>,
     action: Option<Arc<dyn ActionHost>>,
     /// The app's reported usage ([`HostCore::with_units`]); `None`: `action.usage` is refused.
     units: Option<UnitMeter>,
@@ -113,6 +114,7 @@ pub struct HostCore {
     files: FileTable,
     starts: Vec<StartedRun>,
     cancels: Vec<String>,
+    job_changes: Vec<crate::jobs::JobChange>,
     logs: Vec<String>,
     log_bytes: usize,
 
@@ -136,8 +138,6 @@ pub struct HostCore {
     // --- budgets --------------------------------------------------------------------
     /// Fuel the run's host calls owe and the engine has not taken yet (`crate::fuel`).
     host_fuel: Cell<u64>,
-    /// The searches the request has left, shared with the views its xcalls reach.
-    searches: SearchBudget,
     /// When the run's wall clock ends (`with_deadline`); `None`: host calls wait as long as
     /// their hosts do.
     deadline: Option<Instant>,
@@ -185,8 +185,8 @@ impl HostCore {
             applied_index,
             dir,
             via: None,
+            max_usage: None,
             mac_key: None,
-            search: Arc::new(NoSearch),
             action: None,
             units: None,
             http: Arc::new(NoHttp),
@@ -207,6 +207,7 @@ impl HostCore {
             files: FileTable::default(),
             starts: Vec::new(),
             cancels: Vec::new(),
+            job_changes: Vec::new(),
             logs: Vec::new(),
             log_bytes: 0,
             unique_ids: 0,
@@ -221,7 +222,6 @@ impl HostCore {
             http_requests: 0,
             active: None,
             host_fuel: Cell::new(0),
-            searches: SearchBudget::default(),
             deadline: None,
             timed_out: false,
             read_set: RefCell::new(None),
@@ -243,13 +243,6 @@ impl HostCore {
     #[must_use]
     pub fn with_units(mut self, units: UnitMeter) -> Self {
         self.units = Some(units);
-        self
-    }
-
-    /// The node's search index of the app; without it no table is searchable.
-    #[must_use]
-    pub fn with_search(mut self, search: Arc<dyn SearchHost>) -> Self {
-        self.search = search;
         self
     }
 
@@ -314,11 +307,10 @@ impl HostCore {
         self
     }
 
-    /// The searches the request this run serves has left: a sync xcall target shares its
-    /// caller's ([`SearchBudget`]); the default is a fresh one of `MAX_SEARCHES_PER_RUN`.
+    /// The budget the caller stated (`CallRequest::max_usage`): a job it submits takes at most this.
     #[must_use]
-    pub fn with_search_budget(mut self, searches: SearchBudget) -> Self {
-        self.searches = searches;
+    pub fn with_max_usage(mut self, max_usage: Option<crate::jobs::Units>) -> Self {
+        self.max_usage = max_usage;
         self
     }
 
@@ -349,12 +341,6 @@ impl HostCore {
     #[must_use]
     pub fn invocation(&self) -> &Invocation {
         &self.inv
-    }
-
-    /// The request's search budget, for the views this run's xcalls reach.
-    #[must_use]
-    pub fn search_budget(&self) -> SearchBudget {
-        self.searches.clone()
     }
 
     /// The fuel the host calls made since the last take owe; the engine takes it out of the
@@ -424,6 +410,7 @@ impl HostCore {
             stream,
             compute_starts: kept(ok, self.starts),
             compute_cancels: kept(ok, self.cancels),
+            job_changes: kept(ok, self.job_changes),
             usage: Usage {
                 writes: self.writes,
                 ..usage

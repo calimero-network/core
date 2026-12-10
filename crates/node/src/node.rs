@@ -7,7 +7,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
-use calimero_app_host::SearchBudget;
 use calimero_log::{
     BoxFuture, Engine, Group, GroupId, NodeId, RpcRequest, RpcResponse, Transport, WriteError,
 };
@@ -53,6 +52,9 @@ pub use segments::{SegmentPin, SEGMENT_GRACE, SWEEP_EVERY};
 /// system group has caught up and names every app's bundle.
 pub const COMPONENT_CACHE_SWEEP_EVERY: std::time::Duration =
     std::time::Duration::from_secs(60 * 60);
+
+/// Where earlier releases kept full-text search indexes, derived data a node now deletes.
+const OLD_SEARCH_DIR: &str = "search";
 
 #[cfg(feature = "testing")]
 pub use component::ComputeLimits;
@@ -449,10 +451,11 @@ pub struct CallRequest {
     /// Set only by the source's leader; peers pass it along on `internal/call`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<crate::component::CallBody>,
-    /// The caller's session was opened on the app's own page, so it is outside the organization
-    /// whoever signed in. Set only by the API.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub own_page: bool,
+    /// The compute budget the caller stated for what this call starts: a run group takes at most
+    /// this. Set only by the API from the client's request, never for an xcall; peers pass it
+    /// along on `internal/call`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_usage: Option<crate::component::budget::Units>,
 }
 
 /// The node's own commands, run by [`Node::call`] only for a [`CallRequest::host`]
@@ -515,10 +518,10 @@ impl CallRequest {
             via: None,
             sys_index: None,
             chain_budget: None,
+            max_usage: None,
             site: None,
             body: None,
             refs: Vec::new(),
-            own_page: false,
         }
     }
 
@@ -533,15 +536,13 @@ impl CallRequest {
     }
 }
 
-/// A view's body for the peer it is forwarded to: with a request's search budget, every
-/// search left goes along as `searchesLeft` (`SearchBudget::take_all`), since the peer cannot
-/// give back what it did not use.
-fn forwarded_view(req: &ViewRequest, searches: Option<&SearchBudget>) -> Value {
-    let mut body = serde_json::to_value(req).unwrap_or_default();
-    if let (Some(searches), Some(map)) = (searches, body.as_object_mut()) {
-        let _prev = map.insert("searchesLeft".to_owned(), searches.take_all().into());
+/// Deletes the full-text search indexes an earlier release left under `data_dir`.
+fn remove_old_search_indexes(data_dir: &std::path::Path) {
+    match std::fs::remove_dir_all(data_dir.join(OLD_SEARCH_DIR)) {
+        Ok(()) => info!("removed the full-text search indexes of an earlier release"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => warn!(error_kind = ?e.kind(), "old full-text search indexes not removed"),
     }
-    body
 }
 
 /// Request to run a read-only method.
@@ -825,8 +826,6 @@ pub struct Node {
     auto_updates: auto_updates::AutoUpdates,
     /// Serializes starting app groups (reconcile and the RPC factory race otherwise).
     starting: tokio::sync::Mutex<()>,
-    /// Full-text search over the apps hosted here.
-    pub component_search: crate::component::search::ComponentSearch,
     /// This node, for what a run is handed (its blob host).
     this: Mutex<Weak<Node>>,
     /// The rollback counter's checkpoints (`rollback`), when this node has one.
@@ -1272,15 +1271,9 @@ impl Node {
     /// `cluster_key` (K_c, `cluster_key::resolve`), not by this release's K_r.
     pub async fn start(config: Config, cluster_key: [u8; 32]) -> eyre::Result<Arc<Self>> {
         check_sys_read_lease(config.sys_read_lease, &config.raft)?;
-        // Search indexes go to disk only on a data disk the TD encrypts: mero-tee's,
-        // whose key's record merod was started with (`--kms-disk-evidence`).
-        let search_root = config
-            .kms_keys
-            .disk
-            .is_some()
-            .then(|| config.data_dir.join("search"));
         std::fs::create_dir_all(&config.data_dir)?;
         crate::api::clear_leftovers(&config.data_dir);
+        remove_old_search_indexes(&config.data_dir);
         let receipt_key =
             crate::signing_key::load_or_create(&config.data_dir, &config.storage_key)?;
         let peer_transport = Arc::new(PeerTransport {
@@ -1450,7 +1443,6 @@ impl Node {
             outbound_audit: Arc::default(),
             secret_ceilings,
             starting: tokio::sync::Mutex::new(()),
-            component_search: crate::component::search::ComponentSearch::new(search_root),
             this: Mutex::new(Weak::new()),
             checkpoints,
         });
@@ -4075,19 +4067,11 @@ impl Node {
             .unwrap_or_default();
         for group in hosted {
             // One index probe per hosted group, not a scan of every app.
-            let (keep, app) = self.sys_machine(|m| {
-                m.app_of_group(group).map_or((false, None), |a| {
-                    (
-                        a.replicas.contains(&self.config.node_id),
-                        Some(a.app_id.clone()),
-                    )
-                })
+            let keep = self.sys_machine(|m| {
+                m.app_of_group(group)
+                    .is_some_and(|a| a.replicas.contains(&self.config.node_id))
             });
             if !keep {
-                if let Some(app) = app {
-                    // Removes the app's index directory.
-                    off_workers(|| self.component_search.drop_app(&app));
-                }
                 let stopped = self.apps.write().ok().and_then(|mut a| a.remove(&group));
                 // A deleted app's files go with it; an app restored into a new
                 // group keeps them, as the restored state names them.
@@ -6559,10 +6543,9 @@ impl Node {
         &self,
         g: &Group<AppMachine>,
         req: &ViewRequest,
-        searches: Option<&SearchBudget>,
     ) -> Result<ViewAnswer, ApiError> {
         if g.read_local(|m, _| m.state.executor()) == Some(Kind::Component) {
-            return self.view_local_component(g, req, searches).await;
+            return self.view_local_component(g, req).await;
         }
         Err(ApiError::unsupported_engine())
     }
@@ -6570,18 +6553,7 @@ impl Node {
     /// Run a read-only method. Its writes, if any, are discarded. A view that answers a stream
     /// is refused: only the routes that serve one ask for it (`Node::view_streamed`).
     pub async fn view(&self, req: &ViewRequest) -> Result<ViewAnswer, ApiError> {
-        self.view_searching(req, None).await
-    }
-
-    /// [`Node::view`] for a request that has made searches already: `searches` is what it
-    /// has left (a synchronous `xcall_view`'s caller's, or what a peer handed over), shared
-    /// with this view's run; `None` is a fresh request.
-    pub(crate) async fn view_searching(
-        &self,
-        req: &ViewRequest,
-        searches: Option<&SearchBudget>,
-    ) -> Result<ViewAnswer, ApiError> {
-        let answer = self.view_answering(req, searches).await?;
+        let answer = self.view_answering(req).await?;
         if answer.stream.is_empty() {
             return Ok(answer);
         }
@@ -6594,14 +6566,10 @@ impl Node {
 
     /// [`Node::view`] that passes a stream answer on, for the routes that serve it.
     pub(crate) async fn view_streamed(&self, req: &ViewRequest) -> Result<ViewAnswer, ApiError> {
-        self.view_answering(req, None).await
+        self.view_answering(req).await
     }
 
-    pub(crate) async fn view_answering(
-        &self,
-        req: &ViewRequest,
-        searches: Option<&SearchBudget>,
-    ) -> Result<ViewAnswer, ApiError> {
+    pub(crate) async fn view_answering(&self, req: &ViewRequest) -> Result<ViewAnswer, ApiError> {
         // Every view (`/views`, `/intents` and `/methods` naming one, a forwarded
         // one, a synchronous xcall's) comes through here: refuse oversize
         // arguments before any lookup, forward or run.
@@ -6625,7 +6593,7 @@ impl Node {
         // Like calls, ride out an election (e.g. right after the leader moved off).
         let mut last = None;
         for _attempt in 0..30 {
-            match self.view_once(req, searches).await {
+            match self.view_once(req).await {
                 Err(e) if e.code == "UNAVAILABLE" => last = Some(e),
                 other => return other,
             }
@@ -6634,11 +6602,7 @@ impl Node {
         Err(last.unwrap_or_else(|| ApiError::unavailable("the app has no leader")))
     }
 
-    async fn view_once(
-        &self,
-        req: &ViewRequest,
-        searches: Option<&SearchBudget>,
-    ) -> Result<ViewAnswer, ApiError> {
+    async fn view_once(&self, req: &ViewRequest) -> Result<ViewAnswer, ApiError> {
         let app = self.app(&req.app_id).await?;
         if let Some(g) = self.replica_group(&app) {
             if req.strong {
@@ -6651,11 +6615,11 @@ impl Node {
                                 .replica_strong_views
                                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         }
-                        return self.view_local(&g, req, searches).await;
+                        return self.view_local(&g, req).await;
                     }
                 }
                 match g.read_strong(|_, applied| applied).await {
-                    Ok(_) => return self.view_local(&g, req, searches).await,
+                    Ok(_) => return self.view_local(&g, req).await,
                     Err(WriteError::NotLeader {
                         leader: Some((id, addr)),
                     }) if id != self.config.node_id && !addr.is_empty() => {
@@ -6679,11 +6643,15 @@ impl Node {
                                 let _prev = self
                                     .replica_strong_views
                                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                return self.view_local(&g, req, searches).await;
+                                return self.view_local(&g, req).await;
                             }
                         }
                         let v = self
-                            .peer_forward(&addr, "internal/view", &forwarded_view(req, searches))
+                            .peer_forward(
+                                &addr,
+                                "internal/view",
+                                &serde_json::to_value(req).unwrap_or_default(),
+                            )
                             .await
                             .map_err(forwarded_view_error)?;
                         return serde_json::from_value(v)
@@ -6699,13 +6667,17 @@ impl Node {
                     "this replica has not caught up to minIndex",
                 ));
             }
-            return self.view_local(&g, req, searches).await;
+            return self.view_local(&g, req).await;
         }
         let addr = self
             .other_replica(&app)
             .ok_or_else(|| ApiError::unavailable("no replica known"))?;
         let v = self
-            .peer_forward(&addr, "internal/view", &forwarded_view(req, searches))
+            .peer_forward(
+                &addr,
+                "internal/view",
+                &serde_json::to_value(req).unwrap_or_default(),
+            )
             .await
             .map_err(forwarded_view_error)?;
         serde_json::from_value(v).map_err(|e| ApiError::internal(&e.to_string()))
@@ -7197,6 +7169,24 @@ mod retry_within_tests {
             })
             .await;
         assert!(failed.is_err() && (2..=4).contains(&calls), "{calls} calls");
+    }
+}
+
+#[cfg(test)]
+mod old_search_indexes_tests {
+    use super::{remove_old_search_indexes, OLD_SEARCH_DIR};
+
+    #[test]
+    fn the_old_search_directory_is_deleted_and_the_rest_of_the_data_dir_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join(OLD_SEARCH_DIR);
+        std::fs::create_dir_all(old.join("app")).unwrap();
+        std::fs::write(old.join("app/meta.json"), b"{}").unwrap();
+        std::fs::write(dir.path().join("kept"), b"").unwrap();
+        remove_old_search_indexes(dir.path());
+        assert!(!old.exists());
+        assert!(dir.path().join("kept").exists());
+        remove_old_search_indexes(dir.path());
     }
 }
 

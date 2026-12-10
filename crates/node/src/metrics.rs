@@ -117,7 +117,7 @@ const PHASE_BUCKETS: [f64; 15] = [
 /// engine's four (`calimero_app_engine_wasmtime::RunPhase`).
 #[derive(Clone, Copy, Debug)]
 pub enum RunPhase {
-    /// A view's preparation before its run: the state view, its search index and the invocation.
+    /// A view's preparation before its run: the state view and the invocation.
     Prepare,
     /// A view's hand-off off the async workers (`node::off_workers`), until its run begins.
     Dispatch,

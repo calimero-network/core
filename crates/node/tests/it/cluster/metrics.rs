@@ -211,6 +211,7 @@ async fn app_usage_is_counted_on_the_node_that_ran_the_wasm() {
                 Some(json!({ "key": format!("k{i}"), "value": "v" })),
                 None,
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -235,6 +236,7 @@ async fn app_usage_is_counted_on_the_node_that_ran_the_wasm() {
             &personal,
             "set",
             Some(json!({ "key": "a", "value": "b" })),
+            None,
             None,
             None,
         )
@@ -481,6 +483,7 @@ async fn metrics_count_requests_errors_and_raft_without_naming_anyone() {
                 Some(json!({ "key": format!("k{i}"), "value": "v" })),
                 None,
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -559,6 +562,7 @@ async fn wasm_runs_and_a_calls_run_and_commit_are_timed() {
             &app,
             "set",
             Some(json!({ "key": "k", "value": "v" })),
+            None,
             None,
             None,
         )

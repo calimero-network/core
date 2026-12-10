@@ -1,14 +1,12 @@
 //! Host calls pay fuel for the work they do (guest `tests/guests/host_work`): reads per byte,
-//! refused arguments, stdout past a full log, and a cap on searches per run.
+//! refused arguments, stdout past a full log; and the search interface's stub.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::time::Duration;
 
 use calimero_app_host::{
-    stored_key, Budget, Engine, HostCore, InvocationKind, Outcome, SearchHit, SearchHost,
-    SearchPage, SearchQuery, Status, TrapKind, FUEL_HOST_CALL, FUEL_PER_BYTE, FUEL_STATE_ACCESS,
-    GENERATION, MAX_SEARCHES_PER_RUN,
+    stored_key, Budget, Engine, HostCore, InvocationKind, Outcome, Status, TrapKind,
+    FUEL_HOST_CALL, FUEL_PER_BYTE, FUEL_STATE_ACCESS, GENERATION, SEARCH_MOVED,
 };
 
 use crate::common::{assert_ok, assert_trap, host_over, invocation, trap_kind, u64_at};
@@ -43,26 +41,6 @@ fn count(out: &Outcome) -> u64 {
     }
 }
 
-/// Every query answers a full page: 100 hits out of 10,000 matches.
-struct FullPages;
-
-impl SearchHost for FullPages {
-    fn query(&self, query: &SearchQuery) -> Result<SearchPage, String> {
-        let hits = (0..query.limit)
-            .map(|i| SearchHit {
-                key: i.to_be_bytes().to_vec(),
-                score: 1.0,
-                snippet: "s".repeat(64),
-            })
-            .collect();
-        Ok(SearchPage {
-            hits,
-            next: Some(query.limit),
-            total: 10_000,
-        })
-    }
-}
-
 /// A view that reads 64 MiB of state through `storage.get` pays for the host's work, so a
 /// small budget runs out of fuel instead of finishing.
 #[test]
@@ -88,20 +66,21 @@ fn reading_megabytes_of_state_costs_fuel() {
     assert_eq!(out.usage.fuel, budget.fuel);
 }
 
-/// A view's searches are capped per run, however much fuel it has.
+/// A component built against the search interface still links, and every query answers that
+/// search moved.
 #[test]
-fn a_view_makes_at_most_max_searches_per_run() {
+fn a_component_importing_search_links_and_every_query_answers_it_moved() {
     let fx = Fixture::new();
     let app = fx.prepare("host_work");
-    let host = host_work(InvocationKind::View, "searches", 1_000).with_search(Arc::new(FullPages));
-    let out = fx.engine.invoke(&app, host, heavy());
+    let out = fx.engine.invoke(
+        &app,
+        host_work(InvocationKind::View, "searches", 0),
+        heavy(),
+    );
     assert_ok(&out);
-    let (answered, hits) = (u64_at(&out.result, 0), u64_at(&out.result, 8));
     assert_eq!(
-        answered,
-        u64::from(MAX_SEARCHES_PER_RUN),
-        "1000 searches asked: {answered} answered with {hits} hits for {} fuel",
-        out.usage.fuel
+        String::from_utf8_lossy(&out.result),
+        format!("{SEARCH_MOVED}\n{SEARCH_MOVED}")
     );
 }
 

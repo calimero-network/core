@@ -68,7 +68,7 @@ skip = [
     { crate = "ed25519@2", reason = "ed25519-dalek 2" },
     { crate = "ed25519-dalek@2", reason = "libp2p-identity 0.2, dcap-qvl-webpki, x509-verify, openidconnect 4" },
     { crate = "getrandom@0.2", reason = "ring 0.17, rand_core 0.6, oauth2 5" },
-    { crate = "getrandom@0.3", reason = "rand_core 0.9 (hpke 0.13, imbl 7, tantivy-columnar's rand 0.9), jobserver" },
+    { crate = "getrandom@0.3", reason = "rand_core 0.9 (hpke 0.13, imbl 7), tempfile, jobserver" },
     { crate = "ghash@0.5", reason = "aes-gcm 0.10" },
     { crate = "hmac@0.12", reason = "hkdf 0.12 / hpke 0.13, rfc6979 (ecdsa 0.16), openidconnect 4" },
     { crate = "inout@0.1", reason = "cipher 0.4" },
@@ -76,11 +76,9 @@ skip = [
     { crate = "pkcs8@0.10", reason = "rsa 0.9, elliptic-curve 0.13, ed25519 2" },
     { crate = "polyval@0.6", reason = "ghash 0.5 (aes-gcm 0.10)" },
     { crate = "rand@0.8", reason = "libp2p-identity 0.2, openraft 0.9, oauth2 5 / openidconnect 4, num-bigint-dig (rsa 0.9), rust_decimal" },
-    { crate = "rand@0.9", reason = "tantivy-columnar 0.27" },
     { crate = "rand_chacha@0.3", reason = "rand 0.8" },
-    { crate = "rand_chacha@0.9", reason = "rand 0.9" },
     { crate = "rand_core@0.6", reason = "rand 0.8, x25519-dalek 2, rsa 0.9, elliptic-curve 0.13" },
-    { crate = "rand_core@0.9", reason = "hpke 0.13, imbl 7, rand 0.9" },
+    { crate = "rand_core@0.9", reason = "hpke 0.13, imbl 7" },
     { crate = "salsa20@0.10", reason = "crypto_secretbox 0.1 via sigstore 0.15" },
     { crate = "sha2@0.10", reason = "dcap-qvl 0.5, libp2p-identity 0.2, hpke 0.13, p256/p384 0.13, rsa 0.9, cranelift-codegen 0.137" },
     { crate = "signature@2", reason = "dcap-qvl 0.5, ecdsa 0.16, rsa 0.9, ed25519 2, x509-verify" },
@@ -129,9 +127,8 @@ skip = [
     { crate = "thiserror@1", reason = "openraft 0.9, oauth2 5 / openidconnect 4 (sigstore 0.15)" },
     { crate = "thiserror-impl@1", reason = "thiserror 1" },
     { crate = "itertools@0.10", reason = "openidconnect 4, bindgen 0.72 (librocksdb-sys build); prost-build / prost-derive 0.14 use 0.14" },
-    { crate = "itertools@0.14", reason = "prost-build / prost-derive 0.14, tantivy 0.27 and cranelift 51; openraft 0.10 uses 0.15" },
+    { crate = "itertools@0.14", reason = "prost-build / prost-derive 0.14 and cranelift 51; openraft 0.10 uses 0.15" },
     { crate = "itertools@0.13", reason = "bindgen 0.72 (librocksdb-sys build) and criterion 0.8 (benches)" },
-    { crate = "ordered-float@2", reason = "serde-value 0.7 via openidconnect 4 / prost-reflect (sigstore 0.15)" },
 ]
 
 # eyre is the error crate (CODING_STANDARDS.md, "Errors and panics"). anyhow is

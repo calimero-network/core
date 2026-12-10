@@ -38,7 +38,8 @@ wasmtime::component::bindgen!({
 });
 
 use self::calimero::app::{
-    action, bytes, context, crypto, events, files, rebuild, runs, search, storage, types, xcall,
+    action, bytes, context, crypto, events, files, jobs, rebuild, runs, search, storage, types,
+    xcall,
 };
 
 /// Links the `calimero:app` interfaces of the app world and `wasi:http` onto `StoreData`.
@@ -54,6 +55,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<StoreData>) -> Result<()> {
     xcall::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
     action::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
     runs::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
+    jobs::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
     let options = wasi::http::types::LinkOptions::default();
     wasi::http::types::add_to_linker::<StoreData, HasSelf<StoreData>>(l, &options, |d| d)?;
     wasi::http::outgoing_handler::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
@@ -385,63 +387,22 @@ impl search::Host for StoreData {
         &mut self,
         table: String,
         text: String,
-        mode: search::SearchMode,
-        cursor: u32,
-        limit: u32,
+        _mode: search::SearchMode,
+        _cursor: u32,
+        _limit: u32,
     ) -> Result<std::result::Result<search::SearchPage, String>> {
-        let mode = match mode {
-            search::SearchMode::Words => host::SearchMode::Words,
-            search::SearchMode::Prefix => host::SearchMode::Prefix,
-            search::SearchMode::Substring => host::SearchMode::Substring,
-            search::SearchMode::Fuzzy => host::SearchMode::Fuzzy,
-        };
-        self.search(table, text, mode, cursor, limit)
+        Ok(Err(self.host.search_query(&table, &text)))
     }
 
     fn query_any(
         &mut self,
         table: String,
         text: String,
-        min_match: u32,
-        cursor: u32,
-        limit: u32,
+        _min_match: u32,
+        _cursor: u32,
+        _limit: u32,
     ) -> Result<std::result::Result<search::SearchPage, String>> {
-        let mode = host::SearchMode::Any { min_match };
-        self.search(table, text, mode, cursor, limit)
-    }
-}
-
-impl StoreData {
-    /// `search.query` and `search.query-any`: one query of the host core's index.
-    fn search(
-        &mut self,
-        table: String,
-        text: String,
-        mode: host::SearchMode,
-        cursor: u32,
-        limit: u32,
-    ) -> Result<std::result::Result<search::SearchPage, String>> {
-        let query = host::SearchQuery {
-            table,
-            text,
-            mode,
-            cursor,
-            limit,
-        };
-        let page = self.host.search_query(&query).map_err(denied)?;
-        Ok(page.map(|p| search::SearchPage {
-            hits: p
-                .hits
-                .into_iter()
-                .map(|h| search::SearchHit {
-                    key: h.key,
-                    score: h.score,
-                    snippet: h.snippet,
-                })
-                .collect(),
-            next: p.next,
-            total: p.total,
-        }))
+        Ok(Err(self.host.search_query(&table, &text)))
     }
 }
 
@@ -534,6 +495,39 @@ impl runs::Host for StoreData {
 
     fn cancel(&mut self, run: String) -> Result<std::result::Result<(), String>> {
         self.host.compute_cancel(&run).map_err(denied)
+    }
+}
+
+impl jobs::Host for StoreData {
+    fn submit(&mut self, s: jobs::Submission) -> Result<std::result::Result<String, String>> {
+        let units = |u: jobs::Units| host::Units {
+            fuel: u.fuel,
+            wall_ms: u.wall_ms,
+        };
+        let submission = host::Submission {
+            runner: s.runner,
+            yaml: s.yaml,
+            inputs: s.inputs,
+            max_usage: s.max_usage.map(units),
+        };
+        self.host.job_submit(submission).map_err(denied)
+    }
+
+    fn status(&mut self, id: String) -> Result<std::result::Result<jobs::JobStatus, String>> {
+        let status = self.host.job_status(&id).map_err(denied)?;
+        Ok(status.map(|s| jobs::JobStatus {
+            state: match s.state {
+                host::JobState::Running => jobs::JobState::Running,
+                host::JobState::Finished => jobs::JobState::Finished,
+                host::JobState::Failed => jobs::JobState::Failed,
+                host::JobState::Cancelled => jobs::JobState::Cancelled,
+            },
+            used: jobs::Units {
+                fuel: s.used.fuel,
+                wall_ms: s.used.wall_ms,
+            },
+            delivered: s.delivered,
+        }))
     }
 }
 
@@ -749,6 +743,13 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
             }
         );
         charged!(i, "cancel", |d, run: String| runs::Host::cancel(d, run));
+    }
+    {
+        let mut i = calimero(linker, "jobs")?;
+        charged!(i, "submit", |d, s: jobs::Submission| jobs::Host::submit(
+            d, s
+        ));
+        charged!(i, "status", |d, id: String| jobs::Host::status(d, id));
     }
     {
         let mut i = calimero(linker, "xcall")?;

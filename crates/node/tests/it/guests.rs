@@ -126,6 +126,7 @@ async fn instance(owner: &Client, org: &str, package: &str, accounts: &[&str]) -
             Some(json!({ "key": "k", "value": "v" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -495,6 +496,7 @@ async fn a_team_and_two_partners_reach_one_instance_by_their_grants() {
             &app,
             "set",
             Some(json!({ "key": "k", "value": "v" })),
+            None,
             None,
             None,
         )

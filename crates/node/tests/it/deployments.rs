@@ -358,6 +358,45 @@ async fn an_organization_deploys_only_holding_a_recovery_key() {
         .unwrap();
 }
 
+/// The operator reads whose a deployment is by the owner's id, the one usage bills: an
+/// organization's, or an account's. Anyone else is refused, and an unknown id is not found.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_operator_reads_a_deployments_owner_by_id() {
+    let c = Cluster::start(3).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let alice_id = account_of(&alice).await;
+    let acme = org(&alice, "Acme").await;
+    recoverable(&alice, &mut alice_pk, &acme, [5; 32]).await;
+    let mine = deploy(
+        &alice,
+        &mut alice_pk,
+        "mine",
+        json!({ "account": alice_id }),
+    )
+    .await;
+    let theirs = deploy(&alice, &mut alice_pk, "acme", json!({ "org": acme })).await;
+    let ops = c.client(1);
+    ops.use_api_key("ops-secret").await;
+
+    let read = |id: String| {
+        let ops = &ops;
+        async move { ops.ops().deployment(&id).await.map(wire) }
+    };
+    assert_eq!(
+        read(mine.clone()).await.unwrap(),
+        json!({ "id": mine, "owner": { "kind": "account", "id": alice_id } })
+    );
+    assert_eq!(
+        read(theirs.clone()).await.unwrap(),
+        json!({ "id": theirs, "owner": { "kind": "org", "id": acme } })
+    );
+    for unknown in ["0".repeat(32), "not-a-deployment".to_owned()] {
+        let e = read(unknown).await.unwrap_err();
+        assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
+    }
+    forbidden(&alice.ops().deployment(&mine).await.unwrap_err());
+}
+
 /// A deployment changes hands in two steps: its owner offers it, a manager of the
 /// receiving owner accepts it. Only the receiver's managers accept, an organization only
 /// with a recovery key; afterwards only the new owner's managers change it, its offers and
@@ -1265,6 +1304,7 @@ async fn each_deployment_serves_its_frontend_on_its_own_host() {
             Some(json!({ "key": "k", "value": "v" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -1295,6 +1335,7 @@ async fn each_deployment_serves_its_frontend_on_its_own_host() {
             &mine,
             "set",
             Some(json!({ "key": "k", "value": "w" })),
+            None,
             None,
             None,
         )
@@ -1625,6 +1666,7 @@ async fn on_a_granted_cluster_deploying_needs_a_grant() {
             Some(json!({ "key": "k", "value": "v" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -1670,6 +1712,7 @@ async fn on_a_granted_cluster_deploying_needs_a_grant() {
             &app,
             "set",
             Some(json!({ "key": "k", "value": "w" })),
+            None,
             None,
             None,
         )
@@ -1878,6 +1921,7 @@ async fn an_instances_usage_is_billed_to_its_deployments_developer() {
                 Some(json!({ "key": format!("k{i}"), "value": "v" })),
                 None,
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -1888,6 +1932,7 @@ async fn an_instances_usage_is_billed_to_its_deployments_developer() {
             &of_b,
             "set",
             Some(json!({ "key": "k", "value": "v" })),
+            None,
             None,
             None,
         )
@@ -2026,6 +2071,7 @@ async fn a_units_members_are_billed_to_its_deployments_developer() {
             &kv,
             "set",
             Some(json!({ "key": "k", "value": "v" })),
+            None,
             None,
             None,
         )
@@ -2273,6 +2319,7 @@ async fn two_payers_of_one_developers_apps_share_its_fuel_cap() {
                 Some(json!({ "key": format!("k{i}"), "value": "v" })),
                 None,
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -2345,6 +2392,7 @@ async fn two_payers_of_one_developers_apps_share_its_fuel_cap() {
             Some(json!({ "key": "k", "value": "v" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -2355,6 +2403,7 @@ async fn two_payers_of_one_developers_apps_share_its_fuel_cap() {
             &at_globex,
             "set",
             Some(json!({ "key": "k", "value": "v" })),
+            None,
             None,
             None,
         )

@@ -46,8 +46,6 @@ pub struct MockState {
     pub xcalls: Vec<(String, String, Vec<u8>)>,
     /// The refs each xcall in [`Self::xcalls`] carried, by its index there (`xcall_with_bytes`).
     pub xcall_refs: Vec<(usize, Vec<String>)>,
-    /// What `search_query` answers, by table; a table not listed is not searchable.
-    pub search: HashMap<String, crate::search::RawPage>,
     /// What answers synchronous xcalls (the JSON result, or the failure as text); without
     /// one each is refused.
     pub sync_xcalls: Option<SyncXcallHandler>,
@@ -77,7 +75,6 @@ impl Default for MockState {
             unique_n: 0,
             id_prefix: "1.1".into(),
             events: Vec::new(),
-            search: HashMap::new(),
             xcalls: Vec::new(),
             xcall_refs: Vec::new(),
             sync_xcalls: None,
@@ -185,17 +182,6 @@ pub fn crypto_sign(data: &[u8]) -> std::result::Result<Vec<u8>, String> {
 
 pub fn crypto_verify(data: &[u8], tag: &[u8]) -> std::result::Result<bool, String> {
     Ok(crypto_sign(data)? == tag)
-}
-
-pub fn search_query(
-    table: &str,
-    _text: &str,
-    _mode: crate::SearchMode,
-    _cursor: u32,
-    _limit: u32,
-) -> std::result::Result<crate::search::RawPage, String> {
-    read(|s| s.search.get(table).cloned())
-        .ok_or_else(|| format!("table {table:?} declares no search fields"))
 }
 
 pub fn xcall_with_bytes(

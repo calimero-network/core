@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 fn abi_reads_method_attributes() {
     let abi = Abi::from_json(&json!({
         "abiVersion": 1,
-        "world": "calimero:app@1.0.1",
+        "world": "calimero:app@1.0.2",
         "methods": {
             "init": { "kind": "init", "params": [], "returns": null },
             "book": { "kind": "call", "params": [["roomId", "string"]], "returns": "string" },
@@ -188,24 +188,6 @@ fn abi_version_is_required_and_checked() {
 }
 
 #[test]
-fn the_abi_reads_search_fields_and_skips_empty_tables() {
-    let abi = Abi::from_json(&json!({
-        "abiVersion": 1,
-        "methods": {},
-        "state": { "search": { "notes": ["title"], "rows": [] } },
-    }))
-    .unwrap();
-    assert_eq!(abi.search.len(), 1);
-    assert_eq!(abi.search["notes"], vec!["title".to_owned()]);
-    assert!(Abi::from_json(&json!({
-        "abiVersion": 1,
-        "methods": {},
-        "state": { "search": { "notes": [1] } },
-    }))
-    .is_err());
-}
-
-#[test]
 fn the_abi_reads_which_apps_a_method_allows() {
     let abi = Abi::from_json(&json!({
         "abiVersion": 1,
@@ -298,7 +280,7 @@ fn bad_compute_caps_are_refused() {
 fn a_compute_world_abi_lists_compute_methods_without_their_result_methods() {
     let only_digest = json!({
         "abiVersion": 1,
-        "world": "calimero:app/compute@1.0.1",
+        "world": "calimero:app/compute@1.0.2",
         "methods": { "digest": { "kind": "compute", "compute": { "fuel": 5, "result": "onDone" } } },
     });
     let abi = Abi::from_json(&only_digest).unwrap();
@@ -317,7 +299,7 @@ fn a_compute_world_abi_lists_compute_methods_without_their_result_methods() {
         Err(PrepareError::BadAbi(_))
     ));
     let mut app_world = only_digest;
-    app_world["world"] = json!("calimero:app@1.0.1");
+    app_world["world"] = json!("calimero:app@1.0.2");
     assert!(matches!(
         Abi::from_json(&app_world),
         Err(PrepareError::BadAbi(_))

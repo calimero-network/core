@@ -88,6 +88,7 @@ async fn a_call_starts_a_queued_run_and_an_identical_call_answers_the_same_one()
             Some(json!({ "inputs": [plain["id"]] })),
             None,
             None,
+            None,
         )
         .await;
     assert!(refused.is_err(), "{refused:?}");
@@ -102,6 +103,7 @@ async fn a_call_starts_a_queued_run_and_an_identical_call_answers_the_same_one()
             Some(json!({ "inputs": [file] })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -112,6 +114,7 @@ async fn a_call_starts_a_queued_run_and_an_identical_call_answers_the_same_one()
             &app,
             "startDigest",
             Some(json!({ "inputs": [file] })),
+            None,
             None,
             None,
         )
@@ -154,6 +157,7 @@ async fn a_call_starts_a_queued_run_and_an_identical_call_answers_the_same_one()
             Some(json!({ "inputs": [] })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -166,6 +170,7 @@ async fn a_call_starts_a_queued_run_and_an_identical_call_answers_the_same_one()
             Some(json!({ "inputs": ["00".repeat(32)] })),
             None,
             None,
+            None,
         )
         .await;
     assert!(missing.is_err(), "{missing:?}");
@@ -173,7 +178,14 @@ async fn a_call_starts_a_queued_run_and_an_identical_call_answers_the_same_one()
     // A cancel is recorded on the active run; nothing grants it, so the leader may end it cancelled.
     let _ok = alice
         .apps()
-        .call(&app, "cancel", Some(json!({ "run": run })), None, None)
+        .call(
+            &app,
+            "cancel",
+            Some(json!({ "run": run })),
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
     let (record, _) = leader_record(&c, &app, &run);
@@ -185,7 +197,14 @@ async fn a_call_starts_a_queued_run_and_an_identical_call_answers_the_same_one()
     );
     let unknown = alice
         .apps()
-        .call(&app, "cancel", Some(json!({ "run": "nobody" })), None, None)
+        .call(
+            &app,
+            "cancel",
+            Some(json!({ "run": "nobody" })),
+            None,
+            None,
+            None,
+        )
         .await;
     assert!(unknown.is_err(), "{unknown:?}");
 }
@@ -214,6 +233,7 @@ async fn a_start_on_an_app_without_a_compute_component_is_refused_and_records_no
             &app,
             "startDigest",
             Some(json!({ "inputs": [up["id"]] })),
+            None,
             None,
             None,
         )
@@ -245,6 +265,7 @@ async fn a_run_keeps_the_compute_component_it_started_on_through_an_upgrade() {
             Some(json!({ "inputs": [] })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -262,6 +283,7 @@ async fn a_run_keeps_the_compute_component_it_started_on_through_an_upgrade() {
             &app,
             "startDigest",
             Some(json!({ "inputs": [file["id"]] })),
+            None,
             None,
             None,
         )
@@ -324,6 +346,7 @@ async fn an_upgrade_that_drops_the_result_method_of_an_active_run_is_refused() {
             &app,
             "startDigest",
             Some(json!({ "inputs": [] })),
+            None,
             None,
             None,
         )

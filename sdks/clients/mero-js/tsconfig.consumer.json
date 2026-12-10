@@ -8,5 +8,5 @@
     "skipLibCheck": false,
     "noEmit": true
   },
-  "include": ["tests/consumer/**/*.ts"]
+  "include": ["tests/consumer/**/*.ts", "tests/consumer/**/*.cts"]
 }

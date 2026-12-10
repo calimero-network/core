@@ -4,6 +4,8 @@
 //! State lives under `--home` (v1's `CALIMERO_HOME`, `~/.calimero`):
 //! `meroctl/nodes.json` (aliases, the default) and `meroctl/sessions.json`
 //! (one session per node URL). Both are written readable by their owner only.
+//! That is production's; another endpoint profile (`--profile staging`) keeps
+//! its own in `meroctl/profiles/<name>/` (`endpoints`).
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -14,6 +16,8 @@ use eyre::WrapErr;
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::endpoints::{EndpointProfile, Endpoints};
 
 /// How to judge the node's quote.
 #[derive(Clone, Debug, Default)]
@@ -64,11 +68,36 @@ pub struct Nodes {
 
 pub struct Home {
     pub dir: PathBuf,
+    /// `--profile`: whose endpoints, and whose saved state.
+    pub profile: EndpointProfile,
 }
 
 impl Home {
+    /// Where this profile's saved nodes, sessions and credentials live.
+    pub fn state_dir(&self) -> PathBuf {
+        let root = self.dir.join("meroctl");
+        match self.profile.state_subdir() {
+            Some(sub) => root.join(sub),
+            None => root,
+        }
+    }
+
     fn file(&self, name: &str) -> PathBuf {
-        self.dir.join("meroctl").join(name)
+        self.state_dir().join(name)
+    }
+
+    pub fn endpoints(&self) -> Endpoints {
+        self.profile.endpoints()
+    }
+
+    /// The app registry: `explicit` (a flag or its variable), else the profile's.
+    pub fn registry_url(&self, explicit: Option<&str>) -> String {
+        explicit.unwrap_or(self.endpoints().registry).to_owned()
+    }
+
+    /// The Cloud's manager API: `explicit`, else the profile's.
+    pub fn cloud_url(&self, explicit: Option<&str>) -> String {
+        explicit.unwrap_or(self.endpoints().cloud).to_owned()
     }
 
     pub fn nodes(&self) -> Nodes {
@@ -310,6 +339,59 @@ pub fn save_passkey(file: &Path, pk: &SoftAuthenticator) -> eyre::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn home(dir: &Path, profile: EndpointProfile) -> Home {
+        Home {
+            dir: dir.to_owned(),
+            profile,
+        }
+    }
+
+    /// Production keeps its state where meroctl always did; staging's is
+    /// its own, so nothing saved under one is read under the other.
+    #[test]
+    fn each_profile_keeps_its_own_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let production = home(dir.path(), EndpointProfile::Production);
+        let staging = home(dir.path(), EndpointProfile::Staging);
+        assert_eq!(production.state_dir(), dir.path().join("meroctl"));
+        assert_eq!(
+            staging.state_dir(),
+            dir.path().join("meroctl/profiles/staging")
+        );
+
+        // A registry key saved under one URL is not found under the other
+        // profile, even for the same URL.
+        production
+            .save_registry_key("https://r.example", Some("prod-key"))
+            .unwrap();
+        assert_eq!(staging.registry_key("https://r.example"), None);
+        staging
+            .save_registry_key("https://r.example", Some("staging-key"))
+            .unwrap();
+        assert_eq!(
+            production.registry_key("https://r.example").as_deref(),
+            Some("prod-key")
+        );
+
+        // Sessions and saved nodes alike.
+        let session = Session {
+            account_id: "acc".into(),
+            session_token: "s".into(),
+            expires_at: 1,
+            refresh_token: "r".into(),
+        };
+        production
+            .save_session("https://n1.example", Some(&session))
+            .unwrap();
+        assert!(staging.session("https://n1.example").is_none());
+        let nodes = Nodes {
+            default: Some("n1".into()),
+            ..Nodes::default()
+        };
+        production.save_nodes(&nodes).unwrap();
+        assert_eq!(staging.nodes().default, None);
+    }
 
     /// A file that already exists with a wider mode (an older meroctl's, or
     /// one the user made) is narrowed too: it holds a session.

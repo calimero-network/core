@@ -3,7 +3,7 @@
 **Calimero** is your app's whole backend, like Firebase. Except nobody can read
 your data, not even us. It gives an app auth (passkeys, sessions, scoped API
 keys), a database (replicated app state), functions (Rust app methods, jobs,
-timers), realtime (events, presence), storage, search, hosting and typed
+timers), realtime (events, presence), storage, hosting and typed
 clients, all running inside attested Intel TDX hardware. Clients verify a
 node's attestation against Sigstore-signed releases, then talk to it over a
 sealed Noise channel.
@@ -27,7 +27,7 @@ the same methods, the same typed errors, the same retry and failover rules.
 - Docs: <https://calimero-network.github.io/core/clients/mero-swift/>
 
 ```swift
-.package(url: "https://github.com/calimero-network/core", exact: "1.0.0-rc.44"),
+.package(url: "https://github.com/calimero-network/core", exact: "1.0.0-rc.45"),
 // a target:
 .product(name: "MeroKit", package: "core"),
 ```

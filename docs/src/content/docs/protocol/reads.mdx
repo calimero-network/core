@@ -1,6 +1,6 @@
 ---
 title: Reads, views & events
-description: How an app is read — strong and stale views, reading your own write, search, live views, the event stream, and what a read may and may not see.
+description: How an app is read — strong and stale views, reading your own write, live views, the event stream, and what a read may and may not see.
 sidebar:
   order: 7
 ---
@@ -15,8 +15,7 @@ describe the app without running it.
 `POST /apps/{app}/views { method, args, consistency?, minIndex? }` runs a
 method against a replica's applied state. The run gets the same host as a call
 — the caller's account and organization standing, the app's keys, blobs and
-files, synchronous views of other apps — plus [search](#search), and whatever
-it writes is discarded.
+files, synchronous views of other apps — and whatever it writes is discarded.
 
 | `consistency` | Where it runs | What it sees |
 | --- | --- | --- |
@@ -86,24 +85,9 @@ leaders of their own.
 
 ## Search
 
-An app names the text fields to index on a table (`#[table(search = [..])]`),
-and a view asks with `Table::search(text, SearchOpts)`, which goes to the host
-through the WIT `search` interface (`words`, `prefix`, `substring` or `fuzzy`,
-or `query-any` for records holding at least some of the words;
-20 hits by default, at most 100, a query of at most 256 bytes). The node keeps
-the indexes (`calimero-search`'s tantivy `ContextIndex`, one per app) in
-memory, built from the table's records and the ABI's `state.search`
-(`crates/node/src/component/search.rs`):
-
-- Before a view runs, the node brings the app's indexes up to the very state
-  the view reads. If it knows which record keys the entries since its last
-  build touched (the last `TOUCHED_RING` = 4096 entries are kept in memory),
-  it re-reads just those; otherwise it rebuilds from a full scan of the
-  records. A field is indexed from its first 64 KiB of text.
-- Indexes are derived data. They are never replicated, never written to disk,
-  and rebuilt after a restart or when the app moves to this node.
-- Only views search. A call cannot, so node-local derived data never steers a
-  write.
+Full-text search moved to Confidential Docs (its `$text` / `$search` queries).
+The WIT `search` interface stays, so a component built against it still links; every query
+answers `"full-text search moved to Confidential Docs"`.
 
 ## Live views
 
@@ -157,8 +141,6 @@ The view runs with a recorder, the **read set** (`calimero-app-host`'s
 - every range it scanned, cut after the last key the scan returned (the whole
   range once a batch came back empty), so a write past where the view stopped
   reading does not count;
-- for a search, the searched table's whole record range, since any record may
-  now match;
 - the facts of the system log it read through the host: the app's own record
   (its organization, owner, links and unit), an account's role in the
   organization, the organizations an account is in, whether an account is in a
@@ -251,8 +233,8 @@ getting answers at once.
 
 - Watches of the same view, arguments and caller share one run per state. When
   the view did not read who called it, every caller's watch shares the run.
-  A run that opened files is never shared, not even between two watches of one account (the
-  console's and the app's own page's): each is logged for itself ([Bytes egress](/protocol/blobs/#bytes-egress)).
+  A run that opened files is never shared, not even between two watches of one account: each
+  is judged, and for a caller outside the instance logged, for itself ([Bytes egress](/protocol/blobs/#bytes-egress)).
 - At most 16 runs at once (fewer on a machine with fewer cores) and 2,000 runs
   a second, over every stream. Past the per-second budget a due watch waits one
   more interval for each run put off in a row, and its changes coalesce: a burst
@@ -495,7 +477,7 @@ round trip a follower's access check already pays
 Any other request naming such an organization (`{org}`) or one of its apps (`{app}`) is
 passed whole to a node that holds it (`api/relay.rs`): the organization's leader or voters, or
 the app's replicas. That node judges the caller and the request, and its answer streams back; a
-read tries the next holder when one does not answer, a write is sent once (it goes on to the next
+read (a `GET`, or a `POST` to `/apps/{app}/views`) tries the next holder when one does not answer, a write is sent once (it goes on to the next
 holder only past one it never reached: no channel, a refused connection, so it never ran there),
 and a relayed request that reaches another node without a copy is answered `503`. The operator's
 routes (`/ops/*`) relay the same way, but each node checks its own ops token, so the node the
@@ -582,45 +564,4 @@ view gives it up (`give_up_read_set`).
 ### Declared views
 
 A call (`/intents`) of a method the ABI declares `#[app::view]` runs as a strong view: it writes
-nothing and may search.
-
-### Search in views
-
-(`component/search.rs`, `Node::component_search`.)
-
-The ABI's `state.search` names each searchable table's text fields; every record (`generation ‖
-(table, "r", key..)`, `record_table`) is a `calimero-search` document (id = SHA-256 of the stored
-key).
-Under the app's read lock a view only takes what its search needs (`ComponentSearch::for_view`,
-inside `read_local`: the state's `Arc` and the record keys the entries since the indexes' mark
-touched, `AppMachine::note_touched` at apply, the same `TOUCHED_RING`) and indexes nothing; its
-first query brings the app's indexes up to that state on the view's own thread (`RunSearch::ready`):
-from those keys for every table whose declared fields are what it was built with, across an upgrade
-too; a table that is new or whose fields changed starts from a new index and one no longer declared
-is dropped; when the keys since are unknown (the first search after a start, keys the ring lost, a
-view on an older state than the indexes hold) each index is compared with the state
-(`TableIndex::reconcile`: every record's document digest, `calimero_search::index::doc_digest`,
-against the one the index holds) and only what differs is indexed again.
-A view that never searches indexes nothing.
-A view searches the state it reads and no other: once the indexes reach its state it keeps a
-point-in-time snapshot of them (a tantivy `Searcher` and the document keys per table,
-`AppIndexes::snapshot`) for all its searches, and the views queued on earlier states
-(`AppEntry::waiting`, weak) are brought up first, in order (`AppEntry::due`), so the shared indexes
-never jump past a live view's state.
-Indexes are kept under `<data dir>/search/<sha256(app)>/<sha256(table)>` (tantivy `MmapDirectory`)
-only when `Config::kms_keys.disk` is set (`--kms-disk-evidence`: mero-tee's LUKS2 data disk with
-integrity, keyed by mero-kms and opened inside the TD), since tantivy writes its files as they are;
-otherwise in memory.
-One on disk is never trusted to be current: it is compared with the state on its first use, and one
-under another schema or format is made anew; `drop_app` removes its files.
-A tantivy writer holds three threads (indexing, segment updater, merges) and an arena of up to
-`calimero_search::index::WRITER_MEMORY` while it indexes, so only the apps refreshed last keep
-theirs between refreshes, `MAX_OPEN_WRITERS` (16) across every app's tables (`Writers`, least
-recently refreshed released first, the latest app kept whatever its count; an app whose indexes a
-refresh or query holds is put back first in line, never waited for); a released writer finishes its
-merges on a thread of its own (`ContextIndex::release_writer`), and the app's next refresh opens it
-again.
-A batch that fails releases its writer at once, so its uncommitted changes never reach a later
-commit.
-The run gets it through `HostCore::with_search` (`RunSearch`): hits are the guest's record keys.
-Derived, in memory, dropped with the app group.
+nothing.

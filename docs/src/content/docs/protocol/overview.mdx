@@ -154,7 +154,7 @@ frozen wire specification: requests and entries are JSON, though what a node
 keeps already names its format ([Format versions](/protocol/storage/#format-versions)).
 Limits that matter are named where they apply: one cluster key covers every app
 ([Encryption](/protocol/encryption/)), the rollback epoch is reported in `/health`,
-not in the attested KMS evidence, and search indexes are rebuilt after a restart.
+not in the attested KMS evidence.
 :::
 
 Apps are built with `calimero-sdk` into `calimero:app` components, which run on

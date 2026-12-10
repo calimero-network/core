@@ -115,7 +115,8 @@ or the generator instead.
 When a package is published, its repository's fleet-bump workflow opens a pull
 request in every consumer listed in its `.github/fleet.json`.
 `bump-fleet.sh` skips a jump across a major version unless the run sets
-`allow_major` (core's fleet bump skips majors the same way), because such a bump
+`allow_major` (core's fleet bump does not: it crosses a major in a pull request
+flagged breaking, see core's repository section), because such a bump
 would arrive red on every release. So after a major, consumers stay on the old
 major and stop receiving that package's releases until someone moves them on
 purpose: plan the consumers' migration pull requests as part of shipping a
@@ -150,8 +151,8 @@ and each cut of it is numbered by CI; the rules above still apply to every title
 ### How a release is cut
 
 - **Version.** The one release of every public crate, `merod` and `meroctl` is `version` under `[workspace.metadata.workspaces]` in the root
-  `Cargo.toml` (`1.0.0-rc.44` at the time of writing). Only its `X.Y.Z` names the
-  release; a candidate suffix the commit still carries (`-rc.44`) is ignored by a cut.
+  `Cargo.toml` (`1.0.0-rc.45` at the time of writing). Only its `X.Y.Z` names the
+  release; a candidate suffix the commit still carries (`-rc.45`) is ignored by a cut.
   The SDKs' root `VERSION` states the same (`python3 scripts/sdks.py version-sync`
   writes it into every SDK's version files; the `SDK scope` job fails while they differ).
 - **The cut's name.** A cut of `X.Y.Z` is named `X.Y.Z-rc.N`, where `N` is one more
@@ -260,10 +261,11 @@ it: `release.yml` dispatched from the candidate's tag with `promote`
   one waited) is re-run the same way, and takes the next number. If the release could not be created because
   master moved on, the job's error prints the `gh api` commands to create the
   tag and release by hand; only a human runs them.
-- Majors: the fleet bump skips a major jump (see the shared rules), so a core
-  major needs its consumers moved deliberately. The npm SDKs are the exception:
-  they move to the release's version from any line (`--allow-major`), except a
-  `pnpm-workspace.yaml` catalog entry marked `# fleet-bump: hold`. `workflow_dispatch` on
+- Majors: core's fleet bump crosses a major rather than skipping it, and flags
+  that pull request as breaking (below), so a core major reaches every consumer as
+  a pull request someone has to make green on purpose. Only a pin marked
+  `fleet-bump: hold` (a `pnpm-workspace.yaml` catalog entry, a mobile pin) stays
+  where it is. `workflow_dispatch` on
   `fleet-bump.yml` (`dry_run` is on by default there) re-runs a bump for a
   version or a subset of repositories.
 
@@ -281,7 +283,14 @@ it: `release.yml` dispatched from the candidate's tag with `promote`
 `fleet-bump.yml`, called by `release.yml` after the binaries are released,
 opens one pull request per consumer in [`.github/fleet.json`](.github/fleet.json)
 on the branch `chore/core-X`, as the organization's GitHub App, with
-[`.github/scripts/bump-fleet.sh`](.github/scripts/bump-fleet.sh) doing the edits:
+[`.github/scripts/bump-fleet.sh`](.github/scripts/bump-fleet.sh) doing the edits.
+
+A bump that moves any pin across a major (`1.4.0` to `2.0.0-rc.60`, on any
+surface, staged pins included) is still opened, flagged breaking: `!` in its title
+(`chore(deps)!: pin the Calimero SDK to X`), the `breaking` label (created in the
+consumer if missing), and a warning at the top of its body listing every pin that
+crossed (`bump-fleet.sh` writes them to `MAJORS_OUT`). Within a major nothing
+changes.
 
 - `mode` (`cut`, the default and what `release.yml` runs, or `promotion`):
   matters only for the apps repository, whose `main` holds production's pins

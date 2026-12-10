@@ -564,17 +564,7 @@
       "posts": "table",
       "votes": "table"
     },
-    "search": {
-      "announcements": [],
-      "charter": [],
-      "comments": [],
-      "messages": [],
-      "moderators": [],
-      "postTags": [],
-      "posts": [],
-      "votes": []
-    },
     "version": 1
   },
-  "world": "calimero:app@1.0.1"
+  "world": "calimero:app@1.0.2"
 }

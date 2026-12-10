@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use calimero_app_downloader::{HttpRegistry, RegistryStatus};
 use calimero_app_host::{Abi, MethodKind};
-use calimero_bundle::VerifiedBundle;
+use calimero_bundle::{verify_package, VerifiedBundle};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -28,8 +28,8 @@ use crate::compile::Engine;
 use crate::error::ApiError;
 use crate::node::Node;
 use crate::system::{
-    compare_versions, BundleSource, PackageRef, PackageVersion, SystemCmd, SystemState, Visibility,
-    OPERATOR,
+    compare_versions, BundleSource, MethodCaps, PackageRef, PackageVersion, SystemCmd, SystemState,
+    Visibility, OPERATOR,
 };
 use crate::types::{now_secs, Components};
 
@@ -113,6 +113,9 @@ pub const NO_COMPUTE_METHODS: &str = "NO_COMPUTE_METHODS";
 /// The refusal when a compute component's methods or caps differ from the main ABI's.
 pub const COMPUTE_ABI_MISMATCH: &str = "COMPUTE_ABI_MISMATCH";
 
+/// The refusal when a release marks a view `public_view` without declaring `bytes.egress`.
+pub const PUBLIC_VIEW_NEEDS_EGRESS: &str = "PUBLIC_VIEW_NEEDS_EGRESS";
+
 /// `e` naming the release's `service` it refused, and whether it was that service's
 /// compute component.
 #[must_use]
@@ -155,17 +158,8 @@ fn verify_sync(mpk: &Arc<[u8]>) -> Result<VerifiedPackage, ApiError> {
             &format!("a package is limited to {} MiB", MAX_MPK_BYTES >> 20),
         ));
     }
-    let bundle = VerifiedBundle::open(Arc::clone(mpk), &runtime_version())
+    let (bundle, contents) = verify_package(Arc::clone(mpk), &runtime_version())
         .map_err(|e| ApiError::bad_request("BAD_PACKAGE", &format!("{e:#}")))?;
-    let contents = bundle
-        .contents()
-        .map_err(|e| ApiError::bad_request("BAD_PACKAGE", &format!("{e:#}")))?;
-    if contents.wasm.is_empty() {
-        return Err(ApiError::bad_request(
-            "BAD_PACKAGE",
-            "the package ships no WASM",
-        ));
-    }
     let wasm = contents
         .wasm
         .into_iter()
@@ -185,6 +179,20 @@ fn verify_sync(mpk: &Arc<[u8]>) -> Result<VerifiedPackage, ApiError> {
 
 /// A service's compute component must run exactly the compute methods its main ABI declares:
 /// the same names, each with the same kind and caps (fuel, memory, wall time, result method).
+/// The caps of each compute method `abi` declares, as a release records them.
+fn method_caps(abi: &Abi) -> BTreeMap<String, MethodCaps> {
+    (pipelines::compute_caps(abi).into_iter())
+        .map(|(name, c)| {
+            let caps = MethodCaps {
+                fuel: c.fuel,
+                memory_mib: c.memory_mib,
+                wall_secs: c.wall_secs,
+            };
+            (name, caps)
+        })
+        .collect()
+}
+
 fn compute_abi_agrees(main: &Abi, compute: &Abi) -> Result<(), String> {
     let declared = |abi: &Abi| -> BTreeMap<String, MethodKind> {
         abi.methods
@@ -449,6 +457,7 @@ impl Node {
         }
         let mut services = BTreeMap::new();
         let mut compute = BTreeMap::new();
+        let mut compute_methods = BTreeMap::new();
         let mut wasm_by_hash = BTreeMap::new();
         let mut part_sizes = BTreeMap::new();
         let mut only_compute = false;
@@ -497,6 +506,9 @@ impl Node {
                         "a package with only a compute component must declare at least one compute method",
                     ));
                 }
+                if service.is_empty() {
+                    compute_methods = method_caps(&prepared.abi);
+                }
                 if !files.is_empty() {
                     service_pipelines = (files, Some(pipelines::compute_caps(&prepared.abi)));
                 }
@@ -516,6 +528,18 @@ impl Node {
                 .compile(Engine::App, actor, &hash, bytes)
                 .await
                 .map_err(|e| compile_refusal(e, &service, false))?;
+            if !manifest.bytes.is_some_and(|b| b.egress)
+                && main.abi.methods.values().any(|m| m.public_view)
+            {
+                return Err(of_service(
+                    ApiError::bad_request(
+                        PUBLIC_VIEW_NEEDS_EGRESS,
+                        "the release marks a view `public_view` but its manifest does not declare `bytes.egress`: a public view is served only to an app that allows public file links",
+                    ),
+                    &service,
+                    false,
+                ));
+            }
             let mut job_caps = None;
             if let Some(job) = job {
                 let job_hash = hex::encode(calimero_identity::sha256(&job));
@@ -531,6 +555,9 @@ impl Node {
                     )
                 })?;
                 job_caps = Some(pipelines::compute_caps(&prepared.abi));
+                if service.is_empty() {
+                    compute_methods = method_caps(&prepared.abi);
+                }
                 let _prev = compute.insert(service.clone(), job_hash.clone());
                 let _prev = part_sizes.insert(job_hash.clone(), job.len() as u64);
                 let _prev = wasm_by_hash.insert(job_hash, job);
@@ -627,6 +654,7 @@ impl Node {
                 source,
                 services,
                 compute,
+                compute_methods,
                 pipelines: pipeline_refs,
                 part_sizes,
                 metadata,

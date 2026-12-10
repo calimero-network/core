@@ -201,7 +201,7 @@ fn abi_lists_every_method_with_its_attributes() {
     );
 
     assert_eq!(abi_json["abiVersion"], 1);
-    assert_eq!(abi_json["world"], "calimero:app@1.0.1");
+    assert_eq!(abi_json["world"], "calimero:app@1.0.2");
     assert_eq!(
         abi_json["state"],
         json!({
@@ -211,7 +211,6 @@ fn abi_lists_every_method_with_its_attributes() {
                 "nextId": "counter",
                 "titles": "unorderedMap",
             },
-            "search": { "blobs": [], "bookings": [], "nextId": [], "titles": [] },
             "version": 3,
         })
     );

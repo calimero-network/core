@@ -253,13 +253,9 @@ pub struct SignArgs {
 pub struct PublishArgs {
     /// The signed `.mpk`.
     pub mpk: PathBuf,
-    /// The registry.
-    #[arg(
-        long,
-        env = "CALIMERO_REGISTRY_URL",
-        default_value = crate::registry::DEFAULT_REGISTRY
-    )]
-    pub registry: String,
+    /// The registry (default: the `--profile`'s).
+    #[arg(long, env = "CALIMERO_REGISTRY_URL")]
+    pub registry: Option<String>,
     /// The registry API key (the registry's Organizations page, CLI Access),
     /// or with `--org` the Cloud organization's `ck_live_` key.
     #[arg(long, env = "CALIMERO_REGISTRY_API_KEY", hide_env_values = true)]
@@ -268,13 +264,9 @@ pub struct PublishArgs {
     /// Cloud for a short publish token first.
     #[arg(long)]
     pub org: Option<String>,
-    /// The Cloud, for `--org`.
-    #[arg(
-        long,
-        env = "CALIMERO_CLOUD_URL",
-        default_value = "https://cloud.calimero.network"
-    )]
-    pub cloud: String,
+    /// The Cloud's manager API, for `--org` (default: the `--profile`'s).
+    #[arg(long, env = "CALIMERO_CLOUD_URL")]
+    pub cloud: Option<String>,
     /// List a new package publicly. Without it the registry decides: a new
     /// package published with `--org` (a Cloud organization) is private, one
     /// published with a registry account's API key is public. A publish never
@@ -295,13 +287,9 @@ pub struct ReleaseArgs {
     /// Also push the `.mpk` to the app registry first (`app publish`).
     #[arg(long)]
     pub publish: bool,
-    /// The registry, with `--publish`.
-    #[arg(
-        long,
-        env = "CALIMERO_REGISTRY_URL",
-        default_value = crate::registry::DEFAULT_REGISTRY
-    )]
-    pub registry: String,
+    /// The registry, with `--publish` (default: the `--profile`'s).
+    #[arg(long, env = "CALIMERO_REGISTRY_URL")]
+    pub registry: Option<String>,
     /// The registry API key, or with `--org` the Cloud organization's
     /// `ck_live_` key (`app publish --api-key`).
     #[arg(long, env = "CALIMERO_REGISTRY_API_KEY", hide_env_values = true)]
@@ -309,13 +297,9 @@ pub struct ReleaseArgs {
     /// Publish as a Calimero Cloud organization (`app publish --org`).
     #[arg(long, requires = "publish")]
     pub org: Option<String>,
-    /// The Cloud, for `--org`.
-    #[arg(
-        long,
-        env = "CALIMERO_CLOUD_URL",
-        default_value = "https://cloud.calimero.network"
-    )]
-    pub cloud: String,
+    /// The Cloud's manager API, for `--org` (default: the `--profile`'s).
+    #[arg(long, env = "CALIMERO_CLOUD_URL")]
+    pub cloud: Option<String>,
     /// List the package publicly (`app publish --public`).
     #[arg(long, requires = "publish")]
     pub public: bool,
@@ -1342,7 +1326,8 @@ pub const INLINE_PUSH_LIMIT: usize = 4_000_000;
 pub async fn publish(a: &PublishArgs, home: &Home) -> eyre::Result<Value> {
     let data = std::fs::read(&a.mpk).wrap_err_with(|| format!("reading {}", a.mpk.display()))?;
     let body = publish_body(&data, a.public).wrap_err_with(|| a.mpk.display().to_string())?;
-    let registry = a.registry.trim_end_matches('/');
+    let registry = home.registry_url(a.registry.as_deref());
+    let registry = registry.trim_end_matches('/');
     if !registry.starts_with("https://") && !is_loopback(registry) {
         bail!("--registry must be https:// (an API key is never sent in the clear)");
     }
@@ -1360,7 +1345,10 @@ pub async fn publish(a: &PublishArgs, home: &Home) -> eyre::Result<Value> {
     })?;
     let http = reqwest::Client::new();
     let token = match &a.org {
-        Some(org) => registry_token(&http, &a.cloud, &key, org).await?,
+        Some(org) => {
+            let cloud = home.cloud_url(a.cloud.as_deref());
+            registry_token(&http, &cloud, &key, org).await?
+        }
         None => key,
     };
     let inline = serde_json::to_vec(&body)?;
