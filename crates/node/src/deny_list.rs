@@ -22,8 +22,8 @@
 //! signer refuses that signer's releases, until it does. A node with no registry configured has
 //! nowhere to fetch a list from and judges uploads only by a list it already holds.
 //!
-//! Spec: release process v3.2, packages line, item 3. Format: calimero-network/app-registry
-//! `api/lib/deny-list.js`; signer: calimero-network/apps `scripts/deny-list.mjs`.
+//! Spec: [Denied versions](https://calimero-network.github.io/core/protocol/applications/#denied-versions).
+//! The registry's side: https://github.com/calimero-network/app-registry/pull/506; the signer's: https://github.com/calimero-network/apps/pull/1138.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 use calimero_bundle::DenyList;
 use calimero_log::Engine;
 use serde::{Deserialize, Serialize};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::error::ApiError;
 use crate::node::Node;
@@ -72,7 +72,8 @@ impl DenyLists {
         let held = engine
             .get_node_meta::<Held>(ROW)
             .unwrap_or_else(|e| {
-                warn!(error = %e, "could not read the deny-lists this node accepted before");
+                warn!("could not read the deny-lists this node accepted before");
+                debug!(error = %e, "deny-lists row unreadable");
                 None
             })
             .map(|h| h.lists)
@@ -166,7 +167,15 @@ impl Node {
         let documents = match served {
             Ok(d) => d,
             Err(e) => {
-                warn!(error = %format!("{e:#}"), "could not fetch the registry's deny-lists; judging by the ones held");
+                // The registry's status, if it answered one; its text stays at debug.
+                let status = e
+                    .downcast_ref::<calimero_app_downloader::RegistryStatus>()
+                    .map(|r| r.status.as_u16());
+                warn!(
+                    ?status,
+                    "could not fetch the registry's deny-lists; judging by the ones held"
+                );
+                debug!(error = %format!("{e:#}"), "deny-list fetch failed");
                 return;
             }
         };
@@ -175,7 +184,8 @@ impl Node {
             let list = match calimero_bundle::verify_deny_list(&doc) {
                 Ok(l) => l,
                 Err(e) => {
-                    warn!(error = %format!("{e:#}"), "the registry served a deny-list that does not verify; ignored");
+                    warn!("the registry served a deny-list that does not verify; ignored");
+                    debug!(error = %format!("{e:#}"), "deny-list refused");
                     continue;
                 }
             };
@@ -205,7 +215,8 @@ impl Node {
             };
             if let Err(e) = self.disk().put_node_meta(ROW, &row) {
                 // Held in memory; a restart fetches again, refusing an older one only from then.
-                warn!(error = %e, "could not store the deny-lists accepted");
+                warn!("could not store the deny-lists accepted");
+                debug!(error = %e, "deny-lists row not written");
             }
         }
         *self

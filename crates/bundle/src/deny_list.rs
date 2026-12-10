@@ -7,8 +7,8 @@
 //! entry: the list is signed, and a node keeps the highest sequence it accepted from each signer
 //! and refuses an older one.
 //!
-//! Document (one per signer), as calimero-network/app-registry `api/lib/deny-list.js` and
-//! calimero-network/apps `scripts/deny-list.mjs` make it:
+//! Document (one per signer), as the registry checks it (https://github.com/calimero-network/app-registry/pull/506)
+//! and the apps repository signs it (https://github.com/calimero-network/apps/pull/1138):
 //!
 //! ```json
 //! {
@@ -50,8 +50,9 @@ pub const DENY_LIST_SCHEMA: u64 = 1;
 /// The most entries a list may carry, as the registry bounds it.
 pub const MAX_DENY_LIST_ENTRIES: usize = 10_000;
 
-/// One denied release.
+/// One denied release. An unknown field is refused: a later shape comes with a later schema.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct DenyEntry {
     pub package: String,
     pub version: String,
@@ -80,15 +81,19 @@ impl DenyList {
     }
 }
 
-/// The document as signed, for its shape; the signature is checked over the raw JSON.
+/// The document as signed, for its shape; the signature is checked over the raw JSON. An
+/// unknown field is refused, besides the unsigned `_` ones the format strips.
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Document {
     kind: String,
     schema: u64,
     signer_id: String,
     sequence: u64,
     entries: Vec<DenyEntry>,
+    /// Read by [`verify_deny_list`] field by field.
+    #[serde(rename = "signature")]
+    _signature: serde_json::Value,
 }
 
 /// The digest Ed25519 signs: `sha256(DENY_LIST_SIGNING_DOMAIN || canonical document)`.
@@ -105,8 +110,12 @@ fn signing_payload(doc: &serde_json::Value) -> Result<[u8; 32]> {
 /// `signerId` is the signing key's did:key. Whether that signer is trusted, and whether the
 /// sequence moves forward, is the caller's to judge.
 pub fn verify_deny_list(doc: &serde_json::Value) -> Result<DenyList> {
+    let mut shape = doc.clone();
+    if let Some(obj) = shape.as_object_mut() {
+        obj.retain(|k, _| !k.starts_with('_'));
+    }
     let parsed: Document =
-        serde_json::from_value(doc.clone()).map_err(|e| eyre!("not a deny-list document: {e}"))?;
+        serde_json::from_value(shape).map_err(|e| eyre!("not a deny-list document: {e}"))?;
     ensure!(
         parsed.kind == DENY_LIST_KIND,
         "deny-list kind is '{}', expected '{DENY_LIST_KIND}'",

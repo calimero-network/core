@@ -86,6 +86,18 @@ fn a_malformed_list_is_refused() {
     later_schema["schema"] = json!(2);
     assert!(verify_deny_list(&later_schema).is_err());
 
+    // Closed input: an unknown field is refused even when the signer signed it; an unsigned
+    // `_` field is not part of the document.
+    let mut extra = sign(1, &[]);
+    extra["note"] = json!("unknown");
+    assert!(verify_deny_list(&extra).is_err());
+    let mut underscored = sign(1, &[]);
+    underscored["_cache"] = json!("unsigned");
+    let _ok = verify_deny_list(&underscored).expect("an unsigned `_` field is ignored");
+    let mut entry_extra = sign(1, &[]);
+    entry_extra["entries"] = json!([{ "package": "com.a", "version": "1.0.0", "x": 1 }]);
+    assert!(verify_deny_list(&entry_extra).is_err());
+
     let mut unsigned = sign(1, &[]);
     let _sig = unsigned
         .as_object_mut()
