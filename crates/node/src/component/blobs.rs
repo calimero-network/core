@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::rows;
 use crate::component::{parse_hex32, FileMark, RunInputRef};
+use crate::files::SEGMENT_BYTES;
 
 /// How long a blob nothing refers to is held: after its upload, or after the last value
 /// referring to it was overwritten or deleted.
@@ -165,6 +166,13 @@ pub struct BlobRecord {
 }
 
 impl BlobRecord {
+    /// Whether this file may be a part of a join: segments are listed as they are, so all but
+    /// the joined file's `last` must be whole.
+    #[must_use]
+    pub fn whole_part(&self, last: bool) -> bool {
+        self.size > 0 && (last || self.size.is_multiple_of(SEGMENT_BYTES as u64))
+    }
+
     /// Whether a run, a job or a log holds this file beyond its references: a join never
     /// consumes it.
     #[must_use]
@@ -700,7 +708,11 @@ impl BlobTable {
     ) -> Option<&'static str> {
         let (mut segments, mut size) = (Vec::new(), 0u64);
         let mut seen = BTreeSet::new();
-        for part in parts {
+        let last = parts.len().saturating_sub(1);
+        if parts.is_empty() {
+            return Some("conflict: a join without parts");
+        }
+        for (at, part) in parts.iter().enumerate() {
             let raw = parse_hex32(part);
             let record = raw.and_then(|raw| self.records.get(&raw));
             let record = record.filter(|_| seen.insert(part));
@@ -712,6 +724,9 @@ impl BlobTable {
                 .saturating_add(deltas.get(&raw).copied().unwrap_or(0));
             if *part != mark.id && (record.pinned() || refs > 0) {
                 return Some("conflict: a join part is in use");
+            }
+            if !record.whole_part(at == last) {
+                return Some("conflict: a join part is not whole segments");
             }
             segments.extend(record.file.segments.iter());
             size = size.saturating_add(record.size);

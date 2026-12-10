@@ -1532,12 +1532,27 @@ impl AppMachine {
         if outcome.status == Status::Ok {
             let c = &self.state.component;
             let deltas = (!outcome.joins.is_empty()).then(|| diff_deltas(&c.kv, &outcome.diff));
+            let starts = outcome.compute_starts.iter().flat_map(|s| &s.inputs);
+            let mut used: Vec<&str> = starts.map(|i| i.id.as_str()).collect();
+            for change in &outcome.job_changes {
+                if let jobs::JobChange::Submit { submission: s, .. } = change {
+                    used.extend(s.inputs.iter().chain([&s.yaml]).map(String::as_str));
+                }
+            }
+            let mut claimed = BTreeSet::new();
             let refused = outcome.joins.iter().find_map(|j| {
                 let mark = outcome.files.iter().find(|f| f.id == j.id);
-                mark.map_or(Some("conflict: a join without its file"), |m| {
-                    let deltas = deltas.as_ref()?;
-                    c.blobs.join_refusal(m, &j.parts, deltas)
-                })
+                let Some(m) = mark else {
+                    return Some("conflict: a join without its file");
+                };
+                if !j.parts.iter().all(|p| claimed.insert(p.as_str())) {
+                    return Some("conflict: a part is in two joins");
+                }
+                if (j.parts.iter()).any(|p| *p != j.id && used.contains(&p.as_str())) {
+                    return Some("conflict: a join part is an input of this call");
+                }
+                let deltas = deltas.as_ref()?;
+                c.blobs.join_refusal(m, &j.parts, deltas)
             });
             if let Some(why) = refused {
                 return Applied::conflict(index, why);
@@ -2607,6 +2622,7 @@ pub struct XcallsReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::files::SEGMENT_BYTES;
     use calimero_collections::encoding::key::KeyPart;
 
     /// Each credential spends its own keys: a person's session, each API key of the account,
@@ -3829,13 +3845,24 @@ mod tests {
         encode_entry(&cmd)
     }
 
+    /// The marks of the files `parts`: whole segments but the last, which a join needs.
+    pub(super) fn part_marks(parts: &[u8]) -> Vec<FileMark> {
+        let last = parts.len().saturating_sub(1);
+        (parts.iter().enumerate())
+            .map(|(at, n)| FileMark {
+                size: if at == last { 5 } else { SEGMENT_BYTES as u64 },
+                ..mark(*n)
+            })
+            .collect()
+    }
+
     /// The id and mark of the file that lists the single segments of files `parts`.
     fn joined_mark(parts: &[u8]) -> ([u8; 32], FileMark) {
         let segments: Vec<[u8; 32]> = parts.iter().map(|n| [*n; 32]).collect();
         let id = crate::files::file_id(&segments);
         let mark = FileMark {
             id: hex::encode(id),
-            size: 5 * parts.len() as u64,
+            size: part_marks(parts).iter().map(|m| m.size).sum(),
             sha256: Bytes(vec![9; 32]),
             segments: segments.iter().map(hex::encode).collect(),
             content_type: None,
@@ -3851,7 +3878,7 @@ mod tests {
             1,
             1,
             Status::Ok,
-            vec![mark(1), mark(2)],
+            part_marks(&[1, 2]),
             vec![store_ref("a", 1)],
         );
         let _a = r.apply(2, &made);
@@ -3864,7 +3891,7 @@ mod tests {
     fn a_join_replaces_its_parts_with_a_file_that_lists_their_segments() {
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
-        let made = file_call(1, 1, Status::Ok, vec![mark(1), mark(2)], vec![]);
+        let made = file_call(1, 1, Status::Ok, part_marks(&[2, 1]), vec![]);
         let _a = r.apply(2, &made);
         let (joined, mark) = joined_mark(&[2, 1]);
         let _j = r.apply(3, &join_call(2, 2, &[2, 1]));
@@ -3874,7 +3901,7 @@ mod tests {
             "the parts are gone"
         );
         let blobs = &r.machine.state.component.blobs;
-        assert_eq!(blobs.records[&joined].size, 10);
+        assert_eq!(blobs.records[&joined].size, SEGMENT_BYTES as u64 + 5);
         assert!(blobs.holds_segment(&seg(1)) && blobs.holds_segment(&seg(2)));
         assert_eq!(
             blobs.records[&joined].file.segments,
@@ -3887,7 +3914,7 @@ mod tests {
         );
         assert_eq!(
             r.machine.storage_stats().blob_bytes,
-            10,
+            SEGMENT_BYTES as u64 + 5,
             "the bytes are counted once"
         );
     }
@@ -3896,10 +3923,7 @@ mod tests {
     fn a_join_applied_again_changes_nothing() {
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
-        let _a = r.apply(
-            2,
-            &file_call(1, 1, Status::Ok, vec![mark(1), mark(2)], vec![]),
-        );
+        let _a = r.apply(2, &file_call(1, 1, Status::Ok, part_marks(&[1, 2]), vec![]));
         let join = join_call(2, 2, &[1, 2]);
         assert!(!r.apply(3, &join).conflict);
         let after = held(&r);
@@ -3915,10 +3939,7 @@ mod tests {
     fn a_failed_run_joins_nothing() {
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
-        let _a = r.apply(
-            2,
-            &file_call(1, 1, Status::Ok, vec![mark(1), mark(2)], vec![]),
-        );
+        let _a = r.apply(2, &file_call(1, 1, Status::Ok, part_marks(&[1, 2]), vec![]));
         let ComponentCmd::Call(mut c) = decode_entry(&join_call(2, 2, &[1, 2])).unwrap() else {
             panic!("not a call");
         };
@@ -3931,10 +3952,7 @@ mod tests {
     fn a_join_of_files_received_from_apps_names_those_apps_as_origins() {
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
-        let _a = r.apply(
-            2,
-            &file_call(1, 1, Status::Ok, vec![mark(1), mark(2)], vec![]),
-        );
+        let _a = r.apply(2, &file_call(1, 1, Status::Ok, part_marks(&[1, 2]), vec![]));
         let b = &mut r.machine.state.component.blobs;
         let mut seal = |n: u8, from: &str| {
             let mut record = b.records[&FileMark::fixture_id(n)].clone();

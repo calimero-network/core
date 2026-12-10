@@ -367,6 +367,8 @@ pub(super) struct NodeFiles {
     bytes_readable: Option<bool>,
     /// The files this run opened with `bytes.open`, each once, with its size.
     opened: Arc<std::sync::Mutex<Vec<(String, u64)>>>,
+    /// The parts this run already joined.
+    joined: std::sync::Mutex<BTreeSet<String>>,
 }
 
 fn pending_of(node: &Node) -> PendingBytes {
@@ -398,6 +400,7 @@ impl NodeFiles {
             received: Vec::new(),
             bytes_readable: Some(false),
             opened: Arc::default(),
+            joined: Default::default(),
         }
     }
 
@@ -565,12 +568,17 @@ impl Files for NodeFiles {
             .ok_or_else(|| FileError::Failed(NO_SUCH_FILE.to_owned()))?;
         // Segments are listed as they are, so all but the file's last must be whole.
         let last = records.len() - 1;
-        let whole = |(at, r): (usize, &&BlobRecord)| {
-            r.size > 0 && (at == last || r.size % SEGMENT_BYTES as u64 == 0)
-        };
+        let whole = |(at, r): (usize, &&BlobRecord)| r.whole_part(at == last);
         if !records.iter().enumerate().all(whole) {
             return Err(FileError::Failed(JOIN_BAD_PART.to_owned()));
         }
+        // A part goes into one join of a call: apply refuses a second.
+        let mut joined = self.joined.lock().unwrap_or_else(|e| e.into_inner());
+        if parts.iter().any(|p| joined.contains(p)) {
+            return Err(FileError::Failed(NO_SUCH_FILE.to_owned()));
+        }
+        joined.extend(parts.iter().cloned());
+        drop(joined);
         self.joined_file(&records)
     }
 
