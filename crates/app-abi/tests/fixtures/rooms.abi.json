@@ -190,11 +190,6 @@
       "rooms": "table",
       "slots": "table"
     },
-    "search": {
-      "bookings": [],
-      "rooms": [],
-      "slots": []
-    },
     "version": 1
   },
   "types": {

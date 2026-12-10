@@ -73,9 +73,6 @@
     "fields": {
       "events": "unorderedMap"
     },
-    "search": {
-      "events": []
-    },
     "version": 1
   },
   "types": {
@@ -97,5 +94,5 @@
       "kind": "record"
     }
   },
-  "world": "calimero:app@0.5.3"
+  "world": "calimero:app@1.0.2"
 }
