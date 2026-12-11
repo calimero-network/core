@@ -383,7 +383,7 @@ async fn a_wedged_app_group_holds_up_no_other_reconcile_work_and_no_stop() {
     // Each node's first prepare of the bundle (the init's, on the app's leader) takes a while,
     // so the test holds the followers between the leader's election and its init.
     for (i, url) in c.urls.iter().enumerate() {
-        calimero_node::testing::slow_prepares(url, Duration::from_secs(3));
+        calimero_node::testing::slow_prepares(url, Duration::from_secs(1));
         node(&c, i).set_app_start_wait(Duration::from_millis(500));
     }
     let _created = alice

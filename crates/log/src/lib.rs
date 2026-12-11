@@ -126,11 +126,13 @@ pub enum WriteError {
     /// may or may not have been committed.
     #[error("unavailable: {0}")]
     Unavailable(String),
-    /// The caller's deadline passed first ([`Deadline`]). The outcome is unknown: a command
-    /// handed to Raft before then may still commit (or be truncated) later, and nothing here
-    /// undoes it. Retry idempotently (a later pass, the same key), never as if it failed.
-    #[error("timed out {0}; whatever was proposed may still commit")]
-    TimedOut(&'static str),
+    /// The caller's deadline passed first ([`Deadline`]). The outcome is unknown when the
+    /// caller is answered: a command handed to Raft before then may still commit (or be
+    /// truncated) later, and nothing here undoes it. Retry idempotently (a later pass, the same
+    /// key), never as if it failed. `late` learns what became of the entry ([`Late`]), for a
+    /// caller that must undo what it did ahead of an entry that never commits.
+    #[error("timed out {waiting}; whatever was proposed may still commit")]
+    TimedOut { waiting: &'static str, late: Late },
     /// The command is larger than [`MAX_ENTRY_BYTES`]; nothing was appended.
     #[error("entry of {size} bytes exceeds the {max} byte limit")]
     TooLarge { size: usize, max: usize },
@@ -161,7 +163,79 @@ const COMMIT: &str = "waiting for the entry to commit";
 const MEMBERSHIP: &str = "waiting for the membership change to commit";
 const CATCH_UP_LEARNER: &str = "waiting for the learner to catch up";
 
-/// Run `fut` until `deadline`; [`WriteError::TimedOut`] naming `waiting` past it.
+/// What became of the entry of a write that answered [`WriteError::TimedOut`], learned after
+/// the caller stopped waiting: [`Late::settled`].
+pub struct Late(std::sync::Mutex<Option<LateState>>);
+
+enum LateState {
+    /// Nothing was handed to Raft: the deadline passed before the entry was.
+    Never,
+    /// Not learned here (a membership change, a learner's catch-up).
+    Unknown,
+    /// The entry's answer, once Raft gives it.
+    Waiting(std::pin::Pin<Box<dyn std::future::Future<Output = Option<bool>> + Send>>),
+}
+
+impl Late {
+    fn never() -> Self {
+        Self(std::sync::Mutex::new(Some(LateState::Never)))
+    }
+
+    fn unknown() -> Self {
+        Self(std::sync::Mutex::new(Some(LateState::Unknown)))
+    }
+
+    /// The late answer of an entry handed to Raft, from its responder's receiver: committed,
+    /// or refused at submission (`ForwardToLeader`: this node no longer led, so nothing was
+    /// appended). Any other answer is `None`: openraft 0.10 answers `LogEntryDiscarded` both
+    /// for an entry a newer leader truncated and for one a snapshot superseded, which another
+    /// node may have committed; and no answer means the Raft core stopped first.
+    fn answer<R, X>(
+        rx: impl std::future::Future<Output = Result<Result<R, ClientWriteError<types::TypeConfig>>, X>>
+            + Send
+            + 'static,
+    ) -> Self {
+        Self(std::sync::Mutex::new(Some(LateState::Waiting(Box::pin(
+            async move {
+                match rx.await {
+                    Ok(Ok(_)) => Some(true),
+                    Ok(Err(ClientWriteError::ForwardToLeader(_))) => Some(false),
+                    _ => None,
+                }
+            },
+        )))))
+    }
+
+    /// Wait for what became of the entry: `Some(true)` it committed, `Some(false)` it never
+    /// will (the deadline passed before it was handed to Raft, or Raft refused it at
+    /// submission), `None` not known (it was discarded from this node's log, the group stopped
+    /// first, the write was a membership change, or this was asked already). Waits as long as the entry is pending: under a lost quorum, until
+    /// the quorum is back or a newer leader takes over.
+    pub fn settled(&self) -> impl std::future::Future<Output = Option<bool>> + Send + 'static {
+        let state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        async move {
+            match state {
+                Some(LateState::Never) => Some(false),
+                Some(LateState::Waiting(answer)) => answer.await,
+                Some(LateState::Unknown) | None => None,
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for Late {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Late")
+    }
+}
+
+/// Run `fut` until `deadline`; [`WriteError::TimedOut`] naming `waiting` past it. A wait before
+/// the entry is handed to Raft leaves nothing appended ([`Late`] answers `Some(false)`); one
+/// after it (a membership change's commit, a learner's catch-up) is not followed up.
 async fn by<T>(
     deadline: Deadline,
     waiting: &'static str,
@@ -169,7 +243,14 @@ async fn by<T>(
 ) -> Result<T, WriteError> {
     tokio::time::timeout_at(deadline, fut)
         .await
-        .map_err(|_elapsed| WriteError::TimedOut(waiting))
+        .map_err(|_elapsed| WriteError::TimedOut {
+            waiting,
+            late: if [HAND_OVER, COMMIT, MEMBERSHIP, CATCH_UP_LEARNER].contains(&waiting) {
+                Late::unknown()
+            } else {
+                Late::never()
+            },
+        })
 }
 
 /// The largest command a log entry carries. openraft gives each append RPC one
@@ -1188,15 +1269,21 @@ impl<M: Machine> Group<M> {
         by(deadline, LEAD, self.renew_quorum_if_lapsed()).await??;
         let (responder, rx) = openraft::impls::ProgressResponder::complete_only();
         // Handed to Raft or not, should the deadline pass: either way nothing is in flight to
-        // count (an entry handed over answers, but no one waits for it).
-        if let Err(e) = by(
+        // count (an entry handed over answers, but only its `Late` waits for it).
+        match tokio::time::timeout_at(
             deadline,
-            HAND_OVER,
             self.raft().client_write_ff(Bytes(cmd), Some(responder)),
         )
-        .await?
+        .await
         {
-            return Err(WriteError::Unavailable(e.to_string()));
+            Err(_elapsed) => {
+                return Err(WriteError::TimedOut {
+                    waiting: HAND_OVER,
+                    late: Late::answer(rx),
+                })
+            }
+            Ok(Err(e)) => return Err(WriteError::Unavailable(e.to_string())),
+            Ok(Ok(())) => {}
         }
         let pipeline = Arc::clone(&self.pipeline);
         pipeline.inflight.send_modify(|n| *n += 1);
@@ -1226,8 +1313,23 @@ impl<M: Machine> Group<M> {
             let _gone = done_tx.send(result);
         }));
         // The count settles in the task above whenever the entry answers; a caller past its
-        // deadline only stops waiting for it.
-        match by(deadline, COMMIT, done_rx).await? {
+        // deadline only stops waiting for it, and its `Late` takes the answer.
+        let mut done_rx = done_rx;
+        let answered = match tokio::time::timeout_at(deadline, &mut done_rx).await {
+            Ok(answered) => answered,
+            Err(_elapsed) => {
+                return Err(WriteError::TimedOut {
+                    waiting: COMMIT,
+                    late: Late::answer(async move {
+                        match done_rx.await {
+                            Ok(Ok(answer)) => Ok(answer),
+                            _ => Err(()),
+                        }
+                    }),
+                })
+            }
+        };
+        match answered {
             Ok(Ok(Ok(r))) => Ok(Proposed {
                 index: r.log_id.index,
                 output: r.data.0,
@@ -1341,17 +1443,32 @@ impl<M: Machine> Group<M> {
             });
         }
         by(deadline, LEAD, self.renew_quorum_if_lapsed()).await??;
-        let (responder, rx) = openraft::impls::ProgressResponder::complete_only();
-        if let Err(e) = by(
+        let (responder, mut rx) = openraft::impls::ProgressResponder::complete_only();
+        let handed = tokio::time::timeout_at(
             deadline,
-            HAND_OVER,
             self.raft().client_write_ff(Bytes(cmd), Some(responder)),
         )
-        .await?
-        {
-            return Err(WriteError::Unavailable(e.to_string()));
+        .await;
+        match handed {
+            Err(_elapsed) => {
+                return Err(WriteError::TimedOut {
+                    waiting: HAND_OVER,
+                    late: Late::answer(rx),
+                })
+            }
+            Ok(Err(e)) => return Err(WriteError::Unavailable(e.to_string())),
+            Ok(Ok(())) => {}
         }
-        match by(deadline, COMMIT, rx).await? {
+        let answered = match tokio::time::timeout_at(deadline, &mut rx).await {
+            Ok(answered) => answered,
+            Err(_elapsed) => {
+                return Err(WriteError::TimedOut {
+                    waiting: COMMIT,
+                    late: Late::answer(rx),
+                })
+            }
+        };
+        match answered {
             Ok(Ok(r)) => Ok((r.log_id.index, r.data.0)),
             Ok(Err(ClientWriteError::ForwardToLeader(f))) => forward(f.leader_id, f.leader_node),
             Ok(Err(e)) => Err(WriteError::Unavailable(e.to_string())),
@@ -1523,7 +1640,10 @@ impl<M: Machine> Group<M> {
             Ok(_) => Ok(()),
             Err(openraft::metrics::ReplicationWaitError::Wait(
                 openraft::metrics::WaitError::Timeout(..),
-            )) => Err(WriteError::TimedOut(CATCH_UP_LEARNER)),
+            )) => Err(WriteError::TimedOut {
+                waiting: CATCH_UP_LEARNER,
+                late: Late::unknown(),
+            }),
             Err(e) => Err(WriteError::Unavailable(e.to_string())),
         }
     }

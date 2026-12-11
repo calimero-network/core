@@ -856,7 +856,7 @@ impl Node {
                 .await
             {
                 Ok(()) => {}
-                Err(WriteError::TimedOut(_)) => {
+                Err(WriteError::TimedOut { .. }) => {
                     return Err(ApiError::unavailable(&format!(
                         "replica {id} did not catch up with the restored group within {JOIN_WAIT:?}"
                     )))

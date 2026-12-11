@@ -1323,8 +1323,9 @@ fn status_of(e: &WriteError) -> ApiError {
     match e {
         WriteError::NotLeader { .. } => ApiError::unavailable("no leader yet; retry"),
         WriteError::Unavailable(m) => ApiError::unavailable(m),
-        // The group did not commit in time (it may yet): retried with the same key.
-        WriteError::TimedOut(_) => ApiError::unavailable(&e.to_string()),
+        // The group did not commit in time (it may yet): only a retry with the caller's own
+        // key is safe to repeat.
+        WriteError::TimedOut { .. } => ApiError::unavailable(&e.to_string()),
         WriteError::TooLarge { .. } => ApiError::new(413, "TOO_LARGE", &e.to_string()),
     }
 }
@@ -5685,7 +5686,9 @@ impl Node {
     /// comes first: a task that holds an `Arc<Node>` (an admission, a timer round, a restore's
     /// try) and waits on a peer or a group that does not answer otherwise held the node, and
     /// with it the store and its lock, past `Running::stop` (`STOP_WAIT`). Cut at a stop, the
-    /// work is cut as a crash would cut it, and redone from state after a restart.
+    /// work is cut as a crash would cut it: work recomputed from state (a pass, a restore's
+    /// try, an admission) is redone after a restart, but a delta is not (a file-bytes refund
+    /// cut here is lost, as it is on a crash).
     pub(crate) fn spawn_until_stopped(&self, work: impl Future<Output = ()> + Send + 'static) {
         let stopping = self.stopping.clone();
         drop(tokio::spawn(async move {
@@ -6546,9 +6549,9 @@ impl Node {
                     // No leader will take it either: answer now, as a forward does.
                     Err(e @ WriteError::TooLarge { .. }) => return Err(status_of(&e)),
                     // The group did not commit within `APP_WRITE_TIMEOUT`: `503` now, not 30
-                    // tries that each wait as long. The entry may still commit; the call's key
-                    // replays it on a retry.
-                    Err(e @ WriteError::TimedOut(_)) => return Err(status_of(&e)),
+                    // tries that each wait as long. The entry may still commit: a retry with
+                    // the caller's own key replays it; a node key is never shown to the caller.
+                    Err(e @ WriteError::TimedOut { .. }) => return Err(status_of(&e)),
                     Err(e) => {
                         debug!(error = %e, "call not yet possible here");
                         None

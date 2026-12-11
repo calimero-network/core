@@ -206,7 +206,7 @@ async fn put(c: &Cluster, key: &str, value: &str) -> u64 {
             Err(WriteError::NotLeader { .. } | WriteError::Unavailable(_)) => {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            Err(e @ (WriteError::TooLarge { .. } | WriteError::TimedOut(_))) => panic!("{e}"),
+            Err(e @ (WriteError::TooLarge { .. } | WriteError::TimedOut { .. })) => panic!("{e}"),
         }
     }
     panic!("write never succeeded");
@@ -2231,7 +2231,7 @@ async fn a_write_on_a_leader_that_lost_its_quorum_ends_at_its_deadline_and_frees
         )
         .await;
     assert!(
-        matches!(behind, Err(WriteError::TimedOut(_))),
+        matches!(behind, Err(WriteError::TimedOut { .. })),
         "the proposal behind the stuck one answered {behind:?}"
     );
     let stuck = tokio::time::timeout(Duration::from_secs(10), stuck)
@@ -2239,7 +2239,7 @@ async fn a_write_on_a_leader_that_lost_its_quorum_ends_at_its_deadline_and_frees
         .expect("the stuck write waited past its deadline")
         .unwrap();
     assert!(
-        matches!(stuck, Err(WriteError::TimedOut(_))),
+        matches!(stuck, Err(WriteError::TimedOut { .. })),
         "the stuck write answered {stuck:?}"
     );
     assert!(started.elapsed() < Duration::from_secs(5));
@@ -2262,6 +2262,70 @@ async fn a_write_on_a_leader_that_lost_its_quorum_ends_at_its_deadline_and_frees
     }
 }
 
+/// A write past its deadline learns late what became of its entry ([`calimero_log::Late`]), for
+/// a caller that charged something ahead of it: one cut while it waited behind another in the
+/// proposal lock was never handed to Raft, so it never commits (the node refunds its file
+/// bytes); one cut while its entry waited to commit answers once the entry does, after the
+/// followers are back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_timed_out_write_learns_late_whether_its_entry_commits() {
+    let c = cluster(3).await;
+    let _first = put(&c, "a", "1").await;
+    let lid = leader(&c).await;
+    let g = Arc::clone(&c.groups[&lid]);
+    for id in c.groups.keys().filter(|id| **id != lid) {
+        let _down = c.net.down.lock().unwrap().insert(*id);
+    }
+    let stuck = {
+        let g = Arc::clone(&g);
+        tokio::spawn(async move {
+            g.propose(
+                |_m, _applied| Proposal::Append(b"b=2".to_vec()),
+                tokio::time::Instant::now() + Duration::from_secs(2),
+            )
+            .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let behind = g
+        .propose(
+            |_m, _applied| Proposal::Append(b"c=3".to_vec()),
+            tokio::time::Instant::now() + Duration::from_millis(500),
+        )
+        .await;
+    let Err(WriteError::TimedOut { late, .. }) = behind else {
+        panic!("the proposal behind the stuck one answered {behind:?}");
+    };
+    assert_eq!(
+        late.settled().await,
+        Some(false),
+        "it was never handed to Raft"
+    );
+    let Err(WriteError::TimedOut { late, .. }) = stuck.await.unwrap() else {
+        panic!("the stuck write did not time out");
+    };
+    let settled = tokio::spawn(late.settled());
+    c.net.down.lock().unwrap().clear();
+    let settled = tokio::time::timeout(Duration::from_secs(20), settled)
+        .await
+        .expect("the stuck entry never answered")
+        .unwrap();
+    // The leader kept its log, so the entry commits once a majority is back, or, should a
+    // follower win an election meanwhile, is discarded: not known to have never committed.
+    match settled {
+        Some(true) => {
+            for g in c.groups.values() {
+                let applied = g.status().applied;
+                assert!(g.wait_applied(applied, Duration::from_secs(10)).await);
+            }
+            assert_eq!(get(&g, "b").as_deref(), Some("2"));
+        }
+        None => {}
+        Some(false) => panic!("an entry handed to Raft was said never to commit"),
+    }
+    assert_eq!(get(&g, "c"), None);
+}
+
 /// Adding a learner that is down: the waited add answers `TimedOut` by its deadline instead of
 /// waiting until the learner is back (openraft's blocking add), and the unwaited one
 /// answers once the change committed. The learner catches up once it is up.
@@ -2280,7 +2344,7 @@ async fn adding_a_learner_that_is_down_ends_at_its_deadline() {
         )
         .await;
     assert!(
-        matches!(added, Err(WriteError::TimedOut(_))),
+        matches!(added, Err(WriteError::TimedOut { .. })),
         "the add answered {added:?}"
     );
     assert!(started.elapsed() < Duration::from_secs(3));

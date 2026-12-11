@@ -371,7 +371,10 @@ async fn pipelined_proposals_with_no_quorum_end_at_their_deadline() {
             .await
             .expect("a pipelined proposal waited past its deadline")
             .unwrap();
-        assert!(answer.is_err(), "a proposal committed with no quorum");
+        assert!(
+            matches!(answer, Err(WriteError::TimedOut { .. })),
+            "a pipelined proposal with no quorum answered {answer:?}"
+        );
     }
     assert!(started.elapsed() < Duration::from_secs(5));
     c.net.down.lock().unwrap().clear();

@@ -867,6 +867,25 @@ impl Node {
     }
 
     /// How long creating an app here waits for its `init` to commit.
+    /// Make a replica move wait `wait` for its voter change to commit instead of
+    /// `APP_WRITE_TIMEOUT`. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn set_move_voters_wait(&self, wait: Duration) {
+        *(self.probes.move_voters_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
+            wait;
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn move_voters_wait(&self) -> Duration {
+        *(self.probes.move_voters_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(not(feature = "testing"))]
+    #[allow(clippy::unused_self)]
+    pub(crate) fn move_voters_wait(&self) -> Duration {
+        crate::node::APP_WRITE_TIMEOUT
+    }
+
     #[cfg(feature = "testing")]
     pub(crate) fn app_start_wait(&self) -> Duration {
         *(self.probes.app_start_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1539,12 +1558,30 @@ impl Node {
 
     /// [`Node::discard`] after a failed proposal, unless the entry may still commit
     /// (a new leader can append it): only `NotLeader` and `TooLarge` mean it never will.
+    /// A proposal past its deadline (`TimedOut`) is discarded once its entry's late answer
+    /// says it never will ([`calimero_log::Late`]: never handed to Raft, or a newer leader
+    /// took over first, the late form of `NotLeader`), so a write cut short under a lost
+    /// quorum does not keep its file bytes charged and its staged segments stored. A stop
+    /// before that answer leaves them, as a crash would (the charge is a delta, not
+    /// recomputed from state).
     fn discard_failed(&self, app_id: &str, stored: Stored, error: &WriteError) {
-        if matches!(
-            error,
-            WriteError::NotLeader { .. } | WriteError::TooLarge { .. }
-        ) {
-            self.discard(app_id, stored);
+        match error {
+            WriteError::NotLeader { .. } | WriteError::TooLarge { .. } => {
+                self.discard(app_id, stored);
+            }
+            WriteError::TimedOut { late, .. } => {
+                let Some(node) = self.shared() else {
+                    return;
+                };
+                let settled = late.settled();
+                let app_id = app_id.to_owned();
+                self.spawn_until_stopped(async move {
+                    if settled.await == Some(false) {
+                        node.discard(&app_id, stored);
+                    }
+                });
+            }
+            WriteError::Unavailable(_) => {}
         }
     }
 
@@ -3067,8 +3104,10 @@ impl Node {
                     }
                     // The group did not commit within `APP_WRITE_TIMEOUT` (its leader lost its
                     // quorum, say): `503` now, not another try that waits as long. The entry
-                    // may still commit; the caller retries with the same key.
-                    Err(LocalError::Write(e @ WriteError::TimedOut(_))) => {
+                    // may still commit: a caller that sent a key replays it by retrying with
+                    // that key; one that sent none was given a node key it never sees, so its
+                    // retry is a new call (send a key for a call that must not run twice).
+                    Err(LocalError::Write(e @ WriteError::TimedOut { .. })) => {
                         return Err(status_of(&e))
                     }
                     Err(LocalError::Write(WriteError::NotLeader {

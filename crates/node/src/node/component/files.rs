@@ -204,6 +204,8 @@ pub(crate) struct Probes {
     pub upload_op_wait: std::sync::Mutex<Duration>,
     /// How long creating an app waits for its `init` to commit.
     pub app_start_wait: std::sync::Mutex<Duration>,
+    /// How long a replica move waits for its voter change to commit.
+    pub move_voters_wait: std::sync::Mutex<Duration>,
     /// Fails the next segment a body session stores.
     pub segment_store_fault: std::sync::atomic::AtomicBool,
     /// Fails the next barrier a failed mark commit asks for, leaving its outcome unknown.
@@ -281,6 +283,7 @@ impl Default for Probes {
             ),
             upload_op_wait: std::sync::Mutex::new(super::uploads::PART_FORWARD_TIMEOUT),
             app_start_wait: std::sync::Mutex::new(crate::api::apps::APP_START_WAIT),
+            move_voters_wait: std::sync::Mutex::new(crate::node::APP_WRITE_TIMEOUT),
             segment_store_fault: std::sync::atomic::AtomicBool::new(false),
             barrier_fault: std::sync::atomic::AtomicBool::new(false),
             push_hold: std::sync::Mutex::new(None),
