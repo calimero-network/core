@@ -195,6 +195,11 @@ Commit subjects and PR titles follow Conventional Commits; see
 
 - As you update your PR, resolve each conversation.
 
+- A test that fails on your PR but has nothing to do with it is flaky: open an
+  issue for it that day, with the run's link, rather than re-running until it
+  passes. It is fixed or marked `#[ignore]` with the issue's URL within 48 hours
+  ([A flaky test](docs/src/content/docs/contribute/testing.mdx#in-ci)).
+
 - Once approved, we will "squash-and-merge" to keep the commit history clean.
 
 Thank you for your contributions!
