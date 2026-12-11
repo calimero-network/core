@@ -347,6 +347,34 @@ class ViewRetry(unittest.TestCase):
             self.person([timeout] * upgrade_deep.VIEW_TRIES).view("app", "m")
 
 
+class BusyRetry(unittest.TestCase):
+    def run_with(self, outcomes):
+        calls = iter(outcomes)
+
+        def f():
+            o = next(calls)
+            if isinstance(o, Exception):
+                raise o
+            return o
+
+        with mock.patch.object(upgrade_deep.time, "sleep"):
+            return upgrade_deep.retry_busy(f)
+
+    def busy(self):
+        return rv2.CliError(["raw"], "Error: 503 BUSY: too many components compiling at once: retry in a second")
+
+    def test_busy_is_retried(self):
+        self.assertEqual(self.run_with([self.busy(), "ok"]), "ok")
+
+    def test_other_refusal_is_not_retried(self):
+        with self.assertRaises(rv2.CliError):
+            self.run_with([rv2.CliError(["raw"], "Error: 503 UNAVAILABLE: x"), "ok"])
+
+    def test_gives_up_after_the_tries(self):
+        with self.assertRaises(rv2.CliError):
+            self.run_with([self.busy()] * upgrade_deep.BUSY_TRIES)
+
+
 class CallRetry(unittest.TestCase):
     """A call's `503 TIMEOUT` is sent again, under the same idempotency key, only to a node of the release
     rolled from: on this tree's nodes it fails the case, so a regression there is not hidden."""
