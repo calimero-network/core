@@ -318,6 +318,11 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 scripts/tests/release-diff-test.py
 
+      # fleet-bump.yml closes a cut's superseded pin pull requests in other repositories.
+      - name: Test close-superseded-pins
+        if: ${{ !cancelled() }}
+        run: python3 scripts/tests/close-superseded-pins-test.py
+
   # Clippy builds in check mode, which the test build's cache does not hold, so lint
   # keeps a group of its own, saved by a push to master (the one push job that lints).
   rust-lint:

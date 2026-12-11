@@ -350,6 +350,7 @@ jobs:
         run: echo "uid=$(gh api "/users/${SLUG}[bot]" --jq .id)" >> "$GITHUB_OUTPUT"
 
       - name: Open or refresh the pull request
+        id: pr
         if: steps.bump.outputs.code == '0' && inputs.dry_run != true
         working-directory: consumer
         env:
@@ -406,6 +407,7 @@ jobs:
           if [ "$BREAKING" = "true" ]; then
             title="${title/): /)!: }"
           fi
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
 
           git config user.name "${SLUG}[bot]"
           git config user.email "${APP_UID}+${SLUG}[bot]@users.noreply.github.com"
@@ -667,3 +669,27 @@ jobs:
           fi
 
           gh pr view "$branch" --repo "$REPO" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
+
+      # A later cut supersedes the pin pull requests an earlier one left open: close
+      # the App's own pull requests of this kind (surface; a promotion is a kind of
+      # its own) for an earlier version, and delete the branches it made for them.
+      # A person's pull request, another kind's, and a later version's stay open.
+      - name: Close the pull requests this one supersedes
+        if: steps.pr.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          VERSION: ${{ inputs.version }}
+          REPO: ${{ github.repository_owner }}/${{ matrix.repo }}
+          SLUG: ${{ steps.token.outputs.app-slug }}
+          SURFACE: ${{ matrix.surface }}
+          PROMOTED: ${{ steps.bump.outputs.promoted }}
+          BRANCH: ${{ steps.pr.outputs.branch }}
+        run: |
+          set -euo pipefail
+          kind="$SURFACE"
+          if [ "$PROMOTED" = "true" ]; then
+            kind="$SURFACE-promotion"
+          fi
+          keep=$(gh pr view "$BRANCH" --repo "$REPO" --json number --jq .number)
+          python3 -I producer/scripts/close-superseded-pins.py \
+            --repo "$REPO" --kind "$kind" --version "$VERSION" --keep "$keep" --bot "${SLUG}[bot]"
