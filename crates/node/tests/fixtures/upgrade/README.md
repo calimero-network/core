@@ -14,4 +14,4 @@ records one too.
 1.0.0 (#5896, first released as 1.0.0-rc.42) restarted every stored format at 1, so no
 release candidate before it is read.
 
-Held now: 1.0.0-rc.42.
+Held now: 1.0.0-rc.42, 1.0.0-rc.46.

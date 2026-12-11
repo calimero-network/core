@@ -135,13 +135,24 @@ jobs:
           git commit -q -m "$TITLE"
           # The branch is the workflow's: a re-run rebuilds it from master.
           git push --force "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" "HEAD:refs/heads/$BRANCH"
-          number=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          # Only an OPEN pull request is refreshed; a closed or merged one stays closed
+          # (GitHub does not reopen it once its branch is force-pushed), so a new one is
+          # opened, naming it (scripts/pin-pull-request.py).
+          python3 -I scripts/pin-pull-request.py plan --repo "$REPO" --branch "$BRANCH" > "$RUNNER_TEMP/pr-plan.txt"
+          number=$(sed -n 's/^number=//p' "$RUNNER_TEMP/pr-plan.txt")
+          note=$(sed -n 's/^note=//p' "$RUNNER_TEMP/pr-plan.txt")
           if [ -n "$number" ]; then
             gh pr edit "$number" --repo "$REPO" --title "$TITLE" --body-file "$RUNNER_TEMP/pr-body.md"
           else
+            if [ -n "$note" ]; then
+              echo "::notice::$note"
+              { printf '%s\n\n' "$note"; cat "$RUNNER_TEMP/pr-body.md"; } > "$RUNNER_TEMP/pr-body.replaces.md"
+              mv "$RUNNER_TEMP/pr-body.replaces.md" "$RUNNER_TEMP/pr-body.md"
+            fi
             gh pr create --repo "$REPO" --base master --head "$BRANCH" --title "$TITLE" --body-file "$RUNNER_TEMP/pr-body.md"
-            number=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json number --jq '.[0].number')
           fi
+          # The branch was pushed: without an open pull request on it, the run fails.
+          number=$(python3 -I scripts/pin-pull-request.py require-open --repo "$REPO" --branch "$BRANCH")
           gh pr view "$number" --repo "$REPO" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
           python3 -I scripts/close-superseded-pins.py \
             --repo "$REPO" --kind upgrade-from --version "$VERSION" --keep "$number" --bot "${SLUG}[bot]"

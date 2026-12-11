@@ -219,7 +219,8 @@ then [`scripts/release/upgrade-from-pin.py`](scripts/release/upgrade-from-pin.py
 pin and `upgrade_from` and requires `compat.py check` to pass. As the organization's
 GitHub App, it pushes the branch `chore/upgrade-from-X` (rebuilt from master on a re-run)
 and opens, or refreshes, the pull request `chore(release): upgrade path from X`; its own
-`Upgrade path` run is the first from `X`. Then it closes the pull requests an earlier
+`Upgrade path` run is the first from `X`. Only an open pull request is refreshed (below,
+"How consumers are bumped"). Then it closes the pull requests an earlier
 cut's run left open (`scripts/close-superseded-pins.py --kind upgrade-from`, below, "How
 consumers are bumped"). Merging it is a human's call, like every pull request.
 
@@ -445,8 +446,9 @@ gets the release, the image and nothing else.
     crates in a packaged `Cargo.lock` aside (each is the hash of a package that
     holds the version), then published as a cut publishes them.
   - mero-py (`Promote - mero-py`, environment `pypi`): every wheel and the sdist
-    has its twin, the `.dist-info` name, `METADATA`, `RECORD` and the sdist's
-    `PKG-INFO` aside. The compiled extension module is not compared: it compiles
+    has its twin, the `.dist-info` name, `METADATA`, `RECORD`, the sdist's
+    `PKG-INFO`, and the `serialNumber` and `timestamp` of the SBOM maturin writes
+    into each wheel (new on every build) aside. The compiled extension module is not compared: it compiles
     its version in (`m.add("VERSION", ...)` in `src/lib.rs`), so its bytes move with
     the version's length; the sdist it is built from is compared in full.
   - mero-kotlin (`Promote - mero-kotlin`, environment `maven-central`): rebuilt and
@@ -523,6 +525,15 @@ surface, staged pins included) is still opened, flagged breaking: `!` in its tit
 consumer if missing), and a warning at the top of its body listing every pin that
 crossed (`bump-fleet.sh` writes them to `MAJORS_OUT`). Within a major nothing
 changes.
+
+Only an open pull request on the branch is refreshed. When the branch's pull
+request was closed or merged, the push does not reopen it (GitHub refuses to
+reopen one whose branch was force-pushed after it closed), so a new one is
+opened, its body starting `Replaces #N, closed (or merged) before this branch was
+pushed again`. [`scripts/pin-pull-request.py`](scripts/pin-pull-request.py)
+decides (`plan`), and at the end checks (`require-open`): a run whose pushed
+branch has no open pull request fails, naming the closed ones. The same goes
+for the upgrade path pin.
 
 A later bump closes what an earlier one left open. Once the pull request for
 `X` is opened or refreshed, [`scripts/close-superseded-pins.py`](scripts/close-superseded-pins.py)

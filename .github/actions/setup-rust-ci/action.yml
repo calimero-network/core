@@ -142,7 +142,8 @@ runs:
 
     # See `workspace-crates`. $RUNNER_TEMP/ci-cache-commit/commit names the commit a
     # target dir was built from; the job that saves the cache builds this checkout,
-    # so it records HEAD.
+    # so it records HEAD. A saving job that can stop before its build has finished
+    # removes the file (scripts/upgrade-path.sh does), so its cache claims no commit.
     - name: Mark what changed since the cached build
       if: runner.os == 'Linux' && inputs.rust-cache == 'true' && inputs.workspace-crates == 'true'
       shell: bash
