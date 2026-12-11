@@ -59,6 +59,7 @@ ROOT = HERE.parents[3]
 # The docs page includes this file; `npm run build` and `npm run dev` in docs/ write it
 # (gitignored), so a pull request that adds a case edits no table.
 MATRIX_FILE = ROOT / "docs/src/generated/upgrade-matrix.md"
+BUSY_TRIES = 5  # an install the node asks to retry in a second (too many components compiling)
 VIEW_TRIES = 3  # a view that hits the node's run deadline under load is retried
 # A call sent to a node of the release rolled from that ends `503 TIMEOUT` ("the run hit its
 # deadline; retry with the same key", `retryAfter`) is sent again with the same idempotency key,
@@ -236,6 +237,17 @@ def code(e):
     raise e
 
 
+def retry_busy(f, tries=BUSY_TRIES):
+    """`f()`, again while the node answers `503 BUSY` ("retry in a second", as compiling components do)."""
+    for n in range(1, tries + 1):
+        try:
+            return f()
+        except CliError as e:
+            if code(e) != "BUSY" or n == tries:
+                raise
+            time.sleep(1)
+
+
 class Decision(str):
     """A decision, equal to its code, that keeps the refusal's body for a failure to show."""
 
@@ -390,7 +402,7 @@ class Person:
         args = ["raw", method, path] + ([json.dumps(body)] if body is not None else [])
         if approve:
             args += ["--dev-passkey", str(self.passkey)]
-        return self.cli(*args, node=node)
+        return retry_busy(lambda: self.cli(*args, node=node))
 
     def get(self, path, node=None):
         return self.raw("get", path, node=node, approve=False)
