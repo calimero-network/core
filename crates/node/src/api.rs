@@ -1075,7 +1075,7 @@ impl Principal {
     pub(crate) fn settings_write(&self) -> Result<(), ApiError> {
         match &self.api_key {
             Some(k) if k.read_only => Err(ApiError::forbidden("read-only API key")),
-            Some(k) if k.methods.is_some() => Err(ApiError::forbidden(
+            Some(k) if k.method_scoped() => Err(ApiError::forbidden(
                 "this API key is scoped to methods; changing settings needs an unscoped key or a passkey session",
             )),
             _ => Ok(()),
@@ -1087,7 +1087,7 @@ impl Principal {
     /// a passkey session, as installing does ([`installer`]).
     pub(crate) fn unscoped(&self) -> Result<(), ApiError> {
         match &self.api_key {
-            Some(k) if k.read_only || k.apps.is_some() || k.methods.is_some() => {
+            Some(k) if k.read_only || k.apps.is_some() || k.method_scoped() => {
                 Err(ApiError::forbidden(
                     "this API key is scoped; this needs an unscoped key or a passkey session",
                 ))
@@ -1139,12 +1139,22 @@ async fn holder(node: &Node, headers: &HeaderMap) -> Result<Principal, ApiError>
 }
 
 /// Who is calling, refusing a key made for one thing: an upgrade key upgrades one app
-/// (`POST /apps/{app}/upgrade`, [`credential`])
-/// (`POST /apps/{app}/upgrade`, [`credential`]) and is refused everywhere else, reads included.
+/// (`POST /apps/{app}/upgrade`, [`credential`]) and a pipeline-scoped key
+/// ([`ApiKeyRecord::pipeline_scoped`]) calls its methods ([`gate`]); both are refused
+/// everywhere else, reads included.
 async fn principal(node: &Node, headers: &HeaderMap) -> Result<Option<Principal>, ApiError> {
     let p = credential(node, headers).await?;
     if p.as_ref().is_some_and(Principal::upgrade_key) {
         return Err(upgrade_key_only());
+    }
+    // A key stored with a pipeline scope calls its methods through `gate` and does nothing else.
+    if p.as_ref()
+        .and_then(|p| p.api_key.as_ref())
+        .is_some_and(ApiKeyRecord::pipeline_scoped)
+    {
+        return Err(ApiError::forbidden(
+            "this API key has a pipeline scope: it calls only the methods it names",
+        ));
     }
     // A visitor's credential opens its instance's public methods (`gate`) and nothing else.
     if p.as_ref()
@@ -1455,7 +1465,7 @@ async fn installer(node: &Node, headers: &HeaderMap) -> Result<Principal, ApiErr
     let p = signed_in(node, headers).await?;
     p.unbound()?;
     if let Some(k) = &p.api_key {
-        if k.read_only || k.apps.is_some() || k.methods.is_some() {
+        if k.read_only || k.apps.is_some() || k.method_scoped() {
             return Err(ApiError::forbidden(
                 "this API key is scoped; installing code and creating apps needs an unscoped key or a passkey session",
             ));

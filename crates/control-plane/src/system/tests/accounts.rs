@@ -231,6 +231,80 @@ fn a_plain_keys_statement_is_unchanged() {
     );
 }
 
+/// A key stored with a pipeline scope (`pipelines`, from a release that ran pipelines in the
+/// node) calls only the methods it names, none when it names none: the scope it had, now that
+/// it reaches no pipeline. It keeps that scope through every encoding a record is read from (a
+/// log entry or a JSON body, a CBOR row, a snapshot), states its consent with it, and is not
+/// unscoped; a key with no pipeline scope reads as it did.
+#[test]
+fn a_pipeline_scoped_key_calls_only_the_methods_it_names() {
+    let stored = |methods: serde_json::Value, pipelines: Option<serde_json::Value>| {
+        let mut v = json!({
+            "keyId": "k1", "account": "alice", "label": "ci", "apps": ["app"],
+            "methods": methods, "readOnly": false, "allowConfirm": false, "expiresAt": 99,
+        });
+        if let Some(p) = pipelines {
+            v["pipelines"] = p;
+        }
+        v
+    };
+    let both = |v: serde_json::Value| -> [crate::types::ApiKeyRecord; 2] {
+        let cbor = calimero_cbor::to_vec(&v).unwrap();
+        [
+            serde_json::from_value(v).unwrap(),
+            calimero_cbor::from_slice(&cbor).unwrap(),
+        ]
+    };
+
+    for k in both(stored(json!(null), Some(json!(["nightly"])))) {
+        assert!(!k.calls("anything"), "a pipeline-only key calls nothing");
+        assert!(!k.calls("*"));
+        assert!(k.pipeline_scoped());
+        // Written back (a snapshot, a listing), the scope stays.
+        let again: crate::types::ApiKeyRecord =
+            calimero_cbor::from_slice(&calimero_cbor::to_vec(&k).unwrap()).unwrap();
+        assert!(!again.calls("anything"), "the scope survives a re-encode");
+        assert_eq!(
+            serde_json::to_value(&k).unwrap()["pipelines"],
+            json!(["nightly"])
+        );
+        // Its log entry's consent states the scope it was made with.
+        assert_eq!(
+            super::api_key_args("h1", &k, &[])["pipelines"],
+            json!(["nightly"])
+        );
+    }
+    for k in both(stored(json!(["get"]), Some(json!(["nightly"])))) {
+        assert!(k.calls("get"));
+        assert!(!k.calls("set"));
+        assert!(k.pipeline_scoped());
+    }
+    for k in both(stored(json!(["get"]), None)) {
+        assert!(k.calls("get"));
+        assert!(!k.calls("set"));
+        assert!(!k.pipeline_scoped());
+    }
+    for k in both(stored(json!(null), None)) {
+        assert!(k.calls("anything"), "no scope: every method");
+        assert!(!k.pipeline_scoped());
+        assert!(serde_json::to_value(&k).unwrap().get("pipelines").is_none());
+    }
+    let upgrade = crate::types::UpgradeScope {
+        app: "app".into(),
+        package: "p".into(),
+        signer: "s".into(),
+        proof_key: "k".into(),
+    };
+    let [pipeline_key, _] = both(json!({
+        "keyId": "k1", "account": "alice", "label": "ci", "expiresAt": 99,
+        "pipelines": ["nightly"],
+    }));
+    assert_eq!(
+        SystemState::default().upgrade_key_fits(&pipeline_key, &upgrade),
+        Err("an upgrade key has no other scope")
+    );
+}
+
 /// Session commands carry their proofs from genesis: a proofless sign-up is refused on
 /// a cluster that has logged nothing else.
 #[test]
@@ -1307,6 +1381,7 @@ fn an_upgrade_keys_upgrade_holds_only_while_its_maker_may_upgrade() {
         label: "ci".into(),
         apps: None,
         methods: None,
+        legacy_pipelines: None,
         read_only: false,
         allow_confirm: false,
         expires_at,

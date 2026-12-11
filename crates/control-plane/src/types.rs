@@ -985,9 +985,16 @@ pub struct ApiKeyRecord {
     /// `None` = every app the account can reach.
     #[serde(default)]
     pub apps: Option<Vec<AppId>>,
-    /// `None` = every method.
+    /// `None` = every method, or no method on a key with [`Self::legacy_pipelines`].
     #[serde(default)]
     pub methods: Option<Vec<String>>,
+    /// The `pipelines` scope a key made on 1.0.0-rc.45 or earlier is stored with. The node
+    /// runs no pipelines, so it grants nothing and stays a restriction: the key calls only its
+    /// `methods` and no other route
+    /// ([What is deprecated or cut over now](https://calimero-network.github.io/core/operate/compatibility/#what-is-deprecated-or-cut-over-now)).
+    /// No key is made with it; it is written back wherever it is set.
+    #[serde(default, rename = "pipelines", skip_serializing_if = "Option::is_none")]
+    pub legacy_pipelines: Option<Vec<String>>,
     #[serde(default)]
     pub read_only: bool,
     #[serde(default)]
@@ -1003,9 +1010,23 @@ impl ApiKeyRecord {
     /// Whether the key may call `method`; `*` in its methods is any.
     #[must_use]
     pub fn calls(&self, method: &str) -> bool {
-        self.methods
-            .as_ref()
-            .is_none_or(|m| m.iter().any(|x| x == method || x == "*"))
+        self.methods.as_ref().map_or(!self.pipeline_scoped(), |m| {
+            m.iter().any(|x| x == method || x == "*")
+        })
+    }
+
+    /// Whether the key carries a pipeline scope ([`Self::legacy_pipelines`]): it reaches
+    /// an app's calls of its `methods` and nothing else.
+    #[must_use]
+    pub const fn pipeline_scoped(&self) -> bool {
+        self.legacy_pipelines.is_some()
+    }
+
+    /// Whether the key is held to some methods, by `methods` or a pipeline scope: it
+    /// changes no settings and installs nothing.
+    #[must_use]
+    pub const fn method_scoped(&self) -> bool {
+        self.methods.is_some() || self.pipeline_scoped()
     }
 }
 

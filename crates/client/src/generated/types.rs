@@ -6129,7 +6129,7 @@ pub struct ApiKeyUpgrades {
     pub extra: Map<String, Value>,
 }
 
-/// An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key.
+/// An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key; `pipelines`, only on a key made on 1.0.0-rc.45 or earlier, holds it to its `methods` (none when `null`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ApiKey {
     #[serde(rename = "keyId")]
@@ -6146,6 +6146,8 @@ pub struct ApiKey {
     pub expires_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upgrades: Option<ApiKeyUpgrades>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipelines: Option<Vec<String>>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -7482,6 +7484,7 @@ pub struct ApikeyCreateRequestThenItem {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ApikeyCreateRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
