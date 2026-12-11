@@ -12,7 +12,8 @@
 # Steps: read the pinned release (a `hard-cutover:` line reports the cutover and stops);
 # fetch its merod, meroctl (and mero-sign, for a release that shipped it) and kv fixture (scripts/fetch-release.sh) and build
 # its compute fixture from its tag (scripts/build-release-fixtures.sh); build this tree's
-# merod and meroctl, and kv with that meroctl (signed as kv 2.0.0, the app upgrade), in the
+# merod and meroctl, and kv with that meroctl (signed as kv 2.0.0, the app upgrade) and the compute
+# fixture (signed as 2.0.0, for deep cases seeded after the roll), in the
 # background beside the release's fixtures and the test's seed; the test waits for that build
 # before the roll.
 # A pinned tag that does not exist yet is reported and not run; a tag whose release
@@ -80,6 +81,12 @@ build_this_tree() {
   "$MEROCTL" app build apps/fixture-kv --out "$TARGET/app-components/kv.wasm"
   "$MEROCTL" app pack --wasm "$TARGET/app-components/kv.wasm" \
     --package com.calimero.kv-store --app-version 2.0.0 --out "$TARGET/upgrade-path-fixtures/kv-next.mpk"
+  # This tree's compute fixture, for a deep case seeded after the roll (its `since` after the release).
+  "$MEROCTL" app build apps/fixture-compute --out "$TARGET/app-components/compute-app.wasm" \
+    --compute-out "$TARGET/app-components/compute-compute.wasm"
+  "$MEROCTL" app pack --wasm "$TARGET/app-components/compute-app.wasm" \
+    --compute "$TARGET/app-components/compute-compute.wasm" \
+    --package com.calimero.compute-fixture --app-version 2.0.0 --out "$TARGET/upgrade-path-fixtures/compute-next.mpk"
 }
 
 # The exit trap leaves the build's exit status where the test looks for it.
@@ -97,6 +104,7 @@ python3 -I crates/node/tests/fault/upgrade_path.py --governance "${GOVERNANCE:-o
   --from-dir "$FROM_DIR" \
   --to-merod "$TARGET/release/merod" --to-meroctl "$TARGET/release/meroctl" \
   --kv-next "$TARGET/upgrade-path-fixtures/kv-next.mpk" \
+  --compute-next "$TARGET/upgrade-path-fixtures/compute-next.mpk" \
   --build-status "$BUILD_STATUS" \
   --workdir "$TARGET/upgrade-path" --json "$TARGET/upgrade-path.json" || status=$?
 

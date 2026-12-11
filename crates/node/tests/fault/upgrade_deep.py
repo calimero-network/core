@@ -413,10 +413,13 @@ class Person:
         return self.a._send(node, lambda n: _http(method, self.w.fleet.url(n) + path, body, bearer, timeout),
                             about=about)
 
-    def call(self, app, method, args=None, key=None, node=None, timeout=60):
-        """`POST /apps/{app}/intents`. On a node of the release rolled from, under an idempotency key,
-        sent again with that key while it answers `503 TIMEOUT` (`OLD_RUN_TRIES`)."""
+    def call(self, app, method, args=None, key=None, node=None, timeout=60, max_usage=None):
+        """`POST /apps/{app}/intents`, stating the budget `max_usage` (`{fuel, wallMs}`) a job the call
+        submits runs under. On a node of the release rolled from, under an idempotency key, sent
+        again with that key while it answers `503 TIMEOUT` (`OLD_RUN_TRIES`)."""
         path, body, bearer = f"apps/{app}/intents", {"method": method, "args": args or {}}, key or self.key
+        if max_usage is not None:
+            body["maxUsage"] = max_usage
 
         def send(n):
             url = self.w.fleet.url(n) + path
@@ -688,6 +691,27 @@ def kv_wasm(w, since: str | None = None) -> Path:
     return out
 
 
+def compute_package(w, since: str) -> Path:
+    """The compute fixture (`com.calimero.compute-fixture`) a case installs: the old release's
+    (`compute_from`, built from its tag), or, for a case whose `since` the old release predates
+    (seeded after the roll, using methods that release's fixture lacks), this tree's
+    (`compute_next`, which `scripts/upgrade-path.sh` builds beside merod)."""
+    if release_key(w.fixtures["from_version"]) >= release_key(since):
+        return Path(w.fixtures["compute_from"])
+    w.this_tree()
+    p = w.fixtures.get("compute_next")
+    check(p is not None and Path(p).exists(),
+          f"this tree's compute fixture is missing ({p}): pass --compute-next, as scripts/upgrade-path.sh does")
+    return Path(p)
+
+
+def compute_app(p: Person, w, since: str, name: str) -> str:
+    """An app of the compute fixture `compute_package` picks, installed and created by `p`."""
+    package, version = w.registry.publish(compute_package(w, since))
+    p.raw("post", "packages/install", {"package": package, "version": version})
+    return p.raw("post", "apps", {"name": name, "package": package, "version": version})["appId"]
+
+
 def install(p: Person, w, name):
     """Publish the signed package `name` (a deep fixture) and install it: `(package, version)`."""
     package, version = w.registry.publish(fixture(w, name))
@@ -754,7 +778,8 @@ def matrix() -> str:
         c = cls()
         if isinstance(c, DeepCase):
             run = "" if len(c.governance) > 1 else f", {c.governance[0]} run only"
-            rows.append(f"| {c.area} | `{c.name}` | {c.seeds} | {c.verifies} | yes (since {c.since}{run}) |")
+            gone = f", rolls from before {c.until} only" if c.until else ""
+            rows.append(f"| {c.area} | `{c.name}` | {c.seeds} | {c.verifies} | yes (since {c.since}{gone}{run}) |")
         else:
             doc = " ".join((cls.__doc__ or "").split())
             rows.append(f"| Representative | `{c.name}` | {doc} | read back, extended, read again | yes |")

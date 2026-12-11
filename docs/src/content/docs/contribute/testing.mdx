@@ -484,7 +484,7 @@ the latest published one, against this tree:
    (`scripts/build-release-fixtures.sh`), with files of its own and a compute
    run finished on the job node, whose output has three segments. Files are
    read back as exports (`POST /apps/{app}/export/{ref}`).
-   This tree's `merod` and `meroctl` build in the background meanwhile
+   This tree's `merod`, `meroctl`, kv and compute fixture build in the background meanwhile
    (`scripts/upgrade-path.sh`), since the seed needs only the release; the
    roll waits for that build, and a failed build fails the job with its
    cargo output.
@@ -528,7 +528,8 @@ scripts/fetch-release.sh 1.0.0 target/upgrade-from
 scripts/build-release-fixtures.sh 1.0.0 target/upgrade-from
 python3 -I crates/node/tests/fault/upgrade_path.py --from-dir target/upgrade-from \
   --to-merod target/release/merod --to-meroctl target/release/meroctl \
-  --kv-next target/upgrade-path-fixtures/kv-next.mpk --only kv-package,blobs
+  --kv-next target/upgrade-path-fixtures/kv-next.mpk \
+  --compute-next target/upgrade-path-fixtures/compute-next.mpk --only kv-package,blobs
 ```
 
 **The rule.** A change that turns the upgrade path red has broken every
@@ -618,7 +619,9 @@ upgrades with a state migration and organization upgrade runs; app instances
 (history, access kinds, public links, xcall and batched xcalls, presence,
 transfer and move, usage); units and the apps an instance uses (created, attached,
 acting as a person, upgraded and deleted whole); declared secrets and a
-deployment's; governance and the operator's
+deployment's; compute runs and jobs (steps, pins, deliveries and receipts, one
+running across the roll) and API keys held to a compute app's methods;
+governance and the operator's
 state. Each is a
 `DeepCase` (`crates/node/tests/fault/upgrade_deep.py`), whose steps the
 harness runs:
@@ -649,7 +652,10 @@ functionality adds a `DeepCase` for it, with `since` set to the release it will
 ship in. Rolled from an older release, such a case is seeded on the rolled
 cluster instead (in `extend`) and checked from then on, so it runs from the PR
 that adds it, and becomes a full upgrade case once the pinned release has the
-functionality. To add one:
+functionality; it deploys this tree's kv (`kv_wasm(w, since)`) or compute fixture
+(`compute_app(p, w, since, name)`, built as `compute-next.mpk`) there. A case whose
+data a release no longer makes names it in `until`, and runs only when rolled from
+a release before it. To add one:
 
 <Steps>
 
@@ -669,7 +675,8 @@ functionality. To add one:
    scripts/build-upgrade-deep-fixtures.sh target/upgrade-from   # after build-release-fixtures.sh
    python3 -I crates/node/tests/fault/upgrade_path.py --from-dir target/upgrade-from \
      --to-merod target/release/merod --to-meroctl target/release/meroctl \
-     --kv-next target/upgrade-path-fixtures/kv-next.mpk --only <name>
+     --kv-next target/upgrade-path-fixtures/kv-next.mpk \
+     --compute-next target/upgrade-path-fixtures/compute-next.mpk --only <name>
    ```
 
 </Steps>

@@ -517,6 +517,9 @@ def main(argv=None):
     ap.add_argument("--to-meroctl", default=str(TARGET / "release" / "meroctl"))
     ap.add_argument("--kv-next", required=True,
                     help="kv built from this tree, signed as a later release of the kv package (the app upgrade)")
+    ap.add_argument("--compute-next",
+                    help="the compute fixture built from this tree (com.calimero.compute-fixture 2.0.0): a deep case "
+                         "whose `since` the release rolled from predates is seeded after the roll with it")
     ap.add_argument("--build-status", help="a file that holds the exit status of this tree's build once it ends: "
                     "the roll waits for it, so the build can run while the old cluster seeds; without it the "
                     "binaries must exist already")
@@ -542,11 +545,12 @@ def main(argv=None):
         "kv_from": frm / "kv-store-test-fixture.mpk",
         "compute_from": frm / "compute.mpk",
         "kv_next": Path(args.kv_next).resolve(),
+        "compute_next": Path(args.compute_next).resolve() if args.compute_next else None,
     }
     old_merod, old_meroctl = str(frm / "merod"), str(frm / "meroctl")
     new_merod, new_meroctl = str(Path(args.to_merod).resolve()), str(Path(args.to_meroctl).resolve())
     from_side = [old_merod, old_meroctl, fixtures["kv_from"], fixtures["compute_from"]]
-    this_tree = [new_merod, new_meroctl, fixtures["kv_next"]]
+    this_tree = [new_merod, new_meroctl, fixtures["kv_next"], *filter(None, [fixtures["compute_next"]])]
     for p in from_side + ([] if args.build_status else this_tree):
         if not Path(p).exists():
             raise SystemExit(f"missing {p}")
