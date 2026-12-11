@@ -204,6 +204,8 @@ class Main(unittest.TestCase):
         self.assertEqual(pin.pin_lines(files["upgrade-from"])[1], "1.0.0-rc.47")
         self.assertEqual(listed(files["compat.yaml"]), ["1.0.0-rc.47"])
         self.assertIn("a `hard-cutover:` line -> `1.0.0-rc.47`", files["body.md"])
+        # The workflow commits the fixture it records with the pin; the body names it.
+        self.assertIn("`crates/node/tests/fixtures/upgrade/1.0.0-rc.47`: 1.0.0-rc.47's replay fixture", files["body.md"])
 
     def test_skip_writes_nothing_but_the_outputs(self):
         code, log, files = self.run_main("1.0.0-rc.45")

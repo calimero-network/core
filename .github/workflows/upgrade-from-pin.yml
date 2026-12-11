@@ -5,7 +5,9 @@ name: Upgrade path pin
 # `chore(release): upgrade path from X`, on the branch `chore/upgrade-from-X`:
 # `.github/upgrade-from` names X and compat.yaml's `upgrade_from` lists it, so every PR's
 # `Upgrade path` job rolls a cluster on X onto its merod, and the next cut is tested and
-# offered as an in-place upgrade from X. scripts/release/upgrade-from-pin.py decides and
+# offered as an in-place upgrade from X; and crates/node/tests/fixtures/upgrade/X holds X's
+# replay fixture, recorded here with X's own binaries (crates/node/tests/fault/upgrade_fixture.py),
+# which `upgrade_replay` replays and ci-checks.yml's Scope job requires of the pin. scripts/release/upgrade-from-pin.py decides and
 # writes; it opens nothing when the pin already names X or a later release, or when
 # compat.yaml declares a hard cutover newer than X (X cannot roll in place onto master,
 # so it is not listed and the `hard-cutover:` pin stays). Then the pull requests an
@@ -24,7 +26,7 @@ on:
         required: true
         type: string
       dry_run:
-        description: "Write the pin and the body to the summary, push nothing"
+        description: "Write the pin and the body to the summary, upload the fixture as an artifact, push nothing"
         required: false
         default: false
         type: boolean
@@ -39,7 +41,7 @@ on:
         required: true
         type: string
       dry_run:
-        description: "Write the pin and the body to the summary, push nothing"
+        description: "Write the pin and the body to the summary, upload the fixture as an artifact, push nothing"
         required: false
         default: true
         type: boolean
@@ -56,7 +58,7 @@ jobs:
   pin:
     name: Point the upgrade path at the cut
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       # Master as it is now, not the cut's commit: the pull request goes onto master.
       - name: Checkout master
@@ -104,6 +106,34 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # The pin's replay fixture, recorded with the binaries the step above fetched (the
+      # cut's own linux x86_64 merod and meroctl, and its kv fixture): the pull request
+      # carries it, or its Scope job fails (scripts/check-replay-fixture.py).
+      - name: Record the replay fixture
+        if: steps.plan.outputs.action == 'open'
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          out="crates/node/tests/fixtures/upgrade/$VERSION"
+          python3 -I crates/node/tests/fault/upgrade_fixture.py --from-dir "$RUNNER_TEMP/upgrade-from" --out "$out"
+          python3 -I scripts/check-replay-fixture.py
+          {
+            echo
+            echo "Replay fixture \`$out\`:"
+            echo '```'
+            ls -l "$out"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the replay fixture
+        if: steps.plan.outputs.action == 'open' && inputs.dry_run == true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: replay-fixture-${{ inputs.version }}
+          path: crates/node/tests/fixtures/upgrade/${{ inputs.version }}
+          if-no-files-found: error
+
       - name: Mint a token for this repository
         if: steps.plan.outputs.action == 'open' && inputs.dry_run != true
         id: token
@@ -131,7 +161,7 @@ jobs:
           git config user.name "${SLUG}[bot]"
           git config user.email "${uid}+${SLUG}[bot]@users.noreply.github.com"
           git checkout -B "$BRANCH"
-          git add -- .github/upgrade-from compat.yaml
+          git add -- .github/upgrade-from compat.yaml "crates/node/tests/fixtures/upgrade/$VERSION"
           git commit -q -m "$TITLE"
           # The branch is the workflow's: a re-run rebuilds it from master.
           git push --force "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" "HEAD:refs/heads/$BRANCH"

@@ -190,6 +190,9 @@ def body(version: str, previous_pin: str, p: Plan) -> str:
         f"- `compat.yaml` `upgrade_from`: {', '.join(f'`{v}`' for v in p.upgrade_from)}. The next cut is tested as "
         f"an in-place upgrade from {version} (`Upgrade range` on its PR), `Release cut compatibility` finds "
         f"{version} listed, and mdma offers clusters on it the jump in place.",
+        f"- `crates/node/tests/fixtures/upgrade/{version}`: {version}'s replay fixture, recorded by the workflow "
+        f"with {version}'s own binaries (`crates/node/tests/fault/upgrade_fixture.py`). `upgrade_replay` replays "
+        "it on this tree, and `scripts/check-replay-fixture.py` requires it of the pin.",
     ]
     if p.dropped:
         lines.append(
