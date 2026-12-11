@@ -174,7 +174,9 @@ and each cut of it is numbered by CI; the rules above still apply to every title
   Deciding to cut a release and merging this pull request is
   a human's call; an agent drafts one only when asked. It runs `e2e.yml` in full
   before it merges (any other PR runs it after, on master): the merge publishes. Cut
-  it from a green master, with no open `master is red` issue.
+  it from a green master, with no open `master is red` issue. Its
+  `Release cut compatibility` check prints what the cut breaks and fails a flag day
+  the body does not acknowledge (below, "Cutting a flag day").
 - **Release notes, not a changelog file.** Core keeps no `CHANGELOG.md`: a
   hand-written one conflicted in nearly every pull request. The release's notes
   are generated when it is created (`gh release create --generate-notes`): every
@@ -200,6 +202,55 @@ and each cut of it is numbered by CI; the rules above still apply to every title
   [CONTRIBUTING.md, "Cutting a release"](CONTRIBUTING.md#cutting-a-release) and
   [Compatibility](docs/src/content/docs/operate/compatibility.mdx).
 
+### Cutting a flag day
+
+A cut is a flag day for the clusters on the release before it when that release
+cannot roll onto it in place: compat.yaml declares a `hard-cutover` break with
+`since` after the previous published release and up to this cut, or its
+`upgrade_from` does not list the previous release (mdma offers only the jumps it
+lists). Every such cluster is recreated, and, with no data carried, every app on it
+starts empty. 1.0.0-rc.46 was one (core#6008, core#6009) and nobody noticed until
+after it was published; a cut now says so before it merges.
+
+The `Release cut compatibility` check (`release-cut-compat.yml`, on every pull
+request; any title but `chore(release): cut X.Y.Z` passes) runs
+`scripts/release-cut.py check-compat`. It names the cut (`X.Y.Z-rc.N`, as
+`release.yml` will), takes the previous published release (the highest candidate or
+final tag from 1.0.0 on below it), and prints:
+
+```text
+This cut of 1.0.0 is named 1.0.0-rc.46; the previous published release is 1.0.0-rc.45.
+Hard cutovers this cut introduces (compat.yaml breaks, since in (1.0.0-rc.45, 1.0.0-rc.46]):
+  - since 1.0.0-rc.46 core#6008 core#6009: Receipt v2 changes the digest a job node signs ...
+compat.yaml upgrade_from does not list 1.0.0-rc.45 (empty): mdma offers no in-place jump from it onto this cut.
+FLAG DAY: every cluster on 1.0.0-rc.45 is recreated on 1.0.0-rc.46, not rolled; with no data carried, every app on it starts empty.
+::error::this cut is a flag day for clusters on 1.0.0-rc.45: the PR body needs a line `Flag day accepted: ...` and a line `Data: ...`
+```
+
+A flag day passes only when the release pull request's body carries both lines
+(leading `-` or `**` are fine; lines in HTML comments or code blocks do not count):
+
+- `Flag day accepted: <why this release recreates clusters, and who agreed>`
+- `Data: none carried`, or `Data: <the migration that carries the data>`
+
+Once compat.yaml names a `baseline` (after 1.0.0 is final), `Data: none carried`
+fails outright, as mdma refuses a release that names a baseline with
+`data_handoff: none`: a flag day after a promoted release carries its data
+("Flag day", below). A hard cutover whose `since` is after the cut's name fails too:
+set it to the name the check prints.
+
+Run it before opening the pull request, with the body in a file:
+
+```bash
+python3 scripts/release-cut.py check-compat --body pr-body.md
+```
+
+It reads the tags with `git ls-remote --tags origin` (`--tags FILE` lists them
+instead) and checks the tree's release as a cut (`--subject` checks a title).
+Edit the body and the check runs again. To make it gate merges, add
+`Release cut compatibility` to the required status checks of the `master` ruleset;
+it reports in the merge queue as skipped, which passes.
+
 ### compat.yaml
 
 `compat.yaml` at the root declares what this release line promises, and
@@ -223,6 +274,9 @@ Who reads it:
   once (and nothing else moves it). Which part moves is `compat.py part`.
 - `E2E` on a release-cut PR: `Upgrade range` runs the upgrade path from every build in
   `upgrade_from`, besides `Upgrade path` from `.github/upgrade-from` on every PR.
+- `Release cut compatibility` on a release-cut PR: the hard cutovers since the
+  previous published release, and whether `upgrade_from` lists it ("Cutting a flag
+  day", above).
 - The promotion of `releases/production.yaml`: a move across a `hard-cutover` break is
   a flag day (`compat.py cutovers FROM TO` exits 4), which needs two approvers and a
   fresh backup; `compat.py notes FROM TO` lists the breaks for the PR body.

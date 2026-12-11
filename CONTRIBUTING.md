@@ -74,6 +74,10 @@ pointed at the latest published release:
   mdma's `release_compat` CUTOVERS gets the release. Its PR set the pin to
   `hard-cutover: ...`; the release PR after it sets the pin back to a version
   once the cutover release is published.
+- **Flag days.** A cut the release before cannot roll onto (a hard cutover since
+  it, or `upgrade_from` not listing it) fails `Release cut compatibility` until
+  its body says `Flag day accepted: <why>` and `Data: none carried` or
+  `Data: <the migration>` ([RELEASING.md, "Cutting a flag day"](RELEASING.md#cutting-a-flag-day)).
 
 ## Git hooks
 

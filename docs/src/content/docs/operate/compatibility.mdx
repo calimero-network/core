@@ -263,6 +263,13 @@ A hard cutover is declared in the PR that ships it, before the release:
    line in mdma's `CUTOVERS` (`shared/mdma_common/release_compat.py`) naming the
    first release of the new epoch, so mdma refuses a rollout across it.
 
+The release pull request that first ships it then says so too: its
+`Release cut compatibility` check lists the hard cutovers since the previous
+published release and fails until the body carries `Flag day accepted: <why>`
+and `Data: none carried` or `Data: <the migration>`; once `compat.yaml` names a
+`baseline`, `Data: none carried` fails
+([RELEASING.md, "Cutting a flag day"](https://github.com/calimero-network/core/blob/master/RELEASING.md#cutting-a-flag-day)).
+
 ## Changing a stored format
 
 A stored or replicated shape (a row, a log entry, a snapshot frame, a sealed
@@ -293,6 +300,7 @@ test>`. A shape with no reader is a hard cutover.
 | Format markers | the node, at start and at apply | A store, snapshot or app entry of a later format: refused by its version, never misread |
 | `Compatibility` | `ci-checks.yml` (part of the required `Rust` check), `scripts/check-api-compat.py` | A route or JSON field removed without a deprecation past its `remove_after` or a `[[cutover]]`; the WIT changed without a version bump, or a non-additive WIT change without a cutover (going back to the WIT of the release `Cargo.toml` names, which withdraws what no release shipped, passes); an ABI version dropped |
 | `Rust tests (2/4)`: "Apps of the previous release, on this tree's node" | `ci-checks.yml` (part of `Rust`) | The last published release's `kv-store-test-fixture.mpk` failing to install, run or upgrade to this tree's build on this tree's node (`crates/node/tests/previous-release/kv-store.json`) |
+| `Release cut compatibility` | `release-cut-compat.yml`, `scripts/release-cut.py check-compat` | A release cut (`chore(release): cut X.Y.Z`) that the previous published release cannot roll onto (a `hard-cutover` in `compat.yaml` since it, or `upgrade_from` not listing it) without `Flag day accepted:` and `Data:` lines in its body; `Data: none carried` once `compat.yaml` names a `baseline` |
 | `Compatibility door` | `pr-description.yml`, `scripts/check-compat-door.py` | `Door: one-way` with neither `Reader:` nor `Hard cutover:` (and `!` in the title); a format version moved with no door stated |
 | `Upgrade path` | `ci-checks.yml` (required through `Rust`), `crates/node/tests/fault/upgrade_path.py` | A cluster started on the release in `.github/upgrade-from`, written to, rolled onto this tree's `merod` as mdma rolls a Cloud cluster, then read back: anything lost fails it; a `hard-cutover:` line there reports the cutover instead of running |
 | `clients against merod` | `e2e.yml` | mero-js's or calimero-client-py's tests failing against this tree's `merod` |
