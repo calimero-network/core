@@ -1893,6 +1893,19 @@ async fn check_assertion_for(
     Ok((owner, app))
 }
 
+/// `403 ASSERTION_REFUSED` before any challenge: every passkey of the account was made on an
+/// app's own site, and such a passkey approves nothing on the consent page, so asking for
+/// one would only end in a refused assertion.
+/// Spec: [The consent page](https://calimero-network.github.io/core/protocol/consent-page/)
+fn no_passkey_for_page() -> ApiError {
+    ApiError::new(
+        403,
+        "ASSERTION_REFUSED",
+        "your passkeys were made inside an app and cannot approve here; \
+         add a passkey to your account on Cloud, then approve again",
+    )
+}
+
 /// `403 SIGN_COUNT_REPLAYED`: the assertion's signature counter is not past
 /// the one the cluster last saw for the passkey, the signal of a copied
 /// authenticator. Not a `401`: a client takes that for an expired session.
@@ -2267,6 +2280,27 @@ async fn step_up(
     // `Value`'s `Display` is its compact JSON and cannot fail.
     let args_bytes = args.to_string().into_bytes();
     let Some(confirm) = confirm else {
+        // Only the passkeys that may answer here: the consent page is no app's site, so a
+        // passkey held to an app's site (`site_admits`) is never offered there.
+        let creds: Vec<String> = node.sys(|s| {
+            s.accounts
+                .records
+                .get(&account)
+                .map(|a| {
+                    a.passkeys
+                        .iter()
+                        .filter(|c| {
+                            !p.consent_page
+                                || site_admits(a.passkey_sites.get(&c.id).map(String::as_str), None)
+                        })
+                        .map(|c| c.id.clone())
+                        .collect()
+                })
+                .unwrap_or_default()
+        });
+        if p.consent_page && creds.is_empty() {
+            return Err(no_passkey_for_page());
+        }
         let nonce = random::<16>();
         let challenge = confirm_challenge(app_id, method, &args_bytes, &nonce);
         let id = put_pending(
@@ -2283,13 +2317,6 @@ async fn step_up(
             },
             None,
         )?;
-        let creds: Vec<String> = node.sys(|s| {
-            s.accounts
-                .records
-                .get(&account)
-                .map(|a| a.passkeys.iter().map(|c| c.id.clone()).collect())
-                .unwrap_or_default()
-        });
         // A session opened on a registered origin steps up there, under its rp-id.
         let rp_id = p
             .session

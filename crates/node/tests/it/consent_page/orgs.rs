@@ -699,3 +699,46 @@ async fn an_apps_frontend_changes_and_deletes_its_server_on_the_page() {
     };
     assert_eq!(status(&e), 404, "{e}");
 }
+
+/// Someone who signed up inside an app's frontend holds a passkey held to that site, which
+/// approves nothing on the node's page: the page says so at once, rather than asking for that
+/// passkey and refusing its assertion each time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_passkey_made_inside_an_app_is_not_asked_for_on_the_page() {
+    let c = Cluster::start_with(3, |cfg| cfg.apps_domain = Some("localhost".into())).await;
+    let (alice, _) = signed_up(&c, 0, "alice").await;
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[11; 32]);
+    let (v1, _) = release("1.0.0", &kv_wasm(), &publisher, &Declares::default());
+    let _ = alice.packages().upload(v1, None).await.unwrap();
+
+    let port = url::Url::parse(&c.urls[1]).unwrap().port().unwrap();
+    let app_origin = format!(
+        "http://{}.localhost:{port}",
+        calimero_node::app_host::label(PACKAGE)
+    );
+    let in_app = c.client(1);
+    let mut carol_pk = SoftAuthenticator::new("localhost", &app_origin);
+    let _s = in_app
+        .sign_up_at(&mut carol_pk, "carol", Some(&app_origin))
+        .await
+        .unwrap();
+    let made = post(
+        &in_app,
+        "consent/requests",
+        json!({
+            "kind": "createOrg",
+            "subject": { "name": "ws3" },
+            "returnTo": format!("{app_origin}/1.0.0/"),
+        }),
+    )
+    .await
+    .unwrap();
+    let page = Page::new(made["url"].as_str().unwrap());
+
+    let (code, asked) = page.post("approve", json!({})).await;
+    assert_eq!(
+        (code, asked["error"].as_str()),
+        (403, Some("ASSERTION_REFUSED")),
+        "{asked}"
+    );
+}
