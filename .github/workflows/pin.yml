@@ -1,0 +1,79 @@
+name: Pin
+
+# The platform pin job (RELEASING.md, "Pins"). A merge that changes releases/*.yaml applies
+# the files to each environment's mdma manager: `POST /api/machine/releases/pin`, once per
+# (release, ring), authenticated by a GitHub OIDC token whose audience is the manager's URL.
+# mdma accepts the token only from this workflow on master (repository, job_workflow_ref and
+# ref), so nothing else, and no person, sets production's pins. The calls are idempotent: an
+# unchanged pin is a no-op, and a ring-less pin older than the active one is refused
+# (roll forward). A dispatch re-applies the files, e.g. after a database restore.
+on:
+  push:
+    branches: ["master"]
+    paths:
+      - "releases/**"
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Which environment to apply
+        type: choice
+        options: [both, staging, production]
+        default: both
+      dry_run:
+        description: Print the calls without making them
+        type: boolean
+        default: true
+
+permissions: {}
+
+# Never cancelled: a pin half-applied is re-applied by the next run, not raced.
+concurrency:
+  group: pin-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  production:
+    name: Pin production
+    if: github.ref == 'refs/heads/master' && (github.event_name == 'push' || inputs.environment != 'staging')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Branch policy master only; no reviewers: the promotion PR's review is the gate.
+    environment: pin-production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Refuses a pre-release, and a core tag that is not its candidate's commit, before
+      # any call; the manager refuses a pre-release again on its side.
+      - name: Apply releases/production.yaml
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || '' }}
+        run: python3 scripts/release/pins.py apply production ${DRY_RUN:+--dry-run}
+
+  staging:
+    name: Pin staging
+    if: github.ref == 'refs/heads/master' && (github.event_name == 'push' || inputs.environment != 'production')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: pin-staging
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The candidate ring gets staging's set; the production-line and services rings get
+      # production's, so a production promotion moves them too.
+      - name: Apply releases/staging.yaml
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || '' }}
+        run: python3 scripts/release/pins.py apply staging ${DRY_RUN:+--dry-run}

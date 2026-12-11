@@ -1,0 +1,36 @@
+name: Release drift
+
+# The drift check (RELEASING.md, "Pins"): staging's production-line and services rings, and
+# production's live pin and release-catalog row, against releases/production.yaml. Reads
+# each manager's `GET /api/machine/releases/state` with a GitHub OIDC token (mdma accepts
+# this workflow on master as a reader). A failure blocks promotion: `Release records`
+# refuses a production change while the last run on master is red.
+# Not compared yet: host TCB, microcode and machine shapes.
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-drift
+  cancel-in-progress: false
+
+jobs:
+  drift:
+    name: Drift
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare staging and production with releases/production.yaml
+        run: python3 scripts/release/pins.py drift
