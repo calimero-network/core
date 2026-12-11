@@ -1,0 +1,23 @@
+{
+  "kind": "calimero.registry.deny-list",
+  "schema": 1,
+  "signerId": "did:key:z6MkwVDfCg9LbbY6xjH3EZk8YSFQZujV5Y4y1ZWeER9tDiN3",
+  "sequence": 2,
+  "entries": [
+    {
+      "package": "com.calimero.chat",
+      "version": "3.1.2",
+      "reason": "never promoted"
+    },
+    {
+      "package": "com.calimero.kv-store",
+      "version": "0.0.99-rc.1",
+      "reason": "never promoted: ünïcode"
+    }
+  ],
+  "signature": {
+    "algorithm": "ed25519",
+    "publicKey": "_RckOFqgx1tk-3jNYC-h2ZH96_drE8WO1wLqyDXp9hg",
+    "signature": "kwlwzXQuJ_SJ0sJej-5Lf3ThE6pyhjVtd5uTVT5rvUl5v9g-Jr9LA4KkMfNUUM8pyVCfV_HyiFrI_6hUndYPAw"
+  }
+}

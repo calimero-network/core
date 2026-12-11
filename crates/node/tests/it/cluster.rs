@@ -21,6 +21,7 @@ mod apps;
 mod attestation;
 mod calls;
 mod cluster_version;
+mod deny_list;
 mod frontends;
 mod governance;
 mod membership;
@@ -351,14 +352,21 @@ fn variant(wasm: &[u8], tag: &str) -> Vec<u8> {
 }
 
 /// A registry serving `{base}/artifacts/{package}/{version}/{package}-{version}.mpk`,
-/// counting what it is asked for.
+/// counting what it is asked for, and `{base}/api/deny-list` once it has lists.
 #[derive(Clone, Default)]
 struct FakeRegistry {
     files: std::sync::Arc<std::sync::Mutex<BTreeMap<String, Vec<u8>>>>,
     hits: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    /// `None`: the route answers `404`, as a registry without it does.
+    deny_lists: std::sync::Arc<std::sync::Mutex<Option<Vec<Value>>>>,
 }
 
 impl FakeRegistry {
+    /// Serve `lists` at `GET /api/deny-list`; `None`: answer `404`.
+    fn serve_deny_lists(&self, lists: Option<Vec<Value>>) {
+        *self.deny_lists.lock().unwrap() = lists;
+    }
+
     fn publish(&self, package: &str, version: &str, mpk: Vec<u8>) {
         let _prev = self
             .files
@@ -381,22 +389,36 @@ impl FakeRegistry {
         use axum::http::StatusCode;
         use axum::response::IntoResponse;
         let reg = self.clone();
-        let app = axum::Router::new().route(
-            "/artifacts/{package}/{version}/{file}",
-            axum::routing::get(
-                move |Path((package, version, _file)): Path<(String, String, String)>| {
-                    let reg = reg.clone();
+        let lists = std::sync::Arc::clone(&self.deny_lists);
+        let app = axum::Router::new()
+            .route(
+                "/api/deny-list",
+                axum::routing::get(move || {
+                    let lists = lists.lock().unwrap().clone();
                     async move {
-                        let key = format!("{package}@{version}");
-                        reg.hits.lock().unwrap().push(key.clone());
-                        match reg.files.lock().unwrap().get(&key) {
-                            Some(b) => (StatusCode::OK, b.clone()).into_response(),
+                        match lists {
+                            Some(l) => axum::Json(json!({ "lists": l })).into_response(),
                             None => StatusCode::NOT_FOUND.into_response(),
                         }
                     }
-                },
-            ),
-        );
+                }),
+            )
+            .route(
+                "/artifacts/{package}/{version}/{file}",
+                axum::routing::get(
+                    move |Path((package, version, _file)): Path<(String, String, String)>| {
+                        let reg = reg.clone();
+                        async move {
+                            let key = format!("{package}@{version}");
+                            reg.hits.lock().unwrap().push(key.clone());
+                            match reg.files.lock().unwrap().get(&key) {
+                                Some(b) => (StatusCode::OK, b.clone()).into_response(),
+                                None => StatusCode::NOT_FOUND.into_response(),
+                            }
+                        }
+                    },
+                ),
+            );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let _serving = tokio::spawn(async move { axum::serve(listener, app).await });
