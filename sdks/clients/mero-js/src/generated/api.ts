@@ -6231,7 +6231,7 @@ export interface components {
             version: string;
             profile: string;
         };
-        /** @description A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` and `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, `memory`, or `sealed` under a key it holds in memory) only from a job node, never from this API. */
+        /** @description A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey`, `slots` (the runs it takes at once, which its quote binds) and `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, `memory`, or `sealed` under a key it holds in memory) only from a job node, never from this API. */
         AttestationDoc: {
             quote: string;
             transportKey: string;
@@ -6247,6 +6247,8 @@ export interface components {
             kms?: components["schemas"]["KmsKeys"];
             jobKey?: string;
             clusterIdentity?: string;
+            /** Format: int64 */
+            slots?: number;
             interval?: components["schemas"]["IntervalProof"];
             scratch?: string;
         };
@@ -6312,7 +6314,7 @@ export interface components {
          * @enum {string}
          */
         NodeRole: "replica" | "job";
-        /** @description A registered node: its id, address, zone, role and (a job node's) compute pool, absent for none. */
+        /** @description A registered node: its id, address, zone, role and (a job node's) compute pool, absent for none, and the runs a job node reported taking at once (absent until the leader admitted it). */
         NodeRecord: {
             /** Format: int64 */
             id: number;
@@ -6320,6 +6322,8 @@ export interface components {
             zone: string;
             role: components["schemas"]["NodeRole"];
             pool?: string;
+            /** Format: int64 */
+            slots?: number;
         };
         /** @description The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default). */
         Quotas: {

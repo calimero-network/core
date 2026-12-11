@@ -1034,6 +1034,7 @@ fn an_organizations_slice_is_imported_once_with_the_operators_signature() {
                     zone: String::new(),
                     role: crate::types::NodeRole::Replica,
                     pool: String::new(),
+                    slots: 0,
                 })
                 .to_vec(),
         })

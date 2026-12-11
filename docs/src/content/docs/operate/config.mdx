@@ -55,7 +55,7 @@ mode `0600`.
 | `kms-disk-evidence` | path | none | The `merod kms disk-key --evidence-out` record to report in the attestation; required with a key from mero-kms unless the data directory is in memory; [merod](/operate/merod/#kms-disk-key) |
 | `job-node` | bool | `false` | Run as a job node; [merod](/operate/merod/#node-flags) |
 | `cluster-identity` | hex string | none | With `job-node`: the cluster's identity key (`meroctl ops cluster`). |
-| `job-slots` | integer | `2` | With `job-node`: compute runs taken at once. |
+| `job-slots` | integer | `2` | With `job-node`: compute runs taken at once, 1 to 64; the cluster grants this node exactly that many. |
 | `rp-id` | string | `"localhost"` | [Authentication](/operate/auth/#passkeys) |
 | `origins` | list of URLs | `["http://localhost:3000"]` | [Authentication](/operate/auth/#passkeys) |
 | `ops-token` | string | none | [Authentication](/operate/auth/#the-ops-token) |

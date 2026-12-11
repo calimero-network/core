@@ -419,7 +419,8 @@ final class ReceiptTests: XCTestCase {
                 transportKey: hexBytes(b["transportKey"]?.stringValue ?? ""),
                 jobKey: hexBytes(b["jobKey"]?.stringValue ?? ""),
                 release: b["release"]?.stringValue ?? "", cluster: b["cluster"]?.stringValue ?? "",
-                node: UInt64(b["node"]?.doubleValue ?? 0), clusterIdentity: identity)
+                node: UInt64(b["node"]?.doubleValue ?? 0), clusterIdentity: identity,
+                slots: UInt32(b["slots"]?.doubleValue ?? 0))
             XCTAssertEqual(Hex.encode(got), b["binding"]?.stringValue)
         }
     }
@@ -686,6 +687,9 @@ final class ReceiptTests: XCTestCase {
                 { $0[["jobAttestations", k, "clusterIdentity"]] = .string(String(repeating: "22", count: 32)) },
                 "another cluster identity"
             ),
+            Edit("no slots", { $0[["jobAttestations", k, "slots"]] = nil }, "slots are not a count"),
+            Edit("zero slots", { $0[["jobAttestations", k, "slots"]] = 0 }, "slots are not a count"),
+            Edit("too many slots", { $0[["jobAttestations", k, "slots"]] = 65 }, "slots are not a count"),
             Edit("no identity", { $0[["jobAttestations", k, "clusterIdentity"]] = nil }, "another cluster identity"),
             Edit(
                 "receipt of another identity", { $0[["cluster"]] = .string(String(repeating: "22", count: 32)) },
@@ -708,22 +712,27 @@ final class ReceiptTests: XCTestCase {
 
     func testRefusesAJobQuoteThatBindsAnotherKeyNodeOrIdentity() async throws {
         let k = JSONPathItem.key(jobKey)
-        func rebind(_ r: inout JSONValue, key: String? = nil, node: UInt64? = nil, identity: String? = nil) {
+        func rebind(
+            _ r: inout JSONValue, key: String? = nil, node: UInt64? = nil, identity: String? = nil,
+            slots: UInt32? = nil
+        ) {
             let d = r[["jobAttestations", k]] ?? .null
             let suffix = jobKeyBinding(
                 transportKey: hexBytes(d["transportKey"]?.stringValue ?? ""), jobKey: hexBytes(key ?? jobKey),
                 release: d["release"]?["version"]?.stringValue ?? "", cluster: d["cluster"]?.stringValue ?? "",
                 node: node ?? UInt64(d["node"]?.doubleValue ?? 0),
-                clusterIdentity: hexBytes(identity ?? d["clusterIdentity"]?.stringValue ?? ""))
+                clusterIdentity: hexBytes(identity ?? d["clusterIdentity"]?.stringValue ?? ""),
+                slots: slots ?? UInt32(d["slots"]?.doubleValue ?? 0))
             r[["jobAttestations", k, "quote"]] = .string(
                 Self.mockQuote(hexBytes(d["nonce"]?.stringValue ?? ""), suffix))
         }
-        for over in 0..<3 {
+        for over in 0..<4 {
             var r = goodReceipt
             switch over {
             case 0: rebind(&r, key: String(repeating: "08", count: 32))
             case 1: rebind(&r, node: 5)
-            default: rebind(&r, identity: String(repeating: "22", count: 32))
+            case 2: rebind(&r, identity: String(repeating: "22", count: 32))
+            default: rebind(&r, slots: 64)
             }
             try await attestedAs(r, "does not bind")
         }

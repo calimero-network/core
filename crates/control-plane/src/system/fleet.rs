@@ -14,6 +14,7 @@
     reason = "the arms moved here from `system.rs` read its items"
 )]
 use super::*;
+use crate::limits::MAX_JOB_SLOTS;
 
 /// The operator's prices, in micro-units of the billing currency per unit.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -173,6 +174,21 @@ const NODE_KEEPS_A_REPLICA: Rejection = Rejection::new(
 );
 /// A node removed that the fleet does not hold.
 const NO_SUCH_NODE: Rejection = Rejection::new(RejectionKind::Rejected, "no such node");
+/// A job node's slots outside 1 to [`MAX_JOB_SLOTS`].
+const BAD_SLOTS: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a job node takes between 1 and 64 runs at once",
+);
+/// Slots reported for a registration the node has since replaced.
+const STALE_REGISTRATION: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "the node was registered again since that report",
+);
+/// A node registered, or founded, with slots: only an attested job node's report sets them.
+const SLOTS_NOT_GIVEN: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a node's slots come from its attestation, never its registration",
+);
 /// A payer's quotas named with no payer or more than [`MAX_PAYER_BYTES`].
 const BAD_PAYER: Rejection = Rejection::new(
     RejectionKind::Rejected,
@@ -253,6 +269,9 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
         SystemCmd::SetPriceTable { table, .. } => set_price_table(state, table),
         SystemCmd::RemoveNode { id, .. } => remove_node(state, id),
         SystemCmd::DrainNode { id, .. } => drain_node(state, id),
+        SystemCmd::SetJobNodeSlots { id, epoch, slots } => {
+            set_job_node_slots(state, id, epoch, slots)
+        }
         SystemCmd::SetQuotas { quotas, .. } => {
             *state.fleet.quotas = quotas;
             state.grant_runs();
@@ -278,6 +297,9 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
 /// Register a node (again): its role fixed, its address its own; a new epoch
 /// for its id, and no longer removed.
 fn register_node(state: &mut SystemState, node: NodeRecord) -> Result<Value, Rejection> {
+    if node.slots != 0 {
+        return Err(SLOTS_NOT_GIVEN);
+    }
     if state
         .fleet
         .nodes
@@ -299,6 +321,30 @@ fn register_node(state: &mut SystemState, node: NodeRecord) -> Result<Value, Rej
     let _was = state.fleet.removed_nodes.remove(&node.id);
     let _undrained = state.fleet.draining_nodes.remove(&node.id);
     let _prev = state.fleet.nodes.insert(node.id, node);
+    state.grant_runs();
+    Ok(Value::Null)
+}
+
+/// Record a job node's reported slots: for its current registration, within [`MAX_JOB_SLOTS`].
+fn set_job_node_slots(
+    state: &mut SystemState,
+    id: u64,
+    epoch: u64,
+    slots: u32,
+) -> Result<Value, Rejection> {
+    if slots == 0 || slots as usize > MAX_JOB_SLOTS {
+        return Err(BAD_SLOTS);
+    }
+    if state.fleet.node_epoch.get(&id).copied().unwrap_or(0) != epoch {
+        return Err(STALE_REGISTRATION);
+    }
+    let node = state
+        .fleet
+        .nodes
+        .get_mut(&id)
+        .filter(|n| n.role == NodeRole::Job)
+        .ok_or(NO_SUCH_NODE)?;
+    node.slots = slots;
     state.grant_runs();
     Ok(Value::Null)
 }
@@ -431,6 +477,9 @@ fn genesis(
     }
     if let Some(key) = &operator_key {
         hex32(&key.key).ok_or(BAD_OPERATOR_KEY)?;
+    }
+    if nodes.iter().any(|n| n.slots != 0) {
+        return Err(SLOTS_NOT_GIVEN);
     }
     *state.fleet.operator_key = operator_key;
     if governance.releases == Authority::Operator {

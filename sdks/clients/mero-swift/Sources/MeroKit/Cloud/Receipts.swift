@@ -197,7 +197,7 @@ private let jobReceiptDomain = Data("calimero.job.receipt.v1\0".utf8)
 private let jobReportDomain = Data("calimero.compute.report.v1\0".utf8)
 private let jobReportLogDomain = Data("calimero.compute.report.log.v1\0".utf8)
 private let jobAssignmentDomain = Data("calimero.compute.assignment.digest.v1\0".utf8)
-private let jobKeyDomain = Data("calimero.tee-attest.job-key.v1".utf8)
+private let jobKeyDomain = Data("calimero.tee-attest.job-key.v2".utf8)
 private let receiptKeyDomain = Data("calimero.tee-attest.receipt-key.v3".utf8)
 private let receiptVersionSigned: UInt32 = 1
 private let receiptVersionJobs: UInt32 = 2
@@ -258,14 +258,27 @@ public func receiptKeyBinding(_ receiptKey: Data, governance: JSONValue, cluster
 
 /// What a job-node attestation's quote binds after the nonce (core's
 /// `job_key_binding`): both keys, the release and cluster (length-prefixed),
-/// the node id, and the cluster identity when there is one.
+/// the node id, the cluster identity when there is one, and the runs the node
+/// takes at once (`slots`, u32).
 /// (== mero-js `jobKeyBinding`, as bytes.)
 public func jobKeyBinding(
-    transportKey: Data, jobKey: Data, release: String, cluster: String, node: UInt64, clusterIdentity: Data?
+    transportKey: Data, jobKey: Data, release: String, cluster: String, node: UInt64, clusterIdentity: Data?,
+    slots: UInt32
 ) -> Data {
     sha256(
         jobKeyDomain + transportKey + jobKey + prefixed(release) + prefixed(cluster) + BigEndian.u64(node)
-            + (clusterIdentity ?? Data()))
+            + (clusterIdentity ?? Data()) + BigEndian.u32(slots))
+}
+
+/// The most runs a job node may report taking at once (core's `MAX_JOB_SLOTS`).
+private let maxJobSlots = 64.0
+
+/// The runs a job node's attestation says it takes at once: 1 to `maxJobSlots`.
+private func jobSlots(_ value: JSONValue?) throws -> UInt32 {
+    guard let n = value?.doubleValue, n >= 1, n <= maxJobSlots, n == n.rounded() else {
+        throw ReceiptError("its attestation's slots are not a count of 1 to 64")
+    }
+    return UInt32(n)
 }
 
 /// The 32 bytes of a hash spelled as the wire spells it: 64 lowercase hex digits (core's `hash_bytes`).
@@ -767,7 +780,8 @@ private func verifyJobKeyAttestation(
     let binding = jobKeyBinding(
         transportKey: try strictHex(doc["transportKey"], "the transport key", 32),
         jobKey: try Hex.decode(key, label: "the job key", bytes: 32), release: version, cluster: cluster,
-        node: node, clusterIdentity: try strictHex(doc["clusterIdentity"], "the cluster identity", 32))
+        node: node, clusterIdentity: try strictHex(doc["clusterIdentity"], "the cluster identity", 32),
+        slots: try jobSlots(doc["slots"]))
     try await verifyQuoteBinding(
         quoteDoc(doc["quote"]?.stringValue ?? "", doc), nonce: nonce, suffix: binding, policy: policy,
         what: "job key", session: session)
@@ -984,7 +998,9 @@ enum ReceiptSchema {
             "release": structure(["version": str, "profile": str], open: true), "cluster": str, "node": u64,
             "mock": bool,
         ],
-        optional: ["receiptKey": str, "governance": obj, "kms": obj, "jobKey": str, "clusterIdentity": str],
+        optional: [
+            "receiptKey": str, "governance": obj, "kms": obj, "jobKey": str, "clusterIdentity": str, "slots": u64,
+        ],
         open: true)
     static let stepRun = structure(
         [

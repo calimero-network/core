@@ -7,8 +7,8 @@ use serde_json::json;
 
 use super::{
     OrgQuotas, PoolConfig, Quotas, Rejection, RunSlot, SystemCmd, SystemMachine, SystemState,
-    RUNS_PER_JOB_NODE,
 };
+use crate::limits::{MAX_JOB_SLOTS, RUNS_PER_JOB_NODE};
 
 /// Apps `a1`, `a2`, `a3` of org `x`, `b1`, `b2` of org `y` and `p` (personal, owner alice).
 fn machine() -> SystemMachine {
@@ -41,6 +41,21 @@ fn machine() -> SystemMachine {
 }
 
 fn job_node(m: &mut SystemMachine, id: u64) {
+    job_node_with_slots(m, id, RUNS_PER_JOB_NODE as u32);
+}
+
+/// Registers job node `id` and records that it reported `slots`.
+fn job_node_with_slots(m: &mut SystemMachine, id: u64, slots: u32) {
+    register_job_node(m, id);
+    m.run(SystemCmd::SetJobNodeSlots {
+        id,
+        epoch: m.state.fleet.node_epoch[&id],
+        slots,
+    })
+    .unwrap();
+}
+
+fn register_job_node(m: &mut SystemMachine, id: u64) {
     let node =
         serde_json::from_value(json!({ "id": id, "addr": format!("http://j{id}"), "role": "job" }))
             .unwrap();
@@ -97,6 +112,13 @@ fn pool_node(m: &mut SystemMachine, id: u64, pool: &str) {
     m.run_authorized(SystemCmd::RegisterNode {
         node,
         proof: serde_json::Value::Null,
+    })
+    .unwrap();
+    // Roomy enough that a pool's `runsPerNode` is the cap.
+    m.run(SystemCmd::SetJobNodeSlots {
+        id,
+        epoch: m.state.fleet.node_epoch[&id],
+        slots: 8,
     })
     .unwrap();
 }
@@ -1160,4 +1182,119 @@ fn export_stream_caps_are_stored_only_when_they_differ_from_the_defaults() {
     let old: Quotas = serde_json::from_value(json!({ "maxAccounts": 7 })).unwrap();
     assert_eq!(old.max_export_streams_per_node, 32);
     assert_eq!(old.max_ref_export_streams_per_node, 24);
+}
+
+#[test]
+fn capacity_follows_the_slots_each_job_node_reported() {
+    let mut m = machine();
+    job_node_with_slots(&mut m, 5, 3);
+    job_node_with_slots(&mut m, 6, 1);
+    assert_eq!(m.state.pool_capacity(""), 4);
+    register_job_node(&mut m, 7);
+    assert_eq!(
+        m.state.pool_capacity(""),
+        4,
+        "a node that has not reported takes none"
+    );
+    for (i, app) in ["a1", "a2", "a3", "b1", "b2", "p"].iter().enumerate() {
+        m.run(acquire(app, &format!("r{i}"), 1)).unwrap();
+    }
+    assert_eq!(granted(&m).len(), 4);
+}
+
+#[test]
+fn a_pool_grants_a_node_no_more_than_its_own_slots() {
+    let mut m = machine();
+    m.run_authorized(SystemCmd::SetPools {
+        pools: BTreeMap::from([(
+            "standard".to_owned(),
+            PoolConfig {
+                runs_per_node: 4,
+                max_memory_mib: 4096,
+            },
+        )]),
+        proof: serde_json::Value::Null,
+    })
+    .unwrap();
+    job_node_with_slots(&mut m, 5, 1);
+    job_node_with_slots(&mut m, 6, 6);
+    assert_eq!(m.state.pool_capacity("standard"), 1 + 4);
+}
+
+#[test]
+fn reported_slots_are_bounded_and_belong_to_the_current_registration() {
+    let mut m = machine();
+    register_job_node(&mut m, 5);
+    let epoch = m.state.fleet.node_epoch[&5];
+    let set = |m: &mut SystemMachine, epoch, slots| {
+        m.run(SystemCmd::SetJobNodeSlots {
+            id: 5,
+            epoch,
+            slots,
+        })
+    };
+    assert!(set(&mut m, epoch, 0).is_err());
+    assert!(set(&mut m, epoch, MAX_JOB_SLOTS as u32 + 1).is_err());
+    assert!(set(&mut m, epoch, MAX_JOB_SLOTS as u32).is_ok());
+    register_job_node(&mut m, 5);
+    assert_eq!(
+        m.state.pool_capacity(""),
+        0,
+        "a new registration reports again"
+    );
+    assert!(
+        set(&mut m, epoch, 2).is_err(),
+        "a report of the earlier registration"
+    );
+    assert!(m
+        .run(SystemCmd::SetJobNodeSlots {
+            id: 9,
+            epoch: 0,
+            slots: 2
+        })
+        .is_err());
+}
+
+#[test]
+fn a_registration_or_genesis_cannot_carry_slots() {
+    let mut m = machine();
+    let with_slots = |id| {
+        serde_json::from_value(json!({
+            "id": id, "addr": format!("http://j{id}"), "role": "job", "slots": 4_294_967_295u64
+        }))
+        .unwrap()
+    };
+    let err = m
+        .run_authorized(SystemCmd::RegisterNode {
+            node: with_slots(5),
+            proof: serde_json::Value::Null,
+        })
+        .unwrap_err();
+    assert!(format!("{err:?}").contains("slots"), "{err:?}");
+    assert_eq!(m.state.pool_capacity(""), 0);
+    let mut fresh = SystemMachine::default();
+    let err = fresh
+        .run_authorized(SystemCmd::Genesis {
+            governance: Default::default(),
+            release: None,
+            operator_key: None,
+            nodes: vec![with_slots(1)],
+        })
+        .unwrap_err();
+    assert!(format!("{err:?}").contains("slots"), "{err:?}");
+}
+
+#[test]
+fn a_later_report_replaces_the_slots_a_node_reported_before() {
+    let mut m = machine();
+    job_node_with_slots(&mut m, 5, 4);
+    assert_eq!(m.state.pool_capacity(""), 4);
+    let epoch = m.state.fleet.node_epoch[&5];
+    m.run(SystemCmd::SetJobNodeSlots {
+        id: 5,
+        epoch,
+        slots: 1,
+    })
+    .unwrap();
+    assert_eq!(m.state.pool_capacity(""), 1);
 }

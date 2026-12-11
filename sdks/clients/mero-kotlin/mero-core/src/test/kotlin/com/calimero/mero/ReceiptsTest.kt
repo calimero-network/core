@@ -494,7 +494,7 @@ class ReceiptsTest {
     fun `rebuilds every job key binding core computes`() {
         for (b in v.getValue("jobKeyBindings").jsonArray.map { it.jsonObject }) {
             val identity = (b["clusterIdentity"] as? JsonPrimitive)?.takeIf { it != JsonNull }?.let { Hex.decode(it.content, "identity", 32) }
-            val got = jobKeyBinding(Hex.decode(s(b, "transportKey"), "key", 32), Hex.decode(s(b, "jobKey"), "key", 32), s(b, "release"), s(b, "cluster"), b.getValue("node").jsonPrimitive.long, identity)
+            val got = jobKeyBinding(Hex.decode(s(b, "transportKey"), "key", 32), Hex.decode(s(b, "jobKey"), "key", 32), s(b, "release"), s(b, "cluster"), b.getValue("node").jsonPrimitive.long, identity, b.getValue("slots").jsonPrimitive.long)
             assertEquals(s(b, "binding"), got)
         }
     }
@@ -670,6 +670,9 @@ class ReceiptsTest {
                 Triple("for another cluster", { r -> doc(r).set("cluster", "eu-other") }, "not node 4 of eu-shared-1"),
                 Triple("for another cluster identity", { r -> doc(r).set("clusterIdentity", "22".repeat(32)) }, "another cluster identity"),
                 Triple("without a cluster identity", { r -> doc(r).remove("clusterIdentity") }, "another cluster identity"),
+                Triple("without slots", { r -> doc(r).remove("slots") }, "slots are not a count"),
+                Triple("with no slots", { r -> doc(r).set("slots", 0) }, "slots are not a count"),
+                Triple("with more slots than a job node may take", { r -> doc(r).set("slots", 65) }, "slots are not a count"),
                 Triple("under another identity", { r -> r.set("cluster", "22".repeat(32)) }, "another cluster identity"),
                 Triple("with a bad nonce", { r -> doc(r).set("nonce", "zz") }, "nonce is not 32 bytes of hex"),
             )
@@ -689,6 +692,7 @@ class ReceiptsTest {
             key: String? = null,
             node: Long? = null,
             identity: String? = null,
+            slots: Long? = null,
         ) {
             val d = r.o("jobAttestations").o(jobKey)
             val suffix =
@@ -699,12 +703,14 @@ class ReceiptsTest {
                     d.t("cluster"),
                     node ?: (d["node"] as JsonPrimitive).long,
                     Hex.decode(identity ?: d.t("clusterIdentity"), "identity", 32),
+                    slots ?: (d["slots"] as JsonPrimitive).long,
                 )
             d.set("quote", mockQuote(Hex.decode(d.t("nonce"), "nonce", 32), suffix))
         }
         attestedAs(goodReceipt().also { rebind(it, key = "08".repeat(32)) }, Regex("does not bind"))
         attestedAs(goodReceipt().also { rebind(it, node = 5) }, Regex("does not bind"))
         attestedAs(goodReceipt().also { rebind(it, identity = "22".repeat(32)) }, Regex("does not bind"))
+        attestedAs(goodReceipt().also { rebind(it, slots = 64) }, Regex("does not bind"))
         runBlocking { verifyJobQuote(jobRunAttestation(jobReceiptOf(js(goodReceipt().also { rebind(it) })), clusterName, jobKey, 4), jobKey, mock, http) }
     }
 

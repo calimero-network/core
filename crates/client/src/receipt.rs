@@ -1352,6 +1352,7 @@ mod tests {
             kms: None,
             job_key: Some(key.clone()),
             cluster_identity: Some("ab".repeat(32)),
+            slots: None,
             interval: None,
             scratch: None,
         };

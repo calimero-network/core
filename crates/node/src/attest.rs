@@ -759,6 +759,7 @@ mod tests {
             kms: None,
             job_key: None,
             cluster_identity: None,
+            slots: None,
             interval: Some(proof),
             scratch: None,
         };
@@ -843,6 +844,7 @@ mod tests {
                 kms: None,
                 job_key: None,
                 cluster_identity: None,
+                slots: None,
                 interval,
                 scratch: None,
             })
