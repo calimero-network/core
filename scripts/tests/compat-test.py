@@ -64,6 +64,14 @@ class Check(unittest.TestCase):
         ok = data(upgrade_from=[], breaks=[BASE["breaks"][1], dict(BASE["breaks"][0], since="1.0.0-rc.43")])
         self.assertEqual(compat.check(ok, "hard-cutover: 1 why", "1.0.0"), [])
 
+    def test_no_build_older_than_a_hard_cutover_is_in_the_range(self):
+        d = data(upgrade_from=["1.0.0-rc.39", "1.0.0-rc.44"])
+        problems = compat.check(d, "1.0.0-rc.44", "1.0.0-rc.45")
+        self.assertEqual(len(problems), 1)
+        self.assertIn("upgrade_from lists 1.0.0-rc.39, but the hard cutover since 1.0.0-rc.40", problems[0])
+        # The build that carries the cutover rolls onto what follows it.
+        self.assertEqual(compat.check(data(upgrade_from=["1.0.0-rc.40"]), "1.0.0-rc.40", "1.0.0-rc.45"), [])
+
     def test_a_break_after_the_baseline_moves_the_major_once(self):
         after = data(baseline="1.0.0", version="1.1.0", upgrade_from=["1.0.0"], breaks=[
             {"since": "1.1.0-rc.50", "kind": "client-visible", "ref": "", "why": "z"}])

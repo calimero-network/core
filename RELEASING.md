@@ -194,13 +194,58 @@ and each cut of it is numbered by CI; the rules above still apply to every title
   binaries and the image, tests the image (`E2E on the merod image`), and then
   publishes. A manual dispatch of `release.yml` builds and tests the version the tree
   states without publishing.
-- **The upgrade path pin.** Once the release's assets are up, a follow-up pull
-  request (`chore(release): upgrade path from X`) sets `.github/upgrade-from` to
-  `X`, at the latest in the next release pull request, and adds `X` to
-  `upgrade_from` in `compat.yaml` (below). Hard cutovers set it to
-  `hard-cutover: ...` instead. See
+- **The upgrade path pin.** Once the cut's assets are up, `release.yml` opens the
+  pull request `chore(release): upgrade path from X` that sets `.github/upgrade-from`
+  to `X` and adds `X` to `upgrade_from` in `compat.yaml` (below, "The upgrade path
+  pin"). Hard cutovers set the pin to `hard-cutover: ...` instead. See
   [CONTRIBUTING.md, "Cutting a release"](CONTRIBUTING.md#cutting-a-release) and
   [Compatibility](docs/src/content/docs/operate/compatibility.mdx).
+
+### The upgrade path pin
+
+Every PR's `Upgrade path` job rolls a cluster on the release in `.github/upgrade-from`
+onto the PR's `merod`, and a release cut's `Upgrade range` rolls one from every build in
+compat.yaml's `upgrade_from`, which is also what `Release cut compatibility` and mdma
+read to decide whether clusters on the previous release roll in place. After a cut
+publishes `X`, both must name `X`, so the next cut is tested as an in-place upgrade from
+it.
+
+[`upgrade-from-pin.yml`](.github/workflows/upgrade-from-pin.yml) does that: `release.yml`
+calls it once the cut's binaries and kv fixture are uploaded (`Open the upgrade path PR`).
+On master's tree it checks that `X` is published (the release is no draft and lists
+`SHA256SUMS`, `kv-store-test-fixture.mpk` and `merod` and `meroctl` for both Linux triples;
+`scripts/fetch-release.sh X` fetches them as the job does, checked against `SHA256SUMS`),
+then [`scripts/release/upgrade-from-pin.py`](scripts/release/upgrade-from-pin.py) writes the
+pin and `upgrade_from` and requires `compat.py check` to pass. As the organization's
+GitHub App, it pushes the branch `chore/upgrade-from-X` (rebuilt from master on a re-run)
+and opens, or refreshes, the pull request `chore(release): upgrade path from X`; its own
+`Upgrade path` run is the first from `X`. Then it closes the pull requests an earlier
+cut's run left open (`scripts/close-superseded-pins.py --kind upgrade-from`, below, "How
+consumers are bumped"). Merging it is a human's call, like every pull request.
+
+- `upgrade_from` keeps the builds it lists and gains `X`, except a build a declared hard
+  cutover is newer than, which can no longer roll in place and is dropped (`compat.py
+  check` refuses one). Pruning releases that left `support_window_days` stays with the
+  release owners.
+- After a hard cutover (the pin is `hard-cutover: ...`, `upgrade_from` is empty), the
+  first cut that carries it puts a version back: the cutover's `since` is that cut or
+  earlier, so `X` reads its own data and is listed. For example, `1.0.0-rc.46` carries
+  the cutover core#6008 and core#6009 declare (`since: 1.0.0-rc.46`): after it, the pull
+  request pins `1.0.0-rc.46`; after `1.0.0-rc.47`, `1.0.0-rc.47`, and the cut after that
+  is tested as an upgrade from it.
+- It opens nothing, and the run's summary says why, when the pin already names `X` or a
+  later release (a re-run of an older cut), or when compat.yaml on master declares a hard
+  cutover newer than `X` (one merged after `X` was cut). Then master does not read what
+  `X` wrote: listing `X` would make mdma roll clusters across the cutover in place, and a
+  pin `upgrade_from` does not list fails `compat.py check`, so the `hard-cutover:` pin
+  stays and the next cut is a flag day for clusters on `X`, which its pull request
+  acknowledges ("Cutting a flag day", below). That cut's own run then pins it.
+- To run it by hand (a cut published before this workflow, or a run that failed):
+  `gh workflow run upgrade-from-pin.yml -f version=X` writes the pin and the body to the
+  run's summary and pushes nothing; add `-f dry_run=false` to open the pull request.
+  Locally, with `gh release view X --json tagName,isDraft,assets > release.json`:
+  `python3 scripts/release/upgrade-from-pin.py X --release release.json` prints what it
+  would do (`--write` writes the two files).
 
 ### Cutting a flag day
 
@@ -269,9 +314,12 @@ it reports in the merge queue as skipped, which passes.
 Who reads it:
 
 - `Release records` (`release-records.yml`, every PR): `compat.py check` fails unless
-  `version` is the workspace's, `.github/upgrade-from` is in the range, and a
+  `version` is the workspace's, `.github/upgrade-from` is in the range, no build in the
+  range is older than a declared `hard-cutover` break, and a
   `hard-cutover` or `client-visible` break after `baseline` moves the major exactly
   once (and nothing else moves it). Which part moves is `compat.py part`.
+- `upgrade-from-pin.yml`, after a cut publishes: adds the cut to the range ("The
+  upgrade path pin", above).
 - `E2E` on a release-cut PR: `Upgrade range` runs the upgrade path from every build in
   `upgrade_from`, besides `Upgrade path` from `.github/upgrade-from` on every PR.
 - `Release cut compatibility` on a release-cut PR: the hard cutovers since the
@@ -426,7 +474,8 @@ gets the release, the image and nothing else.
 
 ### Manual steps that need a human
 
-- Opening and merging the release pull request, and the upgrade path follow-up.
+- Opening and merging the release pull request; merging the upgrade path pull
+  request the cut opens (`chore(release): upgrade path from X`).
 - Dispatching a promotion, and approving it in the `release-promotion` environment;
   then mero-py in `pypi` and mero-kotlin in `maven-central`; then, 48 hours after
   Calimero's apps in rings 0 and 1 have moved with no incident, npm in
@@ -453,6 +502,8 @@ gets the release, the image and nothing else.
   publishable crate at `X` (`scripts/check-publishable-crates.py --published X`).
 - The fleet-bump pull requests are open, and the `Release` run on the merge commit
   is green.
+- `chore(release): upgrade path from X` is open in core, or `Open the upgrade path PR`'s
+  summary says why not (above, "The upgrade path pin").
 - After a promotion: the release `X.Y.Z` carries the candidate's `SHA256SUMS`;
   `merod:X.Y.Z` has the candidate image's digest; the homebrew-tap pull request is
   open (highest final only); crates.io, PyPI and Maven Central serve `X.Y.Z`; and,
@@ -484,7 +535,8 @@ open pull request on it). The kind is the surface (`cargo`, `npm`, `mobile`,
 pin ...` form included; a promotion (`chore(pins): promote core X: ...`) is a
 kind of its own, so a cut never closes a promotion or the reverse. A person's
 pull request, another kind's, and a later version's (a re-run of an older bump)
-stay open. To see what it would close, without writing:
+stay open. Core's own `chore(release): upgrade path from X` pull requests are the kind
+`upgrade-from` ("The upgrade path pin", above). To see what it would close, without writing:
 `python3 -I scripts/close-superseded-pins.py --repo calimero-network/apps --kind cargo --version X --dry-run`
 (the token is `GH_TOKEN`, else `gh auth token`).
 
