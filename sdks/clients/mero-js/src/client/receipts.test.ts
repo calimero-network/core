@@ -644,6 +644,8 @@ describe('each job key carries its job node attestation', () => {
     ['for another cluster identity', (r) => (r.jobAttestations[JOB_KEY].clusterIdentity = '22'.repeat(32)), 'another cluster identity'],
     ['without a cluster identity', (r) => delete r.jobAttestations[JOB_KEY].clusterIdentity, 'another cluster identity'],
     ['without slots', (r) => delete r.jobAttestations[JOB_KEY].slots, 'slots are not a count'],
+    ['with no slots', (r) => (r.jobAttestations[JOB_KEY].slots = 0), 'slots are not a count'],
+    ['with more slots than a job node may take', (r) => (r.jobAttestations[JOB_KEY].slots = 65), 'slots are not a count'],
     ['under a receipt of another cluster identity', (r) => (r.cluster = '22'.repeat(32)), 'another cluster identity'],
     ['with a nonce that is not 32 bytes of hex', (r) => (r.jobAttestations[JOB_KEY].nonce = 'zz'), 'nonce is not 32 bytes of hex'],
   ];

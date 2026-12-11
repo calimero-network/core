@@ -794,10 +794,13 @@ function attestationOf(docs: Record<string, JobAttestationDoc> | undefined, iden
   return doc;
 }
 
-/** The runs a job node's attestation says it takes at once: a count a u32 holds. */
+/** The most runs a job node may report taking at once (core's `MAX_JOB_SLOTS`). */
+const MAX_JOB_SLOTS = 64;
+
+/** The runs a job node's attestation says it takes at once: 1 to {@link MAX_JOB_SLOTS}. */
 function jobSlots(slots: unknown): number {
-  if (typeof slots !== 'number' || !Number.isInteger(slots) || slots < 0 || slots > 0xffffffff) {
-    throw new Error("its attestation's slots are not a count");
+  if (typeof slots !== 'number' || !Number.isInteger(slots) || slots < 1 || slots > MAX_JOB_SLOTS) {
+    throw new Error("its attestation's slots are not a count of 1 to 64");
   }
   return slots;
 }

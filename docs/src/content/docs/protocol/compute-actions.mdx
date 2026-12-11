@@ -762,8 +762,11 @@ With no pools defined, capacity is the sum of the registered job nodes' slots.
 
 **Slots.** A job node's `--job-slots` travels in its jobs attestation (`slots`), which its quote binds with its keys (`job_key_binding`), so only the attested node can state it.
 The leader that verified the attestation logs `SetJobNodeSlots { id, epoch, slots }` (1 to `MAX_JOB_SLOTS`, for the registration's current `epoch`), and `NodeRecord::slots` holds it.
-A job node counts for nothing until then (`slots` is `0`), and registering it again clears the count until the leader attests it again.
-The leader attests every job node with no recorded slots on each driving round, and `GET /ops/job-nodes/{id}/attestation` records them too.
+A job node counts for nothing until then (`slots` is `0`): a registration or genesis entry that carries slots is refused, so only this command sets them, and registering the node again clears the count until the leader attests it again.
+The leader attests every job node on each driving round (a kept attestation answers for 60 seconds), so a node restarted with another `--job-slots` is recorded again within about a minute, and `GET /ops/job-nodes/{id}/attestation` records them too.
+Until then the node's own `capacity` in `GET /job/load` and its `503 BUSY` cap still bound what it takes.
+`SetJobNodeSlots` carries no proof, as `SetClusterVersion` does not: the replicas of the system group are attested members, apply cannot see who proposed an entry, and the value is the leader's verified reading of the node's quote.
+A replica that is compromised can therefore set another job node's slots between 1 and `MAX_JOB_SLOTS` until the leader's next attestation corrects it; it cannot raise them past the node's own cap.
 
 **Prices and quotas.** `Fleet::price_table` (`GET`/`POST /ops/prices`, `cluster / __set_price_table / { table }`) holds a `PriceTable`.
 `SetPriceTable` takes only `version` = current + 1 (`409 PRICE_VERSION`) and a nonzero fuel rate (`400 BAD_PRICES`).

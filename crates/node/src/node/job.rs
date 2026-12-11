@@ -351,18 +351,14 @@ impl Node {
         Ok(peer)
     }
 
-    /// The leader attests each job node that has not reported its slots, so one is admitted
-    /// without waiting for a poll of `/ops/job-nodes/{id}/attestation`.
+    /// The leader attests each job node on its driving round (a kept attestation answers within
+    /// [`JOB_ATTEST_TTL`]), so one is admitted, and a changed `--job-slots` recorded, without
+    /// waiting for a poll of `/ops/job-nodes/{id}/attestation`.
     pub(crate) fn admit_job_nodes(self: &Arc<Self>) {
         if !self.system.status().is_leader {
             return;
         }
-        for id in self.sys(|s| {
-            s.job_nodes()
-                .filter(|n| n.slots == 0)
-                .map(|n| n.id)
-                .collect::<Vec<_>>()
-        }) {
+        for id in self.sys(|s| s.job_nodes().map(|n| n.id).collect::<Vec<_>>()) {
             if !self.jobs.admitting.lock().is_ok_and(|mut a| a.insert(id)) {
                 continue;
             }
@@ -428,7 +424,7 @@ impl Node {
     }
 
     /// Drops what is kept for job node `id`: every failure of a channel to it goes through here.
-    pub(crate) fn forget_job(&self, id: NodeId) {
+    pub fn forget_job(&self, id: NodeId) {
         self.jobs.forget(id);
     }
 

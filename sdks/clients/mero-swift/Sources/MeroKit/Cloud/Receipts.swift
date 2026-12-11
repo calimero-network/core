@@ -270,10 +270,13 @@ public func jobKeyBinding(
             + (clusterIdentity ?? Data()) + BigEndian.u32(slots))
 }
 
-/// The runs a job node's attestation says it takes at once: a count a u32 holds.
+/// The most runs a job node may report taking at once (core's `MAX_JOB_SLOTS`).
+private let maxJobSlots = 64.0
+
+/// The runs a job node's attestation says it takes at once: 1 to `maxJobSlots`.
 private func jobSlots(_ value: JSONValue?) throws -> UInt32 {
-    guard let n = value?.doubleValue, n >= 0, n <= Double(UInt32.max), n == n.rounded() else {
-        throw ReceiptError("its attestation's slots are not a count")
+    guard let n = value?.doubleValue, n >= 1, n <= maxJobSlots, n == n.rounded() else {
+        throw ReceiptError("its attestation's slots are not a count of 1 to 64")
     }
     return UInt32(n)
 }

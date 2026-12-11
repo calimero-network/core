@@ -671,6 +671,8 @@ class ReceiptsTest {
                 Triple("for another cluster identity", { r -> doc(r).set("clusterIdentity", "22".repeat(32)) }, "another cluster identity"),
                 Triple("without a cluster identity", { r -> doc(r).remove("clusterIdentity") }, "another cluster identity"),
                 Triple("without slots", { r -> doc(r).remove("slots") }, "slots are not a count"),
+                Triple("with no slots", { r -> doc(r).set("slots", 0) }, "slots are not a count"),
+                Triple("with more slots than a job node may take", { r -> doc(r).set("slots", 65) }, "slots are not a count"),
                 Triple("under another identity", { r -> r.set("cluster", "22".repeat(32)) }, "another cluster identity"),
                 Triple("with a bad nonce", { r -> doc(r).set("nonce", "zz") }, "nonce is not 32 bytes of hex"),
             )

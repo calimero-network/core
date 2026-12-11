@@ -184,6 +184,11 @@ const STALE_REGISTRATION: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "the node was registered again since that report",
 );
+/// A node registered, or founded, with slots: only an attested job node's report sets them.
+const SLOTS_NOT_GIVEN: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a node's slots come from its attestation, never its registration",
+);
 /// A payer's quotas named with no payer or more than [`MAX_PAYER_BYTES`].
 const BAD_PAYER: Rejection = Rejection::new(
     RejectionKind::Rejected,
@@ -292,6 +297,9 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
 /// Register a node (again): its role fixed, its address its own; a new epoch
 /// for its id, and no longer removed.
 fn register_node(state: &mut SystemState, node: NodeRecord) -> Result<Value, Rejection> {
+    if node.slots != 0 {
+        return Err(SLOTS_NOT_GIVEN);
+    }
     if state
         .fleet
         .nodes
@@ -469,6 +477,9 @@ fn genesis(
     }
     if let Some(key) = &operator_key {
         hex32(&key.key).ok_or(BAD_OPERATOR_KEY)?;
+    }
+    if nodes.iter().any(|n| n.slots != 0) {
+        return Err(SLOTS_NOT_GIVEN);
     }
     *state.fleet.operator_key = operator_key;
     if governance.releases == Authority::Operator {

@@ -1254,3 +1254,47 @@ fn reported_slots_are_bounded_and_belong_to_the_current_registration() {
         })
         .is_err());
 }
+
+#[test]
+fn a_registration_or_genesis_cannot_carry_slots() {
+    let mut m = machine();
+    let with_slots = |id| {
+        serde_json::from_value(json!({
+            "id": id, "addr": format!("http://j{id}"), "role": "job", "slots": 4_294_967_295u64
+        }))
+        .unwrap()
+    };
+    let err = m
+        .run_authorized(SystemCmd::RegisterNode {
+            node: with_slots(5),
+            proof: serde_json::Value::Null,
+        })
+        .unwrap_err();
+    assert!(format!("{err:?}").contains("slots"), "{err:?}");
+    assert_eq!(m.state.pool_capacity(""), 0);
+    let mut fresh = SystemMachine::default();
+    let err = fresh
+        .run_authorized(SystemCmd::Genesis {
+            governance: Default::default(),
+            release: None,
+            operator_key: None,
+            nodes: vec![with_slots(1)],
+        })
+        .unwrap_err();
+    assert!(format!("{err:?}").contains("slots"), "{err:?}");
+}
+
+#[test]
+fn a_later_report_replaces_the_slots_a_node_reported_before() {
+    let mut m = machine();
+    job_node_with_slots(&mut m, 5, 4);
+    assert_eq!(m.state.pool_capacity(""), 4);
+    let epoch = m.state.fleet.node_epoch[&5];
+    m.run(SystemCmd::SetJobNodeSlots {
+        id: 5,
+        epoch,
+        slots: 1,
+    })
+    .unwrap();
+    assert_eq!(m.state.pool_capacity(""), 1);
+}

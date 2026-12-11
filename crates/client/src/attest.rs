@@ -90,6 +90,9 @@ pub struct AttestationDoc {
     pub scratch: Option<String>,
 }
 
+/// Most runs a job node may report taking at once (core's `MAX_JOB_SLOTS`).
+pub const MAX_JOB_SLOTS: u32 = 64;
+
 /// A job node's runs' files are on a data disk the TD encrypts with a key from mero-kms, whose
 /// record is the attestation's `kms.disk`.
 pub const JOB_SCRATCH_DISK: &str = "kms-disk";
@@ -889,6 +892,9 @@ pub async fn verify_job_key(
     let slots = doc
         .slots
         .ok_or_else(|| eyre::eyre!("the attestation names no slots"))?;
+    if !(1..=MAX_JOB_SLOTS).contains(&slots) {
+        eyre::bail!("the attestation names {slots} slots, not 1 to {MAX_JOB_SLOTS}");
+    }
     let mut expected = [0; 64];
     expected[..32].copy_from_slice(nonce);
     let binding = job_key_binding(
@@ -1235,6 +1241,15 @@ mod tests {
     }
 
     fn mock_job_doc(transport: [u8; 32], job: [u8; 32], nonce: [u8; 32]) -> AttestationDoc {
+        mock_job_doc_with_slots(transport, job, nonce, 2)
+    }
+
+    fn mock_job_doc_with_slots(
+        transport: [u8; 32],
+        job: [u8; 32],
+        nonce: [u8; 32],
+        slots: u32,
+    ) -> AttestationDoc {
         let mut report = [0; 64];
         report[..32].copy_from_slice(&nonce);
         report[32..].copy_from_slice(&job_key_binding(
@@ -1244,7 +1259,7 @@ mod tests {
             "c",
             1,
             Some(&[4; 32]),
-            2,
+            slots,
         ));
         let quote = calimero_tee_attestation::generate_mock_attestation(report).quote_bytes;
         AttestationDoc {
@@ -1252,7 +1267,7 @@ mod tests {
             transport_key: hex::encode(transport),
             job_key: Some(hex::encode(job)),
             cluster_identity: Some(hex::encode([4; 32])),
-            slots: Some(2),
+            slots: Some(slots),
             mock: true,
             nonce: hex::encode(nonce),
             ..doc("2.4.0")
@@ -1423,6 +1438,11 @@ mod tests {
             ..good.clone()
         };
         assert!(verify_job_key(&swapped_slots, &nonce, &mock).await.is_err());
+        for out_of_range in [0, MAX_JOB_SLOTS + 1] {
+            let bound = mock_job_doc_with_slots([1; 32], [2; 32], nonce, out_of_range);
+            let err = verify_job_key(&bound, &nonce, &mock).await.unwrap_err();
+            assert!(err.to_string().contains("not 1 to 64"), "{err}");
+        }
         let no_slots = AttestationDoc {
             slots: None,
             ..good.clone()

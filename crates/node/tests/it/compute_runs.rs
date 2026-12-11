@@ -2374,3 +2374,36 @@ async fn a_job_node_admitted_reports_its_slots_into_the_directory() {
     let recorded = node.sys(|s| s.job_nodes().map(|n| (n.id, n.slots)).collect::<Vec<_>>());
     assert_eq!(recorded, vec![(JOB_A, 1), (JOB_B, 5)]);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_job_node_restarted_with_other_slots_is_recorded_with_them() {
+    let c = Cluster::start_with(3, |_| {}).await;
+    let job = c.start_job_node(JOB_A, |cfg| cfg.slots = 4).await;
+    c.register_job_node(JOB_A, &job.url).await;
+    c.wait_job_slots(JOB_A).await;
+    let listen = job
+        .url
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .parse()
+        .unwrap();
+    let url = job.url.clone();
+    job.running.stop().await;
+    let _again = c
+        .start_job_node(JOB_A, |cfg| {
+            cfg.listen = listen;
+            cfg.slots = 1;
+        })
+        .await;
+    // A call to the old key would fail and drop the kept attestation; drop it here.
+    for n in c.nodes.iter().flatten() {
+        n.node.forget_job(JOB_A);
+    }
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    crate::harness::poll::until(
+        crate::harness::poll::EVENTUALLY,
+        &format!("the leader recorded the restarted job node at {url} with 1 slot"),
+        || node.sys(|s| s.job_nodes().any(|n| n.id == JOB_A && n.slots == 1)),
+    )
+    .await;
+}

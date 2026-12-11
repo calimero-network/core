@@ -688,6 +688,8 @@ final class ReceiptTests: XCTestCase {
                 "another cluster identity"
             ),
             Edit("no slots", { $0[["jobAttestations", k, "slots"]] = nil }, "slots are not a count"),
+            Edit("zero slots", { $0[["jobAttestations", k, "slots"]] = 0 }, "slots are not a count"),
+            Edit("too many slots", { $0[["jobAttestations", k, "slots"]] = 65 }, "slots are not a count"),
             Edit("no identity", { $0[["jobAttestations", k, "clusterIdentity"]] = nil }, "another cluster identity"),
             Edit(
                 "receipt of another identity", { $0[["cluster"]] = .string(String(repeating: "22", count: 32)) },

@@ -850,9 +850,12 @@ fun jobKeyBinding(
     slots: Long,
 ): String = Hex.encode(sha256(concat(utf8(JOB_KEY_DOMAIN), transportKey, jobKey, prefixed(release), prefixed(cluster), u64be(node), clusterIdentity ?: ByteArray(0), u32be(slots))))
 
-/** The runs a job node's attestation says it takes at once: a count a u32 holds. */
+/** The most runs a job node may report taking at once (core's `MAX_JOB_SLOTS`). */
+private const val MAX_JOB_SLOTS = 64L
+
+/** The runs a job node's attestation says it takes at once: 1 to [MAX_JOB_SLOTS]. */
 private fun jobSlots(slots: Long?): Long {
-    if (slots == null || slots < 0 || slots > 0xffffffffL) refuse("its attestation's slots are not a count")
+    if (slots == null || slots < 1 || slots > MAX_JOB_SLOTS) refuse("its attestation's slots are not a count of 1 to 64")
     return slots
 }
 
