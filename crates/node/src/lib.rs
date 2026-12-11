@@ -254,7 +254,13 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
                 () = tokio::time::sleep(Duration::from_millis(500)) => {}
             }
             let Some(node) = weak.upgrade() else { return };
-            node.reconcile().await;
+            // Cut short by the node's stop: a pass's system writes would each retry against the
+            // stopped groups until their deadline, holding the node, and with it the store and
+            // its lock, that long after the stop.
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = node.reconcile() => {}
+            }
         }
     }));
 

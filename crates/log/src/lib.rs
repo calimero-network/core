@@ -1392,13 +1392,30 @@ impl<M: Machine> Group<M> {
         }
     }
 
-    /// Add `id` as a learner and wait until it has caught up. Runs to its end if the caller
-    /// is dropped.
+    /// Add `id` as a learner and wait until it has caught up, with no time limit: while `id`
+    /// is down, until it is back. Runs to its end if the caller is dropped.
     pub async fn add_learner(&self, id: NodeId, addr: String) -> Result<(), WriteError> {
+        self.add_learner_waiting(id, addr, true).await
+    }
+
+    /// Add `id` as a learner, answered once the change committed, without waiting for `id` to
+    /// catch up: for a learner that only follows the log. The leader replicates to it from
+    /// then on, whenever it answers, so a learner that is down holds no caller (a reconcile
+    /// pass, which [`Group::add_learner`] held until the node came back).
+    pub async fn add_learner_unwaited(&self, id: NodeId, addr: String) -> Result<(), WriteError> {
+        self.add_learner_waiting(id, addr, false).await
+    }
+
+    async fn add_learner_waiting(
+        &self,
+        id: NodeId,
+        addr: String,
+        caught_up: bool,
+    ) -> Result<(), WriteError> {
         self.renew_quorum_if_lapsed().await?;
         let raft = self.raft();
         let change =
-            tokio::spawn(async move { raft.add_learner(id, BasicNode { addr }, true).await });
+            tokio::spawn(async move { raft.add_learner(id, BasicNode { addr }, caught_up).await });
         match change
             .await
             .map_err(|e| WriteError::Unavailable(e.to_string()))?

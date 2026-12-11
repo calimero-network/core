@@ -1208,6 +1208,7 @@ EOF
 "Cargo.toml:mero-apps.component-core-ahead.fast" = "0.11.0-rc.3"
 "pnpm-workspace.yaml:catalog.@calimero-network/mero-js" = "26.11.0"
 "pnpm-workspace.yaml:catalog.@calimero-network/mero-design" = "^0.11.0-rc.1"
+"pnpm-workspace.yaml:catalog.@calimero-network/mero-icons" = "0.11.0-rc.1"
 "pnpm-workspace.yaml:catalogs.component.@calimero-network/mero-js" = "0.11.0-rc.1"
 EOF
   printf '%s\n' "$d"
@@ -1231,15 +1232,34 @@ commit "$D"
 expect_exit 4 "a second cut finds the staging set already there" \
   bash "$BUMP" --surface cargo --version 0.11.0-rc.2 --dir "$D" --no-lock
 
+# The npm packages core publishes, as fleet-bump.yml passes them (one version).
+RL_NPM="--pkg @calimero-network/mero-js=0.11.0-rc.2 --pkg @calimero-network/mero-react=0.11.0-rc.2 --pkg @calimero-network/mero-design=0.11.0-rc.2 --pkg @calimero-network/mero-icons=0.11.0-rc.2"
 D=$(mkreleaseline release-cut-npm); commit "$D"
-expect_exit 0 "an npm cut writes the staging catalog" \
-  bash "$BUMP" --surface npm --version 0.11.0-rc.2 --dir "$D" --no-lock \
-    --pkg @calimero-network/mero-js=0.11.0-rc.2 --pkg @calimero-network/mero-design=0.11.0-rc.2
+expect_exit 0 "an npm cut writes the staging catalog" env UNCLAIMED_OUT="$ROOT/rl-npm-unclaimed" \
+  bash "$BUMP" --surface npm --version 0.11.0-rc.2 --dir "$D" --no-lock $RL_NPM
 S="$D/pins/staging/pins.toml"
 expect_file "$S" '"pnpm-workspace.yaml:catalogs.component.@calimero-network/mero-js" = "0.11.0-rc.2"' "  the component mero-js moved"
-expect_file "$S" '"pnpm-workspace.yaml:catalog.@calimero-network/mero-design" = "^0.11.0-rc.1"' "  a caret range stays (exact values only, as apps' staging_bump)"
+expect_file "$S" '"pnpm-workspace.yaml:catalog.@calimero-network/mero-design" = "0.11.0-rc.2"' "  mero-design moved with the SDKs, its caret range made exact"
+expect_file "$S" '"pnpm-workspace.yaml:catalog.@calimero-network/mero-icons" = "0.11.0-rc.2"' "  mero-icons moved with it (mero-design depends on it at its own version)"
 expect_file "$S" '"pnpm-workspace.yaml:catalog.@calimero-network/mero-js" = "26.11.0"' "  the v1 line stays"
 expect_file "$S" '"Cargo.toml:workspace.dependencies.calimero-sdk" = "0.11.0-rc.1"' "  the npm surface leaves the core tag"
+expect_file "$ROOT/rl-npm-unclaimed" 'catalog.@calimero-network/mero-js = 26.11.0' "  the other line is reported as left alone"
+
+D=$(mkreleaseline release-cut-npm-hold)
+printf 'catalog:\n  "@calimero-network/mero-design": ^0.11.0-rc.1\n  "@calimero-network/mero-icons": 0.11.0-rc.1 # fleet-bump: hold\n' > "$D/pnpm-workspace.yaml"
+commit "$D"
+expect_exit 0 "an npm cut leaves a held catalog entry" \
+  bash "$BUMP" --surface npm --version 0.11.0-rc.2 --dir "$D" --no-lock $RL_NPM
+S="$D/pins/staging/pins.toml"
+expect_file "$S" '"pnpm-workspace.yaml:catalog.@calimero-network/mero-icons" = "0.11.0-rc.1"' "  mero-icons is held (# fleet-bump: hold)"
+expect_file "$S" '"pnpm-workspace.yaml:catalog.@calimero-network/mero-design" = "0.11.0-rc.2"' "  ...and mero-design still moves"
+
+D=$(mkreleaseline release-cut-npm-newer)
+sed -i.bak 's#mero-design" = "^0.11.0-rc.1"#mero-design" = "0.11.0-rc.3"#' "$D/pins/staging/pins.toml"; rm -f "$D/pins/staging/pins.toml.bak"
+commit "$D"
+expect_exit 0 "an npm cut leaves a pin already newer than the release" \
+  bash "$BUMP" --surface npm --version 0.11.0-rc.2 --dir "$D" --no-lock $RL_NPM
+expect_file "$D/pins/staging/pins.toml" '"pnpm-workspace.yaml:catalog.@calimero-network/mero-design" = "0.11.0-rc.3"' "  mero-design 0.11.0-rc.3 stays"
 
 # Promotion ships exactly the set staging tested: pins and lockfiles copied,
 # nothing re-resolved, and only when the staged set is the promoted version.
@@ -1248,7 +1268,7 @@ python3 -c 'import json,sys,tomllib; print(json.dumps(tomllib.load(open(sys.argv
 printf '# 0.11.0-rc.1\n' > "$D/Cargo.lock"; printf '# 0.11.0-rc.1\n' > "$D/pins/staging/Cargo.lock"
 commit "$D"
 bash "$BUMP" --surface cargo --version 0.11.0-rc.2 --dir "$D" --no-lock >/dev/null 2>&1
-bash "$BUMP" --surface npm --version 0.11.0-rc.2 --dir "$D" --no-lock --pkg @calimero-network/mero-js=0.11.0-rc.2 >/dev/null 2>&1
+bash "$BUMP" --surface npm --version 0.11.0-rc.2 --dir "$D" --no-lock $RL_NPM >/dev/null 2>&1
 printf '# 0.11.0-rc.2 resolved in staging\n' > "$D/pins/staging/Cargo.lock"
 commit "$D"
 expect_exit 1 "promoting a version staging does not hold is refused" \
@@ -1273,6 +1293,21 @@ expect_exit 3 "the npm leg of a promotion has nothing to do (the cargo leg copie
   bash "$BUMP" --mode promotion --surface npm --version 0.11.0-rc.2 --dir "$D" \
     --pkg @calimero-network/mero-js=0.11.0-rc.2
 
+D=$(mkreleaseline release-promotion-design-behind)
+python3 -c 'import json,sys,tomllib; print(json.dumps(tomllib.load(open(sys.argv[1],"rb"))))' "$D/pins/staging/pins.toml" > "$D/pinned.json"
+printf '# 0.11.0-rc.2 resolved in staging\n' > "$D/Cargo.lock"; printf '# 0.11.0-rc.2 resolved in staging\n' > "$D/pins/staging/Cargo.lock"
+commit "$D"
+bash "$BUMP" --surface cargo --version 0.11.0-rc.2 --dir "$D" --no-lock >/dev/null 2>&1
+bash "$BUMP" --surface npm --version 0.11.0-rc.2 --dir "$D" --no-lock --pkg @calimero-network/mero-js=0.11.0-rc.2 >/dev/null 2>&1
+commit "$D"
+out=$(bash "$BUMP" --mode promotion --surface cargo --version 0.11.0-rc.2 --dir "$D" 2>&1); code=$?
+case "$code:$out" in
+  "1:"*"mero-design = ^0.11.0-rc.1 (want 0.11.0-rc.2)"*) ok "promotion refuses a staged mero-design behind the SDKs" ;;
+  *) bad "promotion refuses a staged mero-design behind the SDKs" "exit $code: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-300)" ;;
+esac
+if [ -z "$(cd "$D" && git status --porcelain)" ]; then ok "  ...with nothing written"
+else bad "  ...with nothing written" "$(cd "$D" && git status --porcelain | tr '\n' ' ')"; fi
+
 expect_exit 1 "promoting a version older than production is refused (a rollback is a revert)" \
   bash "$BUMP" --mode promotion --surface cargo --version 0.11.0-rc.1 --dir "$D"
 if [ -z "$(cd "$D" && git status --porcelain)" ]; then ok "  ...with nothing written"
@@ -1288,7 +1323,7 @@ mkpromotable() {
   printf '# 0.11.0-rc.1\n' > "$d/Cargo.lock"; printf '# 0.11.0-rc.1\n' > "$d/pins/staging/Cargo.lock"
   commit "$d" >/dev/null
   bash "$BUMP" --surface cargo --version 0.11.0-rc.2 --dir "$d" --no-lock >/dev/null 2>&1
-  bash "$BUMP" --surface npm --version 0.11.0-rc.2 --dir "$d" --no-lock --pkg @calimero-network/mero-js=0.11.0-rc.2 >/dev/null 2>&1
+  bash "$BUMP" --surface npm --version 0.11.0-rc.2 --dir "$d" --no-lock $RL_NPM >/dev/null 2>&1
   printf '# 0.11.0-rc.2 resolved in staging\n' > "$d/pins/staging/Cargo.lock"
   ( cd "$d" && git add -A && git -c user.email=t@t -c user.name=t commit -qm staged )
   printf '%s\n' "$d"
@@ -1335,7 +1370,7 @@ D=$(mkreleaseline release-promotion-bad)
 python3 -c 'import json,sys,tomllib; print(json.dumps(tomllib.load(open(sys.argv[1],"rb"))))' "$D/pins/staging/pins.toml" > "$D/pinned.json"
 commit "$D"
 bash "$BUMP" --surface cargo --version 0.11.0-rc.2 --dir "$D" --no-lock >/dev/null 2>&1
-bash "$BUMP" --surface npm --version 0.11.0-rc.2 --dir "$D" --no-lock --pkg @calimero-network/mero-js=0.11.0-rc.2 >/dev/null 2>&1
+bash "$BUMP" --surface npm --version 0.11.0-rc.2 --dir "$D" --no-lock $RL_NPM >/dev/null 2>&1
 commit "$D"
 expect_exit 1 "a promoted tree that fails the production check is refused" \
   bash "$BUMP" --mode promotion --surface cargo --version 0.11.0-rc.2 --dir "$D"

@@ -552,8 +552,19 @@ stay open. Core's own `chore(release): upgrade path from X` pull requests are th
   candidate (apps' `pins.staging_bump` decides which) with apps' `pins.write`,
   regenerates the lockfiles (`cargo update -p` for the core dependencies of each
   app, `pnpm install --lockfile-only` when a catalog entry moved) and copies the
-  lockfiles, then the values, back. Caret ranges (`^1.0.0-rc.N`) are not moved
-  by fleet-bump; the lockfiles decide what they resolve to. A cut moves pins and
+  lockfiles, then the values, back. The npm cut also moves, to exactly `X`, every
+  catalog pin of the six packages core publishes (mero-js, mero-react,
+  mero-design, mero-icons, mero-tokens, mero-charts) whose value, exact or a
+  `^`/`~` range, is an older version on core's line: that is what moves
+  mero-design and mero-icons (the default catalog, not on the candidate's
+  mero-js) with the SDKs. The two must stay on one version: mero-design depends
+  on mero-icons at its own exact version, so an app pinning icons elsewhere gets
+  two copies. mero-charts and mero-tokens are published with the set and move
+  the same way where a consumer pins them (no apps catalog does today; app-registry
+  pins mero-tokens and takes it in its ordinary bump). A pin on another line
+  (the conformance rig's mero-js 26 / mero-react 10) stays, and a catalog entry
+  marked `# fleet-bump: hold` never moves. apps' `--check staging` refuses a
+  range among the staged npm pins, so the set names one version per package. A cut moves pins and
   lockfiles only: it does not regenerate the ABIs or clients, so staging builds
   run the committed (production) ABIs and clients and skip the ABI comparison.
 - `main`'s committed pins move only at `promotion`, and only to the set staging
@@ -561,7 +572,9 @@ stay open. Core's own `chore(release): upgrade path from X` pull requests are th
   `surfaces: cargo`, `dry_run: false` and the promoted version `X`. It refuses,
   writing nothing, unless every core-version pin in `pins/staging/pins.toml` is
   `X` (the pins production carries at its core version, as apps'
-  `pins.staging_bump` picks them); then it writes the staged values with apps'
+  `pins.staging_bump` picks them, plus every npm pin of the six packages
+  production carries on core's line and not held: mero-design and mero-icons
+  reach `main` only from the same candidate as the SDKs); then it writes the staged values with apps'
   `pins.write`, copies every lockfile from `pins/staging/` unchanged (no
   `cargo update`, no `pnpm install`), and requires
   `scripts/apply-pins.py --check production` to pass. Then it regenerates the
