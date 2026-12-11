@@ -283,7 +283,7 @@ async fn stop_releases_the_store(c: &mut Cluster, i: usize) {
 }
 
 /// A group whose leader cannot commit holds up its node's reconcile no longer than its bound,
-/// whatever the group's family (#5889, #6071): within 2 × `SYSTEM_WRITE_TIMEOUT` of the stuck
+/// whatever the group's family: within 2 × `SYSTEM_WRITE_TIMEOUT` of the stuck
 /// write, the next organization is hosted on every node, and the stuck leader's stop lets its
 /// store go within `STOP_WAIT`.
 const PASS_GOES_ON_WITHIN: Duration = Duration::from_secs(2 * SYSTEM_WRITE_TIMEOUT.as_secs());

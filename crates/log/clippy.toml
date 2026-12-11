@@ -4,7 +4,7 @@ allow-unwrap-in-tests = true
 
 # openraft 0.10 answers a write it appended only on commit or truncation, and a leader that
 # lost its quorum does not step down, so these wait with no bound for as long as the fault
-# lasts (#5889, #6071). A write goes through `Group`'s methods, which take a `Deadline`; a
+# lasts. A write goes through `Group`'s methods, which take a `Deadline`; a
 # call left here names its bound in `#[expect(clippy::disallowed_methods, reason = "...")]`.
 disallowed-methods = [
     { path = "openraft::raft::Raft::client_write", reason = "waits for commit with no bound: use client_write_ff and await the responder until a deadline (Group::write)" },

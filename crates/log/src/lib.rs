@@ -142,7 +142,7 @@ pub enum WriteError {
 /// truncates it, and a leader that lost its quorum keeps leading (it goes quiet rather than
 /// step down), so with no deadline a write appended on such a leader waits for as long as the
 /// fault lasts: a reconcile pass, a client call or a proposal behind it in the proposal lock
-/// with it (#5889, #6071). Every wait of a write honours its deadline: the proposal lock, the
+/// with it. Every wait of a write honours its deadline: the proposal lock, the
 /// pipeline's room and drain, the leadership round and the commit. Past it the write answers
 /// [`WriteError::TimedOut`], whose outcome is unknown. The proposal lock is released then
 /// (dropped with the caller's future), so later proposals build on the applied state and the
@@ -1494,7 +1494,7 @@ impl<M: Machine> Group<M> {
     /// [`WriteError::TimedOut`]: the learner may be added, and the leader replicates to it
     /// whenever it answers; a caller that wants it caught up (before making it a voter) tries
     /// again on a later pass. Not openraft's blocking add, which waits with no bound while the
-    /// learner is down (#6071).
+    /// learner is down.
     pub async fn add_learner(
         &self,
         id: NodeId,

@@ -757,7 +757,7 @@ async fn move_replicas(
     let handed = node
         .hand_over_bytes(&app, &g, &joining, &std::collections::HashSet::new())
         .await?;
-    // Bounded (#6071): a joining node that is down, or still catching up past `JOIN_WAIT`,
+    // Bounded: a joining node that is down, or still catching up past `JOIN_WAIT`,
     // answers `503` and leaves it a learner, so a retry finds it further along; the voter
     // change is made only once every new voter has caught up.
     let joined_by = tokio::time::Instant::now() + crate::node::restore::JOIN_WAIT;

@@ -2197,7 +2197,7 @@ async fn a_dropped_voter_change_still_leaves_a_uniform_membership() {
 
 /// A write a leader appended just before it lost its quorum never commits while the quorum is
 /// gone, and openraft 0.10 keeps that leader leading, so with no deadline the write (and every
-/// proposal behind it in the proposal lock) waited for as long as the fault lasted (#5889).
+/// proposal behind it in the proposal lock) waited for as long as the fault lasted.
 /// With one, the write answers `TimedOut` by its deadline, a proposal waiting behind it in the
 /// lock answers by its own, the lock is free again afterwards, and once the followers are back
 /// the group commits again.
@@ -2263,7 +2263,7 @@ async fn a_write_on_a_leader_that_lost_its_quorum_ends_at_its_deadline_and_frees
 }
 
 /// Adding a learner that is down: the waited add answers `TimedOut` by its deadline instead of
-/// waiting until the learner is back (openraft's blocking add, #6071), and the unwaited one
+/// waiting until the learner is back (openraft's blocking add), and the unwaited one
 /// answers once the change committed. The learner catches up once it is up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn adding_a_learner_that_is_down_ends_at_its_deadline() {

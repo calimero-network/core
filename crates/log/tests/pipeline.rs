@@ -336,8 +336,8 @@ async fn an_effect_outside_the_group_is_never_made_from_a_build_ahead_of_the_log
 }
 
 /// Pipelined proposals on a leader whose followers are cut off: the entries in flight never
-/// commit, so the proposal lock and the pipeline's room and drain waited with no bound (#6071's
-/// class). Each proposal answers by its deadline instead, and once the followers are back the
+/// commit, so the proposal lock and the pipeline's room and drain waited with no bound.
+/// Each proposal answers by its deadline instead, and once the followers are back the
 /// group's proposals commit again (the in-flight count settles as the old entries answer).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pipelined_proposals_with_no_quorum_end_at_their_deadline() {

@@ -5193,7 +5193,7 @@ impl Node {
                 }
             }
         }
-        // Bounded (#6071): a new voter that is down, or slow to catch up, holds this pass no
+        // Bounded: a new voter that is down, or slow to catch up, holds this pass no
         // longer than the deadline, and is made a voter on a later pass once it has caught up,
         // never before (a learner added on an earlier pass is checked as well).
         let deadline = system_write_deadline();
