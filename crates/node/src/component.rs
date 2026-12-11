@@ -3327,11 +3327,13 @@ mod tests {
             }
         }
 
+        /// Applies `cmd` as entry `index`, its batch written unsynced (the temp dir goes with
+        /// the test): a test of a thousand entries waited on the disk once per entry.
         fn apply(&mut self, index: u64, cmd: &[u8]) -> Applied {
             let state = self.engine.group_state(5);
             let mut tx = StateTx::new(&state);
             let out = calimero_log::Machine::apply(&mut self.machine, index, cmd, &mut tx);
-            tx.commit().unwrap();
+            tx.commit_unsynced().unwrap();
             calimero_log::Machine::committed(&mut self.machine);
             serde_json::from_slice(&out).unwrap()
         }
@@ -3342,7 +3344,7 @@ mod tests {
             let state = self.engine.group_state(5);
             let mut tx = StateTx::new(&state);
             let _out = calimero_log::Machine::apply(&mut self.machine, index, cmd, &mut tx);
-            let stops = tx.commit().is_err();
+            let stops = tx.commit_unsynced().is_err();
             if !stops {
                 calimero_log::Machine::committed(&mut self.machine);
             }
@@ -3362,7 +3364,7 @@ mod tests {
                     serde_json::from_slice(&out).unwrap()
                 })
                 .collect();
-            tx.commit().unwrap();
+            tx.commit_unsynced().unwrap();
             calimero_log::Machine::committed(&mut self.machine);
             out
         }
