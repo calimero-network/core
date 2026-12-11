@@ -323,6 +323,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 scripts/tests/close-superseded-pins-test.py
 
+      # fleet-bump.yml and upgrade-from-pin.yml refresh only an open pin pull request,
+      # else open one, and fail when the branch they pushed has none open.
+      - name: Test pin-pull-request
+        if: ${{ !cancelled() }}
+        run: python3 scripts/tests/pin-pull-request-test.py
+
   # Clippy builds in check mode, which the test build's cache does not hold, so lint
   # keeps a group of its own, saved by a push to master (the one push job that lints).
   rust-lint:
