@@ -1585,12 +1585,25 @@ impl<'a> StateTx<'a> {
     /// changed outside the log: it is dropped, and taken again from the rows
     /// when the group next opens.
     pub fn commit(self) -> eyre::Result<()> {
+        self.commit_synced(true)
+    }
+
+    /// [`StateTx::commit`] without waiting for the disk to sync it: for a test that applies
+    /// entries one batch at a time to a store its temp dir throws away. A synced write per
+    /// entry made a unit test of a thousand entries wait on the disk a thousand times, which
+    /// took over a minute on a machine whose other jobs wrote too.
+    #[cfg(feature = "testing")]
+    pub fn commit_unsynced(self) -> eyre::Result<()> {
+        self.commit_synced(false)
+    }
+
+    fn commit_synced(self, synced: bool) -> eyre::Result<()> {
         let db = Arc::clone(&self.state.db);
         let group = self.state.group;
         let mut tx = Transaction::default();
         self.into_batch(&mut tx)?;
         db.stage_drop_meta(&mut tx, group, crate::machine::DIGEST_META);
-        db.commit(&tx, true)
+        db.commit(&tx, synced)
     }
 
     /// Stage the writes into `tx`, or answer the fault recorded.

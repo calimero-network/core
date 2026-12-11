@@ -717,8 +717,7 @@ hard cutover drops the fixtures of the releases before it, since the tree no
 longer reads their data, and the test passes with none until the first release
 after the cutover records one (`fixtures/upgrade/README.md`); 1.0.0-rc.20's
 cutover dropped 1.0.0-rc.15's, and 1.0.0-rc.33's dropped every one before it. The
-fixtures held now are 1.0.0-rc.33's (the cutover release, whose data this tree
-reads), 1.0.0-rc.34's and 1.0.0-rc.35's.
+fixtures held now are the release directories beside that README.
 
 ```bash
 scripts/fetch-release.sh 1.0.0-rc.35 target/upgrade-from
