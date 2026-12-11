@@ -740,12 +740,15 @@ async fn a_job_node_attested_under_another_id_is_refused() {
     assert!(e.to_string().contains("cluster elsewhere"), "{e}");
 }
 
-/// An address that counts every request it gets, registered as a job node.
+/// An address that counts every request but an attestation check it gets, registered as a job node.
 async fn spy() -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
     let hits = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&hits);
-    let app = axum::Router::new().fallback(move || {
-        let _ = seen.fetch_add(1, Ordering::SeqCst);
+    // The leader's admission check asks every registered job node for its attestation.
+    let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+        if uri.path() != "/attestation" {
+            let _ = seen.fetch_add(1, Ordering::SeqCst);
+        }
         async { axum::http::StatusCode::NOT_FOUND }
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
