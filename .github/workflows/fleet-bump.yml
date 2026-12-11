@@ -401,8 +401,8 @@ jobs:
           flag_breaking() {
             gh label create breaking --repo "$REPO" --color B60205 \
               --description "Moves a dependency across a major version" >/dev/null 2>&1 || true
-            gh pr edit "$branch" --repo "$REPO" --title "$title" --add-label breaking \
-              || echo "::warning::could not flag $branch as breaking in $REPO; do it by hand"
+            gh pr edit "$number" --repo "$REPO" --title "$title" --add-label breaking \
+              || echo "::warning::could not flag #$number ($branch) as breaking in $REPO; do it by hand"
           }
           if [ "$BREAKING" = "true" ]; then
             title="${title/): /)!: }"
@@ -431,12 +431,21 @@ jobs:
           # than opening a second pull request. Do not hand-edit it.
           git push --force origin "$branch"
 
-          if gh pr view "$branch" --repo "$REPO" >/dev/null 2>&1; then
-            echo "::notice::refreshed the existing pull request for $branch"
+          # Only an OPEN pull request is refreshed. A closed or merged one on this
+          # branch is not: GitHub will not reopen it now that the branch was
+          # force-pushed, so a new one is opened, naming it (pin-pull-request.py).
+          pin_pr="$GITHUB_WORKSPACE/producer/scripts/pin-pull-request.py"
+          python3 -I "$pin_pr" plan --repo "$REPO" --branch "$branch" > "$RUNNER_TEMP/pr-plan.txt"
+          action=$(sed -n 's/^action=//p' "$RUNNER_TEMP/pr-plan.txt")
+          number=$(sed -n 's/^number=//p' "$RUNNER_TEMP/pr-plan.txt")
+          note=$(sed -n 's/^note=//p' "$RUNNER_TEMP/pr-plan.txt")
+
+          if [ "$action" = "refresh" ]; then
+            echo "::notice::refreshed the open pull request #$number for $branch"
             if [ "$BREAKING" = "true" ]; then
               flag_breaking
             fi
-            gh pr view "$branch" --repo "$REPO" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
+            gh pr view "$number" --repo "$REPO" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
@@ -659,16 +668,29 @@ jobs:
             mv "$RUNNER_TEMP/pr-body.breaking.md" "$RUNNER_TEMP/pr-body.md"
           fi
 
+          # The closed or merged pull request this one replaces, first in the body.
+          if [ -n "$note" ]; then
+            echo "::notice::$note"
+            {
+              printf '%s\n\n' "$note"
+              cat "$RUNNER_TEMP/pr-body.md"
+            } > "$RUNNER_TEMP/pr-body.replaces.md"
+            mv "$RUNNER_TEMP/pr-body.replaces.md" "$RUNNER_TEMP/pr-body.md"
+          fi
+
           gh pr create \
             --repo "$REPO" \
             --head "$branch" \
             --title "$title" \
             --body-file "$RUNNER_TEMP/pr-body.md"
+
+          # The branch was pushed: without an open pull request on it, the run fails.
+          number=$(python3 -I "$pin_pr" require-open --repo "$REPO" --branch "$branch")
           if [ "$BREAKING" = "true" ]; then
             flag_breaking
           fi
 
-          gh pr view "$branch" --repo "$REPO" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
+          gh pr view "$number" --repo "$REPO" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
 
       # A later cut supersedes the pin pull requests an earlier one left open: close
       # the App's own pull requests of this kind (surface; a promotion is a kind of
@@ -690,6 +712,8 @@ jobs:
           if [ "$PROMOTED" = "true" ]; then
             kind="$SURFACE-promotion"
           fi
-          keep=$(gh pr view "$BRANCH" --repo "$REPO" --json number --jq .number)
+          # The OPEN pull request on the branch: `gh pr view <branch>` would also
+          # name a closed one, and then close the rest in favour of it.
+          keep=$(python3 -I producer/scripts/pin-pull-request.py require-open --repo "$REPO" --branch "$BRANCH")
           python3 -I producer/scripts/close-superseded-pins.py \
             --repo "$REPO" --kind "$kind" --version "$VERSION" --keep "$keep" --bot "${SLUG}[bot]"
