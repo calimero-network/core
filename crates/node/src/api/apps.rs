@@ -2099,7 +2099,8 @@ async fn secrets_gate(
 /// The secrets the release an instance runs declares, and for each whether the instance
 /// has its own value (`source: app`, with its fingerprint, who set it and when), its
 /// deployment's (`deployment`), the cluster operator's granted one (`operator`) or a node's
-/// (`cluster`). Never a value.
+/// (`cluster`). Never a value. A binding that takes its value only from the deployment
+/// (`from: "deployment"`) never answers `app`: an own value kept from before is not used.
 async fn app_secrets(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -2156,12 +2157,16 @@ async fn app_secrets(
                 set_by: None,
                 set_at: None,
                 managed: managed.contains(&name),
+                from: d.from,
             };
             if row.managed {
                 if from_operator.contains(&name) {
                     "operator".clone_into(&mut row.source);
                 }
-            } else if let Some(o) = own.get(&name).filter(|o| o.is_object()) {
+            } else if let Some(o) = own
+                .get(&name)
+                .filter(|o| o.is_object() && d.takes_instance_value())
+            {
                 "app".clone_into(&mut row.source);
                 row.fingerprint = o["fingerprint"].as_str().map(str::to_owned);
                 row.set_by = o["setBy"].as_str().map(str::to_owned);
@@ -2189,6 +2194,23 @@ fn operator_covers(node: &Node, app: &crate::types::AppRecord, name: &str) -> bo
     })
 }
 
+/// Why an instance's own value of a secret is refused whose binding takes its value only
+/// from the deployment (`from: "deployment"`).
+pub(crate) const SECRET_FROM_DEPLOYMENT: &str = "SECRET_FROM_DEPLOYMENT";
+
+/// `403 SECRET_FROM_DEPLOYMENT`: the release binds the secret to take its value only from
+/// the deployment or an operator, so the instance's own value would never be used.
+///
+/// Spec: [Who supplies the value](https://calimero-network.github.io/core/protocol/secrets/#who-supplies-the-value)
+fn secret_from_deployment() -> ApiError {
+    ApiError::new(
+        403,
+        SECRET_FROM_DEPLOYMENT,
+        "the release this app runs takes this secret's value only from its deployment or an \
+         operator: no value of the instance's own is used",
+    )
+}
+
 /// Set the instance's own value of a secret its release declares, attached only where
 /// that secret's binding says and never shown again: the owner's (or whoever manages the
 /// organization's apps), with a step-up over `{ name, fingerprint }` (never the value).
@@ -2199,10 +2221,13 @@ async fn app_secret_set(
     Json(mut body): Json<SecretBody>,
 ) -> ApiResult {
     let (p, app, declared) = secrets_gate(&node, &headers, &app_id, true).await?;
-    if !declared.contains_key(&name) {
+    let Some(binding) = declared.get(&name) else {
         return Err(ApiError::not_found(
             "the release this app runs declares no such secret",
         ));
+    };
+    if !binding.takes_instance_value() {
+        return Err(secret_from_deployment());
     }
     if operator_covers(&node, &app, &name) {
         return Err(ApiError::new(
@@ -2244,7 +2269,11 @@ async fn app_secret_set(
         })
         .await?;
     if a.status != Status::Ok {
-        return Err(ApiError::conflict(a.error.as_str().unwrap_or("refused")));
+        let why = a.error.as_str().unwrap_or("refused");
+        if why == SECRET_FROM_DEPLOYMENT {
+            return Err(secret_from_deployment());
+        }
+        return Err(ApiError::conflict(why));
     }
     Ok(Json(json!(SecretSet {
         name,
@@ -2902,8 +2931,9 @@ pub(super) struct AppSecrets {
 }
 
 /// A declared secret: where it goes, and whose value it takes (`app`: the instance's own,
-/// with its fingerprint; `deployment`; `operator`; `cluster`: the node's), and whether the
-/// operator's secret covers its release, so no own or deployment value of it is used.
+/// with its fingerprint; `deployment`; `operator`; `cluster`: the node's), whether the
+/// operator's secret covers its release, so no own or deployment value of it is used, and
+/// `from: "deployment"` when its binding never takes the instance's own value.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct SecretView {
@@ -2927,6 +2957,8 @@ pub(super) struct SecretView {
     set_at: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     managed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    from: Option<calimero_bundle::SecretFrom>,
 }
 
 /// What `PUT /apps/{app}/secrets/{name}` answers: the value's fingerprint and the app log's entry.

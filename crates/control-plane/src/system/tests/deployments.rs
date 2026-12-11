@@ -2978,6 +2978,19 @@ fn an_operator_secret_reaches_only_the_instances_it_grants() {
         got,
         "its organization's"
     );
+    // A binding that takes its value only from the deployment still takes the operator's.
+    let from_deployment = BTreeMap::from([(
+        "API_KEY".to_owned(),
+        calimero_bundle::BundleSecret {
+            from: Some(calimero_bundle::SecretFrom::Deployment),
+            ..declared["API_KEY"].clone()
+        },
+    )]);
+    assert_eq!(
+        reach(&m, "i1", "p", SIGNER, &from_deployment),
+        got,
+        "restricted to the deployment"
+    );
 
     let covers =
         |name: &str, package: &str, signer: &str| m.state.operator_covers(name, (package, signer));

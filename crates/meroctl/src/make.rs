@@ -1135,14 +1135,14 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
         let _ = manifest.insert("outbound".into(), json!(outbound));
     }
     // `[package.metadata.calimero.secrets.NAME] host, paths, header (+ format) or
-    // bodyField, description, required, stream`: each credential the app needs and where the node attaches
+    // bodyField, description, required, stream, from`: each credential the app needs and where the node attaches
     // it, so whoever deploys it knows what to supply and the app never places it. Checked
     // as a node checks it at install (`BundleManifest::check_secrets`), against the
     // outbound prefixes above.
     if !secrets.is_empty() {
         let secrets: std::collections::BTreeMap<String, calimero_bundle::BundleSecret> =
             serde_json::from_value(Value::Object(secrets))
-                .wrap_err("[package.metadata.calimero.secrets]: each NAME takes host, paths (path prefixes on it, [\"/\"] for all), then header (with an optional format, \"Bearer {}\") or bodyField, and description, required and stream (where a streamed answer carries its text)")?;
+                .wrap_err("[package.metadata.calimero.secrets]: each NAME takes host, paths (path prefixes on it, [\"/\"] for all), then header (with an optional format, \"Bearer {}\") or bodyField, and description, required, stream (where a streamed answer carries its text) and from (\"deployment\": the value never the instance's own)")?;
         let probe = calimero_bundle::BundleManifest {
             outbound: outbound.clone(),
             secrets: Some(secrets.clone()),
