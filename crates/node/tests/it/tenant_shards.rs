@@ -6,6 +6,7 @@
 //! "The `Apps` flip: tenants authoritative, root mirrors").
 //!
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use calimero_client::types::OrgRole;
@@ -266,4 +267,175 @@ async fn a_deleted_organizations_stuck_leader_drops_its_tenant_at_once() {
         },
     )
     .await;
+}
+
+/// Stop node `i` and check that it let its store go within `STOP_WAIT`: `Running::stop` answers
+/// once the store is closed, or after `STOP_WAIT` when something still holds the node (a pass or
+/// a task waiting on the wedged group).
+async fn stop_releases_the_store(c: &mut Cluster, i: usize) {
+    let started = tokio::time::Instant::now();
+    c.stop(i).await;
+    let took = started.elapsed();
+    assert!(
+        took < calimero_node::STOP_WAIT,
+        "node {i} held its store {took:?} past its stop"
+    );
+}
+
+/// A group whose leader cannot commit holds up its node's reconcile no longer than its bound,
+/// whatever the group's family (#5889, #6071): within 2 × `SYSTEM_WRITE_TIMEOUT` of the stuck
+/// write, the next organization is hosted on every node, and the stuck leader's stop lets its
+/// store go within `STOP_WAIT`.
+const PASS_GOES_ON_WITHIN: Duration = Duration::from_secs(2 * SYSTEM_WRITE_TIMEOUT.as_secs());
+
+/// The tenant family ([`wedged_tenant_leader`]).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_wedged_tenant_group_holds_up_no_other_reconcile_work_and_no_stop() {
+    let (mut c, alice, _pk, _org, leader) = wedged_tenant_leader().await;
+    next_org_is_hosted_everywhere(&c, &alice, PASS_GOES_ON_WITHIN).await;
+    stop_releases_the_store(&mut c, leader).await;
+}
+
+/// The session family: a session group's leader whose followers refuse its Raft messages is
+/// handed a write by the reconcile pass (root's cluster version rose, as in a rolling upgrade,
+/// so the group's marks lag), which cannot commit. The pass joins every session group's
+/// tending, so before the bound it waited for good, and with it app hosting and every tenant.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_wedged_session_group_holds_up_no_other_reconcile_work_and_no_stop() {
+    const BEFORE: &str = "1.0.0";
+    let mut c = Cluster::start_with(3, |cfg| {
+        calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some(BEFORE));
+    })
+    .await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let ids = calimero_node::Node::session_group_ids();
+    let node = |c: &Cluster, i: usize| Arc::clone(&c.nodes[i].as_ref().unwrap().node);
+    // A session group led by a node with all three voters, level.
+    let (k, leader) = crate::harness::poll::found(EVENTUALLY, "a settled session leader", || {
+        (0..u32::try_from(ids.len()).unwrap()).find_map(|k| {
+            (0..3).find_map(|i| {
+                let st = node(&c, i).session_status(k)?;
+                (st.is_leader && st.voters.len() == 3 && st.applied == st.last_log.unwrap_or(0))
+                    .then_some((k, i))
+            })
+        })
+    })
+    .await;
+    let group = ids[k as usize];
+    for i in (0..3).filter(|i| *i != leader) {
+        calimero_node::testing::hold_raft(&c.urls[i], group, true);
+    }
+    let before = node(&c, leader).session_status(k).unwrap().last_log;
+    // Every node supports this build's version again: root logs it, and the session group's
+    // marks now lag root's.
+    for url in &c.urls {
+        calimero_node::testing::advertise_cluster_version(url, None);
+    }
+    let supported = calimero_node::system::cluster_version::supported();
+    let raised = |c: &Cluster| node(c, 0).sys(|s| s.cluster_version.as_deref() == Some(supported));
+    for _ in 0..200 {
+        if raised(&c) {
+            break;
+        }
+        for i in 0..3 {
+            let _pass = node(&c, i).raise_cluster_version_once().await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(raised(&c), "root never logged the cluster version");
+    poll_eventually(
+        EVENTUALLY,
+        "the session leader's marks write is proposed and stuck",
+        || {
+            let s = node(&c, leader).session_status(k).unwrap();
+            async move {
+                if s.last_log > before && s.applied < s.last_log.unwrap_or(0) {
+                    Ok(())
+                } else {
+                    Err(s)
+                }
+            }
+        },
+    )
+    .await;
+    next_org_is_hosted_everywhere(&c, &alice, PASS_GOES_ON_WITHIN).await;
+    stop_releases_the_store(&mut c, leader).await;
+}
+
+/// The app family: an app group's leader whose followers refuse its Raft messages proposes the
+/// app's `init` from the reconcile pass's per-app loop, which cannot commit. The loop awaited it
+/// with no bound, so every app after it, the session groups and the tenants waited for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_wedged_app_group_holds_up_no_other_reconcile_work_and_no_stop() {
+    let mut c = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let acme = org(&alice, "Acme").await;
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
+    let _ = alice
+        .packages()
+        .upload(
+            mpk_declaring(PACKAGE, "0.1.0", &kv_wasm(), &publisher, &[]),
+            Some(&acme),
+        )
+        .await
+        .unwrap();
+    let node = |c: &Cluster, i: usize| Arc::clone(&c.nodes[i].as_ref().unwrap().node);
+    // Each node's first prepare of the bundle (the init's, on the app's leader) takes a while,
+    // so the test holds the followers between the leader's election and its init.
+    for (i, url) in c.urls.iter().enumerate() {
+        calimero_node::testing::slow_prepares(url, Duration::from_secs(6));
+        node(&c, i).set_app_start_wait(Duration::from_millis(500));
+    }
+    let _created = alice
+        .apps()
+        .create(typed(
+            json!({ "name": "kv", "package": PACKAGE, "org": acme }),
+        ))
+        .await;
+    let app = crate::harness::poll::found(EVENTUALLY, "the app is recorded", || {
+        node(&c, 0).sys(|s| {
+            s.apps
+                .records
+                .values()
+                .find(|a| a.org == acme)
+                .map(|a| a.app_id.clone())
+        })
+    })
+    .await;
+    let (leader, group) = crate::harness::poll::found(
+        EVENTUALLY,
+        "the app group has a leader that has not initialized it",
+        || {
+            (0..3).find_map(|i| {
+                let g = node(&c, i).hosted(&app)?;
+                let st = g.status();
+                (st.is_leader && st.voters.len() == 3 && !g.read_local(|m, _| m.state.initialized))
+                    .then_some((i, g.id()))
+            })
+        },
+    )
+    .await;
+    for i in (0..3).filter(|i| *i != leader) {
+        calimero_node::testing::hold_raft(&c.urls[i], group, true);
+    }
+    for url in &c.urls {
+        calimero_node::testing::slow_prepares(url, Duration::ZERO);
+    }
+    poll_eventually(
+        EVENTUALLY,
+        "the leader's init is proposed and stuck",
+        || {
+            let s = node(&c, leader).hosted(&app).unwrap().status();
+            async move {
+                if s.applied < s.last_log.unwrap_or(0) {
+                    Ok(())
+                } else {
+                    Err(s)
+                }
+            }
+        },
+    )
+    .await;
+    next_org_is_hosted_everywhere(&c, &alice, PASS_GOES_ON_WITHIN).await;
+    stop_releases_the_store(&mut c, leader).await;
 }
