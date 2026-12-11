@@ -288,6 +288,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/tests/generate-openapi-retry.test.sh
 
+      # The upgrade path's job saves the release cache on master; a run that built
+      # nothing must not stamp that cache with its commit.
+      - name: Test the upgrade path's cache commit
+        if: ${{ !cancelled() }}
+        run: bash scripts/tests/upgrade-path-cache-marker.test.sh
+
       # ci-scope.py scopes jobs by this closure; one it misses is a source change
       # whose gate never runs.
       - name: Test path-dep-closure against cargo's resolve

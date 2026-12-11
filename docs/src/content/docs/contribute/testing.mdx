@@ -757,7 +757,9 @@ the commit that build was made from (`$RUNNER_TEMP/ci-cache-commit/commit`,
 saved through rust-cache's `cache-directories`: rust-cache deletes the files at
 `target/`'s root before it saves, so a marker kept there was never cached), so
 cargo rebuilds only the crates a change reaches; with no such commit, every file
-counts as changed. rust-cache saves only when its key (the dependencies) changes,
+counts as changed. A saving job that stops before its build has finished (the
+upgrade path on a `hard-cutover:` pin) removes that commit, so its cache never
+claims a checkout it did not build. rust-cache saves only when its key (the dependencies) changes,
 so the cached build is as old as the last dependency change on master. The test apps the tests build from source on first use (every
 guest and fixture in `target/app-components`, built once through
 `calimero_app_build::build_in_repo_cache` into one cargo target dir;
