@@ -712,7 +712,10 @@ final class ReceiptTests: XCTestCase {
 
     func testRefusesAJobQuoteThatBindsAnotherKeyNodeOrIdentity() async throws {
         let k = JSONPathItem.key(jobKey)
-        func rebind(_ r: inout JSONValue, key: String? = nil, node: UInt64? = nil, identity: String? = nil, slots: UInt32? = nil) {
+        func rebind(
+            _ r: inout JSONValue, key: String? = nil, node: UInt64? = nil, identity: String? = nil,
+            slots: UInt32? = nil
+        ) {
             let d = r[["jobAttestations", k]] ?? .null
             let suffix = jobKeyBinding(
                 transportKey: hexBytes(d["transportKey"]?.stringValue ?? ""), jobKey: hexBytes(key ?? jobKey),

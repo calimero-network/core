@@ -998,7 +998,9 @@ enum ReceiptSchema {
             "release": structure(["version": str, "profile": str], open: true), "cluster": str, "node": u64,
             "mock": bool,
         ],
-        optional: ["receiptKey": str, "governance": obj, "kms": obj, "jobKey": str, "clusterIdentity": str, "slots": u64],
+        optional: [
+            "receiptKey": str, "governance": obj, "kms": obj, "jobKey": str, "clusterIdentity": str, "slots": u64,
+        ],
         open: true)
     static let stepRun = structure(
         [
