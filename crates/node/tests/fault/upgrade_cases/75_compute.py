@@ -99,7 +99,10 @@ def run_ids(p, app) -> list:
 class ComputeRuns(DeepCase):
     name = "compute-runs"
     area = AREA
-    since = "1.0.0-rc.42"
+    # Runs existed before, but 1.0.0-rc.46 changed their rows under a declared hard cutover (see the
+    # `not_covered` below): it is the first release whose runs this tree reads, so a roll from an
+    # earlier release seeds them after the roll.
+    since = "1.0.0-rc.46"
     seeds = ("a compute app's runs, each ended: one done (its output kept by the result method), one failed by "
              "an app error, one stopped by its wall cap")
     verifies = ("each run's record (`GET /apps/{app}/runs/{run}`: method, state, inputs, attempts, final outcome, "
@@ -439,6 +442,11 @@ not_covered(AREA, "A job submitted on 1.0.0-rc.45 or earlier (a runner's ticks o
             "cutover (`.github/upgrade-from`), so no cluster rolls across it with jobs; `jobs` seeds jobs from "
             "1.0.0-rc.46 on, and after the roll (this tree's compute fixture, `--compute-next`) when rolled from "
             "an earlier release")
+not_covered(AREA, "A compute run made on 1.0.0-rc.45 or earlier (its record, its files and the run list) read back after "
+            "the roll",
+            "1.0.0-rc.46 dropped the runs' pipeline index and changed the rows a run keeps under a declared hard cutover "
+            "(`.github/upgrade-from`): rolled from 1.0.0-rc.45 the old runs answer `404 no such run` and their inputs "
+            "are no longer the app's files; `compute-runs` seeds runs from 1.0.0-rc.46 on")
 not_covered(AREA, "Pipelines of the in-node pipeline engine: their definitions, runs, routes and package manifests",
             "1.0.0-rc.46 removed the engine under a declared hard cutover: no release from it makes or reads them, "
             "and no roll from an earlier release runs across the cutover; what a key's pipeline scope still means "
