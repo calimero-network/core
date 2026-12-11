@@ -204,6 +204,8 @@ pub(crate) struct Probes {
     pub upload_op_wait: std::sync::Mutex<Duration>,
     /// How long creating an app waits for its `init` to commit.
     pub app_start_wait: std::sync::Mutex<Duration>,
+    /// How long a replica move waits for its voter change to commit.
+    pub move_voters_wait: std::sync::Mutex<Duration>,
     /// Fails the next segment a body session stores.
     pub segment_store_fault: std::sync::atomic::AtomicBool,
     /// Fails the next barrier a failed mark commit asks for, leaving its outcome unknown.
@@ -281,6 +283,7 @@ impl Default for Probes {
             ),
             upload_op_wait: std::sync::Mutex::new(super::uploads::PART_FORWARD_TIMEOUT),
             app_start_wait: std::sync::Mutex::new(crate::api::apps::APP_START_WAIT),
+            move_voters_wait: std::sync::Mutex::new(crate::node::APP_WRITE_TIMEOUT),
             segment_store_fault: std::sync::atomic::AtomicBool::new(false),
             barrier_fault: std::sync::atomic::AtomicBool::new(false),
             push_hold: std::sync::Mutex::new(None),
@@ -1139,9 +1142,9 @@ impl Node {
             return;
         };
         let app_id = app_id.to_owned();
-        drop(tokio::spawn(async move {
+        self.spawn_until_stopped(async move {
             node.delete_unmarked_outputs(&app_id, stored.segments).await;
-        }));
+        });
     }
 
     /// Deletes compute-output segments no file of the app lists, judged after a leader barrier and
@@ -1151,7 +1154,10 @@ impl Node {
             return;
         };
         let barrier = crate::component::encode_entry(&ComponentCmd::Barrier);
-        if g.write(barrier).await.is_err() {
+        if g.write(barrier, crate::node::app_write_deadline())
+            .await
+            .is_err()
+        {
             return;
         }
         let unmarked = g
@@ -1188,12 +1194,12 @@ impl Node {
             return;
         };
         let app_id = app_id.to_owned();
-        drop(tokio::spawn(async move {
+        self.spawn_until_stopped(async move {
             let removal = node.delete_files(&stored);
             if tokio::time::timeout(DELETE_WAIT, removal).await.is_err() {
                 warn!(app = %app_id, "file bytes not deleted everywhere in time");
             }
-        }));
+        });
     }
 
     async fn delete_files(&self, stored: &Stored) {
@@ -1238,9 +1244,9 @@ impl Node {
             return;
         };
         let app_id = app_id.to_owned();
-        drop(tokio::spawn(async move {
+        self.spawn_until_stopped(async move {
             node.refund_files(&app_id, bytes).await;
-        }));
+        });
     }
 
     /// Counts the new files of an entry about to be proposed, from a run's blocking thread, within

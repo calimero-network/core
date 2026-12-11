@@ -126,9 +126,131 @@ pub enum WriteError {
     /// may or may not have been committed.
     #[error("unavailable: {0}")]
     Unavailable(String),
+    /// The caller's deadline passed first ([`Deadline`]). The outcome is unknown when the
+    /// caller is answered: a command handed to Raft before then may still commit (or be
+    /// truncated) later, and nothing here undoes it. Retry idempotently (a later pass, the same
+    /// key), never as if it failed. `late` learns what became of the entry ([`Late`]), for a
+    /// caller that must undo what it did ahead of an entry that never commits.
+    #[error("timed out {waiting}; whatever was proposed may still commit")]
+    TimedOut { waiting: &'static str, late: Late },
     /// The command is larger than [`MAX_ENTRY_BYTES`]; nothing was appended.
     #[error("entry of {size} bytes exceeds the {max} byte limit")]
     TooLarge { size: usize, max: usize },
+}
+
+/// When a write ([`Group::write`], the `propose` family, a membership change) stops waiting.
+///
+/// openraft 0.10 answers a write that was appended only once it commits or a newer leader
+/// truncates it, and a leader that lost its quorum keeps leading (it goes quiet rather than
+/// step down), so with no deadline a write appended on such a leader waits for as long as the
+/// fault lasts: a reconcile pass, a client call or a proposal behind it in the proposal lock
+/// with it. Every wait of a write honours its deadline: the proposal lock, the
+/// pipeline's room and drain, the leadership round and the commit. Past it the write answers
+/// [`WriteError::TimedOut`], whose outcome is unknown. The proposal lock is released then
+/// (dropped with the caller's future), so later proposals build on the applied state and the
+/// machine's base check refuses one built on a state the earlier entry changes, should it
+/// commit after all.
+pub type Deadline = tokio::time::Instant;
+
+// What a write was waiting for when its deadline passed ([`WriteError::TimedOut`]).
+const LOCK: &str = "waiting for the group's earlier proposal";
+const DRAIN: &str = "waiting for the entries in flight to commit";
+const ROOM: &str = "waiting for room in the pipeline";
+const LEAD: &str = "confirming this node leads";
+const CATCHING_UP: &str = "waiting for the leader to apply its own log";
+const HAND_OVER: &str = "handing the entry to Raft";
+const COMMIT: &str = "waiting for the entry to commit";
+const MEMBERSHIP: &str = "waiting for the membership change to commit";
+const CATCH_UP_LEARNER: &str = "waiting for the learner to catch up";
+
+/// What became of the entry of a write that answered [`WriteError::TimedOut`], learned after
+/// the caller stopped waiting: [`Late::settled`].
+pub struct Late(std::sync::Mutex<Option<LateState>>);
+
+enum LateState {
+    /// Nothing was handed to Raft: the deadline passed before the entry was.
+    Never,
+    /// Not learned here (a membership change, a learner's catch-up).
+    Unknown,
+    /// The entry's answer, once Raft gives it.
+    Waiting(std::pin::Pin<Box<dyn std::future::Future<Output = Option<bool>> + Send>>),
+}
+
+impl Late {
+    fn never() -> Self {
+        Self(std::sync::Mutex::new(Some(LateState::Never)))
+    }
+
+    fn unknown() -> Self {
+        Self(std::sync::Mutex::new(Some(LateState::Unknown)))
+    }
+
+    /// The late answer of an entry handed to Raft, from its responder's receiver: committed,
+    /// or refused at submission (`ForwardToLeader`: this node no longer led, so nothing was
+    /// appended). Any other answer is `None`: openraft 0.10 answers `LogEntryDiscarded` both
+    /// for an entry a newer leader truncated and for one a snapshot superseded, which another
+    /// node may have committed; and no answer means the Raft core stopped first.
+    fn answer<R, X>(
+        rx: impl std::future::Future<Output = Result<Result<R, ClientWriteError<types::TypeConfig>>, X>>
+            + Send
+            + 'static,
+    ) -> Self {
+        Self(std::sync::Mutex::new(Some(LateState::Waiting(Box::pin(
+            async move {
+                match rx.await {
+                    Ok(Ok(_)) => Some(true),
+                    Ok(Err(ClientWriteError::ForwardToLeader(_))) => Some(false),
+                    _ => None,
+                }
+            },
+        )))))
+    }
+
+    /// Wait for what became of the entry: `Some(true)` it committed, `Some(false)` it never
+    /// will (the deadline passed before it was handed to Raft, or Raft refused it at
+    /// submission), `None` not known (it was discarded from this node's log, the group stopped
+    /// first, the write was a membership change, or this was asked already). Waits as long as the entry is pending: under a lost quorum, until
+    /// the quorum is back or a newer leader takes over.
+    pub fn settled(&self) -> impl std::future::Future<Output = Option<bool>> + Send + 'static {
+        let state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        async move {
+            match state {
+                Some(LateState::Never) => Some(false),
+                Some(LateState::Waiting(answer)) => answer.await,
+                Some(LateState::Unknown) | None => None,
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for Late {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Late")
+    }
+}
+
+/// Run `fut` until `deadline`; [`WriteError::TimedOut`] naming `waiting` past it. A wait before
+/// the entry is handed to Raft leaves nothing appended ([`Late`] answers `Some(false)`); one
+/// after it (a membership change's commit, a learner's catch-up) is not followed up.
+async fn by<T>(
+    deadline: Deadline,
+    waiting: &'static str,
+    fut: impl std::future::Future<Output = T>,
+) -> Result<T, WriteError> {
+    tokio::time::timeout_at(deadline, fut)
+        .await
+        .map_err(|_elapsed| WriteError::TimedOut {
+            waiting,
+            late: if [HAND_OVER, COMMIT, MEMBERSHIP, CATCH_UP_LEARNER].contains(&waiting) {
+                Late::unknown()
+            } else {
+                Late::never()
+            },
+        })
 }
 
 /// The largest command a log entry carries. openraft gives each append RPC one
@@ -888,8 +1010,8 @@ impl<M: Machine> Group<M> {
         Ok((finish(staged, |stage| build(stage, digest))?, applied))
     }
 
-    async fn append(&self, cmd: Vec<u8>) -> Result<Proposed, WriteError> {
-        let (index, output) = self.write(cmd).await?;
+    async fn append(&self, cmd: Vec<u8>, deadline: Deadline) -> Result<Proposed, WriteError> {
+        let (index, output) = self.write(cmd, deadline).await?;
         Ok(Proposed {
             index,
             output,
@@ -916,14 +1038,18 @@ impl<M: Machine> Group<M> {
     /// it is confirmed with a majority before it is answered, and built again
     /// on the confirmed state when entries committed in between. `build` may
     /// therefore run twice.
-    pub async fn propose<F>(&self, mut build: F) -> Result<Proposed, WriteError>
+    ///
+    /// Every wait (the proposal lock, the entries in flight, the leadership check, the
+    /// commit) ends at `deadline` ([`Deadline`], [`WriteError::TimedOut`]).
+    pub async fn propose<F>(&self, mut build: F, deadline: Deadline) -> Result<Proposed, WriteError>
     where
         F: FnMut(&M, u64) -> Proposal,
     {
-        let _guard = self.propose_lock.lock().await;
-        self.pipeline.drained().await;
-        self.leads_here().await?;
-        self.propose_held(|stage| at_once(stage, &mut build)).await
+        let _guard = by(deadline, LOCK, self.propose_lock.lock()).await?;
+        by(deadline, DRAIN, self.pipeline.drained()).await?;
+        by(deadline, LEAD, self.leads_here()).await??;
+        self.propose_held(|stage| at_once(stage, &mut build), deadline)
+            .await
     }
 
     /// [`Self::propose`], handing the builder the [`Leadership`] the check that
@@ -932,13 +1058,18 @@ impl<M: Machine> Group<M> {
     /// proposal in a term this node has applied its whole log
     /// (`Self::catch_up`), so the builder sees every entry this node
     /// appended in that term, whatever commit index it had saved.
-    pub async fn propose_led<F>(&self, mut build: F) -> Result<Proposed, WriteError>
+    pub async fn propose_led<F>(
+        &self,
+        mut build: F,
+        deadline: Deadline,
+    ) -> Result<Proposed, WriteError>
     where
         F: FnMut(&M, u64, Leadership) -> Proposal,
     {
-        self.propose_led_staged(|stage, leadership| {
-            at_once(stage, &mut |m: &M, applied| build(m, applied, leadership))
-        })
+        self.propose_led_staged(
+            |stage, leadership| at_once(stage, &mut |m: &M, applied| build(m, applied, leadership)),
+            deadline,
+        )
         .await
     }
 
@@ -958,15 +1089,23 @@ impl<M: Machine> Group<M> {
     /// earlier leader's) may apply between the read step and the append; it is before this
     /// entry in the log either way, and the machine's base check refuses this entry at apply
     /// (`conflict`), so the caller builds again.
-    pub async fn propose_led_staged<P, F>(&self, mut build: F) -> Result<Proposed, WriteError>
+    ///
+    /// Every wait ends at `deadline` ([`Deadline`]); a build that already ran is not cut (it
+    /// is synchronous), so the time it took counts against the waits after it.
+    pub async fn propose_led_staged<P, F>(
+        &self,
+        mut build: F,
+        deadline: Deadline,
+    ) -> Result<Proposed, WriteError>
     where
         F: FnMut(Stage<'_, M, P>, Leadership) -> Staged<P>,
     {
-        let _guard = self.propose_lock.lock().await;
-        self.pipeline.drained().await;
-        let leadership = self.led_term().await?;
-        self.catch_up(leadership).await?;
-        self.propose_held(|stage| build(stage, leadership)).await
+        let _guard = by(deadline, LOCK, self.propose_lock.lock()).await?;
+        by(deadline, DRAIN, self.pipeline.drained()).await?;
+        let leadership = by(deadline, LEAD, self.led_term()).await??;
+        by(deadline, CATCHING_UP, self.catch_up(leadership)).await??;
+        self.propose_held(|stage| build(stage, leadership), deadline)
+            .await
     }
 
     /// [`Self::propose_led_staged`] without waiting for the commit before the next proposal
@@ -988,14 +1127,23 @@ impl<M: Machine> Group<M> {
     /// A `Reply` built ahead of the log may rest on entries not committed yet: it waits for
     /// them, then builds again on the applied state as [`Self::propose_led_staged`] does.
     /// A machine without [`Machine::fork`] proposes one at a time.
-    pub async fn propose_pipelined<P, F>(&self, mut build: F) -> Result<Proposed, WriteError>
+    ///
+    /// Every wait ends at `deadline` ([`Deadline`]): the proposal lock, room in the pipeline,
+    /// the entries in flight, the leadership check and the commit. A proposal cut before its
+    /// entry is handed to Raft drops the machine built ahead, so the next one builds on the
+    /// applied state once the entries in flight have their answers.
+    pub async fn propose_pipelined<P, F>(
+        &self,
+        mut build: F,
+        deadline: Deadline,
+    ) -> Result<Proposed, WriteError>
     where
         F: FnMut(Stage<'_, M, P>, Basis) -> Staged<P>,
     {
-        let guard = self.propose_lock.lock().await;
-        self.pipeline.room().await;
-        let leadership = self.led_term().await?;
-        self.catch_up(leadership).await?;
+        let guard = by(deadline, LOCK, self.propose_lock.lock()).await?;
+        by(deadline, ROOM, self.pipeline.room()).await?;
+        let leadership = by(deadline, LEAD, self.led_term()).await??;
+        by(deadline, CATCHING_UP, self.catch_up(leadership)).await??;
         let mut spec = self
             .spec
             .lock()
@@ -1011,7 +1159,7 @@ impl<M: Machine> Group<M> {
         if stale || spec.is_none() {
             // Build on the applied state, which must then hold every entry proposed.
             spec = None;
-            self.pipeline.drained().await;
+            by(deadline, DRAIN, self.pipeline.drained()).await?;
             self.pipeline.broken.store(false, Ordering::Release);
         }
         let (mut proposal, mut built_at) = match &spec {
@@ -1039,7 +1187,7 @@ impl<M: Machine> Group<M> {
             // A reply may rest on entries in flight: once they commit, build again on the
             // applied state.
             spec = None;
-            self.pipeline.drained().await;
+            by(deadline, DRAIN, self.pipeline.drained()).await?;
             self.pipeline.broken.store(false, Ordering::Release);
             (proposal, built_at) = self.build_with_digest(&mut |stage, digest| {
                 build(
@@ -1056,7 +1204,7 @@ impl<M: Machine> Group<M> {
             Proposal::Append(cmd) => cmd,
             Proposal::Reply(output) => {
                 // A read: confirmed as `propose_held` confirms one.
-                let read = self.confirm_leader().await?;
+                let read = by(deadline, LEAD, self.confirm_leader()).await??;
                 if built_at >= read {
                     return Ok(Proposed {
                         index: built_at,
@@ -1118,14 +1266,24 @@ impl<M: Machine> Group<M> {
             ),
             None => (None, None),
         };
-        self.renew_quorum_if_lapsed().await?;
+        by(deadline, LEAD, self.renew_quorum_if_lapsed()).await??;
         let (responder, rx) = openraft::impls::ProgressResponder::complete_only();
-        if let Err(e) = self
-            .raft()
-            .client_write_ff(Bytes(cmd), Some(responder))
-            .await
+        // Handed to Raft or not, should the deadline pass: either way nothing is in flight to
+        // count (an entry handed over answers, but only its `Late` waits for it).
+        match tokio::time::timeout_at(
+            deadline,
+            self.raft().client_write_ff(Bytes(cmd), Some(responder)),
+        )
+        .await
         {
-            return Err(WriteError::Unavailable(e.to_string()));
+            Err(_elapsed) => {
+                return Err(WriteError::TimedOut {
+                    waiting: HAND_OVER,
+                    late: Late::answer(rx),
+                })
+            }
+            Ok(Err(e)) => return Err(WriteError::Unavailable(e.to_string())),
+            Ok(Ok(())) => {}
         }
         let pipeline = Arc::clone(&self.pipeline);
         pipeline.inflight.send_modify(|n| *n += 1);
@@ -1154,7 +1312,24 @@ impl<M: Machine> Group<M> {
             pipeline.inflight.send_modify(|n| *n = n.saturating_sub(1));
             let _gone = done_tx.send(result);
         }));
-        match done_rx.await {
+        // The count settles in the task above whenever the entry answers; a caller past its
+        // deadline only stops waiting for it, and its `Late` takes the answer.
+        let mut done_rx = done_rx;
+        let answered = match tokio::time::timeout_at(deadline, &mut done_rx).await {
+            Ok(answered) => answered,
+            Err(_elapsed) => {
+                return Err(WriteError::TimedOut {
+                    waiting: COMMIT,
+                    late: Late::answer(async move {
+                        match done_rx.await {
+                            Ok(Ok(answer)) => Ok(answer),
+                            _ => Err(()),
+                        }
+                    }),
+                })
+            }
+        };
+        match answered {
             Ok(Ok(Ok(r))) => Ok(Proposed {
                 index: r.log_id.index,
                 output: r.data.0,
@@ -1216,16 +1391,20 @@ impl<M: Machine> Group<M> {
     }
 
     /// The body of a proposal, with the proposal lock held and leadership checked.
-    async fn propose_held<P, F>(&self, mut build: F) -> Result<Proposed, WriteError>
+    async fn propose_held<P, F>(
+        &self,
+        mut build: F,
+        deadline: Deadline,
+    ) -> Result<Proposed, WriteError>
     where
         F: FnMut(Stage<'_, M, P>) -> Staged<P>,
     {
         let (proposal, built_at) = self.build(&mut build)?;
         let output = match proposal {
-            Proposal::Append(cmd) => return self.append(cmd).await,
+            Proposal::Append(cmd) => return self.append(cmd, deadline).await,
             Proposal::Reply(output) => output,
         };
-        let read = self.confirm_leader().await?;
+        let read = by(deadline, LEAD, self.confirm_leader()).await??;
         if built_at >= read {
             return Ok(Proposed {
                 index: built_at,
@@ -1237,7 +1416,7 @@ impl<M: Machine> Group<M> {
         // reply was built: build again on the state the confirmation waited for.
         let (proposal, applied) = self.build(&mut build)?;
         match proposal {
-            Proposal::Append(cmd) => self.append(cmd).await,
+            Proposal::Append(cmd) => self.append(cmd, deadline).await,
             Proposal::Reply(output) => Ok(Proposed {
                 index: applied,
                 output,
@@ -1246,21 +1425,56 @@ impl<M: Machine> Group<M> {
         }
     }
 
-    /// Append a command without reading state first.
-    pub async fn write(&self, cmd: Vec<u8>) -> Result<(u64, Vec<u8>), WriteError> {
+    /// Append a command without reading state first, waiting for its commit until `deadline`
+    /// ([`Deadline`]; past it [`WriteError::TimedOut`], and the entry may still commit).
+    ///
+    /// Not openraft's `client_write`, which waits for the commit with no bound: the entry is
+    /// handed over with `client_write_ff` and its answer awaited until the deadline. An answer
+    /// that comes later goes nowhere (the responder's receiver is gone).
+    pub async fn write(
+        &self,
+        cmd: Vec<u8>,
+        deadline: Deadline,
+    ) -> Result<(u64, Vec<u8>), WriteError> {
         if cmd.len() > MAX_ENTRY_BYTES {
             return Err(WriteError::TooLarge {
                 size: cmd.len(),
                 max: MAX_ENTRY_BYTES,
             });
         }
-        self.renew_quorum_if_lapsed().await?;
-        match self.raft().client_write(Bytes(cmd)).await {
-            Ok(r) => Ok((r.log_id.index, r.data.0)),
-            Err(RaftError::APIError(ClientWriteError::ForwardToLeader(f))) => {
-                forward(f.leader_id, f.leader_node)
+        by(deadline, LEAD, self.renew_quorum_if_lapsed()).await??;
+        let (responder, mut rx) = openraft::impls::ProgressResponder::complete_only();
+        let handed = tokio::time::timeout_at(
+            deadline,
+            self.raft().client_write_ff(Bytes(cmd), Some(responder)),
+        )
+        .await;
+        match handed {
+            Err(_elapsed) => {
+                return Err(WriteError::TimedOut {
+                    waiting: HAND_OVER,
+                    late: Late::answer(rx),
+                })
             }
-            Err(e) => Err(WriteError::Unavailable(e.to_string())),
+            Ok(Err(e)) => return Err(WriteError::Unavailable(e.to_string())),
+            Ok(Ok(())) => {}
+        }
+        let answered = match tokio::time::timeout_at(deadline, &mut rx).await {
+            Ok(answered) => answered,
+            Err(_elapsed) => {
+                return Err(WriteError::TimedOut {
+                    waiting: COMMIT,
+                    late: Late::answer(rx),
+                })
+            }
+        };
+        match answered {
+            Ok(Ok(r)) => Ok((r.log_id.index, r.data.0)),
+            Ok(Err(ClientWriteError::ForwardToLeader(f))) => forward(f.leader_id, f.leader_node),
+            Ok(Err(e)) => Err(WriteError::Unavailable(e.to_string())),
+            Err(_) => Err(WriteError::Unavailable(
+                "the group's Raft core stopped before the entry committed".into(),
+            )),
         }
     }
 
@@ -1392,35 +1606,68 @@ impl<M: Machine> Group<M> {
         }
     }
 
-    /// Add `id` as a learner and wait until it has caught up, with no time limit: while `id`
-    /// is down, until it is back. Runs to its end if the caller is dropped.
-    pub async fn add_learner(&self, id: NodeId, addr: String) -> Result<(), WriteError> {
-        self.add_learner_waiting(id, addr, true).await
-    }
-
-    /// Add `id` as a learner, answered once the change committed, without waiting for `id` to
-    /// catch up: for a learner that only follows the log. The leader replicates to it from
-    /// then on, whenever it answers, so a learner that is down holds no caller (a reconcile
-    /// pass, which [`Group::add_learner`] held until the node came back).
-    pub async fn add_learner_unwaited(&self, id: NodeId, addr: String) -> Result<(), WriteError> {
-        self.add_learner_waiting(id, addr, false).await
-    }
-
-    async fn add_learner_waiting(
+    /// Add `id` as a learner and wait until it has caught up (its log within openraft's
+    /// `replication_lag_threshold` of this leader's), until `deadline` ([`Deadline`]). Past it,
+    /// [`WriteError::TimedOut`]: the learner may be added, and the leader replicates to it
+    /// whenever it answers; a caller that wants it caught up (before making it a voter) tries
+    /// again on a later pass. Not openraft's blocking add, which waits with no bound while the
+    /// learner is down.
+    pub async fn add_learner(
         &self,
         id: NodeId,
         addr: String,
-        caught_up: bool,
+        deadline: Deadline,
     ) -> Result<(), WriteError> {
-        self.renew_quorum_if_lapsed().await?;
+        let index = self.add_learner_unwaited(id, addr, deadline).await?;
+        self.wait_caught_up(id, Some(index), deadline).await
+    }
+
+    /// Wait until learner `id` has caught up (its log through `through`, when given, and within
+    /// openraft's `replication_lag_threshold` of this leader's), until `deadline`
+    /// ([`Deadline`]; [`WriteError::TimedOut`] past it). Asked of the group's leader: a voter
+    /// change makes only a caught-up learner a voter, so a learner added on an earlier pass that
+    /// has not caught up yet is not promoted on this one.
+    pub async fn wait_caught_up(
+        &self,
+        id: NodeId,
+        through: Option<u64>,
+        deadline: Deadline,
+    ) -> Result<(), WriteError> {
         let raft = self.raft();
-        let change =
-            tokio::spawn(async move { raft.add_learner(id, BasicNode { addr }, caught_up).await });
-        match change
-            .await
-            .map_err(|e| WriteError::Unavailable(e.to_string()))?
-        {
+        let lag = raft.config().replication_lag_threshold;
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match raft.wait(Some(left)).replication(id, through, lag).await {
             Ok(_) => Ok(()),
+            Err(openraft::metrics::ReplicationWaitError::Wait(
+                openraft::metrics::WaitError::Timeout(..),
+            )) => Err(WriteError::TimedOut {
+                waiting: CATCH_UP_LEARNER,
+                late: Late::unknown(),
+            }),
+            Err(e) => Err(WriteError::Unavailable(e.to_string())),
+        }
+    }
+
+    /// Add `id` as a learner, answered once the change committed (its index), without waiting
+    /// for `id` to catch up: for a learner that only follows the log. The leader replicates to
+    /// it from then on, whenever it answers, so a learner that is down holds no caller. The
+    /// commit is awaited until `deadline` ([`Deadline`]); the change is one entry, so a caller
+    /// cut short leaves nothing half done.
+    pub async fn add_learner_unwaited(
+        &self,
+        id: NodeId,
+        addr: String,
+        deadline: Deadline,
+    ) -> Result<u64, WriteError> {
+        by(deadline, LEAD, self.renew_quorum_if_lapsed()).await??;
+        let raft = self.raft();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "not blocking (no catch-up wait), and its commit wait is bounded by `deadline`"
+        )]
+        let added = raft.add_learner(id, BasicNode { addr }, false);
+        match by(deadline, MEMBERSHIP, added).await? {
+            Ok(r) => Ok(r.log_id.index),
             Err(RaftError::APIError(ClientWriteError::ForwardToLeader(f))) => {
                 forward(f.leader_id, f.leader_node)
             }
@@ -1428,15 +1675,28 @@ impl<M: Machine> Group<M> {
         }
     }
 
-    /// Replace the voter set (joint consensus under the hood). Runs to its end if the caller
-    /// is dropped: openraft takes its second step from the caller's future, so a drop between
-    /// the two would leave the group joint.
-    pub async fn change_voters(&self, voters: BTreeSet<NodeId>) -> Result<(), WriteError> {
-        self.renew_quorum_if_lapsed().await?;
+    /// Replace the voter set (joint consensus under the hood), waiting until `deadline`
+    /// ([`Deadline`]). The change runs in its own task to its end, whether the caller waits or
+    /// not: openraft takes its second step from the caller's future, so a drop between the two
+    /// would leave the group joint. That task ends when the change commits, a newer leader
+    /// truncates it or the group stops; past the deadline the caller gets
+    /// [`WriteError::TimedOut`] and the change may still commit. A change tried again while
+    /// this one is pending is refused at once (openraft's "in progress").
+    pub async fn change_voters(
+        &self,
+        voters: BTreeSet<NodeId>,
+        deadline: Deadline,
+    ) -> Result<(), WriteError> {
+        by(deadline, LEAD, self.renew_quorum_if_lapsed()).await??;
         let raft = self.raft();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "in its own task so the two steps finish together; the caller's wait for \
+                      it is bounded by `deadline`"
+        )]
         let change = tokio::spawn(async move { raft.change_membership(voters, false).await });
-        match change
-            .await
+        match by(deadline, MEMBERSHIP, change)
+            .await?
             .map_err(|e| WriteError::Unavailable(e.to_string()))?
         {
             Ok(_) => Ok(()),
@@ -1448,17 +1708,25 @@ impl<M: Machine> Group<M> {
     }
 
     /// Remove learners `ids` from the group (a voter among them is refused, and the group is
-    /// left as it was). A removed node is sent nothing more; its copy is its own to drop.
-    pub async fn remove_learners(&self, ids: BTreeSet<NodeId>) -> Result<(), WriteError> {
+    /// left as it was). A removed node is sent nothing more; its copy is its own to drop. The
+    /// change is one entry (no voter moves, so no joint step), awaited until `deadline`
+    /// ([`Deadline`]); a caller cut short leaves nothing half done.
+    pub async fn remove_learners(
+        &self,
+        ids: BTreeSet<NodeId>,
+        deadline: Deadline,
+    ) -> Result<(), WriteError> {
         if ids.is_empty() {
             return Ok(());
         }
-        self.renew_quorum_if_lapsed().await?;
-        match self
-            .raft()
-            .change_membership(openraft::ChangeMembers::RemoveNodes(ids), false)
-            .await
-        {
+        by(deadline, LEAD, self.renew_quorum_if_lapsed()).await??;
+        let raft = self.raft();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "one entry (only learners leave), its commit wait bounded by `deadline`"
+        )]
+        let removed = raft.change_membership(openraft::ChangeMembers::RemoveNodes(ids), false);
+        match by(deadline, MEMBERSHIP, removed).await? {
             Ok(_) => Ok(()),
             Err(RaftError::APIError(ClientWriteError::ForwardToLeader(f))) => {
                 forward(f.leader_id, f.leader_node)

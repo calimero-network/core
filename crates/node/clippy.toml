@@ -12,4 +12,12 @@ disallowed-methods = [
     { path = "calimero_log::Engine::put_segment", reason = "write through node::disk::Disk, off the async workers" },
     { path = "calimero_log::Engine::delete_segment", reason = "write through node::disk::Disk, off the async workers" },
     { path = "calimero_log::Engine::put_node_meta", reason = "write through node::disk::Disk, off the async workers" },
+    # openraft 0.10 answers a write it appended only on commit or truncation, and a leader that
+    # lost its quorum keeps leading, so these wait with no bound. Write through
+    # `calimero_log::Group`'s methods, which take a `Deadline`; an allowed call names its bound
+    # in `#[expect(clippy::disallowed_methods, reason = "...")]`.
+    { path = "openraft::raft::Raft::client_write", reason = "waits for commit with no bound: Group::write takes a deadline" },
+    { path = "openraft::raft::Raft::add_learner", reason = "waits with no bound: Group::add_learner / add_learner_unwaited take a deadline" },
+    { path = "openraft::raft::Raft::change_membership", reason = "waits for both steps with no bound: Group::change_voters / remove_learners take a deadline" },
+    { path = "openraft::raft::Raft::ensure_linearizable", reason = "waits to apply the read index with no bound: Group::read_strong is bounded" },
 ]

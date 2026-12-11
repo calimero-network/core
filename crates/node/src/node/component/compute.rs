@@ -716,13 +716,13 @@ impl Node {
                 continue;
             }
             let node = Arc::clone(self);
-            drop(tokio::spawn(async move {
+            self.spawn_until_stopped(async move {
                 let _driving = Driving {
                     groups: &node.compute.driving,
                     group,
                 };
                 node.drive_app_runs(&g).await;
-            }));
+            });
         }
     }
 
@@ -807,10 +807,10 @@ impl Node {
             }
             let (node, g, app) = (Arc::clone(self), Arc::clone(g), app.clone());
             let term = status.term;
-            drop(tokio::spawn(async move {
+            self.spawn_until_stopped(async move {
                 let _stepping = Stepping { node: &node, key };
                 node.step_run(&g, &app, &run, term).await;
-            }));
+            });
         }
     }
 
@@ -1292,31 +1292,34 @@ impl Drive<'_> {
             .ledger(&self.app.app_id, run, |l| l.assigned(attempt, digest));
         let proposed = self
             .g
-            .propose_led(|m, _, _| {
-                let next = m.run_record(run).is_some_and(|r| {
-                    r.state.is_active()
-                        && !r.cancel_requested
-                        && r.attempts.len() + 1 == attempt as usize
-                });
-                if !next {
-                    return Proposal::Reply(Vec::new());
-                }
-                let mut cmd = ComponentCmd::ComputeAttempt(Box::new(AttemptEntry {
-                    run: run.clone(),
-                    attempt,
-                    node: peer.id,
-                    job_key: job_key.clone(),
-                    assignment_digest: digest.to_owned(),
-                    ts_ms: node.stamp(m),
-                    // Once per job and job key: an earlier final already kept it.
-                    job_attestation: receipt_run
-                        .as_deref()
-                        .filter(|r| !m.attestation_kept(r, &job_key))
-                        .map(|_| peer.doc.clone()),
-                    owner: owner.to_owned(),
-                }));
-                Proposal::Append(entry_bytes(&mut cmd).0)
-            })
+            .propose_led(
+                |m, _, _| {
+                    let next = m.run_record(run).is_some_and(|r| {
+                        r.state.is_active()
+                            && !r.cancel_requested
+                            && r.attempts.len() + 1 == attempt as usize
+                    });
+                    if !next {
+                        return Proposal::Reply(Vec::new());
+                    }
+                    let mut cmd = ComponentCmd::ComputeAttempt(Box::new(AttemptEntry {
+                        run: run.clone(),
+                        attempt,
+                        node: peer.id,
+                        job_key: job_key.clone(),
+                        assignment_digest: digest.to_owned(),
+                        ts_ms: node.stamp(m),
+                        // Once per job and job key: an earlier final already kept it.
+                        job_attestation: receipt_run
+                            .as_deref()
+                            .filter(|r| !m.attestation_kept(r, &job_key))
+                            .map(|_| peer.doc.clone()),
+                        owner: owner.to_owned(),
+                    }));
+                    Proposal::Append(entry_bytes(&mut cmd).0)
+                },
+                crate::node::app_write_deadline(),
+            )
             .await;
         if let Err(e) = proposed {
             debug!(app = %self.app.app_id, run, error = %e, "attempt not committed");
@@ -1717,186 +1720,189 @@ impl Drive<'_> {
         let egress_fenced = node.egress_fenced(app_id, &bundle).await;
         let proposed = self
             .g
-            .propose_led_staged(|stage, leadership| {
-                let (m, applied) = match stage {
-                    Stage::Read(m, applied) => (m, applied),
-                    Stage::Run((run, result_method)) => {
-                        let result_method: String = result_method;
-                        let LoggedRun {
-                            state,
-                            applied,
-                            base_index,
-                            ts_ms,
-                            id_term,
-                            id_seq,
-                            runs,
-                            compute_component,
-                            egress_epoch,
-                            ..
-                        } = run;
-                        if self.taint(&state.1, plan).as_ref() != Some(&origins.sources) {
-                            moved = true;
-                            return Staged::Done(Proposal::Reply(Vec::new()));
-                        }
-                        let blobs = state.1.clone();
-                        let result_prepared = prepared.as_ref().filter(|p| {
-                            p.abi
-                                .methods
-                                .get(&result_method)
-                                .is_some_and(|x| x.compute_result)
-                        });
-                        let mut ran = if let Some(prepared) = result_prepared {
-                            node.run_logged(
-                                &meter,
-                                prepared,
-                                app_id,
+            .propose_led_staged(
+                |stage, leadership| {
+                    let (m, applied) = match stage {
+                        Stage::Read(m, applied) => (m, applied),
+                        Stage::Run((run, result_method)) => {
+                            let result_method: String = result_method;
+                            let LoggedRun {
                                 state,
                                 applied,
-                                Invocation {
-                                    kind: InvocationKind::Call,
-                                    method: result_method.clone(),
-                                    args: args.clone(),
-                                    caller: calimero_app_host::Caller::System,
-                                    entry_ts_ms: ts_ms,
-                                    id_term,
-                                    id_seq,
-                                    seed: calimero_identity::random::<32>(),
-                                    timer: None,
-                                    compute: None,
-                                },
-                                RunExtras {
-                                    ahead: None,
-                                    runs: Some(runs),
-                                    compute_component,
-                                    egress_epoch,
-                                    egress_fenced,
-                                    ..RunExtras::default()
-                                },
-                            )
-                        } else if result_method.is_empty() {
-                            Ran {
-                                outcome: Outcome::default(),
-                                blobs: Vec::new(),
-                                _pending: None,
-                                read_set: None,
-                                opened: Vec::new(),
-                                from: Vec::new(),
+                                base_index,
+                                ts_ms,
+                                id_term,
+                                id_seq,
+                                runs,
+                                compute_component,
+                                egress_epoch,
+                                ..
+                            } = run;
+                            if self.taint(&state.1, plan).as_ref() != Some(&origins.sources) {
+                                moved = true;
+                                return Staged::Done(Proposal::Reply(Vec::new()));
                             }
-                        } else {
-                            Ran {
-                                outcome: Outcome::trap(
-                                    TrapKind::Fault,
-                                    "the app has no such result method",
-                                ),
-                                blobs: Vec::new(),
-                                _pending: None,
-                                read_set: None,
-                                opened: Vec::new(),
-                                from: Vec::new(),
+                            let blobs = state.1.clone();
+                            let result_prepared = prepared.as_ref().filter(|p| {
+                                p.abi
+                                    .methods
+                                    .get(&result_method)
+                                    .is_some_and(|x| x.compute_result)
+                            });
+                            let mut ran = if let Some(prepared) = result_prepared {
+                                node.run_logged(
+                                    &meter,
+                                    prepared,
+                                    app_id,
+                                    state,
+                                    applied,
+                                    Invocation {
+                                        kind: InvocationKind::Call,
+                                        method: result_method.clone(),
+                                        args: args.clone(),
+                                        caller: calimero_app_host::Caller::System,
+                                        entry_ts_ms: ts_ms,
+                                        id_term,
+                                        id_seq,
+                                        seed: calimero_identity::random::<32>(),
+                                        timer: None,
+                                        compute: None,
+                                    },
+                                    RunExtras {
+                                        ahead: None,
+                                        runs: Some(runs),
+                                        compute_component,
+                                        egress_epoch,
+                                        egress_fenced,
+                                        ..RunExtras::default()
+                                    },
+                                )
+                            } else if result_method.is_empty() {
+                                Ran {
+                                    outcome: Outcome::default(),
+                                    blobs: Vec::new(),
+                                    _pending: None,
+                                    read_set: None,
+                                    opened: Vec::new(),
+                                    from: Vec::new(),
+                                }
+                            } else {
+                                Ran {
+                                    outcome: Outcome::trap(
+                                        TrapKind::Fault,
+                                        "the app has no such result method",
+                                    ),
+                                    blobs: Vec::new(),
+                                    _pending: None,
+                                    read_set: None,
+                                    opened: Vec::new(),
+                                    from: Vec::new(),
+                                }
+                            };
+                            if ran.outcome.status == Status::Ok
+                                && files_overflow(&blobs, &ran.outcome.files, &origins.sources)
+                            {
+                                ran.outcome = Outcome::trap(TrapKind::HostDenied, TOO_MANY_ORIGINS);
+                                ran.blobs = Vec::new();
                             }
-                        };
-                        if ran.outcome.status == Status::Ok
-                            && files_overflow(&blobs, &ran.outcome.files, &origins.sources)
-                        {
-                            ran.outcome = Outcome::trap(TrapKind::HostDenied, TOO_MANY_ORIGINS);
-                            ran.blobs = Vec::new();
+                            let entry = FinalEntry {
+                                run: rec.run.clone(),
+                                attempt: plan.attempt,
+                                outcome: plan.outcome,
+                                report: plan.report.clone(),
+                                signature: plan.signature.clone(),
+                                outputs: plan.outputs.clone(),
+                                // No log: a leader asks for none (an app's log lines may hold user data).
+                                log: None,
+                                usage: plan.usage,
+                                result: ran.outcome,
+                                base_index,
+                                ts_ms,
+                                id_term,
+                                id_seq,
+                                origins: origins.clone(),
+                                pins: pins.clone(),
+                                charged: plan.charged,
+                            };
+                            let built = node.logged_entry(
+                                app_id,
+                                ComponentCmd::ComputeFinal(Box::new(entry.clone())),
+                                &ran.blobs,
+                            );
+                            // The result method's files could not be stored: the run still ends, without
+                            // the effects of its result method.
+                            let built = match built {
+                                Err(e) if e.code != super::FINAL_TOO_LARGE => {
+                                    let denied = Outcome::trap(TrapKind::HostDenied, &e.message);
+                                    let bare = FinalEntry {
+                                        result: denied,
+                                        ..entry
+                                    };
+                                    node.logged_entry(
+                                        app_id,
+                                        ComponentCmd::ComputeFinal(Box::new(bare)),
+                                        &[],
+                                    )
+                                }
+                                other => other,
+                            };
+                            return Staged::Done(match built {
+                                Ok((bytes, stored)) => {
+                                    persisted = stored;
+                                    Proposal::Append(bytes)
+                                }
+                                Err(_) => {
+                                    unfit = true;
+                                    Proposal::Reply(Vec::new())
+                                }
+                            });
                         }
-                        let entry = FinalEntry {
-                            run: rec.run.clone(),
-                            attempt: plan.attempt,
-                            outcome: plan.outcome,
-                            report: plan.report.clone(),
-                            signature: plan.signature.clone(),
-                            outputs: plan.outputs.clone(),
-                            // No log: a leader asks for none (an app's log lines may hold user data).
-                            log: None,
-                            usage: plan.usage,
-                            result: ran.outcome,
-                            base_index,
+                    };
+                    (superseded, unfit, moved) = (false, false, false);
+                    persisted = Stored::default();
+                    if m.state.bundle.as_deref() != Some(bundle.as_str()) {
+                        return Staged::Done(Proposal::Reply(Vec::new()));
+                    }
+                    let current = m.run_record(&rec.run).filter(|r| {
+                        r.state.is_active() && r.attempts.len() == plan.attempt as usize
+                    });
+                    let Some(current) = current else {
+                        superseded = true;
+                        return Staged::Done(Proposal::Reply(Vec::new()));
+                    };
+                    pins = tick_pins(node, app_id, m, &current, plan);
+                    let ts_ms = node.stamp(m);
+                    let head = &m.state.component.head;
+                    // A job run's final draws no id: app code would see its seq jump.
+                    let (id_term, id_seq) = match rec.job {
+                        Some(_) => (leadership.term.saturating_add(head.id_term_base), 0),
+                        None => node.next_id(self.g.id(), leadership.term, head),
+                    };
+                    // Noted before it is proposed: a final of this term is this node's alone.
+                    node.compute
+                        .ledger(app_id, &rec.run, |l| l.final_built(id_term));
+                    Staged::Run((
+                        LoggedRun {
+                            state: (
+                                m.view(),
+                                m.blob_view_with_outputs(&plan.outputs, &origins.sources, ts_ms),
+                            ),
+                            applied,
+                            base_index: m.state.last_index,
                             ts_ms,
                             id_term,
                             id_seq,
-                            origins: origins.clone(),
-                            pins: pins.clone(),
-                            charged: plan.charged,
-                        };
-                        let built = node.logged_entry(
-                            app_id,
-                            ComponentCmd::ComputeFinal(Box::new(entry.clone())),
-                            &ran.blobs,
-                        );
-                        // The result method's files could not be stored: the run still ends, without
-                        // the effects of its result method.
-                        let built = match built {
-                            Err(e) if e.code != super::FINAL_TOO_LARGE => {
-                                let denied = Outcome::trap(TrapKind::HostDenied, &e.message);
-                                let bare = FinalEntry {
-                                    result: denied,
-                                    ..entry
-                                };
-                                node.logged_entry(
-                                    app_id,
-                                    ComponentCmd::ComputeFinal(Box::new(bare)),
-                                    &[],
-                                )
-                            }
-                            other => other,
-                        };
-                        return Staged::Done(match built {
-                            Ok((bytes, stored)) => {
-                                persisted = stored;
-                                Proposal::Append(bytes)
-                            }
-                            Err(_) => {
-                                unfit = true;
-                                Proposal::Reply(Vec::new())
-                            }
-                        });
-                    }
-                };
-                (superseded, unfit, moved) = (false, false, false);
-                persisted = Stored::default();
-                if m.state.bundle.as_deref() != Some(bundle.as_str()) {
-                    return Staged::Done(Proposal::Reply(Vec::new()));
-                }
-                let current = m
-                    .run_record(&rec.run)
-                    .filter(|r| r.state.is_active() && r.attempts.len() == plan.attempt as usize);
-                let Some(current) = current else {
-                    superseded = true;
-                    return Staged::Done(Proposal::Reply(Vec::new()));
-                };
-                pins = tick_pins(node, app_id, m, &current, plan);
-                let ts_ms = node.stamp(m);
-                let head = &m.state.component.head;
-                // A job run's final draws no id: app code would see its seq jump.
-                let (id_term, id_seq) = match rec.job {
-                    Some(_) => (leadership.term.saturating_add(head.id_term_base), 0),
-                    None => node.next_id(self.g.id(), leadership.term, head),
-                };
-                // Noted before it is proposed: a final of this term is this node's alone.
-                node.compute
-                    .ledger(app_id, &rec.run, |l| l.final_built(id_term));
-                Staged::Run((
-                    LoggedRun {
-                        state: (
-                            m.view(),
-                            m.blob_view_with_outputs(&plan.outputs, &origins.sources, ts_ms),
-                        ),
-                        applied,
-                        base_index: m.state.last_index,
-                        ts_ms,
-                        id_term,
-                        id_seq,
-                        runs: m.runs_provider(Some(&rec.run)),
-                        compute_component: m.state.component.head.compute_bundle.is_some(),
-                        secrets: m.instance_secrets(),
-                        egress_epoch: m.state.component.blobs.egress_epoch(),
-                        unreferenced: 0,
-                    },
-                    current.result_method.clone(),
-                ))
-            })
+                            runs: m.runs_provider(Some(&rec.run)),
+                            compute_component: m.state.component.head.compute_bundle.is_some(),
+                            secrets: m.instance_secrets(),
+                            egress_epoch: m.state.component.blobs.egress_epoch(),
+                            unreferenced: 0,
+                        },
+                        current.result_method.clone(),
+                    ))
+                },
+                crate::node::app_write_deadline(),
+            )
             .await;
         let p = match proposed {
             Ok(p) => p,
@@ -2004,21 +2010,24 @@ impl Node {
         req: &crate::node::CallRequest,
     ) -> Result<crate::app::Applied, crate::node::WriteError> {
         let p = g
-            .propose_led(|m, _, _| {
-                let ts_ms = self.stamp(m);
-                let cmd = if req.method == "__jobs_transferred" {
-                    self.sys(|s| s.apps.records.get(&req.app_id).map(|a| a.owner.clone()))
-                        .map(|owner| ComponentCmd::JobsTransferred { owner, ts_ms })
-                } else {
-                    serde_json::from_value(req.args["job"].clone())
-                        .map(|job| ComponentCmd::JobCancel { job, ts_ms })
-                        .ok()
-                };
-                match cmd {
-                    Some(mut cmd) => Proposal::Append(entry_bytes(&mut cmd).0),
-                    None => Proposal::Reply(Vec::new()),
-                }
-            })
+            .propose_led(
+                |m, _, _| {
+                    let ts_ms = self.stamp(m);
+                    let cmd = if req.method == "__jobs_transferred" {
+                        self.sys(|s| s.apps.records.get(&req.app_id).map(|a| a.owner.clone()))
+                            .map(|owner| ComponentCmd::JobsTransferred { owner, ts_ms })
+                    } else {
+                        serde_json::from_value(req.args["job"].clone())
+                            .map(|job| ComponentCmd::JobCancel { job, ts_ms })
+                            .ok()
+                    };
+                    match cmd {
+                        Some(mut cmd) => Proposal::Append(entry_bytes(&mut cmd).0),
+                        None => Proposal::Reply(Vec::new()),
+                    }
+                },
+                crate::node::app_write_deadline(),
+            )
             .await?;
         let a: crate::component::Applied = serde_json::from_slice(&p.output)
             .map_err(|e| crate::node::WriteError::Unavailable(e.to_string()))?;

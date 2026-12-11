@@ -145,7 +145,10 @@ impl Cluster {
         let cmd = cmd.as_bytes().to_vec();
         for _ in 0..100 {
             match self.groups[&at]
-                .propose(|_, _| Proposal::Append(cmd.clone()))
+                .propose(
+                    |_, _| Proposal::Append(cmd.clone()),
+                    calimero_log::testing::soon(),
+                )
                 .await
             {
                 Ok(_) => return,

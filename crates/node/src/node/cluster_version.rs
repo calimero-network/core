@@ -156,13 +156,13 @@ impl Node {
         let Some(me) = self.this.lock().ok().and_then(|w| w.upgrade()) else {
             return;
         };
-        drop(tokio::spawn(async move {
+        self.spawn_until_stopped(async move {
             match me.raise_cluster_version_once().await {
                 Ok(Some(version)) => info!(%version, "the cluster version was raised"),
                 Ok(None) => {}
                 Err(why) => warn!(%why, "could not raise the cluster version yet"),
             }
-        }));
+        });
     }
 
     /// One pass of [`Self::raise_cluster_version`]: ask every node, and log

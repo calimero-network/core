@@ -1161,6 +1161,75 @@ async fn a_replica_move_hands_the_files_to_the_joining_node() {
     assert_eq!(joined.node.blob_puts_seen(), 3);
 }
 
+/// A replica move whose voter change answers `503` past its bound, and commits after, is retried:
+/// the retry still hands the app's files to the joining node before the leaving one is dropped
+/// from root's set. Root's set is the union by then, so it no longer tells the joining node apart;
+/// a file that reached a majority without the joining node (here: the joining node's copies
+/// dropped) would be left on the leaving node alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replica_move_retried_after_its_voter_change_timed_out_still_hands_the_files_over() {
+    let c = Cluster::start_with(4, more_fuel).await;
+    let f = start_with(c).await;
+    let (id, _sha, _index) = f.put(150_000, 30).await;
+    let app = f.node(0).sys(|s| s.apps.records[&f.app].clone());
+    let spare = (1..=4).find(|n| !app.replicas.contains(n)).unwrap();
+    let leader = f.leader();
+    let leaving = app
+        .replicas
+        .iter()
+        .copied()
+        .find(|r| *r != leader as u64 + 1)
+        .unwrap();
+    let target: Vec<u64> = app
+        .replicas
+        .iter()
+        .copied()
+        .filter(|r| *r != leaving)
+        .chain([spare])
+        .collect();
+    let want: std::collections::BTreeSet<u64> = target.iter().copied().collect();
+    let ops = f.c.client(leader);
+    ops.use_api_key("ops-secret").await;
+    f.node(leader).set_move_voters_wait(Duration::ZERO);
+    let e = ops
+        .ops()
+        .set_replicas(&f.app, typed(json!(target)), Some(&common::operator_sign))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
+    f.until("the cut-short voter change commits", || {
+        let voters = f.node(leader).hosted(&f.app).unwrap().status().voters;
+        voters
+            .into_iter()
+            .collect::<std::collections::BTreeSet<u64>>()
+            == want
+    })
+    .await;
+    let joined = f.node(spare as usize - 1);
+    for h in f.segments_of(&id) {
+        joined.engine.delete_segment(&h).unwrap();
+    }
+    f.node(leader).set_move_voters_wait(Duration::from_secs(20));
+    let _moved = ops
+        .ops()
+        .set_replicas(&f.app, typed(json!(target)), Some(&common::operator_sign))
+        .await
+        .unwrap();
+    for h in f.segments_of(&id) {
+        assert!(
+            joined.engine.get_segment(&h).unwrap().is_some(),
+            "the joining node lacks segment {h} after the retried move"
+        );
+    }
+    let replicas = f.node(0).sys(|s| s.apps.records[&f.app].replicas.clone());
+    assert_eq!(
+        replicas
+            .into_iter()
+            .collect::<std::collections::BTreeSet<u64>>(),
+        want
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_snapshot_install_carries_the_marks() {
     let mut f = start_with(

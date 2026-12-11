@@ -302,7 +302,10 @@ async fn idle_groups_go_quiet_keep_their_leaders_and_wake_on_a_write() {
 
     let g = 1;
     let (leader, term) = before[&g];
-    let _written = c.replicas[&(leader, g)].write(b"x".to_vec()).await.unwrap();
+    let _written = c.replicas[&(leader, g)]
+        .write(b"x".to_vec(), calimero_log::testing::soon())
+        .await
+        .unwrap();
     c.until("the write applies on every replica", |c| {
         (1..=3).all(|n| c.replicas[&(n, g)].read_local(|m, _| m.0) >= 1)
     })
@@ -353,7 +356,10 @@ async fn a_silent_leaders_quiet_groups_elect_new_leaders() {
     }
     let g = led_by_1[0];
     let (leader, _) = now[&g];
-    let _written = c.replicas[&(leader, g)].write(b"y".to_vec()).await.unwrap();
+    let _written = c.replicas[&(leader, g)]
+        .write(b"y".to_vec(), calimero_log::testing::soon())
+        .await
+        .unwrap();
     c.shutdown().await;
 }
 

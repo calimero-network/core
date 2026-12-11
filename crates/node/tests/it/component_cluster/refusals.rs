@@ -256,16 +256,19 @@ async fn the_abi_gate_reads_the_bundle_the_app_runs() {
     let leader = c.app_leader(&app).unwrap();
     let g = c.nodes[leader].as_ref().unwrap().node.hosted(&app).unwrap();
     let _p = g
-        .propose(|m, _| {
-            calimero_log::Proposal::Append(calimero_node::component::encode_entry(
-                &calimero_node::component::ComponentCmd::Upgrade {
-                    bundle: kv.clone(),
-                    compute_bundle: None,
-                    job_delivery: None,
-                    base_index: m.state.last_index,
-                },
-            ))
-        })
+        .propose(
+            |m, _| {
+                calimero_log::Proposal::Append(calimero_node::component::encode_entry(
+                    &calimero_node::component::ComponentCmd::Upgrade {
+                        bundle: kv.clone(),
+                        compute_bundle: None,
+                        job_delivery: None,
+                        base_index: m.state.last_index,
+                    },
+                ))
+            },
+            calimero_log::testing::soon(),
+        )
         .await
         .unwrap();
     for i in 0..3 {

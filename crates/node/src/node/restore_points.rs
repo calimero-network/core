@@ -267,14 +267,14 @@ impl Node {
             .shared()
             .ok_or_else(|| ApiError::unavailable("the node is shutting down"))?;
         let app_id = app_id.to_owned();
-        drop(tokio::spawn(async move {
+        self.spawn_until_stopped(async move {
             match me.seed_restore(&app_id, group, &found).await {
                 Ok(_) => info!(app = %app_id, group, "undid an upgrade from its restore point"),
                 Err(e) => {
                     warn!(app = %app_id, group, status = e.status, code = %e.code, "the undo's restore did not finish; send the undo again")
                 }
             }
-        }));
+        });
         Ok(())
     }
 
