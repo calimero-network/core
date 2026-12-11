@@ -878,11 +878,15 @@ regenerate_clients() {
     pending "release $VERSION ships no $GEN_TOOL binary for this machine"
     return 0
   fi
-  local built
+  local built cut
   built=$("$bin" --version 2>/dev/null || true)
+  # A cut's binaries carry its name as semver build metadata: release
+  # X.Y.Z-rc.N prints X.Y.Z+rc.N (CALIMERO_RELEASE), and so does the final it is
+  # promoted to.
+  cut="${VERSION/-rc./+rc.}"
   # `meroctl X (describe, commit)`, `mero-app-build X (...)`, or the bare form.
   case "$built" in
-    "$GEN_TOOL $VERSION" | "$GEN_TOOL $VERSION "*) ;;
+    "$GEN_TOOL $VERSION" | "$GEN_TOOL $VERSION "* | "$GEN_TOOL $cut" | "$GEN_TOOL $cut "*) ;;
     *)
       pending "the release's binary says '${built:-nothing}' to --version, not $GEN_TOOL $VERSION"
       return 0

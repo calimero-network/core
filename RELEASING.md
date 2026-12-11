@@ -445,8 +445,9 @@ gets the release, the image and nothing else.
     crates in a packaged `Cargo.lock` aside (each is the hash of a package that
     holds the version), then published as a cut publishes them.
   - mero-py (`Promote - mero-py`, environment `pypi`): every wheel and the sdist
-    has its twin, the `.dist-info` name, `METADATA`, `RECORD` and the sdist's
-    `PKG-INFO` aside. The compiled extension module is not compared: it compiles
+    has its twin, the `.dist-info` name, `METADATA`, `RECORD`, the sdist's
+    `PKG-INFO`, and the `serialNumber` and `timestamp` of the SBOM maturin writes
+    into each wheel (new on every build) aside. The compiled extension module is not compared: it compiles
     its version in (`m.add("VERSION", ...)` in `src/lib.rs`), so its bytes move with
     the version's length; the sdist it is built from is compared in full.
   - mero-kotlin (`Promote - mero-kotlin`, environment `maven-central`): rebuilt and

@@ -16,7 +16,10 @@ serves, member by member, and fails on any difference that is not the version:
     is the hash of that crate's own package, which holds the version;
   - PyPI: the `.dist-info` directory's name (by the rule above), and its
     `METADATA` and `RECORD`, and an sdist's `PKG-INFO` (METADATA's copy), are
-    not compared;
+    not compared; in the CycloneDX SBOM maturin writes into every wheel
+    (`.dist-info/sboms/*.cyclonedx.json`), the `serialNumber` and
+    `metadata.timestamp` are not compared either (each build draws a new
+    one), the rest of it (every dependency and its version) is;
   - `--skip GLOB` leaves out members a build cannot reproduce with another
     version, each named in the output (mero-py's extension module compiles
     `VERSION` in, so its bytes move with the version's length).
@@ -79,6 +82,25 @@ def normalise(data: bytes, pairs: list[tuple[bytes, bytes]]) -> bytes:
     for old, new in pairs:
         data = data.replace(old, new)
     return data
+
+
+# A wheel's CycloneDX SBOM (maturin, cargo-cyclonedx): a fresh serialNumber and
+# timestamp on every build, the rest (sorted components and dependencies) the same.
+SBOM_GLOB = "*.dist-info/sboms/*.cyclonedx.json"
+
+
+def drop_sbom_identity(data: bytes) -> bytes:
+    """A CycloneDX SBOM without what each build draws anew: `serialNumber` and `metadata.timestamp`."""
+    try:
+        bom = json.loads(data)
+    except ValueError:
+        return data
+    if not isinstance(bom, dict):
+        return data
+    bom.pop("serialNumber", None)
+    if isinstance(bom.get("metadata"), dict):
+        bom["metadata"].pop("timestamp", None)
+    return json.dumps(bom, sort_keys=True, indent=1).encode()
 
 
 LOCK_PACKAGE_RE = re.compile(rb"(?ms)^\[\[package\]\]\n.*?(?=^\[\[package\]\]|\Z)")
@@ -154,6 +176,8 @@ def compare(
             data = normalise(data, pairs)
             if kind == "crates" and siblings and path.endswith("/Cargo.lock"):
                 data = drop_sibling_checksums(data, siblings, final_version)
+            if kind == "pypi" and fnmatch.fnmatchcase(path, SBOM_GLOB):
+                data = drop_sbom_identity(data)
             kept[path] = data
         return kept, skipped
 
