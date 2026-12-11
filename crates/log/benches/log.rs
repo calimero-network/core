@@ -151,13 +151,16 @@ async fn append(group: &Group<Rows>, path: Path) {
     match path {
         Path::Propose => {
             let _ = group
-                .propose(|_m, _applied| Proposal::Append(vec![0xAB_u8; COMMAND_BYTES]))
+                .propose(
+                    |_m, _applied| Proposal::Append(vec![0xAB_u8; COMMAND_BYTES]),
+                    calimero_log::testing::soon(),
+                )
                 .await
                 .expect("the leader appends");
         }
         Path::Write => {
             let _ = group
-                .write(vec![0xAB_u8; COMMAND_BYTES])
+                .write(vec![0xAB_u8; COMMAND_BYTES], calimero_log::testing::soon())
                 .await
                 .expect("the leader appends");
         }

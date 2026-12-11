@@ -196,14 +196,17 @@ async fn put(c: &Cluster, key: &str, value: &str) -> u64 {
         let id = leader(c).await;
         let cmd = format!("{key}={value}").into_bytes();
         match c.groups[&id]
-            .propose(|_m, _applied| Proposal::Append(cmd.clone()))
+            .propose(
+                |_m, _applied| Proposal::Append(cmd.clone()),
+                calimero_log::testing::soon(),
+            )
             .await
         {
             Ok(p) => return p.index,
             Err(WriteError::NotLeader { .. } | WriteError::Unavailable(_)) => {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            Err(e @ WriteError::TooLarge { .. }) => panic!("{e}"),
+            Err(e @ (WriteError::TooLarge { .. } | WriteError::TimedOut(_))) => panic!("{e}"),
         }
     }
     panic!("write never succeeded");
@@ -350,16 +353,22 @@ async fn proposals_see_previous_writes() {
     // A counter built from current state: each proposal reads then writes.
     for _ in 0..10 {
         let _p = g
-            .propose(|m, _| {
-                let n: u64 = m.map.get("n").map_or(0, |v| v.parse().unwrap());
-                Proposal::Append(format!("n={}", n + 1).into_bytes())
-            })
+            .propose(
+                |m, _| {
+                    let n: u64 = m.map.get("n").map_or(0, |v| v.parse().unwrap());
+                    Proposal::Append(format!("n={}", n + 1).into_bytes())
+                },
+                calimero_log::testing::soon(),
+            )
             .await
             .unwrap();
     }
     assert_eq!(get(g, "n").as_deref(), Some("10"));
     let reply = g
-        .propose(|_, _| Proposal::Reply(b"cached".to_vec()))
+        .propose(
+            |_, _| Proposal::Reply(b"cached".to_vec()),
+            calimero_log::testing::soon(),
+        )
         .await
         .unwrap();
     assert!(!reply.appended);
@@ -383,15 +392,18 @@ async fn a_staged_build_runs_off_the_read_lock_and_the_next_proposal_sees_it_app
     let first = {
         let g = Arc::clone(&g);
         tokio::spawn(async move {
-            g.propose_led_staged(|stage, _| match stage {
-                Stage::Read(m, _) => Staged::Run(m.map.get("a").cloned()),
-                Stage::Run(before) => {
-                    assert_eq!(before, None);
-                    // A slow guest: blocks its thread, as a run off the workers does.
-                    std::thread::sleep(SLOW);
-                    Staged::Done(Proposal::Append(b"a=1".to_vec()))
-                }
-            })
+            g.propose_led_staged(
+                |stage, _| match stage {
+                    Stage::Read(m, _) => Staged::Run(m.map.get("a").cloned()),
+                    Stage::Run(before) => {
+                        assert_eq!(before, None);
+                        // A slow guest: blocks its thread, as a run off the workers does.
+                        std::thread::sleep(SLOW);
+                        Staged::Done(Proposal::Append(b"a=1".to_vec()))
+                    }
+                },
+                calimero_log::testing::soon(),
+            )
             .await
             .unwrap()
         })
@@ -403,13 +415,16 @@ async fn a_staged_build_runs_off_the_read_lock_and_the_next_proposal_sees_it_app
         tokio::spawn(async move {
             let mut seen = None;
             let p = g
-                .propose_led_staged(|stage, _| match stage {
-                    Stage::Read(m, _) => {
-                        seen = Some((m.map.get("a").cloned(), std::time::Instant::now()));
-                        Staged::Done(Proposal::Append(b"b=2".to_vec()))
-                    }
-                    Stage::Run(()) => unreachable!("done in the read step"),
-                })
+                .propose_led_staged(
+                    |stage, _| match stage {
+                        Stage::Read(m, _) => {
+                            seen = Some((m.map.get("a").cloned(), std::time::Instant::now()));
+                            Staged::Done(Proposal::Append(b"b=2".to_vec()))
+                        }
+                        Stage::Run(()) => unreachable!("done in the read step"),
+                    },
+                    calimero_log::testing::soon(),
+                )
                 .await
                 .unwrap();
             (p, seen.unwrap())
@@ -417,7 +432,10 @@ async fn a_staged_build_runs_off_the_read_lock_and_the_next_proposal_sees_it_app
     };
     tokio::time::sleep(SLOW / 8).await;
     let at = std::time::Instant::now();
-    let (_index, _out) = g.write(b"c=3".to_vec()).await.unwrap();
+    let (_index, _out) = g
+        .write(b"c=3".to_vec(), calimero_log::testing::soon())
+        .await
+        .unwrap();
     let wrote = at.elapsed();
     let at = std::time::Instant::now();
     let c3 = get(&g, "c");
@@ -508,9 +526,10 @@ async fn increment(groups: &HashMap<NodeId, Arc<Group<Ledger>>>, down: &BTreeSet
             continue;
         };
         let built = g
-            .propose(|m, _| {
-                Proposal::Append(format!("set:{}:{}", m.last, m.value + 1).into_bytes())
-            })
+            .propose(
+                |m, _| Proposal::Append(format!("set:{}:{}", m.last, m.value + 1).into_bytes()),
+                calimero_log::testing::soon(),
+            )
             .await;
         match built {
             Ok(p) if p.output == b"ok" => return,
@@ -580,7 +599,11 @@ async fn a_stale_build_by_a_deposed_leader_never_applies() {
     let _ = c.net.down.lock().unwrap().insert(cut);
     let _ = c.net.deaf.lock().unwrap().insert(old);
     let leader = Arc::clone(&groups[&old]);
-    let unbuilt = tokio::spawn(async move { leader.write(b"add:5".to_vec()).await });
+    let unbuilt = tokio::spawn(async move {
+        leader
+            .write(b"add:5".to_vec(), calimero_log::testing::soon())
+            .await
+    });
     wait_for("the write to reach the follower", || {
         groups[&keeps].status().last_log >= Some(base + 1)
     })
@@ -592,10 +615,13 @@ async fn a_stale_build_by_a_deposed_leader_never_applies() {
     let saw = Arc::clone(&built);
     let stale = tokio::spawn(async move {
         leader
-            .propose(|m, _| {
-                saw.store(true, std::sync::atomic::Ordering::SeqCst);
-                Proposal::Append(format!("set:{}:{}", m.last, m.value + 1).into_bytes())
-            })
+            .propose(
+                |m, _| {
+                    saw.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Proposal::Append(format!("set:{}:{}", m.last, m.value + 1).into_bytes())
+                },
+                calimero_log::testing::soon(),
+            )
             .await
     });
     wait_for("the stale entry to reach the follower", || {
@@ -673,7 +699,7 @@ async fn new_node_catches_up_and_becomes_voter() {
     let (_e, g4) = start_node(&c.net, 4, &dir).await;
     let lid = leader(&c).await;
     c.groups[&lid]
-        .add_learner(4, "node-4".into())
+        .add_learner(4, "node-4".into(), calimero_log::testing::soon())
         .await
         .unwrap();
     assert!(g4.wait_applied(last, Duration::from_secs(10)).await);
@@ -681,7 +707,10 @@ async fn new_node_catches_up_and_becomes_voter() {
     // Swap node 1 out for node 4.
     let voters: BTreeSet<NodeId> = [2, 3, 4].into_iter().collect();
     let lid = leader(&c).await;
-    c.groups[&lid].change_voters(voters.clone()).await.unwrap();
+    c.groups[&lid]
+        .change_voters(voters.clone(), calimero_log::testing::soon())
+        .await
+        .unwrap();
     let _ = c.groups.insert(4, Arc::clone(&g4));
     // The new node learns the membership a moment after the leader commits it.
     let mut seen = BTreeSet::new();
@@ -705,7 +734,7 @@ async fn a_removed_learner_gets_no_more_entries() {
     let (_e, g4) = start_node(&c.net, 4, &dir).await;
     let lid = leader(&c).await;
     c.groups[&lid]
-        .add_learner(4, "node-4".into())
+        .add_learner(4, "node-4".into(), calimero_log::testing::soon())
         .await
         .unwrap();
     assert!(g4.wait_applied(first, Duration::from_secs(10)).await);
@@ -713,13 +742,13 @@ async fn a_removed_learner_gets_no_more_entries() {
     let lid = leader(&c).await;
     assert!(
         c.groups[&lid]
-            .remove_learners([lid].into_iter().collect())
+            .remove_learners([lid].into_iter().collect(), calimero_log::testing::soon())
             .await
             .is_err(),
         "a voter is not removed as a learner"
     );
     c.groups[&lid]
-        .remove_learners([4].into_iter().collect())
+        .remove_learners([4].into_iter().collect(), calimero_log::testing::soon())
         .await
         .unwrap();
     assert!(!c.groups[&lid].status().learners.contains(&4));
@@ -768,7 +797,9 @@ async fn oversized_entries_are_refused_and_blobs_round_trip() {
     let id = leader(&c).await;
     let big = vec![b'x'; calimero_log::MAX_ENTRY_BYTES + 1];
     assert!(matches!(
-        c.groups[&id].write(big).await,
+        c.groups[&id]
+            .write(big, calimero_log::testing::soon())
+            .await,
         Err(WriteError::TooLarge { .. })
     ));
     // Replication is unaffected.
@@ -934,7 +965,10 @@ impl DiskCluster {
             let id = self.leader().await;
             let cmd = format!("{key}={value}").into_bytes();
             match self.groups[&id]
-                .propose(|_m, _applied| Proposal::Append(cmd.clone()))
+                .propose(
+                    |_m, _applied| Proposal::Append(cmd.clone()),
+                    calimero_log::testing::soon(),
+                )
                 .await
             {
                 Ok(p) => return p.index,
@@ -1115,7 +1149,13 @@ async fn start_ledger(net: &Arc<Net>, id: NodeId, dir: &tempfile::TempDir) -> Ar
 async fn add_one(groups: &HashMap<NodeId, Arc<Group<Ledger>>>) -> u64 {
     for _ in 0..100 {
         if let Some(g) = groups.values().find(|g| g.status().is_leader) {
-            if let Ok(p) = g.propose(|_, _| Proposal::Append(b"add:1".to_vec())).await {
+            if let Ok(p) = g
+                .propose(
+                    |_, _| Proposal::Append(b"add:1".to_vec()),
+                    calimero_log::testing::soon(),
+                )
+                .await
+            {
                 return p.index;
             }
         }
@@ -1241,7 +1281,7 @@ async fn a_big_state_streams_to_a_new_node() {
     let g4 = c.start_node(4, tempfile::tempdir().unwrap()).await;
     let lid = c.leader().await;
     c.groups[&lid]
-        .add_learner(4, "node-4".into())
+        .add_learner(4, "node-4".into(), calimero_log::testing::soon())
         .await
         .unwrap();
     assert!(g4.wait_applied(last, Duration::from_secs(30)).await);
@@ -1336,7 +1376,10 @@ async fn portable_rows_seed_a_group_under_another_clusters_key() {
     }
     // It writes on from there.
     let index = seed
-        .propose(|_m, _applied| Proposal::Append(b"k7=after".to_vec()))
+        .propose(
+            |_m, _applied| Proposal::Append(b"k7=after".to_vec()),
+            calimero_log::testing::soon(),
+        )
         .await
         .unwrap()
         .index;
@@ -1388,7 +1431,10 @@ async fn a_backup_seeds_another_group_that_replicas_then_join() {
     assert!(rows >= 30, "{rows} rows");
     assert_eq!(seed.read_local(|m, _| m.get("k0")).as_deref(), Some("0"));
     let marker = seed
-        .propose(|_m, _applied| Proposal::Append(b"restored=yes".to_vec()))
+        .propose(
+            |_m, _applied| Proposal::Append(b"restored=yes".to_vec()),
+            calimero_log::testing::soon(),
+        )
         .await
         .unwrap()
         .index;
@@ -1402,16 +1448,24 @@ async fn a_backup_seeds_another_group_that_replicas_then_join() {
     let mut joined = Vec::new();
     for id in [2, 3] {
         let g = engine(id).start_group(2, disk()).await.unwrap();
-        seed.add_learner(id, format!("node-{id}")).await.unwrap();
+        seed.add_learner(id, format!("node-{id}"), calimero_log::testing::soon())
+            .await
+            .unwrap();
         joined.push(g);
     }
-    seed.change_voters([1, 2, 3].into_iter().collect())
-        .await
-        .unwrap();
+    seed.change_voters(
+        [1, 2, 3].into_iter().collect(),
+        calimero_log::testing::soon(),
+    )
+    .await
+    .unwrap();
     // A replace now would leave the others on the state before.
     assert!(seed.replace_state(1, &snapshot_id, &backup).is_err());
     let after = seed
-        .propose(|_m, _applied| Proposal::Append(b"after=1".to_vec()))
+        .propose(
+            |_m, _applied| Proposal::Append(b"after=1".to_vec()),
+            calimero_log::testing::soon(),
+        )
         .await
         .unwrap()
         .index;
@@ -1517,7 +1571,7 @@ async fn replicas_that_applied_the_same_entries_hold_the_same_digest() {
     let g4 = c.start_node(4, tempfile::tempdir().unwrap()).await;
     let lid = c.leader().await;
     c.groups[&lid]
-        .add_learner(4, "node-4".into())
+        .add_learner(4, "node-4".into(), calimero_log::testing::soon())
         .await
         .unwrap();
     last = c.put("after", "join").await;
@@ -1763,7 +1817,10 @@ async fn the_engine_drives_snapshots_when_the_cadence_is_size_aware() {
     // counts as small, so the first build is due once 20 entries have applied.
     for i in 0..30u64 {
         group
-            .propose(move |_, _| Proposal::Append(format!("k{i}=v{i}").into_bytes()))
+            .propose(
+                move |_, _| Proposal::Append(format!("k{i}=v{i}").into_bytes()),
+                calimero_log::testing::soon(),
+            )
             .await
             .unwrap();
     }
@@ -1932,7 +1989,10 @@ mod snapshot_amplification {
             cmd.push(0);
             cmd.extend_from_slice(value);
             group
-                .propose(move |_, _| Proposal::Append(cmd.clone()))
+                .propose(
+                    move |_, _| Proposal::Append(cmd.clone()),
+                    calimero_log::testing::soon(),
+                )
                 .await
                 .unwrap();
         }
@@ -2001,7 +2061,7 @@ async fn a_snapshot_of_several_pieces_reaches_a_new_node_whole() {
     // A blocking add waits until the learner has caught up: by the snapshot.
     tokio::time::timeout(
         Duration::from_secs(20),
-        c.groups[&lid].add_learner(4, "node-4".into()),
+        c.groups[&lid].add_learner(4, "node-4".into(), calimero_log::testing::soon()),
     )
     .await
     .expect("node 4 never caught up")
@@ -2055,7 +2115,10 @@ async fn removed_leader_hands_off(transfer: bool) -> (Option<Duration>, usize) {
     let _ = put(&c, "a", "1").await;
     let old = leader(&c).await;
     let left: BTreeSet<NodeId> = (1..=3).filter(|id| *id != old).collect();
-    c.groups[&old].change_voters(left.clone()).await.unwrap();
+    c.groups[&old]
+        .change_voters(left.clone(), calimero_log::testing::soon())
+        .await
+        .unwrap();
     let removed = std::time::Instant::now();
     let mut elected = None;
     while removed.elapsed() < Duration::from_secs(1) {
@@ -2098,12 +2161,17 @@ async fn a_dropped_voter_change_still_leaves_a_uniform_membership() {
     let (_e, g4) = start_node(&c.net, 4, &dir).await;
     let lid = leader(&c).await;
     let g = Arc::clone(&c.groups[&lid]);
-    g.add_learner(4, "node-4".into()).await.unwrap();
+    g.add_learner(4, "node-4".into(), calimero_log::testing::soon())
+        .await
+        .unwrap();
     let _ = c.groups.insert(4, g4);
     c.dirs.push(dir);
 
     {
-        let change = g.change_voters([2, 3, 4].into_iter().collect());
+        let change = g.change_voters(
+            [2, 3, 4].into_iter().collect(),
+            calimero_log::testing::soon(),
+        );
         tokio::pin!(change);
         tokio::select! {
             biased;
@@ -2125,4 +2193,150 @@ async fn a_dropped_voter_change_still_leaves_a_uniform_membership() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     panic!("the group's membership stayed joint");
+}
+
+/// A write a leader appended just before it lost its quorum never commits while the quorum is
+/// gone, and openraft 0.10 keeps that leader leading, so with no deadline the write (and every
+/// proposal behind it in the proposal lock) waited for as long as the fault lasted (#5889).
+/// With one, the write answers `TimedOut` by its deadline, a proposal waiting behind it in the
+/// lock answers by its own, the lock is free again afterwards, and once the followers are back
+/// the group commits again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_write_on_a_leader_that_lost_its_quorum_ends_at_its_deadline_and_frees_the_lock() {
+    let c = cluster(3).await;
+    let _first = put(&c, "a", "1").await;
+    let lid = leader(&c).await;
+    let g = Arc::clone(&c.groups[&lid]);
+    // Its quorum was acknowledged a heartbeat ago, so the leader appends what it is handed.
+    for id in c.groups.keys().filter(|id| **id != lid) {
+        let _down = c.net.down.lock().unwrap().insert(*id);
+    }
+    let started = tokio::time::Instant::now();
+    let stuck = {
+        let g = Arc::clone(&g);
+        tokio::spawn(async move {
+            g.propose(
+                |_m, _applied| Proposal::Append(b"b=2".to_vec()),
+                tokio::time::Instant::now() + Duration::from_secs(3),
+            )
+            .await
+        })
+    };
+    // Behind it in the proposal lock: answers by its own deadline, not the first one's.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let behind = g
+        .propose(
+            |_m, _applied| Proposal::Append(b"c=3".to_vec()),
+            tokio::time::Instant::now() + Duration::from_secs(1),
+        )
+        .await;
+    assert!(
+        matches!(behind, Err(WriteError::TimedOut(_))),
+        "the proposal behind the stuck one answered {behind:?}"
+    );
+    let stuck = tokio::time::timeout(Duration::from_secs(10), stuck)
+        .await
+        .expect("the stuck write waited past its deadline")
+        .unwrap();
+    assert!(
+        matches!(stuck, Err(WriteError::TimedOut(_))),
+        "the stuck write answered {stuck:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+    // A plain write is bounded the same way.
+    let started = tokio::time::Instant::now();
+    let written = g
+        .write(
+            b"d=4".to_vec(),
+            tokio::time::Instant::now() + Duration::from_secs(1),
+        )
+        .await;
+    assert!(written.is_err(), "a write committed with no quorum");
+    assert!(started.elapsed() < Duration::from_secs(3));
+    // The lock is free and nothing is poisoned: with the followers back the group commits.
+    c.net.down.lock().unwrap().clear();
+    let later = put(&c, "e", "5").await;
+    for g in c.groups.values() {
+        assert!(g.wait_applied(later, Duration::from_secs(10)).await);
+        assert_eq!(get(g, "e").as_deref(), Some("5"));
+    }
+}
+
+/// Adding a learner that is down: the waited add answers `TimedOut` by its deadline instead of
+/// waiting until the learner is back (openraft's blocking add, #6071), and the unwaited one
+/// answers once the change committed. The learner catches up once it is up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn adding_a_learner_that_is_down_ends_at_its_deadline() {
+    let mut c = cluster(3).await;
+    let first = put(&c, "a", "1").await;
+    let _down = c.net.down.lock().unwrap().insert(4);
+    let lid = leader(&c).await;
+    let started = tokio::time::Instant::now();
+    let added = c.groups[&lid]
+        .add_learner(
+            4,
+            "node-4".into(),
+            tokio::time::Instant::now() + Duration::from_secs(1),
+        )
+        .await;
+    assert!(
+        matches!(added, Err(WriteError::TimedOut(_))),
+        "the add answered {added:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(c.groups[&lid].status().learners.contains(&4));
+    let _index = c.groups[&lid]
+        .add_learner_unwaited(4, "node-4".into(), calimero_log::testing::soon())
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (_e, g4) = start_node(&c.net, 4, &dir).await;
+    let _up = c.net.down.lock().unwrap().remove(&4);
+    assert!(g4.wait_applied(first, Duration::from_secs(10)).await);
+    let _ = c.groups.insert(4, g4);
+    c.dirs.push(dir);
+}
+
+/// A voter change that cannot commit (the new voter is down, and with it the new majority)
+/// answers by its deadline; the change goes on in its own task and a retry meanwhile answers by
+/// its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_voter_change_that_cannot_commit_ends_at_its_deadline() {
+    let c = cluster(3).await;
+    let _first = put(&c, "a", "1").await;
+    let lid = leader(&c).await;
+    let _index = c.groups[&lid]
+        .add_learner_unwaited(4, "node-4".into(), calimero_log::testing::soon())
+        .await
+        .unwrap();
+    // Of the new voters {lid, other, 4}, `other` and 4 are down: no majority.
+    let other = *c.groups.keys().find(|id| **id != lid).unwrap();
+    {
+        let mut down = c.net.down.lock().unwrap();
+        let _ = down.insert(4);
+        let _ = down.insert(other);
+    }
+    let started = tokio::time::Instant::now();
+    let changed = c.groups[&lid]
+        .change_voters(
+            [lid, other, 4].into_iter().collect(),
+            tokio::time::Instant::now() + Duration::from_secs(1),
+        )
+        .await;
+    assert!(
+        changed.is_err(),
+        "the change committed with its new voters down"
+    );
+    assert!(started.elapsed() < Duration::from_secs(3));
+    // Answered while the first change is pending, not queued behind it for good.
+    let again = c.groups[&lid]
+        .change_voters(
+            [lid, other, 4].into_iter().collect(),
+            tokio::time::Instant::now() + Duration::from_secs(5),
+        )
+        .await;
+    assert!(
+        again.is_err(),
+        "a second change committed with its new voters down"
+    );
 }

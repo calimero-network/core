@@ -133,7 +133,10 @@ async fn put(groups: &Groups, key: &str) -> u64 {
         let id = leader(groups).await;
         let cmd = format!("{key}=v").into_bytes();
         match groups[&id]
-            .propose(|_m, _applied| Proposal::Append(cmd.clone()))
+            .propose(
+                |_m, _applied| Proposal::Append(cmd.clone()),
+                calimero_log::testing::soon(),
+            )
             .await
         {
             Ok(p) => return p.index,
@@ -364,7 +367,10 @@ async fn a_state_read_waiting_for_an_apply_behind_the_disk_leaves_the_worker_fre
     let propose = |g: Arc<Group<OnDisk>>, key: &'static str| async move {
         for _ in 0..200 {
             match g
-                .propose(|_m, _applied| Proposal::Append(key.as_bytes().to_vec()))
+                .propose(
+                    |_m, _applied| Proposal::Append(key.as_bytes().to_vec()),
+                    calimero_log::testing::soon(),
+                )
                 .await
             {
                 Ok(p) => return p.index,
@@ -496,7 +502,10 @@ async fn one_node(
         .unwrap();
     for _ in 0..200 {
         match g
-            .propose(|_m, _applied| Proposal::Append(b"warm".to_vec()))
+            .propose(
+                |_m, _applied| Proposal::Append(b"warm".to_vec()),
+                calimero_log::testing::soon(),
+            )
             .await
         {
             Ok(p) => {
@@ -706,7 +715,10 @@ async fn an_append_is_acknowledged_only_once_synced() {
         let groups = groups.clone();
         tokio::spawn(async move {
             groups[&lead]
-                .propose(|_m, _applied| Proposal::Append(b"held=v".to_vec()))
+                .propose(
+                    |_m, _applied| Proposal::Append(b"held=v".to_vec()),
+                    calimero_log::testing::soon(),
+                )
                 .await
                 .map(|p| p.index)
         })
@@ -770,7 +782,10 @@ async fn a_strong_read_on_a_leader_whose_applies_stall_answers_unavailable_in_ti
     let propose = |g: Arc<Group<OnDisk>>, key: &'static str| async move {
         for _ in 0..200 {
             match g
-                .propose(|_m, _applied| Proposal::Append(key.as_bytes().to_vec()))
+                .propose(
+                    |_m, _applied| Proposal::Append(key.as_bytes().to_vec()),
+                    calimero_log::testing::soon(),
+                )
                 .await
             {
                 Ok(p) => return p.index,

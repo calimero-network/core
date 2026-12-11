@@ -80,6 +80,8 @@ impl Machine for Counters {
 #[derive(Default)]
 struct Net {
     engines: RwLock<HashMap<NodeId, Arc<Engine>>>,
+    /// Nodes cut off: nothing reaches them.
+    down: std::sync::Mutex<std::collections::BTreeSet<NodeId>>,
 }
 
 struct Wire(Arc<Net>);
@@ -94,6 +96,9 @@ impl Transport for Wire {
     ) -> BoxFuture<Result<RpcResponse, String>> {
         let net = Arc::clone(&self.0);
         Box::pin(async move {
+            if net.down.lock().unwrap().contains(&target) {
+                return Err("down".into());
+            }
             let engine = net.engines.read().unwrap().get(&target).cloned();
             match engine {
                 Some(e) => Ok(e.handle_rpc(group, request).await),
@@ -104,6 +109,7 @@ impl Transport for Wire {
 }
 
 struct Cluster {
+    net: Arc<Net>,
     _dirs: Vec<tempfile::TempDir>,
     groups: HashMap<NodeId, Arc<Group<Counters>>>,
 }
@@ -141,6 +147,7 @@ async fn cluster(n: u64) -> Cluster {
     let voters: BTreeMap<NodeId, String> = (1..=n).map(|i| (i, format!("node-{i}"))).collect();
     groups[&1].initialize(voters).await.unwrap();
     Cluster {
+        net,
         _dirs: dirs,
         groups,
     }
@@ -161,18 +168,21 @@ async fn leader(c: &Cluster) -> Arc<Group<Counters>> {
 async fn increment(g: &Group<Counters>, key: &str, ahead: &AtomicU64) {
     for _ in 0..1000 {
         let p = g
-            .propose_pipelined(|stage: Stage<'_, Counters, ()>, basis| match stage {
-                Stage::Read(m, at) => {
-                    if at > g.applied() {
-                        let _n = ahead.fetch_add(1, Ordering::Relaxed);
+            .propose_pipelined(
+                |stage: Stage<'_, Counters, ()>, basis| match stage {
+                    Stage::Read(m, at) => {
+                        if at > g.applied() {
+                            let _n = ahead.fetch_add(1, Ordering::Relaxed);
+                        }
+                        let next = m.get(key) + 1;
+                        Staged::Done(Proposal::Append(
+                            format!("{}:{key}:{next}", hex(&basis.digest)).into_bytes(),
+                        ))
                     }
-                    let next = m.get(key) + 1;
-                    Staged::Done(Proposal::Append(
-                        format!("{}:{key}:{next}", hex(&basis.digest)).into_bytes(),
-                    ))
-                }
-                Stage::Run(()) => unreachable!("built in one step"),
-            })
+                    Stage::Run(()) => unreachable!("built in one step"),
+                },
+                calimero_log::testing::soon(),
+            )
             .await;
         match p {
             Ok(p) if p.output == b"ok" => return,
@@ -241,7 +251,10 @@ async fn an_entry_from_elsewhere_between_pipelined_ones_loses_no_increment() {
     let elsewhere = Arc::clone(&g);
     tasks.push(tokio::spawn(async move {
         for _ in 0..foreign {
-            let _ = elsewhere.write(b"-:n:+1".to_vec()).await.unwrap();
+            let _ = elsewhere
+                .write(b"-:n:+1".to_vec(), calimero_log::testing::soon())
+                .await
+                .unwrap();
         }
     }));
     for t in tasks {
@@ -286,6 +299,7 @@ async fn an_effect_outside_the_group_is_never_made_from_a_build_ahead_of_the_log
                                     }
                                     Stage::Run(()) => unreachable!("built in one step"),
                                 },
+                                calimero_log::testing::soon(),
                             )
                             .await;
                         match p {
@@ -301,7 +315,10 @@ async fn an_effect_outside_the_group_is_never_made_from_a_build_ahead_of_the_log
     let elsewhere = Arc::clone(&g);
     tasks.push(tokio::spawn(async move {
         for _ in 0..40 {
-            let _ = elsewhere.write(b"-:m:+1".to_vec()).await.unwrap();
+            let _ = elsewhere
+                .write(b"-:m:+1".to_vec(), calimero_log::testing::soon())
+                .await
+                .unwrap();
         }
     }));
     for t in tasks {
@@ -316,4 +333,76 @@ async fn an_effect_outside_the_group_is_never_made_from_a_build_ahead_of_the_log
         ahead_builds.load(Ordering::Relaxed) > 0,
         "no build ran ahead of the log: the test proves nothing"
     );
+}
+
+/// Pipelined proposals on a leader whose followers are cut off: the entries in flight never
+/// commit, so the proposal lock and the pipeline's room and drain waited with no bound (#6071's
+/// class). Each proposal answers by its deadline instead, and once the followers are back the
+/// group's proposals commit again (the in-flight count settles as the old entries answer).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pipelined_proposals_with_no_quorum_end_at_their_deadline() {
+    let c = cluster(3).await;
+    let g = leader(&c).await;
+    increment(&g, "n", &AtomicU64::new(0)).await;
+    let me = g.node_id();
+    for id in c.groups.keys().filter(|id| **id != me) {
+        let _down = c.net.down.lock().unwrap().insert(*id);
+    }
+    let started = tokio::time::Instant::now();
+    let tasks: Vec<_> = (0..8)
+        .map(|_| {
+            let g = Arc::clone(&g);
+            tokio::spawn(async move {
+                g.propose_pipelined(
+                    |stage: Stage<'_, Counters, ()>, basis| match stage {
+                        Stage::Read(m, _) => Staged::Done(Proposal::Append(
+                            format!("{}:n:{}", hex(&basis.digest), m.get("n") + 1).into_bytes(),
+                        )),
+                        Stage::Run(()) => unreachable!("built in one step"),
+                    },
+                    tokio::time::Instant::now() + Duration::from_secs(2),
+                )
+                .await
+            })
+        })
+        .collect();
+    for t in tasks {
+        let answer = tokio::time::timeout(Duration::from_secs(10), t)
+            .await
+            .expect("a pipelined proposal waited past its deadline")
+            .unwrap();
+        assert!(answer.is_err(), "a proposal committed with no quorum");
+    }
+    assert!(started.elapsed() < Duration::from_secs(5));
+    c.net.down.lock().unwrap().clear();
+    // The cut-off followers may have elected one of their own meanwhile.
+    let mut committed = None;
+    for _ in 0..100 {
+        let g = leader(&c).await;
+        let p = g
+            .propose_pipelined(
+                |stage: Stage<'_, Counters, ()>, basis| match stage {
+                    Stage::Read(_, _) => Staged::Done(Proposal::Append(
+                        format!("{}:m:1", hex(&basis.digest)).into_bytes(),
+                    )),
+                    Stage::Run(()) => unreachable!("built in one step"),
+                },
+                calimero_log::testing::soon(),
+            )
+            .await;
+        if let Some(p) = p.ok().filter(|p| p.output == b"ok") {
+            committed = Some((g, p.index));
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (g, last) = committed.expect("the group never committed again");
+    assert_eq!(g.read_local(|m, _| m.get("m")), 1);
+    for r in c.groups.values() {
+        assert!(r.wait_applied(last, Duration::from_secs(10)).await);
+        assert_eq!(
+            r.read_local(|m, _| m.get("n")),
+            g.read_local(|m, _| m.get("n"))
+        );
+    }
 }

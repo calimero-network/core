@@ -1,0 +1,14 @@
+# Clippy reads this file instead of the root clippy.toml, so it repeats the root's
+# settings: a test may unwrap (CODING_STANDARDS.md, "Errors and panics").
+allow-unwrap-in-tests = true
+
+# openraft 0.10 answers a write it appended only on commit or truncation, and a leader that
+# lost its quorum does not step down, so these wait with no bound for as long as the fault
+# lasts (#5889, #6071). A write goes through `Group`'s methods, which take a `Deadline`; a
+# call left here names its bound in `#[expect(clippy::disallowed_methods, reason = "...")]`.
+disallowed-methods = [
+    { path = "openraft::raft::Raft::client_write", reason = "waits for commit with no bound: use client_write_ff and await the responder until a deadline (Group::write)" },
+    { path = "openraft::raft::Raft::add_learner", reason = "waits for the membership commit (and with blocking, the catch-up) with no bound: Group::add_learner takes a deadline" },
+    { path = "openraft::raft::Raft::change_membership", reason = "waits for both steps with no bound: Group::change_voters / remove_learners take a deadline" },
+    { path = "openraft::raft::Raft::ensure_linearizable", reason = "waits to apply the read index with no bound (see Group::confirm_leader)" },
+]
