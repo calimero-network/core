@@ -9,7 +9,6 @@ from ..types import UNSET, Unset
 from ..models.consent_page_create_body_type_6_subject_role import (
     ConsentPageCreateBodyType6SubjectRole,
 )
-from ..types import UNSET, Unset
 from typing import cast
 from typing import Union
 

@@ -72,21 +72,54 @@ pub use component::{
     app_refusal, args_bytes, args_too_large, due_slot, timeout_error, Clock, BAD_BUNDLE, JOB_POLL,
     MAX_ARGS_BYTES, NOT_REACHED, TIMER_POLL, USAGE_REFRESH,
 };
-pub(crate) use component::{key_uploader, may_replay, valid_uploader, Opened, UploadOp};
-pub(crate) use component::{secret_params_key, shown_params, PIPELINE_VIEW, RUN_VIEW};
+pub(crate) use component::{may_replay, valid_uploader, Opened, UploadOp};
 /// The run view's types, which the API's OpenAPI registry names (`api::openapi`).
 #[cfg(test)]
 pub(crate) use component::{RunFileView, RunList, RunView};
+pub(crate) use component::{JOB_RECEIPT_VIEW, RUN_VIEW};
 
-/// `GET /apps/{app}/pipeline-runs/{run}/receipt`: a pipeline run's receipt
-/// (`calimero_client::receipt::PipelineReceipt`) with the signature of the answering node's
-/// receipt key over it.
+/// `GET /apps/{app}/jobs/{job}/receipt`: a job's receipt (`calimero_client::receipt::JobReceipt`)
+/// with the signature of the answering node's receipt key over it.
 #[derive(Debug, Serialize, Deserialize)]
-pub struct SignedPipelineReceipt {
+pub struct SignedJobReceipt {
     receipt: serde_json::Value,
     node: u64,
     signature: String,
 }
+
+/// What signs an app's job receipts as this node.
+pub struct JobReceiptSigner {
+    cluster: String,
+    node: u64,
+    key: ed25519_dalek::SigningKey,
+    app: String,
+}
+
+impl JobReceiptSigner {
+    /// Builds the receipt of `source` at `version` and signs it.
+    ///
+    /// # Errors
+    /// The receipt does not serialize.
+    pub fn sign(
+        &self,
+        version: u32,
+        source: &crate::component::job_receipts::JobReceiptSource,
+    ) -> Result<SignedJobReceipt, ApiError> {
+        use ed25519_dalek::Signer;
+        let receipt =
+            crate::api::job_receipt::build_job_receipt(version, &self.cluster, &self.app, source);
+        let receipt =
+            serde_json::to_value(&receipt).map_err(|e| ApiError::internal(&e.to_string()))?;
+        let message = calimero_client::receipt::job_receipt_message(&receipt);
+        let signature = hex::encode(self.key.sign(&message).to_bytes());
+        Ok(SignedJobReceipt {
+            receipt,
+            node: self.node,
+            signature,
+        })
+    }
+}
+
 // The refusals the OpenAPI registry's tests build, to hold `details` to its schema.
 #[cfg(test)]
 pub(crate) use component::{bytes_unavailable, files_unavailable, upload_refusal};
@@ -456,6 +489,10 @@ pub struct CallRequest {
     /// along on `internal/call`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_usage: Option<crate::component::budget::Units>,
+    /// A job's delivered file: which job and delivery. Set only by the app's own leader
+    /// (`Node::deliver_job_files`), its one ref in `refs`; peers pass it along on `internal/call`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<crate::component::job_deliveries::DeliveryFrom>,
 }
 
 /// The node's own commands, run by [`Node::call`] only for a [`CallRequest::host`]
@@ -467,20 +504,15 @@ pub const HOST_METHODS: &[&str] = &[
     "__bytes_egress",
     "__egressed",
     "__exported",
-    "__pipeline_start",
-    "__pipeline_cancel",
-    "__pipeline_input",
+    "__job_cancel",
+    "__jobs_transferred",
     "__secret_set",
     "__secret_clear",
-    "__pipeline_settings",
 ];
 
 /// The reserved view of an instance's own secrets, answered by its leader: what each holds
 /// (fingerprint, who set it and when), never a value.
 pub const SECRETS_VIEW: &str = "__secrets";
-
-/// The reserved view of an instance's pipeline settings (`{ resultDays }`), answered by its leader.
-pub const PIPELINE_SETTINGS_VIEW: &str = "__pipeline_settings";
 
 /// Whether a method name is reserved: the node's commands and the runtime's
 /// own exports (`__calimero_*`) are not methods a client, an xcall or a
@@ -496,7 +528,7 @@ fn answered_by_node(req: &ViewRequest) -> bool {
     !req.public_view
         && matches!(
             req.method.as_str(),
-            component::RUN_VIEW | component::PIPELINE_VIEW | SECRETS_VIEW | PIPELINE_SETTINGS_VIEW
+            component::RUN_VIEW | component::JOB_RECEIPT_VIEW | SECRETS_VIEW
         )
 }
 
@@ -522,6 +554,7 @@ impl CallRequest {
             site: None,
             body: None,
             refs: Vec::new(),
+            delivery: None,
         }
     }
 
@@ -744,6 +777,8 @@ pub struct Node {
     /// Outbox messages this node failed to deliver as a source's leader: per
     /// (source app, seq), the attempts and the app time of the next one.
     xcall_retry: Mutex<HashMap<(String, u64), (u32, u64)>>,
+    /// Per app this node delivers job files for, the backoff of the delivery heading its queue.
+    delivery_retry: Mutex<HashMap<String, crate::component::job_deliveries::Backoff>>,
     /// Actions this node is running as their app's leader, and each owner's long-action time.
     actions_running: Mutex<crate::component::action::Runner>,
     /// When an action that timed out may run again, app time.
@@ -796,8 +831,6 @@ pub struct Node {
     pub watches: crate::watch::Watches,
     /// The live text of the actions this node runs, for their starters to watch.
     pub action_streams: Arc<crate::action_streams::ActionStreams>,
-    /// Pipeline run event streams open on this node, by app.
-    pub pipeline_subscribers: Mutex<HashMap<String, usize>>,
     /// Every app's ephemeral presence, in memory only.
     pub presence: crate::presence::Presence,
     /// Release frontends opened for `app_host`.
@@ -826,6 +859,10 @@ pub struct Node {
     auto_updates: auto_updates::AutoUpdates,
     /// Serializes starting app groups (reconcile and the RPC factory race otherwise).
     starting: tokio::sync::Mutex<()>,
+    /// Cancelled when the node stops ([`crate::Running::stop`]): the background loops and the
+    /// tasks the node spawns for one item ([`Node::spawn_until_stopped`]) end on it, so none
+    /// holds the node, and with it the store and its lock, past the stop.
+    pub(crate) stopping: tokio_util::sync::CancellationToken,
     /// This node, for what a run is handed (its blob host).
     this: Mutex<Weak<Node>>,
     /// The rollback counter's checkpoints (`rollback`), when this node has one.
@@ -1107,6 +1144,26 @@ pub const CLOCK_ASK_EVERY: Duration = Duration::from_secs(60);
 /// connection at 30 s, so the caller saw a dropped request and not the reason.
 pub const SYSTEM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long a write to an app group (a client's call, a host command, a timer's tick, a sweep, a
+/// run's step) waits for the group's proposal lock, its pipeline and its commit before it
+/// answers `503 UNAVAILABLE` ([`calimero_log::Deadline`]). A group whose leader lost its quorum
+/// keeps that leader on openraft 0.10, so its writes otherwise waited for as long as the fault
+/// lasted, and so did every proposal queued behind them. Twice [`SYSTEM_WRITE_TIMEOUT`]: an app
+/// call's run holds the proposal lock while it runs, so a call may queue behind a few others
+/// before its own commit. A write past it may still commit: the caller retries with the same
+/// idempotency key, or a later pass redoes the step from state.
+pub const APP_WRITE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The deadline of a system-family write made now ([`SYSTEM_WRITE_TIMEOUT`]).
+pub(crate) fn system_write_deadline() -> calimero_log::Deadline {
+    tokio::time::Instant::now() + SYSTEM_WRITE_TIMEOUT
+}
+
+/// The deadline of an app-group write made now ([`APP_WRITE_TIMEOUT`]).
+pub(crate) fn app_write_deadline() -> calimero_log::Deadline {
+    tokio::time::Instant::now() + APP_WRITE_TIMEOUT
+}
+
 /// How long root's leader leaves a recorded sign-up to its own request before it drives the
 /// invite's unbind itself (`Node::settle_sign_ups`).
 pub const SIGN_UP_SETTLE_GRACE: Duration = Duration::from_secs(5);
@@ -1151,8 +1208,14 @@ const _: () = {
     assert!(limits::MAX_BLOB_BYTES == MAX_BLOB_BYTES);
 };
 
+/// Run one step of a reconcile pass for at most [`SYSTEM_WRITE_TIMEOUT`]; `None` if cut short.
+/// Only for steps that stay safe dropped and are redone from state on the next pass.
+async fn within_step<F: Future>(fut: F) -> Option<F::Output> {
+    tokio::time::timeout(SYSTEM_WRITE_TIMEOUT, fut).await.ok()
+}
+
 /// Whether an entry is in `g`'s log, uncommitted: a write of this leader's still in flight.
-fn write_in_flight(g: &Group<SystemMachine>) -> bool {
+fn write_in_flight<M: calimero_log::Machine>(g: &Group<M>) -> bool {
     let st = g.status();
     st.last_log.is_some_and(|last| last > st.applied)
 }
@@ -1260,6 +1323,9 @@ fn status_of(e: &WriteError) -> ApiError {
     match e {
         WriteError::NotLeader { .. } => ApiError::unavailable("no leader yet; retry"),
         WriteError::Unavailable(m) => ApiError::unavailable(m),
+        // The group did not commit in time (it may yet): only a retry with the caller's own
+        // key is safe to repeat.
+        WriteError::TimedOut { .. } => ApiError::unavailable(&e.to_string()),
         WriteError::TooLarge { .. } => ApiError::new(413, "TOO_LARGE", &e.to_string()),
     }
 }
@@ -1395,6 +1461,7 @@ impl Node {
             swept: Mutex::new(HashMap::new()),
             peer_usage: Mutex::default(),
             xcall_retry: Mutex::new(HashMap::new()),
+            delivery_retry: Mutex::new(HashMap::new()),
             actions_running: Mutex::new(crate::component::action::Runner::default()),
             action_retry: Mutex::new(HashMap::new()),
             action_slots: Arc::new(tokio::sync::Semaphore::new(
@@ -1414,7 +1481,6 @@ impl Node {
             export_streams: Arc::new(crate::api::view_stream::export_streams()),
             watches: crate::watch::Watches::default(),
             action_streams: Arc::default(),
-            pipeline_subscribers: Mutex::new(HashMap::new()),
             presence: crate::presence::Presence::default(),
             frontends: crate::app_host::FrontendCache::default(),
             consent: crate::consent_page::ConsentRequests::default(),
@@ -1443,6 +1509,7 @@ impl Node {
             outbound_audit: Arc::default(),
             secret_ceilings,
             starting: tokio::sync::Mutex::new(()),
+            stopping: tokio_util::sync::CancellationToken::new(),
             this: Mutex::new(Weak::new()),
             checkpoints,
         });
@@ -2106,7 +2173,7 @@ impl Node {
             "a session revocation did not reach every session group; retrying"
         );
         if let Some(me) = self.this.lock().ok().and_then(|w| w.upgrade()) {
-            drop(tokio::spawn(async move {
+            self.spawn_until_stopped(async move {
                 let until = tokio::time::Instant::now() + REVOKE_RETRY_FOR;
                 while !left.is_empty() && tokio::time::Instant::now() < until {
                     tokio::time::sleep(SYS_FRESH_RETRY).await;
@@ -2124,7 +2191,7 @@ impl Node {
                         "a session revocation gave up on some session groups"
                     );
                 }
-            }));
+            });
         }
         Err(ApiError::unavailable(&format!(
             "{groups} of {} session groups did not revoke the sessions yet; they are retried, and asking again finishes it",
@@ -2247,6 +2314,27 @@ impl Node {
             .collect()
     }
 
+    /// Test hook: the status of session group `k` on this node (`None` when it does not host it).
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn session_status(&self, k: u32) -> Option<calimero_log::Status> {
+        self.hosted_session(k).map(|g| g.status())
+    }
+
+    /// Test hook: remove learners `ids` from session group `k`, as its leader here.
+    ///
+    /// # Errors
+    /// When this node does not host the group, or its leader cannot change its members.
+    #[cfg(feature = "testing")]
+    pub async fn remove_session_learners(&self, k: u32, ids: BTreeSet<NodeId>) -> eyre::Result<()> {
+        let g = self
+            .hosted_session(k)
+            .ok_or_else(|| eyre::eyre!("session group {k} is not hosted here"))?;
+        g.remove_learners(ids, system_write_deadline())
+            .await
+            .map_err(|e| eyre::eyre!("{e}"))
+    }
+
     /// Record each system-family group's state size for `/metrics`
     /// (`calimero_system_state_bytes`, `calimero_system_family_state_bytes`): the bytes of
     /// its latest snapshot here, which carries every row of its state
@@ -2364,6 +2452,13 @@ impl Node {
         (page, next)
     }
 
+    /// Test hook: whether this node holds app group `group`, the app's current one or not.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn holds_app_group(&self, group: GroupId) -> bool {
+        self.app_group(group).is_some()
+    }
+
     /// Test hook: whether this node hosts organization `org`'s tenant group.
     #[cfg(feature = "testing")]
     #[must_use]
@@ -2430,7 +2525,7 @@ impl Node {
             }
             return Ok(g);
         }
-        let _starting = self.starting.lock().await;
+        let starting = self.starting.lock().await;
         if let Some(g) = self.hosted_session(k) {
             return Ok(g);
         }
@@ -2445,6 +2540,11 @@ impl Node {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(k, Arc::clone(&g));
+        // Not under `starting`: founding the group writes to root (up to two system writes),
+        // and every other group's start (a peer's Raft batch naming an app group placed here, a
+        // sign-in hosting its session group) waited behind it. Hosted now, a concurrent caller
+        // finds it and founds it as well, which `initialize_on_system_voters` makes harmless.
+        drop(starting);
         self.initialize_on_system_voters(&g).await;
         info!(shard = k, group, "hosting session group");
         Ok(g)
@@ -2581,12 +2681,21 @@ impl Node {
                 })
             })
             .map(|cmd| with_session(cmd, k));
-        if let Some(cmd) = lag {
-            self.write_tenant(g, &format!("session:{k}"), &cmd).await;
+        // Each step bounded on its own, as `lead_tenant`'s are: the reconcile pass joins every
+        // session group's tending, so one whose leader cannot commit (it lost its quorum and,
+        // on openraft 0.10, keeps leading) held the whole pass, app hosting and tenant tending
+        // included, for as long as the fault lasted. A write of ours still in the log commits
+        // before any later entry of the group, so none is proposed behind it.
+        if let Some(cmd) = lag.filter(|_| !write_in_flight(g)) {
+            let _cut = within_step(self.write_tenant(g, &format!("session:{k}"), &cmd)).await;
         }
-        self.tend_placed_voters(g).await;
-        self.record_group_voters(g).await;
-        self.add_system_learners(g).await;
+        if !write_in_flight(g) {
+            let _cut = within_step(self.tend_placed_voters(g)).await;
+        }
+        let _cut = within_step(self.record_group_voters(g)).await;
+        if !write_in_flight(g) {
+            let _cut = within_step(self.add_system_learners(g)).await;
+        }
         // Spread leadership only over a membership that has settled on the
         // system voters: handing a group to a voter on its way out (removed, or
         // stopped) would leave it leaderless.
@@ -2727,7 +2836,9 @@ impl Node {
             let deadline = tokio::time::Instant::now() + SYSTEM_WRITE_TIMEOUT;
             let _through = self.sync_tenant(org, deadline, &named, true).await;
         }
-        self.system_shard(&shard).write(bytes).await
+        self.system_shard(&shard)
+            .write(bytes, system_write_deadline())
+            .await
     }
 
     /// Test hook: the tenant group's own view of its seeding — `None` when this
@@ -3043,11 +3154,13 @@ impl Node {
             }
         }
         for attempt in 0_u32.. {
-            let Ok(written) =
-                tokio::time::timeout_at(deadline, self.system_shard(&shard).write(bytes.clone()))
-                    .await
+            let Ok(written) = tokio::time::timeout_at(
+                deadline,
+                self.system_shard(&shard).write(bytes.clone(), deadline),
+            )
+            .await
             else {
-                return Err(self.system_stalled());
+                return Err(self.system_stalled(&shard));
             };
             match written {
                 Ok((index, out)) => {
@@ -3074,7 +3187,7 @@ impl Node {
                     let forwarded = tokio::select! {
                         r = tokio::time::timeout_at(deadline, forward) => match r {
                             Ok(r) => Some(r),
-                            Err(_) => return Err(self.system_stalled()),
+                            Err(_) => return Err(self.system_stalled(&shard)),
                         },
                         () = moved => None,
                     };
@@ -3112,33 +3225,42 @@ impl Node {
                 .await
                 .is_err()
             {
-                return Err(self.system_stalled());
+                return Err(self.system_stalled(&shard));
             }
         }
-        Err(self.system_stalled())
+        Err(self.system_stalled(&shard))
     }
 
     /// The `503` of a system write that did not commit in
-    /// [`SYSTEM_WRITE_TIMEOUT`], naming the system group as this node sees it:
+    /// [`SYSTEM_WRITE_TIMEOUT`], naming the group it was written to (root, or the session or
+    /// tenant group `shard` routes to) as this node sees it:
     /// its leader, voters and learners, and on the leader the members whose
     /// log is behind. The write may still commit later; nothing here undoes it.
-    fn system_stalled(&self) -> ApiError {
-        let status = self.system.status();
+    fn system_stalled(&self, shard: &crate::system::shard::ShardId) -> ApiError {
+        use crate::system::shard::ShardId;
+        let group = self.system_shard(shard);
+        let status = group.status();
         let ids = |v: &[NodeId]| {
             v.iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(", ")
         };
+        // A session or tenant group this node hosts; root's when it hosts none.
+        let which = match shard {
+            ShardId::Session(k) if group.id() != self.system.id() => format!("session group {k}, "),
+            ShardId::Tenant(_) if group.id() != self.system.id() => "tenant group, ".to_owned(),
+            _ => String::new(),
+        };
         let mut why = format!(
-            "the system group did not commit this write in {} s (leader {}, voters [{}], learners [{}]",
+            "the system group did not commit this write in {} s ({which}leader {}, voters [{}], learners [{}]",
             SYSTEM_WRITE_TIMEOUT.as_secs(),
             status.leader.map_or_else(|| "none".to_owned(), |l| l.to_string()),
             ids(&status.voters),
             ids(&status.learners),
         );
         if status.is_leader {
-            let metrics = self.system.metrics();
+            let metrics = group.metrics();
             let last = metrics.last_log_index.unwrap_or(0);
             let behind: Vec<NodeId> = metrics
                 .replication
@@ -3445,13 +3567,15 @@ impl Node {
 
     /// A proof that the passkey session of `account` asked this node to bind
     /// `nonce` for `audience`, valid for `ttl` seconds, signed with this
-    /// node's receipt key (`POST /auth/account-proof`).
+    /// node's receipt key (`POST /auth/account-proof`); `org` only once the
+    /// caller checked that `account` administers it.
     #[must_use]
     pub fn account_proof(
         &self,
         account: &str,
         nonce: &str,
         audience: &str,
+        org: Option<String>,
         ttl: u64,
     ) -> calimero_client::attest::AccountProof {
         use calimero_client::attest::{AccountProof, AccountStatement};
@@ -3465,6 +3589,7 @@ impl Node {
             audience: audience.to_owned(),
             issued_at,
             expires_at: issued_at + ttl,
+            org,
         };
         let signature = self.receipt_key.sign(&statement.message());
         AccountProof {
@@ -3474,17 +3599,28 @@ impl Node {
         }
     }
 
-    /// A pipeline run's receipt with this node's receipt key's signature over it
-    /// (`calimero_client::receipt::receipt_message`), as the receipt route answers it.
+    /// A job's receipt of `app` built from `source` as `version`, with this node's receipt key's
+    /// signature over it (`calimero_client::receipt::job_receipt_message`).
+    ///
+    /// # Errors
+    /// The receipt does not serialize.
+    pub fn signed_job_receipt(
+        &self,
+        app: &str,
+        version: u32,
+        source: &crate::component::job_receipts::JobReceiptSource,
+    ) -> Result<SignedJobReceipt, ApiError> {
+        self.job_receipt_signer(app).sign(version, source)
+    }
+
+    /// A signer for `app`'s job receipts that outlives this borrow, for a view's host call.
     #[must_use]
-    pub fn sign_pipeline_receipt(&self, receipt: serde_json::Value) -> SignedPipelineReceipt {
-        use ed25519_dalek::Signer;
-        let message = calimero_client::receipt::receipt_message(&receipt);
-        let signature = hex::encode(self.receipt_key.sign(&message).to_bytes());
-        SignedPipelineReceipt {
-            receipt,
+    pub fn job_receipt_signer(&self, app: &str) -> JobReceiptSigner {
+        JobReceiptSigner {
+            cluster: hex::encode(self.cluster_identity()),
             node: self.config.node_id,
-            signature,
+            key: self.receipt_key.clone(),
+            app: app.to_owned(),
         }
     }
 
@@ -3657,7 +3793,7 @@ impl Node {
             }
             return Ok(g);
         }
-        let _starting = self.starting.lock().await;
+        let starting = self.starting.lock().await;
         if let Some(g) = self
             .tenants
             .read()
@@ -3677,6 +3813,8 @@ impl Node {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(org.clone(), Arc::clone(&g));
+        // Not under `starting` (see `ensure_session_group`).
+        drop(starting);
         self.initialize_on_system_voters(&g).await;
         info!(org = %org, group, "hosting tenant group");
         Ok(g)
@@ -3750,7 +3888,7 @@ impl Node {
                 continue;
             }
             let node = Arc::clone(&me);
-            drop(tokio::spawn(async move {
+            self.spawn_until_stopped(async move {
                 if !node.attests_as_replica(id, &addr).await
                     || !node.joins_at_cluster_version(id, &addr).await
                 {
@@ -3759,14 +3897,18 @@ impl Node {
                     }
                     return;
                 }
-                match node.system.add_learner(id, addr).await {
+                // Up to `JOIN_WAIT` for it to catch up (a big state comes by snapshot); past it
+                // the node stays a learner and catches up whenever it answers. Promotion checks
+                // its lag on its own (`promote_learners`).
+                let deadline = tokio::time::Instant::now() + restore::JOIN_WAIT;
+                match node.system.add_learner(id, addr, deadline).await {
                     Ok(()) => info!(node = id, "a registered node joined the system group"),
                     Err(e) => warn!(node = id, error = %e, "a registered node could not join yet"),
                 }
                 if let Ok(mut j) = node.joining.lock() {
                     let _was = j.remove(&id);
                 }
-            }));
+            });
         }
     }
 
@@ -3856,14 +3998,20 @@ impl Node {
         {
             return;
         }
-        drop(tokio::spawn(async move {
-            match me.system.change_voters(voters.clone()).await {
+        self.spawn_until_stopped(async move {
+            // Bounded, so a change that cannot commit (a voter down) clears `promoting` and is
+            // tried again on a later pass rather than latching it until the voter is back.
+            match me
+                .system
+                .change_voters(voters.clone(), system_write_deadline())
+                .await
+            {
                 Ok(()) => info!(?voters, "learners became system voters"),
                 Err(e) => warn!(error = %e, "could not promote learners to system voters yet"),
             }
             me.promoting
                 .store(false, std::sync::atomic::Ordering::SeqCst);
-        }));
+        });
     }
 
     /// The operator key this node was configured with, as the state records it.
@@ -4053,7 +4201,13 @@ impl Node {
                             || (m.state.executor() == Some(Kind::Component)
                                 && m.state.init_error.is_none()))
                 });
-            if needs_init && g.status().is_leader {
+            // Its write is bounded (`init_component`), so an app group that cannot commit (a
+            // leader that lost its quorum keeps leading) holds this pass no longer than
+            // `SYSTEM_WRITE_TIMEOUT`, and the apps after it, the session groups and the tenants
+            // are still tended. While an entry of ours is still uncommitted in its log (a cut
+            // init, or a call's), none is proposed behind it: it would wait out its bound for
+            // nothing, every pass.
+            if needs_init && g.status().is_leader && !write_in_flight(&g) {
                 if let Err(e) = self.init_component(&g, &app).await {
                     debug!(app = %app.app_id, error = %e.message, "init not yet possible");
                 }
@@ -4071,6 +4225,10 @@ impl Node {
                 m.app_of_group(group)
                     .is_some_and(|a| a.replicas.contains(&self.config.node_id))
             });
+            #[cfg(feature = "testing")]
+            if !keep && crate::testing::app_groups_kept(&self.config.data_dir) {
+                continue;
+            }
             if !keep {
                 let stopped = self.apps.write().ok().and_then(|mut a| a.remove(&group));
                 // A deleted app's files go with it; an app restored into a new
@@ -4363,7 +4521,10 @@ impl Node {
                     apps,
                 };
                 match crate::system::encode_cmd(&cmd) {
-                    Ok(bytes) => match self.while_org_lives(&org, g.write(bytes)).await {
+                    Ok(bytes) => match self
+                        .while_org_lives(&org, g.write(bytes, system_write_deadline()))
+                        .await
+                    {
                         Some(Err(e)) => {
                             debug!(org = %org, group, error = %e, "tenant seed not yet written");
                         }
@@ -4558,9 +4719,9 @@ impl Node {
         };
         for (key, org) in due {
             let node = Arc::clone(&me);
-            drop(tokio::spawn(async move {
+            self.spawn_until_stopped(async move {
                 node.unbind_if_spent(&key, &org).await;
-            }));
+            });
         }
     }
 
@@ -5044,16 +5205,29 @@ impl Node {
                 }
             }
         }
+        // Bounded: a new voter that is down, or slow to catch up, holds this pass no
+        // longer than the deadline, and is made a voter on a later pass once it has caught up,
+        // never before (a learner added on an earlier pass is checked as well).
+        let deadline = system_write_deadline();
         let joined = futures_util::future::join_all(
             joining
                 .into_iter()
-                .map(|(id, addr)| g.add_learner(id, addr)),
+                .map(|(id, addr)| g.add_learner_unwaited(id, addr, deadline)),
         )
         .await;
-        if joined.iter().any(Result::is_err) {
+        if let Some(Err(e)) = joined.into_iter().find(Result::is_err) {
+            debug!(error = %e, "placed group voters not yet added as learners");
             return;
         }
-        if let Err(e) = g.change_voters(want).await {
+        let caught_up = futures_util::future::join_all(
+            added.iter().map(|id| g.wait_caught_up(*id, None, deadline)),
+        )
+        .await;
+        if let Some(Err(e)) = caught_up.into_iter().find(Result::is_err) {
+            debug!(error = %e, "placed group voters not caught up yet");
+            return;
+        }
+        if let Err(e) = g.change_voters(want, deadline).await {
             debug!(error = %e, "placed group voters not yet changed");
         }
     }
@@ -5074,8 +5248,12 @@ impl Node {
             .filter(|id| !st.voters.contains(id) && !st.learners.contains(id))
             .filter_map(|id| self.sys(|s| s.fleet.nodes.get(id).map(|n| (*id, n.addr.clone()))))
             .collect();
+        // Not waiting for each to catch up, as `add_system_learners` does not.
         for (id, addr) in joining {
-            if let Err(e) = g.add_learner(id, addr).await {
+            if let Err(e) = g
+                .add_learner_unwaited(id, addr, system_write_deadline())
+                .await
+            {
                 debug!(error = %e, "tenant group learner not yet added");
             }
         }
@@ -5085,7 +5263,7 @@ impl Node {
             .copied()
             .filter(|id| !want.contains(id))
             .collect();
-        if let Err(e) = g.remove_learners(leaving).await {
+        if let Err(e) = g.remove_learners(leaving, system_write_deadline()).await {
             debug!(error = %e, "tenant group learners not yet removed");
         }
     }
@@ -5106,8 +5284,13 @@ impl Node {
             .filter(|id| !st.voters.contains(id) && !st.learners.contains(id))
             .filter_map(|id| self.sys(|s| s.fleet.nodes.get(&id).map(|n| (id, n.addr.clone()))))
             .collect();
+        // Not waiting for each to catch up: one that is down would hold this pass, and every
+        // group the node tends after it, until it came back.
         for (id, addr) in joining {
-            if let Err(e) = g.add_learner(id, addr).await {
+            if let Err(e) = g
+                .add_learner_unwaited(id, addr, system_write_deadline())
+                .await
+            {
                 debug!(error = %e, "session group learner not yet added");
             }
         }
@@ -5207,7 +5390,7 @@ impl Node {
     async fn write_tenant(&self, g: &Group<SystemMachine>, org: &str, cmd: &SystemCmd) {
         match crate::system::encode_cmd(cmd) {
             Ok(bytes) => {
-                if let Err(e) = g.write(bytes).await {
+                if let Err(e) = g.write(bytes, system_write_deadline()).await {
                     debug!(org = %org, error = %e, "tenant write not yet made");
                 }
             }
@@ -5510,6 +5693,23 @@ impl Node {
         self.this.lock().ok().and_then(|w| w.upgrade())
     }
 
+    /// Run `work` in a task of its own that ends when it does or when the node stops, whichever
+    /// comes first: a task that holds an `Arc<Node>` (an admission, a timer round, a restore's
+    /// try) and waits on a peer or a group that does not answer otherwise held the node, and
+    /// with it the store and its lock, past `Running::stop` (`STOP_WAIT`). Cut at a stop, the
+    /// work is cut as a crash would cut it: work recomputed from state (a pass, a restore's
+    /// try, an admission) is redone after a restart, but a delta is not (a file-bytes refund
+    /// cut here is lost, as it is on a crash).
+    pub(crate) fn spawn_until_stopped(&self, work: impl Future<Output = ()> + Send + 'static) {
+        let stopping = self.stopping.clone();
+        drop(tokio::spawn(async move {
+            tokio::select! {
+                () = stopping.cancelled() => {}
+                () = work => {}
+            }
+        }));
+    }
+
     pub async fn store_blob(&self, bytes: &[u8], app: Option<&str>) -> Result<String, ApiError> {
         if bytes.len() > MAX_BLOB_BYTES {
             return Err(blob_too_large());
@@ -5617,8 +5817,7 @@ impl Node {
         let bundle = g
             .read_local(|m, _| m.state.bundle.clone())
             .unwrap_or_else(|| app.bundle.clone());
-        let no_wasm = self.sys(|s| s.pipelines_only_release(app.release.as_ref()));
-        if !no_wasm && now.insert(bundle.clone()) {
+        if now.insert(bundle.clone()) {
             let wasm = self.bundle_wasm(&bundle).await?;
             self.hand_to(&bundle, wasm, to).await?;
         }
@@ -6154,7 +6353,7 @@ impl Node {
         let node = Arc::clone(self);
         let body = serde_json::to_value(&u).unwrap_or_default();
         let group = self.sys(|s| s.apps.records.get(&u.app).map(|a| a.group));
-        drop(tokio::spawn(async move {
+        self.spawn_until_stopped(async move {
             // Only to nodes whose release may hold the app's data.
             let mut eligible = Vec::with_capacity(peers.len());
             for addr in peers {
@@ -6170,7 +6369,7 @@ impl Node {
                     .map(|addr| node.peer_post(addr, "internal/presence", &body)),
             )
             .await;
-        }));
+        });
     }
 
     /// Run a call on this node, which must be the app group's leader.
@@ -6205,17 +6404,11 @@ impl Node {
         {
             return self.component_secret_cmd(g, req).await;
         }
-        if executor == Some(Kind::Component) && req.host && req.method == "__pipeline_settings" {
-            return self.component_pipeline_settings_cmd(g, req).await;
-        }
         if executor == Some(Kind::Component)
             && req.host
-            && matches!(
-                req.method.as_str(),
-                "__pipeline_start" | "__pipeline_cancel" | "__pipeline_input"
-            )
+            && matches!(req.method.as_str(), "__job_cancel" | "__jobs_transferred")
         {
-            return self.component_pipeline_cmd(g, req).await;
+            return self.component_job_cancel_cmd(g, req).await;
         }
         let why = match executor {
             Some(Kind::Component) => COMPONENT_REFUSES,
@@ -6347,7 +6540,14 @@ impl Node {
             }));
         }
         let body = serde_json::to_value(req).map_err(|e| ApiError::internal(&e.to_string()))?;
+        // Every try is bounded, but 30 of them that each wait on a peer that does not answer
+        // (a forward's `FORWARD_TIMEOUT`) held the request for minutes: the tries stop at
+        // `APP_WRITE_TIMEOUT`.
+        let until = tokio::time::Instant::now() + APP_WRITE_TIMEOUT;
         for _attempt in 0..30 {
+            if tokio::time::Instant::now() >= until {
+                break;
+            }
             // A conflict (the diff was built on state a leader change replaced)
             // applied nothing and recorded no idempotency key: run it again.
             let target = if let Some(g) = self.replica_group(&app) {
@@ -6359,6 +6559,10 @@ impl Node {
                     }) if id != self.config.node_id && !addr.is_empty() => Some(addr),
                     // No leader will take it either: answer now, as a forward does.
                     Err(e @ WriteError::TooLarge { .. }) => return Err(status_of(&e)),
+                    // The group did not commit within `APP_WRITE_TIMEOUT`: `503` now, not 30
+                    // tries that each wait as long. The entry may still commit: a retry with
+                    // the caller's own key replays it; a node key is never shown to the caller.
+                    Err(e @ WriteError::TimedOut { .. }) => return Err(status_of(&e)),
                     Err(e) => {
                         debug!(error = %e, "call not yet possible here");
                         None
@@ -6583,7 +6787,7 @@ impl Node {
         }
         if !matches!(
             req.method.as_str(),
-            component::RUN_VIEW | component::PIPELINE_VIEW | PIPELINE_SETTINGS_VIEW
+            component::RUN_VIEW | component::JOB_RECEIPT_VIEW
         ) {
             crate::types::require_app_component(&app)?;
         }
@@ -6762,7 +6966,9 @@ impl Node {
     /// stopped holding meanwhile (an organization's tenant group it is no longer
     /// meant to hold, an app deleted or moved off) fails its snapshot with the
     /// group stopped: that group is skipped and named, and the rest are backed
-    /// up. Any other group's failure fails the backup
+    /// up. Any other group's failure fails the backup, once the rest have been tried: a group
+    /// that fails every time (its Raft core stopped on an entry this release cannot decode) did
+    /// not keep every group listed after it from being backed up
     /// ([operator](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/operator.mdx#backups)).
     ///
     /// A backup is the group's snapshot file as the log wrote it: streamed
@@ -6788,13 +6994,16 @@ impl Node {
         let listed = self.backup_groups(everything);
         #[cfg(feature = "testing")]
         crate::testing::backup_listed(&dir).await;
+        let mut failed: Vec<(String, eyre::Report)> = Vec::new();
         for item in listed {
             let subject = item.subject();
             let done = match &item {
                 Listed::Root => {
                     let done = self.back_up_group(&dir, &subject, &self.system).await;
                     if done.is_ok() {
-                        off_workers(|| self.keep_code(&dir))?;
+                        if let Err(e) = off_workers(|| self.keep_code(&dir)) {
+                            failed.push(("code".to_owned(), e));
+                        }
                     }
                     done
                 }
@@ -6808,6 +7017,11 @@ impl Node {
                     self.back_up_group(&dir, &subject, g).await
                 }
                 Listed::Tenant(_, g) => self.back_up_group(&dir, &subject, g).await,
+                // Checked again here: a restore or an undo may have moved the app to a new
+                // group since the list was taken, and this group's snapshot is not the app's.
+                Listed::App(_, g) if !self.serves_app(g) => {
+                    Err(eyre::eyre!("the app moved to another group"))
+                }
                 Listed::App(_, g) => self.back_up_group(&dir, &subject, g).await,
             };
             match done {
@@ -6842,17 +7056,37 @@ impl Node {
                     );
                     report.skipped.push(subject);
                 }
-                Err(e) => return Err(e.wrap_err(format!("backing up {subject}"))),
+                Err(e) => {
+                    let error_kind = crate::log_safe::kind(e.as_ref());
+                    warn!(group = item.group(), error_kind = %error_kind, "a group was not backed up; the backup goes on");
+                    failed.push((subject, e));
+                }
             }
         }
-        Ok(report)
+        let mut failures = failed.into_iter();
+        let Some((first, e)) = failures.next() else {
+            return Ok(report);
+        };
+        let others: Vec<String> = failures.map(|(subject, _)| subject).collect();
+        let also = if others.is_empty() {
+            String::new()
+        } else {
+            format!(" (and {}: {})", others.len(), others.join(", "))
+        };
+        Err(e.wrap_err(format!(
+            "backing up {first}{also}; {} other groups were backed up",
+            report.backed_up.len()
+        )))
     }
 
     /// The groups a backup takes, in the order it takes them: with `everything`
     /// or as the system group's leader, the system group, each session group and
     /// each tenant group (its pending invites and used proofs are in no other
     /// backup: root mirrors its records, not those); then the app groups this
-    /// node leads (every one with `everything`).
+    /// node leads (every one with `everything`), each only while it is the group its
+    /// app is in here ([`Self::serves_app`]). A group a restore or an undo moved its
+    /// app out of is held until the next reconcile drops it, beside the app's new
+    /// group: its snapshot is not the app's state, and is not backed up under the app.
     fn backup_groups(&self, everything: bool) -> Vec<Listed> {
         let mut listed = Vec::new();
         if everything || self.system.status().is_leader {
@@ -6876,7 +7110,7 @@ impl Node {
             .map(|a| a.values().cloned().collect())
             .unwrap_or_default();
         for g in groups {
-            if !everything && !g.status().is_leader {
+            if (!everything && !g.status().is_leader) || !self.serves_app(&g) {
                 continue;
             }
             let app_id = g.read_local(|m, _| m.app_id.clone());
@@ -6885,8 +7119,18 @@ impl Node {
         listed
     }
 
+    /// Whether app group `g` is the group its app is in, with this node one of its
+    /// replicas: what keeps it held here (`Node::reconcile`).
+    fn serves_app(&self, g: &Group<AppMachine>) -> bool {
+        self.sys_machine(|m| {
+            m.app_of_group(g.id())
+                .is_some_and(|a| a.replicas.contains(&self.config.node_id))
+        })
+    }
+
     /// Whether this node still holds the group a backup listed, as that same
-    /// replica: one dropped (and maybe hosted again since) is not.
+    /// replica: one dropped (and maybe hosted again since) is not, nor an app
+    /// group its app moved out of ([`Self::serves_app`]).
     fn still_holds(&self, item: &Listed) -> bool {
         match item {
             Listed::Root => true,
@@ -6902,12 +7146,14 @@ impl Node {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(org)
                 .is_some_and(|h| Arc::ptr_eq(h, g)),
-            Listed::App(_, g) => self
-                .apps
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(&g.id())
-                .is_some_and(|h| Arc::ptr_eq(h, g)),
+            Listed::App(_, g) => {
+                self.apps
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(&g.id())
+                    .is_some_and(|h| Arc::ptr_eq(h, g))
+                    && self.serves_app(g)
+            }
         }
     }
 
@@ -7276,12 +7522,7 @@ mod reserved_view_tests {
 
     #[test]
     fn a_public_view_is_gated_by_the_abi_even_when_it_names_a_reserved_view() {
-        for name in [
-            RUN_VIEW,
-            PIPELINE_VIEW,
-            SECRETS_VIEW,
-            PIPELINE_SETTINGS_VIEW,
-        ] {
+        for name in [RUN_VIEW, JOB_RECEIPT_VIEW, SECRETS_VIEW] {
             assert!(answered_by_node(&view(name, false)), "{name}");
             assert!(!answered_by_node(&view(name, true)), "{name}");
         }

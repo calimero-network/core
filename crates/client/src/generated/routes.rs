@@ -7,7 +7,7 @@
 //! it. Each sends through [`Client::transport`] and answers the operation's
 //! typed success answer, a refusal as [`crate::Error`]. Event streams are
 //! not here: [`Client::events`] and [`Client::presence_stream`] read them.
-//! Left out: GET /apps/{app}/actions/{id}/stream, GET /apps/{app}/events, GET /apps/{app}/pipeline-runs/{run}/events, GET /apps/{app}/presence/stream.
+//! Left out: GET /apps/{app}/actions/{id}/stream, GET /apps/{app}/events, GET /apps/{app}/presence/stream.
 
 use std::collections::BTreeMap;
 
@@ -124,7 +124,7 @@ impl Apps<'_> {
 
     /// Whether an app allows public file links.
     ///
-    /// `GET /apps/{app}/egress/bytes` (`bytes_egress_read`). Who: an account holder (a passkey session not bound to an app's frontend).
+    /// `GET /apps/{app}/egress/bytes` (`bytes_egress_read`). Who: a passkey session (an API key is refused).
     pub async fn bytes_egress_read(self, app: &str) -> Result<BytesEgress> {
         let req = Request::new(
             Method::GET,
@@ -350,6 +350,44 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, passkey, None, false).await
     }
 
+    /// A job's receipt.
+    ///
+    /// `GET /apps/{app}/jobs/{job}/receipt` (`job_receipt_receipt`). Who: a passkey session (an API key is refused).
+    pub async fn job_receipt_receipt(
+        self,
+        app: &str,
+        job: &str,
+        version: Option<u64>,
+    ) -> Result<SignedJobReceipt> {
+        let mut req = Request::new(
+            Method::GET,
+            format!(
+                "apps/{}/jobs/{}/receipt",
+                route::segment(app),
+                route::segment(job)
+            ),
+        );
+        if let Some(v) = version {
+            req = req.query("version", v.to_string());
+        }
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Cancel a job.
+    ///
+    /// `POST /apps/{app}/jobs/{job}/cancel` (`jobs_cancel`). Who: a passkey session (an API key is refused).
+    pub async fn jobs_cancel(self, app: &str, job: &str) -> Result<JobCancelled> {
+        let req = Request::new(
+            Method::POST,
+            format!(
+                "apps/{}/jobs/{}/cancel",
+                route::segment(app),
+                route::segment(job)
+            ),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
     /// Attach an app to one of an app's references.
     ///
     /// `PUT /apps/{app}/links/{name}` (`app_link`). Who: an account holder (a passkey session not bound to an app's frontend).
@@ -516,237 +554,6 @@ impl Apps<'_> {
             Method::GET,
             format!("apps/{}/outbound-log", route::segment(app)),
         );
-        route::json(self.client.transport(), req, None, None, false).await
-    }
-
-    /// A pipeline run's receipt.
-    ///
-    /// `GET /apps/{app}/pipeline-runs/{run}/receipt` (`pipeline_receipt_receipt`). Who: signed in (a session or an API key).
-    pub async fn pipeline_receipt_receipt(
-        self,
-        app: &str,
-        run: &str,
-        version: Option<u64>,
-    ) -> Result<SignedPipelineReceipt> {
-        let mut req = Request::new(
-            Method::GET,
-            format!(
-                "apps/{}/pipeline-runs/{}/receipt",
-                route::segment(app),
-                route::segment(run)
-            ),
-        );
-        if let Some(v) = version {
-            req = req.query("version", v.to_string());
-        }
-        route::json(self.client.transport(), req, None, None, false).await
-    }
-
-    /// An app's pipeline settings.
-    ///
-    /// `GET /apps/{app}/pipeline-settings` (`app_pipeline_settings`). Who: signed in (a session or an API key).
-    pub async fn pipeline_settings(self, app: &str) -> Result<PipelineSettings> {
-        let req = Request::new(
-            Method::GET,
-            format!("apps/{}/pipeline-settings", route::segment(app)),
-        );
-        route::json(self.client.transport(), req, None, None, false).await
-    }
-
-    /// Set how long an app's pipeline results are kept.
-    ///
-    /// `PUT /apps/{app}/pipeline-settings` (`app_pipeline_settings_set`). Who: an account holder (a passkey session not bound to an app's frontend).
-    ///
-    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
-    pub async fn pipeline_settings_set(
-        self,
-        app: &str,
-        result_days: u64,
-        passkey: Option<&mut dyn Passkey>,
-    ) -> Result<PipelineSettingsSet> {
-        let mut fields = Map::new();
-        route::put(&mut fields, "resultDays", &result_days)?;
-        let body = Value::Object(fields);
-        let req = Request::new(
-            Method::PUT,
-            format!("apps/{}/pipeline-settings", route::segment(app)),
-        )
-        .json(body);
-        route::json(self.client.transport(), req, passkey, None, false).await
-    }
-
-    /// Add a pipeline input.
-    ///
-    /// `POST /apps/{app}/pipelines/{name}/inputs` (`pipelines_add_input`). Who: signed in (a session or an API key).
-    pub async fn pipelines_add_input(
-        self,
-        app: &str,
-        name: &str,
-        bytes: Vec<u8>,
-    ) -> Result<PipelineInput> {
-        let req = Request::new(
-            Method::POST,
-            format!(
-                "apps/{}/pipelines/{}/inputs",
-                route::segment(app),
-                route::segment(name)
-            ),
-        )
-        .bytes("application/octet-stream", bytes);
-        route::json(self.client.transport(), req, None, None, false).await
-    }
-
-    /// Cancel a pipeline run.
-    ///
-    /// `POST /apps/{app}/pipeline-runs/{run}/cancel` (`pipelines_cancel`). Who: signed in (a session or an API key).
-    pub async fn pipelines_cancel(self, app: &str, run: &str) -> Result<PipelineCancelled> {
-        let req = Request::new(
-            Method::POST,
-            format!(
-                "apps/{}/pipeline-runs/{}/cancel",
-                route::segment(app),
-                route::segment(run)
-            ),
-        );
-        route::json(self.client.transport(), req, None, None, false).await
-    }
-
-    /// Estimate a pipeline run.
-    ///
-    /// `POST /apps/{app}/pipelines/{name}/estimate` (`pipelines_estimate_run`). Who: signed in (a session or an API key).
-    pub async fn pipelines_estimate_run(
-        self,
-        app: &str,
-        name: &str,
-        inputs: Option<BTreeMap<String, Vec<String>>>,
-        counts: Option<BTreeMap<String, u64>>,
-        params: Option<Map<String, Value>>,
-    ) -> Result<RunEstimate> {
-        let mut fields = Map::new();
-        route::put_some(&mut fields, "inputs", inputs)?;
-        route::put_some(&mut fields, "counts", counts)?;
-        route::put_some(&mut fields, "params", params)?;
-        let body = Value::Object(fields);
-        let req = Request::new(
-            Method::POST,
-            format!(
-                "apps/{}/pipelines/{}/estimate",
-                route::segment(app),
-                route::segment(name)
-            ),
-        )
-        .json(body);
-        route::json(self.client.transport(), req, None, None, false).await
-    }
-
-    /// One pipeline run.
-    ///
-    /// `GET /apps/{app}/pipeline-runs/{run}` (`pipelines_get`). Who: whoever the app's grants admit (`anyone`: any signed-in account).
-    pub async fn pipelines_get(self, app: &str, run: &str) -> Result<PipelineRunView> {
-        let req = Request::new(
-            Method::GET,
-            format!(
-                "apps/{}/pipeline-runs/{}",
-                route::segment(app),
-                route::segment(run)
-            ),
-        );
-        route::json(self.client.transport(), req, None, None, false).await
-    }
-
-    /// An app's pipeline runs.
-    ///
-    /// `GET /apps/{app}/pipeline-runs` (`pipelines_list`). Who: whoever the app's grants admit (`anyone`: any signed-in account).
-    pub async fn pipelines_list(self, app: &str, limit: Option<&str>) -> Result<PipelineRunList> {
-        let mut req = Request::new(
-            Method::GET,
-            format!("apps/{}/pipeline-runs", route::segment(app)),
-        );
-        if let Some(v) = limit {
-            req = req.query("limit", v);
-        }
-        route::json(self.client.transport(), req, None, None, false).await
-    }
-
-    /// Retry a pipeline run.
-    ///
-    /// `POST /apps/{app}/pipeline-runs/{run}/retry` (`pipelines_retry`). Who: signed in (a session or an API key).
-    ///
-    /// Retried while the node answers `503` or cannot be reached, with its `idempotencyKey` (one is made when none is given).
-    pub async fn pipelines_retry(
-        self,
-        app: &str,
-        run: &str,
-        limits: Option<BTreeMap<String, PipelinesRetryRequestLimitsValue>>,
-        max_usage: Option<PipelinesRetryRequestMaxUsage>,
-        idempotency_key: Option<&str>,
-    ) -> Result<PipelineStarted> {
-        let idempotency_key = Some(idempotency_key.map_or_else(route::new_key, str::to_owned));
-        let mut fields = Map::new();
-        route::put_some(&mut fields, "limits", limits)?;
-        route::put_some(&mut fields, "maxUsage", max_usage)?;
-        route::put_some(&mut fields, "idempotencyKey", idempotency_key)?;
-        let body = Value::Object(fields);
-        let req = Request::new(
-            Method::POST,
-            format!(
-                "apps/{}/pipeline-runs/{}/retry",
-                route::segment(app),
-                route::segment(run)
-            ),
-        )
-        .json(body);
-        route::json(self.client.transport(), req, None, None, true).await
-    }
-
-    /// Start a pipeline run.
-    ///
-    /// `POST /apps/{app}/pipelines/{name}/runs` (`pipelines_start`). Who: signed in (a session or an API key).
-    ///
-    /// Retried while the node answers `503` or cannot be reached, with its `idempotencyKey` (one is made when none is given).
-    pub async fn pipelines_start(
-        self,
-        app: &str,
-        name: &str,
-        inputs: Option<BTreeMap<String, Vec<String>>>,
-        params: Option<Map<String, Value>>,
-        max_usage: Option<PipelinesStartRequestMaxUsage>,
-        idempotency_key: Option<&str>,
-    ) -> Result<PipelineStarted> {
-        let idempotency_key = Some(idempotency_key.map_or_else(route::new_key, str::to_owned));
-        let mut fields = Map::new();
-        route::put_some(&mut fields, "inputs", inputs)?;
-        route::put_some(&mut fields, "params", params)?;
-        route::put_some(&mut fields, "maxUsage", max_usage)?;
-        route::put_some(&mut fields, "idempotencyKey", idempotency_key)?;
-        let body = Value::Object(fields);
-        let req = Request::new(
-            Method::POST,
-            format!(
-                "apps/{}/pipelines/{}/runs",
-                route::segment(app),
-                route::segment(name)
-            ),
-        )
-        .json(body);
-        route::json(self.client.transport(), req, None, None, true).await
-    }
-
-    /// Validate a pipeline.
-    ///
-    /// `POST /pipelines/validate` (`pipelines_validate`). Who: signed in (a session or an API key).
-    pub async fn pipelines_validate(
-        self,
-        source: &str,
-        package: Option<&str>,
-        version: Option<&str>,
-    ) -> Result<PipelineValidation> {
-        let mut fields = Map::new();
-        route::put(&mut fields, "source", &source)?;
-        route::put_some(&mut fields, "package", package)?;
-        route::put_some(&mut fields, "version", version)?;
-        let body = Value::Object(fields);
-        let req = Request::new(Method::POST, "pipelines/validate").json(body);
         route::json(self.client.transport(), req, None, None, false).await
     }
 
@@ -1263,13 +1070,22 @@ impl Auth<'_> {
     /// Prove the account to another party.
     ///
     /// `POST /auth/account-proof` (`account_proof_prove`). Who: a passkey session (an API key is refused).
-    pub async fn account_proof_prove(self, nonce: &str, audience: &str) -> Result<AccountProof> {
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first when the body names `org`; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn account_proof_prove(
+        self,
+        nonce: &str,
+        audience: &str,
+        org: Option<&str>,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<AccountProof> {
         let mut fields = Map::new();
         route::put(&mut fields, "nonce", &nonce)?;
         route::put(&mut fields, "audience", &audience)?;
+        route::put_some(&mut fields, "org", org)?;
         let body = Value::Object(fields);
         let req = Request::new(Method::POST, "auth/account-proof").json(body);
-        route::json(self.client.transport(), req, None, None, false).await
+        route::json(self.client.transport(), req, passkey, None, false).await
     }
 
     /// Start an account recovery.
@@ -4016,21 +3832,6 @@ impl Packages<'_> {
         )
         .json(body);
         route::json(self.client.transport(), req, passkey, None, false).await
-    }
-
-    /// A release's pipelines.
-    ///
-    /// `GET /packages/{package}/{version}/pipelines` (`package_pipelines`). Who: signed in (a session or an API key).
-    pub async fn pipelines(self, package: &str, version: &str) -> Result<ReleasePipelines> {
-        let req = Request::new(
-            Method::GET,
-            format!(
-                "packages/{}/{}/pipelines",
-                route::segment(package),
-                route::segment(version)
-            ),
-        );
-        route::json(self.client.transport(), req, None, None, false).await
     }
 
     /// A release's recipes.

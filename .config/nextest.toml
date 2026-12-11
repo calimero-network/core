@@ -105,14 +105,6 @@ filter = """binary_id(calimero-node::it) & (
 slow-timeout = { period = "15s", terminate-after = 18 }
 
 [[profile.ci.overrides]]
-# slowest 28 s
-filter = """binary_id(calimero-node::it) & (
-    test(=pipeline_runs::fan_out::a_fan_out_over_many_items_with_a_few_failures_succeeds_with_failures)
-    | test(=pipeline_runs::fan_out::killing_the_leader_mid_fan_out_creates_no_run_index_twice)
-)"""
-slow-timeout = { period = "15s", terminate-after = 3 }
-
-[[profile.ci.overrides]]
 # slowest 16 s
 filter = """binary_id(calimero-node::it) & (
     test(=recovery_disk::an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster)

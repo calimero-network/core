@@ -1538,7 +1538,7 @@ class CalimeroClientTest {
         }
 
     @Test
-    fun `verifies an app's replicas and a pipeline receipt under the client's own policy`() =
+    fun `verifies an app's replicas under the client's own policy`() =
         runBlocking {
             val key = ByteArray(32) { 3 }
             val receiptKey = Ed25519.publicKey(key)
@@ -1573,18 +1573,6 @@ class CalimeroClientTest {
                     .jsonPrimitive.content
                     .startsWith("/apps/app-1/attestation?nonce="),
             )
-            // A version 1 receipt, signed by that key: it verifies as signed, and is refused as carrying no job proofs.
-            val receipt = Json.parseToJsonElement("""{"version":1,"cluster":"${"21".repeat(32)}","app":"app-1","run":"run-1","pipeline":"p","release":"1.0.0","pipelineHash":"${"cd".repeat(32)}","modules":{},"inputs":{},"params":{},"state":"succeeded","startTsMs":1,"endTsMs":2,"steps":{}}""")
-            val answer =
-                JsonObject(
-                    mapOf(
-                        "receipt" to receipt,
-                        "node" to JsonPrimitive(1),
-                        "signature" to JsonPrimitive(Hex.encode(Ed25519.sign(key, com.calimero.mero.receiptMessage(receipt)))),
-                    ),
-                )
-            val e = runCatching { cluster.client().verifyPipelineReceipt("app-1", "run-1", answer) }.exceptionOrNull()
-            assertTrue("$e", e is com.calimero.mero.ReceiptVerificationException && "the receipt is version 1" in e.message.orEmpty())
         }
 
     @Test

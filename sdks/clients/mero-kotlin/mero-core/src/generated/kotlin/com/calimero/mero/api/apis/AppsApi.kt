@@ -48,7 +48,6 @@ import com.calimero.mero.api.models.AppMoved
 import com.calimero.mero.api.models.AppOriginAddRequest
 import com.calimero.mero.api.models.AppOriginList
 import com.calimero.mero.api.models.AppOriginRemoveRequest
-import com.calimero.mero.api.models.AppPipelineSettingsSetRequest
 import com.calimero.mero.api.models.AppSecretSetRequest
 import com.calimero.mero.api.models.AppSecrets
 import com.calimero.mero.api.models.AppSetEgressRequest
@@ -71,6 +70,7 @@ import com.calimero.mero.api.models.Error
 import com.calimero.mero.api.models.ExportAppRequest
 import com.calimero.mero.api.models.IntentResult
 import com.calimero.mero.api.models.IntentsRequest
+import com.calimero.mero.api.models.JobCancelled
 import com.calimero.mero.api.models.LinkRow
 import com.calimero.mero.api.models.Logged
 import com.calimero.mero.api.models.MetadataBody
@@ -78,18 +78,6 @@ import com.calimero.mero.api.models.MethodResult
 import com.calimero.mero.api.models.OriginRemoved
 import com.calimero.mero.api.models.OutboundLog
 import com.calimero.mero.api.models.PackageOrigin
-import com.calimero.mero.api.models.PipelineCancelled
-import com.calimero.mero.api.models.PipelineInput
-import com.calimero.mero.api.models.PipelineRunList
-import com.calimero.mero.api.models.PipelineRunView
-import com.calimero.mero.api.models.PipelineSettings
-import com.calimero.mero.api.models.PipelineSettingsSet
-import com.calimero.mero.api.models.PipelineStarted
-import com.calimero.mero.api.models.PipelineValidation
-import com.calimero.mero.api.models.PipelinesEstimateRunRequest
-import com.calimero.mero.api.models.PipelinesRetryRequest
-import com.calimero.mero.api.models.PipelinesStartRequest
-import com.calimero.mero.api.models.PipelinesValidateRequest
 import com.calimero.mero.api.models.PolicyView
 import com.calimero.mero.api.models.PresenceList
 import com.calimero.mero.api.models.PresencePublishRequest
@@ -97,11 +85,10 @@ import com.calimero.mero.api.models.PublicLinkCreateRequest
 import com.calimero.mero.api.models.PublicLinkMade
 import com.calimero.mero.api.models.PublicLinks
 import com.calimero.mero.api.models.Run
-import com.calimero.mero.api.models.RunEstimate
 import com.calimero.mero.api.models.RunList
 import com.calimero.mero.api.models.SecretCleared
 import com.calimero.mero.api.models.SecretSet
-import com.calimero.mero.api.models.SignedPipelineReceipt
+import com.calimero.mero.api.models.SignedJobReceipt
 import com.calimero.mero.api.models.UndoDone
 import com.calimero.mero.api.models.UndoView
 import com.calimero.mero.api.models.UpdateView
@@ -2053,156 +2040,6 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     }
 
     /**
-     * GET /apps/{app}/pipeline-settings
-     * An app&#39;s pipeline settings
-     * &#x60;resultDays&#x60;: how many days after a pipeline run ends its final outputs (the files its pipeline names in &#x60;outputs&#x60;) are kept, from 1 to 90, 7 until set. It holds for every pipeline of the app, and the sweep reads the value current when it runs. The owner, or whoever manages the organization&#39;s apps.  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @return PipelineSettings
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun appPipelineSettings(app: kotlin.String) : PipelineSettings = withContext(Dispatchers.IO) {
-        val localVarResponse = appPipelineSettingsWithHttpInfo(app = app)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as PipelineSettings
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * GET /apps/{app}/pipeline-settings
-     * An app&#39;s pipeline settings
-     * &#x60;resultDays&#x60;: how many days after a pipeline run ends its final outputs (the files its pipeline names in &#x60;outputs&#x60;) are kept, from 1 to 90, 7 until set. It holds for every pipeline of the app, and the sweep reads the value current when it runs. The owner, or whoever manages the organization&#39;s apps.  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @return ApiResponse<PipelineSettings?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun appPipelineSettingsWithHttpInfo(app: kotlin.String) : ApiResponse<PipelineSettings?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = appPipelineSettingsRequestConfig(app = app)
-
-        return@withContext request<Unit, PipelineSettings>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation appPipelineSettings
-     *
-     * @param app 
-     * @return RequestConfig
-     */
-    fun appPipelineSettingsRequestConfig(app: kotlin.String) : RequestConfig<Unit> {
-        val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.GET,
-            path = "/apps/{app}/pipeline-settings".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
-     * PUT /apps/{app}/pipeline-settings
-     * Set how long an app&#39;s pipeline results are kept
-     * Shortening it also releases results already older than the new value, at the next sweep; lengthening it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever manages the organization&#39;s apps, with a step-up over &#x60;{ resultDays }&#x60;. &#x60;400 BAD_RESULT_DAYS&#x60; outside 1 to 90;  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
-     * @param app 
-     * @param appPipelineSettingsSetRequest 
-     * @return PipelineSettingsSet
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun appPipelineSettingsSet(app: kotlin.String, appPipelineSettingsSetRequest: AppPipelineSettingsSetRequest) : PipelineSettingsSet = withContext(Dispatchers.IO) {
-        val localVarResponse = appPipelineSettingsSetWithHttpInfo(app = app, appPipelineSettingsSetRequest = appPipelineSettingsSetRequest)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as PipelineSettingsSet
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * PUT /apps/{app}/pipeline-settings
-     * Set how long an app&#39;s pipeline results are kept
-     * Shortening it also releases results already older than the new value, at the next sweep; lengthening it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever manages the organization&#39;s apps, with a step-up over &#x60;{ resultDays }&#x60;. &#x60;400 BAD_RESULT_DAYS&#x60; outside 1 to 90;  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
-     * @param app 
-     * @param appPipelineSettingsSetRequest 
-     * @return ApiResponse<PipelineSettingsSet?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun appPipelineSettingsSetWithHttpInfo(app: kotlin.String, appPipelineSettingsSetRequest: AppPipelineSettingsSetRequest) : ApiResponse<PipelineSettingsSet?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = appPipelineSettingsSetRequestConfig(app = app, appPipelineSettingsSetRequest = appPipelineSettingsSetRequest)
-
-        return@withContext request<AppPipelineSettingsSetRequest, PipelineSettingsSet>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation appPipelineSettingsSet
-     *
-     * @param app 
-     * @param appPipelineSettingsSetRequest 
-     * @return RequestConfig
-     */
-    fun appPipelineSettingsSetRequestConfig(app: kotlin.String, appPipelineSettingsSetRequest: AppPipelineSettingsSetRequest) : RequestConfig<AppPipelineSettingsSetRequest> {
-        val localVariableBody = appPipelineSettingsSetRequest
-        val localVariableQuery: MultiValueMap = mutableMapOf()
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Content-Type"] = "application/json"
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.PUT,
-            path = "/apps/{app}/pipeline-settings".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
      * GET /apps/{app}/upgrade-policy
      * The update policy an app follows
      * For whoever may read the app. Its own policy where an owner or admin set one, else its organization&#39;s, else the defaults: nothing updates on its own, one approval applies an update.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
@@ -3728,7 +3565,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/egress/bytes
      * Whether an app allows public file links
-     * Whether the app&#39;s release declares &#x60;bytes.egress&#x60; and whether \&quot;Allow public file links\&quot; is on: whether callers outside the instance&#39;s grants may receive the app&#39;s bytes (&#x60;on&#x60;: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app&#39;s owner or any member of its organization, a member getting no &#x60;switch&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * Whether the app&#39;s release declares &#x60;bytes.egress&#x60; and whether \&quot;Allow public file links\&quot; is on: whether callers outside the instance&#39;s grants may receive the app&#39;s bytes (&#x60;on&#x60;: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app&#39;s owner or any member of its organization, a member getting no &#x60;switch&#x60;, and &#x60;canChange&#x60; saying whether the caller may change it. An app&#39;s own page (a session bound to its package) reads its package&#39;s instances; another package&#39;s instance is &#x60;404&#x60;. It asks for the change on the consent page (&#x60;kind: setBytesEgress&#x60;), because &#x60;POST&#x60; refuses it.  **Who:** a passkey session (an API key is refused).
      * @param app 
      * @return BytesEgress
      * @throws IllegalStateException If the request is not correctly configured
@@ -3760,7 +3597,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/egress/bytes
      * Whether an app allows public file links
-     * Whether the app&#39;s release declares &#x60;bytes.egress&#x60; and whether \&quot;Allow public file links\&quot; is on: whether callers outside the instance&#39;s grants may receive the app&#39;s bytes (&#x60;on&#x60;: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app&#39;s owner or any member of its organization, a member getting no &#x60;switch&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * Whether the app&#39;s release declares &#x60;bytes.egress&#x60; and whether \&quot;Allow public file links\&quot; is on: whether callers outside the instance&#39;s grants may receive the app&#39;s bytes (&#x60;on&#x60;: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app&#39;s owner or any member of its organization, a member getting no &#x60;switch&#x60;, and &#x60;canChange&#x60; saying whether the caller may change it. An app&#39;s own page (a session bound to its package) reads its package&#39;s instances; another package&#39;s instance is &#x60;404&#x60;. It asks for the change on the consent page (&#x60;kind: setBytesEgress&#x60;), because &#x60;POST&#x60; refuses it.  **Who:** a passkey session (an API key is refused).
      * @param app 
      * @return ApiResponse<BytesEgress?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -3977,7 +3814,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/export
      * Export the whole app
-     * The app&#39;s owner or an admin of its organization, with a passkey over this export (&#x60;412&#x60; first; the retry&#39;s body adds &#x60;confirm&#x60;), and never an API key (&#x60;403&#x60;, whatever its scope). Anyone else is refused as &#x60;GET /apps/{app}/egress/bytes/log&#x60; refuses them. 30 a minute per account, one at a time per app (&#x60;503 BUSY&#x60;), and at most &#x60;maxExportStreamsPerNode&#x60; exports at once on a node, 32 unless an operator sets it (&#x60;429 RATE_LIMITED&#x60;, with &#x60;Retry-After&#x60;). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is &#x60;413 TOO_LARGE&#x60;. The step-up is checked last, so a refusal above (&#x60;429&#x60;, or &#x60;503&#x60; from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers &#x60;Content-Type: application/vnd.calimero.stream&#x60; as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries &#x60;manifest&#x60;: &#x60;{ app, index, atMs, state, refs, missing, complete }&#x60;, the log index the export is taken at, the app&#39;s state as a file of rows (&#x60;state&#x60;: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (&#x60;refs&#x60;: id, size, SHA-256, &#x60;contentType&#x60;, segments), the files whose segments could not be had (&#x60;missing&#x60;), and &#x60;complete&#x60;: &#x60;missing&#x60; is empty. The bytes are the state, then each ref in the manifest&#39;s order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped files, a run&#39;s logs and files a pipeline run holds. A node that does not host the app answers &#x60;503&#x60;; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do, or when the file it is sending becomes run-scoped.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * The app&#39;s owner or an admin of its organization, with a passkey over this export (&#x60;412&#x60; first; the retry&#39;s body adds &#x60;confirm&#x60;), and never an API key (&#x60;403&#x60;, whatever its scope). Anyone else is refused as &#x60;GET /apps/{app}/egress/bytes/log&#x60; refuses them. 30 a minute per account, one at a time per app (&#x60;503 BUSY&#x60;), and at most &#x60;maxExportStreamsPerNode&#x60; exports at once on a node, 32 unless an operator sets it (&#x60;429 RATE_LIMITED&#x60;, with &#x60;Retry-After&#x60;). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is &#x60;413 TOO_LARGE&#x60;. The step-up is checked last, so a refusal above (&#x60;429&#x60;, or &#x60;503&#x60; from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers &#x60;Content-Type: application/vnd.calimero.stream&#x60; as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries &#x60;manifest&#x60;: &#x60;{ app, index, atMs, state, refs, missing, complete }&#x60;, the log index the export is taken at, the app&#39;s state as a file of rows (&#x60;state&#x60;: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (&#x60;refs&#x60;: id, size, SHA-256, &#x60;contentType&#x60;, segments), the files whose segments could not be had (&#x60;missing&#x60;), and &#x60;complete&#x60;: &#x60;missing&#x60; is empty. The bytes are the state, then each ref in the manifest&#39;s order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run&#39;s logs and the files a run holds. A node that does not host the app answers &#x60;503&#x60;; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param exportAppRequest 
      * @return kotlin.ByteArray
@@ -4010,7 +3847,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/export
      * Export the whole app
-     * The app&#39;s owner or an admin of its organization, with a passkey over this export (&#x60;412&#x60; first; the retry&#39;s body adds &#x60;confirm&#x60;), and never an API key (&#x60;403&#x60;, whatever its scope). Anyone else is refused as &#x60;GET /apps/{app}/egress/bytes/log&#x60; refuses them. 30 a minute per account, one at a time per app (&#x60;503 BUSY&#x60;), and at most &#x60;maxExportStreamsPerNode&#x60; exports at once on a node, 32 unless an operator sets it (&#x60;429 RATE_LIMITED&#x60;, with &#x60;Retry-After&#x60;). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is &#x60;413 TOO_LARGE&#x60;. The step-up is checked last, so a refusal above (&#x60;429&#x60;, or &#x60;503&#x60; from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers &#x60;Content-Type: application/vnd.calimero.stream&#x60; as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries &#x60;manifest&#x60;: &#x60;{ app, index, atMs, state, refs, missing, complete }&#x60;, the log index the export is taken at, the app&#39;s state as a file of rows (&#x60;state&#x60;: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (&#x60;refs&#x60;: id, size, SHA-256, &#x60;contentType&#x60;, segments), the files whose segments could not be had (&#x60;missing&#x60;), and &#x60;complete&#x60;: &#x60;missing&#x60; is empty. The bytes are the state, then each ref in the manifest&#39;s order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped files, a run&#39;s logs and files a pipeline run holds. A node that does not host the app answers &#x60;503&#x60;; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do, or when the file it is sending becomes run-scoped.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * The app&#39;s owner or an admin of its organization, with a passkey over this export (&#x60;412&#x60; first; the retry&#39;s body adds &#x60;confirm&#x60;), and never an API key (&#x60;403&#x60;, whatever its scope). Anyone else is refused as &#x60;GET /apps/{app}/egress/bytes/log&#x60; refuses them. 30 a minute per account, one at a time per app (&#x60;503 BUSY&#x60;), and at most &#x60;maxExportStreamsPerNode&#x60; exports at once on a node, 32 unless an operator sets it (&#x60;429 RATE_LIMITED&#x60;, with &#x60;Retry-After&#x60;). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is &#x60;413 TOO_LARGE&#x60;. The step-up is checked last, so a refusal above (&#x60;429&#x60;, or &#x60;503&#x60; from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers &#x60;Content-Type: application/vnd.calimero.stream&#x60; as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries &#x60;manifest&#x60;: &#x60;{ app, index, atMs, state, refs, missing, complete }&#x60;, the log index the export is taken at, the app&#39;s state as a file of rows (&#x60;state&#x60;: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (&#x60;refs&#x60;: id, size, SHA-256, &#x60;contentType&#x60;, segments), the files whose segments could not be had (&#x60;missing&#x60;), and &#x60;complete&#x60;: &#x60;missing&#x60; is empty. The bytes are the state, then each ref in the manifest&#39;s order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run&#39;s logs and the files a run holds. A node that does not host the app answers &#x60;503&#x60;; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param exportAppRequest 
      * @return ApiResponse<kotlin.ByteArray?>
@@ -4127,7 +3964,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/export/{reference}
      * Export one file of the app
-     * The owner and the organization&#39;s members, 30 a minute per account (shared with the whole-app export), held to the files routes&#39; reach rules: an API key made for pipelines reaches only the files of its pipelines (&#x60;404&#x60; for another), and a key scoped to methods without &#x60;__blob&#x60; is &#x60;403&#x60;. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app, a run-scoped one and one that may not leave are &#x60;404&#x60;. The stream stops when the caller stops being a member, or when the file becomes run-scoped. A node streams at most &#x60;maxRefExportStreamsPerNode&#x60; single-file exports at once, 24 unless an operator sets it (&#x60;429 RATE_LIMITED&#x60;, with &#x60;Retry-After&#x60;).  **Who:** signed in (a session or an API key).
+     * The owner and the organization&#39;s members, 30 a minute per account (shared with the whole-app export), held to the files routes&#39; reach rules: a key scoped to methods without &#x60;__blob&#x60; is &#x60;403&#x60;. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are &#x60;404&#x60;. The stream stops when the caller stops being a member. A node streams at most &#x60;maxRefExportStreamsPerNode&#x60; single-file exports at once, 24 unless an operator sets it (&#x60;429 RATE_LIMITED&#x60;, with &#x60;Retry-After&#x60;).  **Who:** signed in (a session or an API key).
      * @param app 
      * @param reference 
      * @return kotlin.ByteArray
@@ -4160,7 +3997,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/export/{reference}
      * Export one file of the app
-     * The owner and the organization&#39;s members, 30 a minute per account (shared with the whole-app export), held to the files routes&#39; reach rules: an API key made for pipelines reaches only the files of its pipelines (&#x60;404&#x60; for another), and a key scoped to methods without &#x60;__blob&#x60; is &#x60;403&#x60;. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app, a run-scoped one and one that may not leave are &#x60;404&#x60;. The stream stops when the caller stops being a member, or when the file becomes run-scoped. A node streams at most &#x60;maxRefExportStreamsPerNode&#x60; single-file exports at once, 24 unless an operator sets it (&#x60;429 RATE_LIMITED&#x60;, with &#x60;Retry-After&#x60;).  **Who:** signed in (a session or an API key).
+     * The owner and the organization&#39;s members, 30 a minute per account (shared with the whole-app export), held to the files routes&#39; reach rules: a key scoped to methods without &#x60;__blob&#x60; is &#x60;403&#x60;. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are &#x60;404&#x60;. The stream stops when the caller stops being a member. A node streams at most &#x60;maxRefExportStreamsPerNode&#x60; single-file exports at once, 24 unless an operator sets it (&#x60;429 RATE_LIMITED&#x60;, with &#x60;Retry-After&#x60;).  **Who:** signed in (a session or an API key).
      * @param app 
      * @param reference 
      * @return ApiResponse<kotlin.ByteArray?>
@@ -4278,12 +4115,13 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     }
 
     /**
-     * GET /apps/{app}/pipeline-runs/{run}/events
-     * A pipeline run as server-sent events
-     * Whoever may read the run. Metadata only; at most 64 streams per app per node, and one lasts an hour.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * GET /apps/{app}/jobs/{job}/receipt
+     * A job&#39;s receipt
+     * The app&#39;s owner only, in a passkey session; an API key is refused. For a job that has ended with every run of it: the receipt, the answering node and its signature over it, by the node&#39;s receipt key. &#x60;version&#x3D;2&#x60; adds what each job&#39;s report signs to its proofs (&#x60;job&#x60;) and each job node&#39;s attestation (&#x60;jobAttestations&#x60;); the default, &#x60;1&#x60;, leaves them out. The submitting app reads the same with &#x60;jobs.receipt&#x60;.  **Who:** a passkey session (an API key is refused).
      * @param app 
-     * @param run 
-     * @return kotlin.String
+     * @param job 
+     * @param version  (optional)
+     * @return SignedJobReceipt
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      * @throws UnsupportedOperationException If the API returns an informational or redirection response
@@ -4292,11 +4130,11 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun pipelineEventsEvents(app: kotlin.String, run: kotlin.String) : kotlin.String = withContext(Dispatchers.IO) {
-        val localVarResponse = pipelineEventsEventsWithHttpInfo(app = app, run = run)
+    suspend fun jobReceiptReceipt(app: kotlin.String, job: kotlin.String, version: kotlin.Long? = null) : SignedJobReceipt = withContext(Dispatchers.IO) {
+        val localVarResponse = jobReceiptReceiptWithHttpInfo(app = app, job = job, version = version)
 
         return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as kotlin.String
+            ResponseType.Success -> (localVarResponse as Success<*>).data as SignedJobReceipt
             ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
             ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
             ResponseType.ClientError -> {
@@ -4311,112 +4149,35 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     }
 
     /**
-     * GET /apps/{app}/pipeline-runs/{run}/events
-     * A pipeline run as server-sent events
-     * Whoever may read the run. Metadata only; at most 64 streams per app per node, and one lasts an hour.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * GET /apps/{app}/jobs/{job}/receipt
+     * A job&#39;s receipt
+     * The app&#39;s owner only, in a passkey session; an API key is refused. For a job that has ended with every run of it: the receipt, the answering node and its signature over it, by the node&#39;s receipt key. &#x60;version&#x3D;2&#x60; adds what each job&#39;s report signs to its proofs (&#x60;job&#x60;) and each job node&#39;s attestation (&#x60;jobAttestations&#x60;); the default, &#x60;1&#x60;, leaves them out. The submitting app reads the same with &#x60;jobs.receipt&#x60;.  **Who:** a passkey session (an API key is refused).
      * @param app 
-     * @param run 
-     * @return ApiResponse<kotlin.String?>
+     * @param job 
+     * @param version  (optional)
+     * @return ApiResponse<SignedJobReceipt?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun pipelineEventsEventsWithHttpInfo(app: kotlin.String, run: kotlin.String) : ApiResponse<kotlin.String?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = pipelineEventsEventsRequestConfig(app = app, run = run)
+    suspend fun jobReceiptReceiptWithHttpInfo(app: kotlin.String, job: kotlin.String, version: kotlin.Long?) : ApiResponse<SignedJobReceipt?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = jobReceiptReceiptRequestConfig(app = app, job = job, version = version)
 
-        return@withContext request<Unit, kotlin.String>(
+        return@withContext request<Unit, SignedJobReceipt>(
             localVariableConfig
         )
     }
 
     /**
-     * To obtain the request config of the operation pipelineEventsEvents
+     * To obtain the request config of the operation jobReceiptReceipt
      *
      * @param app 
-     * @param run 
-     * @return RequestConfig
-     */
-    fun pipelineEventsEventsRequestConfig(app: kotlin.String, run: kotlin.String) : RequestConfig<Unit> {
-        val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.GET,
-            path = "/apps/{app}/pipeline-runs/{run}/events".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"run"+"}", encodeURIComponent(run.toString())),
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
-     * GET /apps/{app}/pipeline-runs/{run}/receipt
-     * A pipeline run&#39;s receipt
-     * The owner and the organization&#39;s members. For an ended run: the receipt, the answering node and its signature over it, by the node&#39;s receipt key. &#x60;version&#x3D;2&#x60; adds what each job&#39;s report signs to its proof (&#x60;job&#x60;) and each job node&#39;s attestation (&#x60;jobAttestations&#x60;); the default, &#x60;1&#x60;, leaves them out.  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @param run 
-     * @param version  (optional)
-     * @return SignedPipelineReceipt
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun pipelineReceiptReceipt(app: kotlin.String, run: kotlin.String, version: kotlin.Long? = null) : SignedPipelineReceipt = withContext(Dispatchers.IO) {
-        val localVarResponse = pipelineReceiptReceiptWithHttpInfo(app = app, run = run, version = version)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as SignedPipelineReceipt
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * GET /apps/{app}/pipeline-runs/{run}/receipt
-     * A pipeline run&#39;s receipt
-     * The owner and the organization&#39;s members. For an ended run: the receipt, the answering node and its signature over it, by the node&#39;s receipt key. &#x60;version&#x3D;2&#x60; adds what each job&#39;s report signs to its proof (&#x60;job&#x60;) and each job node&#39;s attestation (&#x60;jobAttestations&#x60;); the default, &#x60;1&#x60;, leaves them out.  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @param run 
-     * @param version  (optional)
-     * @return ApiResponse<SignedPipelineReceipt?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun pipelineReceiptReceiptWithHttpInfo(app: kotlin.String, run: kotlin.String, version: kotlin.Long?) : ApiResponse<SignedPipelineReceipt?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = pipelineReceiptReceiptRequestConfig(app = app, run = run, version = version)
-
-        return@withContext request<Unit, SignedPipelineReceipt>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation pipelineReceiptReceipt
-     *
-     * @param app 
-     * @param run 
+     * @param job 
      * @param version  (optional)
      * @return RequestConfig
      */
-    fun pipelineReceiptReceiptRequestConfig(app: kotlin.String, run: kotlin.String, version: kotlin.Long?) : RequestConfig<Unit> {
+    fun jobReceiptReceiptRequestConfig(app: kotlin.String, job: kotlin.String, version: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
         val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
             .apply {
@@ -4429,7 +4190,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
 
         return RequestConfig(
             method = RequestMethod.GET,
-            path = "/apps/{app}/pipeline-runs/{run}/receipt".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"run"+"}", encodeURIComponent(run.toString())),
+            path = "/apps/{app}/jobs/{job}/receipt".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"job"+"}", encodeURIComponent(job.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,
@@ -4438,13 +4199,12 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     }
 
     /**
-     * POST /apps/{app}/pipelines/{name}/inputs
-     * Add a pipeline input
-     * Who may start a run of the pipeline (a pipeline key only one it names). The body, up to 16 MiB, becomes a file of the app with the request&#39;s content type, charged to the app&#39;s payer, on a majority of its replicas; &#x60;id&#x60; is what a start names in &#x60;inputs&#x60;. It is held an hour unless a run takes it in, and counts toward the unused-body caps of &#x60;POST /apps/{app}/methods/{method}&#x60; until then.  **Who:** signed in (a session or an API key).
+     * POST /apps/{app}/jobs/{job}/cancel
+     * Cancel a job
+     * The app&#39;s owner only; an API key is refused. The job ends &#x60;cancelled&#x60; and its active runs stop; its pending deliveries still go out. The submitter cancels from the app with &#x60;jobs.cancel&#x60;.  **Who:** a passkey session (an API key is refused).
      * @param app 
-     * @param name 
-     * @param body the file&#39;s bytes
-     * @return PipelineInput
+     * @param job 
+     * @return JobCancelled
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      * @throws UnsupportedOperationException If the API returns an informational or redirection response
@@ -4453,11 +4213,11 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun pipelinesAddInput(app: kotlin.String, name: kotlin.String, body: kotlin.ByteArray) : PipelineInput = withContext(Dispatchers.IO) {
-        val localVarResponse = pipelinesAddInputWithHttpInfo(app = app, name = name, body = body)
+    suspend fun jobsCancel(app: kotlin.String, job: kotlin.String) : JobCancelled = withContext(Dispatchers.IO) {
+        val localVarResponse = jobsCancelWithHttpInfo(app = app, job = job)
 
         return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as PipelineInput
+            ResponseType.Success -> (localVarResponse as Success<*>).data as JobCancelled
             ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
             ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
             ResponseType.ClientError -> {
@@ -4472,112 +4232,33 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     }
 
     /**
-     * POST /apps/{app}/pipelines/{name}/inputs
-     * Add a pipeline input
-     * Who may start a run of the pipeline (a pipeline key only one it names). The body, up to 16 MiB, becomes a file of the app with the request&#39;s content type, charged to the app&#39;s payer, on a majority of its replicas; &#x60;id&#x60; is what a start names in &#x60;inputs&#x60;. It is held an hour unless a run takes it in, and counts toward the unused-body caps of &#x60;POST /apps/{app}/methods/{method}&#x60; until then.  **Who:** signed in (a session or an API key).
+     * POST /apps/{app}/jobs/{job}/cancel
+     * Cancel a job
+     * The app&#39;s owner only; an API key is refused. The job ends &#x60;cancelled&#x60; and its active runs stop; its pending deliveries still go out. The submitter cancels from the app with &#x60;jobs.cancel&#x60;.  **Who:** a passkey session (an API key is refused).
      * @param app 
-     * @param name 
-     * @param body the file&#39;s bytes
-     * @return ApiResponse<PipelineInput?>
+     * @param job 
+     * @return ApiResponse<JobCancelled?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun pipelinesAddInputWithHttpInfo(app: kotlin.String, name: kotlin.String, body: kotlin.ByteArray) : ApiResponse<PipelineInput?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = pipelinesAddInputRequestConfig(app = app, name = name, body = body)
+    suspend fun jobsCancelWithHttpInfo(app: kotlin.String, job: kotlin.String) : ApiResponse<JobCancelled?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = jobsCancelRequestConfig(app = app, job = job)
 
-        return@withContext request<kotlin.ByteArray, PipelineInput>(
+        return@withContext request<Unit, JobCancelled>(
             localVariableConfig
         )
     }
 
     /**
-     * To obtain the request config of the operation pipelinesAddInput
+     * To obtain the request config of the operation jobsCancel
      *
      * @param app 
-     * @param name 
-     * @param body the file&#39;s bytes
+     * @param job 
      * @return RequestConfig
      */
-    fun pipelinesAddInputRequestConfig(app: kotlin.String, name: kotlin.String, body: kotlin.ByteArray) : RequestConfig<kotlin.ByteArray> {
-        val localVariableBody = body
-        val localVariableQuery: MultiValueMap = mutableMapOf()
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Content-Type"] = "application/octet-stream"
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.POST,
-            path = "/apps/{app}/pipelines/{name}/inputs".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"name"+"}", encodeURIComponent(name.toString())),
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
-     * POST /apps/{app}/pipeline-runs/{run}/cancel
-     * Cancel a pipeline run
-     * The owner and the organization&#39;s members. Its pending steps end cancelled and its running steps&#39; runs stop.  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @param run 
-     * @return PipelineCancelled
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun pipelinesCancel(app: kotlin.String, run: kotlin.String) : PipelineCancelled = withContext(Dispatchers.IO) {
-        val localVarResponse = pipelinesCancelWithHttpInfo(app = app, run = run)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as PipelineCancelled
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * POST /apps/{app}/pipeline-runs/{run}/cancel
-     * Cancel a pipeline run
-     * The owner and the organization&#39;s members. Its pending steps end cancelled and its running steps&#39; runs stop.  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @param run 
-     * @return ApiResponse<PipelineCancelled?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun pipelinesCancelWithHttpInfo(app: kotlin.String, run: kotlin.String) : ApiResponse<PipelineCancelled?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = pipelinesCancelRequestConfig(app = app, run = run)
-
-        return@withContext request<Unit, PipelineCancelled>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation pipelinesCancel
-     *
-     * @param app 
-     * @param run 
-     * @return RequestConfig
-     */
-    fun pipelinesCancelRequestConfig(app: kotlin.String, run: kotlin.String) : RequestConfig<Unit> {
+    fun jobsCancelRequestConfig(app: kotlin.String, job: kotlin.String) : RequestConfig<Unit> {
         val localVariableBody = null
         val localVariableQuery: MultiValueMap = mutableMapOf()
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
@@ -4585,478 +4266,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
 
         return RequestConfig(
             method = RequestMethod.POST,
-            path = "/apps/{app}/pipeline-runs/{run}/cancel".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"run"+"}", encodeURIComponent(run.toString())),
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
-     * POST /apps/{app}/pipelines/{name}/estimate
-     * Estimate a pipeline run
-     * The owner and the organization&#39;s members. Runs, fuel and cost of a run of a pipeline the app&#39;s release registers, for &#x60;inputs&#x60; (file ids, only counted) or &#x60;counts&#x60;, not both; numbers as decimal strings.  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @param name 
-     * @param pipelinesEstimateRunRequest 
-     * @return RunEstimate
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun pipelinesEstimateRun(app: kotlin.String, name: kotlin.String, pipelinesEstimateRunRequest: PipelinesEstimateRunRequest) : RunEstimate = withContext(Dispatchers.IO) {
-        val localVarResponse = pipelinesEstimateRunWithHttpInfo(app = app, name = name, pipelinesEstimateRunRequest = pipelinesEstimateRunRequest)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as RunEstimate
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * POST /apps/{app}/pipelines/{name}/estimate
-     * Estimate a pipeline run
-     * The owner and the organization&#39;s members. Runs, fuel and cost of a run of a pipeline the app&#39;s release registers, for &#x60;inputs&#x60; (file ids, only counted) or &#x60;counts&#x60;, not both; numbers as decimal strings.  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @param name 
-     * @param pipelinesEstimateRunRequest 
-     * @return ApiResponse<RunEstimate?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun pipelinesEstimateRunWithHttpInfo(app: kotlin.String, name: kotlin.String, pipelinesEstimateRunRequest: PipelinesEstimateRunRequest) : ApiResponse<RunEstimate?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = pipelinesEstimateRunRequestConfig(app = app, name = name, pipelinesEstimateRunRequest = pipelinesEstimateRunRequest)
-
-        return@withContext request<PipelinesEstimateRunRequest, RunEstimate>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation pipelinesEstimateRun
-     *
-     * @param app 
-     * @param name 
-     * @param pipelinesEstimateRunRequest 
-     * @return RequestConfig
-     */
-    fun pipelinesEstimateRunRequestConfig(app: kotlin.String, name: kotlin.String, pipelinesEstimateRunRequest: PipelinesEstimateRunRequest) : RequestConfig<PipelinesEstimateRunRequest> {
-        val localVariableBody = pipelinesEstimateRunRequest
-        val localVariableQuery: MultiValueMap = mutableMapOf()
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Content-Type"] = "application/json"
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.POST,
-            path = "/apps/{app}/pipelines/{name}/estimate".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"name"+"}", encodeURIComponent(name.toString())),
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
-     * GET /apps/{app}/pipeline-runs/{run}
-     * One pipeline run
-     * Its record: &#x60;state&#x60;, &#x60;version&#x60;, &#x60;hash&#x60;, &#x60;computeBundle&#x60;, &#x60;inputs&#x60;, &#x60;params&#x60;, per-step &#x60;status&#x60;, &#x60;runs&#x60;, &#x60;outputs&#x60;, &#x60;result&#x60;, &#x60;reason&#x60; and &#x60;cost&#x60; (&#x60;usage&#x60; and &#x60;usageSoFar&#x60; for a run with a budget; &#x60;cost&#x60; and &#x60;costSoFar&#x60; for a run with a cost cap that started before usage budgets). Sizes, hashes and results only for callers who may list the app&#39;s files.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
-     * @param app 
-     * @param run 
-     * @return PipelineRunView
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun pipelinesGet(app: kotlin.String, run: kotlin.String) : PipelineRunView = withContext(Dispatchers.IO) {
-        val localVarResponse = pipelinesGetWithHttpInfo(app = app, run = run)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as PipelineRunView
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * GET /apps/{app}/pipeline-runs/{run}
-     * One pipeline run
-     * Its record: &#x60;state&#x60;, &#x60;version&#x60;, &#x60;hash&#x60;, &#x60;computeBundle&#x60;, &#x60;inputs&#x60;, &#x60;params&#x60;, per-step &#x60;status&#x60;, &#x60;runs&#x60;, &#x60;outputs&#x60;, &#x60;result&#x60;, &#x60;reason&#x60; and &#x60;cost&#x60; (&#x60;usage&#x60; and &#x60;usageSoFar&#x60; for a run with a budget; &#x60;cost&#x60; and &#x60;costSoFar&#x60; for a run with a cost cap that started before usage budgets). Sizes, hashes and results only for callers who may list the app&#39;s files.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
-     * @param app 
-     * @param run 
-     * @return ApiResponse<PipelineRunView?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun pipelinesGetWithHttpInfo(app: kotlin.String, run: kotlin.String) : ApiResponse<PipelineRunView?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = pipelinesGetRequestConfig(app = app, run = run)
-
-        return@withContext request<Unit, PipelineRunView>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation pipelinesGet
-     *
-     * @param app 
-     * @param run 
-     * @return RequestConfig
-     */
-    fun pipelinesGetRequestConfig(app: kotlin.String, run: kotlin.String) : RequestConfig<Unit> {
-        val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.GET,
-            path = "/apps/{app}/pipeline-runs/{run}".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"run"+"}", encodeURIComponent(run.toString())),
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
-     * GET /apps/{app}/pipeline-runs
-     * An app&#39;s pipeline runs
-     * The recent runs, newest first, as &#x60;{ runs }&#x60;; &#x60;limit&#x60; 1 to 100. Sizes, hashes and results only for callers who may list the app&#39;s files. A pipeline key lists the runs of its pipelines.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
-     * @param app 
-     * @param limit  (optional)
-     * @return PipelineRunList
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun pipelinesList(app: kotlin.String, limit: kotlin.String? = null) : PipelineRunList = withContext(Dispatchers.IO) {
-        val localVarResponse = pipelinesListWithHttpInfo(app = app, limit = limit)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as PipelineRunList
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * GET /apps/{app}/pipeline-runs
-     * An app&#39;s pipeline runs
-     * The recent runs, newest first, as &#x60;{ runs }&#x60;; &#x60;limit&#x60; 1 to 100. Sizes, hashes and results only for callers who may list the app&#39;s files. A pipeline key lists the runs of its pipelines.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
-     * @param app 
-     * @param limit  (optional)
-     * @return ApiResponse<PipelineRunList?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun pipelinesListWithHttpInfo(app: kotlin.String, limit: kotlin.String?) : ApiResponse<PipelineRunList?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = pipelinesListRequestConfig(app = app, limit = limit)
-
-        return@withContext request<Unit, PipelineRunList>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation pipelinesList
-     *
-     * @param app 
-     * @param limit  (optional)
-     * @return RequestConfig
-     */
-    fun pipelinesListRequestConfig(app: kotlin.String, limit: kotlin.String?) : RequestConfig<Unit> {
-        val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
-            .apply {
-                if (limit != null) {
-                    put("limit", listOf(limit.toString()))
-                }
-            }
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.GET,
-            path = "/apps/{app}/pipeline-runs".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
-     * POST /apps/{app}/pipeline-runs/{run}/retry
-     * Retry a pipeline run
-     * The owner and the organization&#39;s members. A new run of an ended run&#39;s pipeline at the same release, hash and compute component, with the same inputs and params, the &#x60;limits&#x60; applied and &#x60;retryOf&#x60; set. &#x60;maxUsage&#x60; and &#x60;idempotencyKey&#x60; as on a start.  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @param run 
-     * @param pipelinesRetryRequest 
-     * @return PipelineStarted
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun pipelinesRetry(app: kotlin.String, run: kotlin.String, pipelinesRetryRequest: PipelinesRetryRequest) : PipelineStarted = withContext(Dispatchers.IO) {
-        val localVarResponse = pipelinesRetryWithHttpInfo(app = app, run = run, pipelinesRetryRequest = pipelinesRetryRequest)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as PipelineStarted
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * POST /apps/{app}/pipeline-runs/{run}/retry
-     * Retry a pipeline run
-     * The owner and the organization&#39;s members. A new run of an ended run&#39;s pipeline at the same release, hash and compute component, with the same inputs and params, the &#x60;limits&#x60; applied and &#x60;retryOf&#x60; set. &#x60;maxUsage&#x60; and &#x60;idempotencyKey&#x60; as on a start.  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @param run 
-     * @param pipelinesRetryRequest 
-     * @return ApiResponse<PipelineStarted?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun pipelinesRetryWithHttpInfo(app: kotlin.String, run: kotlin.String, pipelinesRetryRequest: PipelinesRetryRequest) : ApiResponse<PipelineStarted?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = pipelinesRetryRequestConfig(app = app, run = run, pipelinesRetryRequest = pipelinesRetryRequest)
-
-        return@withContext request<PipelinesRetryRequest, PipelineStarted>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation pipelinesRetry
-     *
-     * @param app 
-     * @param run 
-     * @param pipelinesRetryRequest 
-     * @return RequestConfig
-     */
-    fun pipelinesRetryRequestConfig(app: kotlin.String, run: kotlin.String, pipelinesRetryRequest: PipelinesRetryRequest) : RequestConfig<PipelinesRetryRequest> {
-        val localVariableBody = pipelinesRetryRequest
-        val localVariableQuery: MultiValueMap = mutableMapOf()
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Content-Type"] = "application/json"
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.POST,
-            path = "/apps/{app}/pipeline-runs/{run}/retry".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"run"+"}", encodeURIComponent(run.toString())),
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
-     * POST /apps/{app}/pipelines/{name}/runs
-     * Start a pipeline run
-     * The owner and the organization&#39;s members. Starts a run of a pipeline the app&#39;s release registers. &#x60;maxUsage&#x60; (&#x60;{ fuel, wallMs }&#x60;, each a decimal string above zero) is a budget for all the run&#39;s jobs together: each job is granted what is left of it, and &#x60;worstCase&#x60; answers what the pipeline could use at its caps. An API key or an app must give it (&#x60;400 MAX_USAGE_REQUIRED&#x60;), and it waits for the cluster version that carries it (&#x60;409 FEATURE_NOT_ACTIVE&#x60;). With an &#x60;idempotencyKey&#x60; a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is &#x60;409 IDEMPOTENCY_KEY_REUSED&#x60;; a key is 1 to 256 bytes (&#x60;400 BAD_IDEMPOTENCY_KEY&#x60;).  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @param name 
-     * @param pipelinesStartRequest 
-     * @return PipelineStarted
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun pipelinesStart(app: kotlin.String, name: kotlin.String, pipelinesStartRequest: PipelinesStartRequest) : PipelineStarted = withContext(Dispatchers.IO) {
-        val localVarResponse = pipelinesStartWithHttpInfo(app = app, name = name, pipelinesStartRequest = pipelinesStartRequest)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as PipelineStarted
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * POST /apps/{app}/pipelines/{name}/runs
-     * Start a pipeline run
-     * The owner and the organization&#39;s members. Starts a run of a pipeline the app&#39;s release registers. &#x60;maxUsage&#x60; (&#x60;{ fuel, wallMs }&#x60;, each a decimal string above zero) is a budget for all the run&#39;s jobs together: each job is granted what is left of it, and &#x60;worstCase&#x60; answers what the pipeline could use at its caps. An API key or an app must give it (&#x60;400 MAX_USAGE_REQUIRED&#x60;), and it waits for the cluster version that carries it (&#x60;409 FEATURE_NOT_ACTIVE&#x60;). With an &#x60;idempotencyKey&#x60; a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is &#x60;409 IDEMPOTENCY_KEY_REUSED&#x60;; a key is 1 to 256 bytes (&#x60;400 BAD_IDEMPOTENCY_KEY&#x60;).  **Who:** signed in (a session or an API key).
-     * @param app 
-     * @param name 
-     * @param pipelinesStartRequest 
-     * @return ApiResponse<PipelineStarted?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun pipelinesStartWithHttpInfo(app: kotlin.String, name: kotlin.String, pipelinesStartRequest: PipelinesStartRequest) : ApiResponse<PipelineStarted?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = pipelinesStartRequestConfig(app = app, name = name, pipelinesStartRequest = pipelinesStartRequest)
-
-        return@withContext request<PipelinesStartRequest, PipelineStarted>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation pipelinesStart
-     *
-     * @param app 
-     * @param name 
-     * @param pipelinesStartRequest 
-     * @return RequestConfig
-     */
-    fun pipelinesStartRequestConfig(app: kotlin.String, name: kotlin.String, pipelinesStartRequest: PipelinesStartRequest) : RequestConfig<PipelinesStartRequest> {
-        val localVariableBody = pipelinesStartRequest
-        val localVariableQuery: MultiValueMap = mutableMapOf()
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Content-Type"] = "application/json"
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.POST,
-            path = "/apps/{app}/pipelines/{name}/runs".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"name"+"}", encodeURIComponent(name.toString())),
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
-     * POST /pipelines/validate
-     * Validate a pipeline
-     * Every problem of &#x60;source&#x60;; with &#x60;package&#x60; and &#x60;version&#x60; (both, a release the caller sees) also against that release&#39;s methods, modules and the cluster&#39;s pools. Writes nothing.  **Who:** signed in (a session or an API key).
-     * @param pipelinesValidateRequest 
-     * @return PipelineValidation
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun pipelinesValidate(pipelinesValidateRequest: PipelinesValidateRequest) : PipelineValidation = withContext(Dispatchers.IO) {
-        val localVarResponse = pipelinesValidateWithHttpInfo(pipelinesValidateRequest = pipelinesValidateRequest)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as PipelineValidation
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * POST /pipelines/validate
-     * Validate a pipeline
-     * Every problem of &#x60;source&#x60;; with &#x60;package&#x60; and &#x60;version&#x60; (both, a release the caller sees) also against that release&#39;s methods, modules and the cluster&#39;s pools. Writes nothing.  **Who:** signed in (a session or an API key).
-     * @param pipelinesValidateRequest 
-     * @return ApiResponse<PipelineValidation?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun pipelinesValidateWithHttpInfo(pipelinesValidateRequest: PipelinesValidateRequest) : ApiResponse<PipelineValidation?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = pipelinesValidateRequestConfig(pipelinesValidateRequest = pipelinesValidateRequest)
-
-        return@withContext request<PipelinesValidateRequest, PipelineValidation>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation pipelinesValidate
-     *
-     * @param pipelinesValidateRequest 
-     * @return RequestConfig
-     */
-    fun pipelinesValidateRequestConfig(pipelinesValidateRequest: PipelinesValidateRequest) : RequestConfig<PipelinesValidateRequest> {
-        val localVariableBody = pipelinesValidateRequest
-        val localVariableQuery: MultiValueMap = mutableMapOf()
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Content-Type"] = "application/json"
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.POST,
-            path = "/pipelines/validate",
+            path = "/apps/{app}/jobs/{job}/cancel".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"job"+"}", encodeURIComponent(job.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,

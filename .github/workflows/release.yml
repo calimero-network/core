@@ -8,14 +8,21 @@ name: Release
 # publishes under that name (CALIMERO_RELEASE for the binaries, `release-cut.py
 # stamp` for the crates and the SDKs). It publishes the binaries (Linux
 # x86_64 and aarch64; the command-line tools for macOS), crates, the App Bundle,
-# the Homebrew tap, the SDKs under sdks/ (npm, PyPI and Maven Central; Swift
+# the SDKs under sdks/ (npm `next`, PyPI and Maven Central pre-releases; Swift
 # installs from this repository's tag) and the downstream bump PRs (cargo and tee;
-# npm and mobile once those SDKs are published), and the merod image (amd64 and
-# arm64) under the cut's name and `prerelease`, once that image passed its smoke e2e.
+# npm and mobile once those SDKs are published; the apps repository takes them in
+# its staging pins), the pull request in this repository that points the upgrade path
+# at the cut (upgrade-from-pin.yml), and the merod image (amd64 and arm64) under the
+# cut's name and `prerelease`, once that image passed its smoke e2e. Homebrew is production's: only
+# a promotion moves it.
 # Cuts run from master only. Any other push builds nothing: `prepare` decides in seconds. PRs and the merge
 # queue build no release: ci-checks tests every crate, and e2e.yml runs a release
 # merod in the queue. `workflow_dispatch` builds and tests a release on any branch
-# and publishes nothing.
+# and publishes nothing, except a promotion: dispatched from a candidate tag with
+# `promote`, it gives that candidate's files the final tag X.Y.Z, a GitHub release,
+# the image tag X.Y.Z and the Homebrew formulas, rebuilding none of them, and
+# rebuilds only the packages developers install through a package manager as the
+# clean X.Y.Z, each checked against its candidate first (the `promote-*` jobs below).
 on:
   # No `paths:` filter: a cut is decided by its commit's title, and its pull request
   # may change no code at all.
@@ -23,6 +30,12 @@ on:
     branches:
       - master
   workflow_dispatch:
+    inputs:
+      promote:
+        description: "Promote the candidate this runs from (Use workflow from: its tag, X.Y.Z-rc.N) to the final X.Y.Z: the same binaries and image, the packages rebuilt as X.Y.Z"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -40,7 +53,7 @@ env:
     merod
     meroctl
   # Formulas in calimero-network/homebrew-tap (generate-formula.sh), bumped by
-  # `Update Homebrew Tap` below.
+  # `Promote - Homebrew tap` below.
   HOMEBREW_BINARIES: |-
     merod
     meroctl
@@ -74,7 +87,7 @@ jobs:
       prerelease: ${{ steps.version_info.outputs.prerelease }}
       build_matrix: ${{ steps.build_matrix.outputs.matrix }}
       # Whether this run builds: a release cut, or a run by hand (which publishes nothing).
-      build: ${{ github.event_name == 'workflow_dispatch' || steps.version_info.outputs.binary_release == 'true' }}
+      build: ${{ (github.event_name == 'workflow_dispatch' && !inputs.promote) || steps.version_info.outputs.binary_release == 'true' }}
       target_commit: ${{ steps.version_info.outputs.target_commit }}
       # Whether this push is a release cut, and whether its name was already given to
       # this commit by an earlier attempt (a re-run reuses it).
@@ -471,38 +484,11 @@ jobs:
       - name: Verify Rust installation
         run: rustc --version
 
-      # The crates go out under the cut's name, whatever suffix the commit still has.
-      - name: Stamp the cut's version
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-        run: python3 scripts/release-cut.py stamp "$VERSION"
-
-      - name: Publish calimero-workspaces on crates.io
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: |
-          set -x
-
-          cargo install --git https://github.com/calimero-network/cargo-workspaces --rev 9b079f98de701b7d4c30d86ca5bf555a9a2a3928 cargo-workspaces # v0.3.0
-
-          cargo ws version --yes --force '*' --no-git-tag --no-git-commit --no-git-push
-
-          # Versions are set once: a publish that versions again finds nothing to bump and publishes nothing.
-          # --from-git publishes the tree as it is and skips crates already on crates.io, so a retry resumes.
-          for attempt in 1 2 3 4 5; do
-            if cargo ws publish --from-git --yes --allow-dirty --no-verify --no-git-tag --no-git-commit --no-git-push; then
-              exit 0
-            fi
-            echo "::warning::cargo ws publish attempt ${attempt} failed; retrying in 60s"
-            sleep 60
-          done
-          echo "::error::cargo ws publish failed after 5 attempts"
-          exit 1
-
-      - name: Every publishable crate is on crates.io at the release version
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-        run: python3 scripts/check-publishable-crates.py --published "$VERSION"
+      - name: Publish the crates under the cut's name
+        uses: ./.github/actions/publish-crates
+        with:
+          version: ${{ needs.prepare.outputs.version }}
+          registry-token: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
   # The amd64 image, built and saved for `E2E on the merod image` before anything is
   # pushed: a release publishes only an image whose merod passed the smoke e2e.
@@ -710,94 +696,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  brew-update:
-    name: Update Homebrew Tap
-    if: github.ref == 'refs/heads/master' && needs.prepare.outputs.binary_release == 'true'
-    runs-on: ubuntu-latest
-    needs: [prepare, release-binaries]
-    permissions: {}
-    steps:
-      - name: Create GitHub App Token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        id: app-token
-        with:
-          app-id: ${{ vars.ACTIONS_APP_ID }}
-          private-key: ${{ secrets.ACTIONS_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: |
-            homebrew-tap
-          permission-contents: write
-          permission-pull-requests: write
-
-      - name: Checkout homebrew-tap
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ github.repository_owner }}/homebrew-tap
-          token: ${{ steps.app-token.outputs.token }}
-          persist-credentials: false
-
-      - name: Get GitHub App User ID
-        id: get-user-id
-        run: echo "user-id=$(gh api "/users/${STEPS_APP_TOKEN_OUTPUTS_APP_SLUG}[bot]" --jq .id)" >> "$GITHUB_OUTPUT"
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          STEPS_APP_TOKEN_OUTPUTS_APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
-
-      - name: Configure Git
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          STEPS_APP_TOKEN_OUTPUTS_APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
-          STEPS_GET_USER_ID_OUTPUTS_USER_ID: ${{ steps.get-user-id.outputs.user-id }}
-        run: |
-          gh auth setup-git
-          git config --global user.name "${STEPS_APP_TOKEN_OUTPUTS_APP_SLUG}[bot]"
-          git config --global user.email "${STEPS_GET_USER_ID_OUTPUTS_USER_ID}+${STEPS_APP_TOKEN_OUTPUTS_APP_SLUG}[bot]@users.noreply.github.com"
-
-      # generate-formula.sh only downloads public release assets, so it runs without the app token.
-      # One branch and PR per release: a PR left open (or closed) for an earlier
-      # release must not swallow this one, as one shared branch did from rc.19 on.
-      - name: Update Formula
-        env:
-          NEEDS_PREPARE_OUTPUTS_VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          set -euo pipefail
-          branch="chore/bump-formulas-${NEEDS_PREPARE_OUTPUTS_VERSION}"
-          echo "BUMP_BRANCH=$branch" >> "$GITHUB_ENV"
-          # From the tap's default branch: an existing bump branch is not trusted to run its script.
-          git checkout -B "$branch"
-
-          readarray -t binaries <<< "$HOMEBREW_BINARIES"
-          for binary in "${binaries[@]}"; do
-            echo "Updating formula for ${binary}, version: ${NEEDS_PREPARE_OUTPUTS_VERSION}"
-            ./generate-formula.sh "${binary}" "${NEEDS_PREPARE_OUTPUTS_VERSION}"
-          done
-
-          git status
-          if git diff-index --quiet HEAD --; then
-            echo "::error::the formulas did not change for ${NEEDS_PREPARE_OUTPUTS_VERSION}"
-            exit 1
-          fi
-          git add Formula/
-          git commit -m "chore: bump formulas to ${NEEDS_PREPARE_OUTPUTS_VERSION}"
-
-      # The tap's `Test Brew Install` installs every formula; the PR merges itself
-      # when it passes (the tap must allow auto-merge), else it waits for a person.
-      - name: Open the bump PR
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          NEEDS_PREPARE_OUTPUTS_VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          set -euo pipefail
-          git -c core.hooksPath=/dev/null push --force origin "$BUMP_BRANCH"
-          url=$(gh pr list --head "$BUMP_BRANCH" --state open --json url --jq '.[0].url // empty')
-          if [ -z "$url" ]; then
-            url=$(gh pr create --head "$BUMP_BRANCH" --title "chore: bump formulas to ${NEEDS_PREPARE_OUTPUTS_VERSION}" \
-              --body "meroctl and merod ${NEEDS_PREPARE_OUTPUTS_VERSION}, from calimero-network/core's release. Merges when Test Brew Install passes.")
-          fi
-          echo "::notice::Homebrew bump: $url"
-          gh pr merge --auto --squash "$url" ||
-            echo "::warning::auto-merge is off in homebrew-tap (Settings, Allow auto-merge): $url waits for a person"
-
   # The SDKs under sdks/ (sdks/AGENTS.md) ship with core: same commit, same
   # version. VERSION is this release (scripts/sdks.py keeps it equal to
   # Cargo.toml's workspace version, and every SDK's manifests equal to VERSION).
@@ -953,7 +851,9 @@ jobs:
       ACTIONS_APP_PRIVATE_KEY: ${{ secrets.ACTIONS_APP_PRIVATE_KEY }}
 
   # The native apps that pin the Swift and Kotlin SDKs, once mero-kotlin is
-  # published (mero-swift installs from this repository's tag).
+  # published (mero-swift installs from this repository's tag). The apps
+  # repository takes the candidate in its staging pins (pins/staging/mobile.toml);
+  # its main moves at promotion (fleet-bump.yml `mode: promotion`).
   fleet-bump-mobile:
     name: Open SDK mobile bump PRs
     if: ${{ !cancelled() && github.ref == 'refs/heads/master' && needs.prepare.outputs.binary_release == 'true' && needs.sdk-mero-kotlin.result == 'success' }}
@@ -974,3 +874,516 @@ jobs:
       version: ${{ needs.prepare.outputs.version }}
     secrets:
       ACTIONS_APP_PRIVATE_KEY: ${{ secrets.ACTIONS_APP_PRIVATE_KEY }}
+
+  # Once the cut's binaries and kv fixture are up (what the `Upgrade path` job
+  # downloads), the pull request that points .github/upgrade-from and compat.yaml's
+  # upgrade_from at it, so the next cut is tested as an upgrade from this one
+  # (RELEASING.md, "The upgrade path pin").
+  upgrade-from-pin:
+    name: Open the upgrade path PR
+    if: github.ref == 'refs/heads/master' && needs.prepare.outputs.binary_release == 'true'
+    needs: [prepare, release-binaries, release-app-bundle]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/upgrade-from-pin.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+    secrets:
+      ACTIONS_APP_PRIVATE_KEY: ${{ secrets.ACTIONS_APP_PRIVATE_KEY }}
+
+  # A promotion: the candidate X.Y.Z-rc.N, already cut and tested, becomes the final
+  # X.Y.Z. Dispatched from the candidate's tag (`gh workflow run release.yml --ref
+  # X.Y.Z-rc.N -f promote=true`); the release process's promotion job is to dispatch
+  # it the same way. The binaries and the image are not rebuilt: the final release
+  # carries the candidate's very files (its SHA256SUMS and their provenance
+  # attestation hold), the image tag X.Y.Z points at the candidate image's digest,
+  # and Homebrew's formulas move to those files. The packages are rebuilt as X.Y.Z
+  # from this commit and diffed against the candidate (crates, PyPI and Maven Central
+  # at once; npm once its own approval says production's apps have moved). The apps'
+  # production pins move with fleet-bump.yml's `promotion` mode, dispatched apart.
+  # The run uses the workflow at the candidate's tag: a candidate cut before a change
+  # here is promoted by the jobs its own tag carries.
+  promote-check:
+    name: Promote - check the candidate
+    if: github.event_name == 'workflow_dispatch' && inputs.promote
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      candidate: ${{ steps.check.outputs.candidate }}
+      final: ${{ steps.check.outputs.final }}
+      latest: ${{ steps.check.outputs.latest }}
+      npm_tag: ${{ steps.check.outputs.npm_tag }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Runs only from a candidate tag its commit carries, on master, whose
+      # pre-release a cut published.
+      - name: The tag is a published candidate on master
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" > "$RUNNER_TEMP/tags.ls"
+          sed -E 's#^[0-9a-f]+[[:space:]]+refs/tags/##; s#\^\{\}$##' "$RUNNER_TEMP/tags.ls" | sort -u > "$RUNNER_TEMP/tags"
+          awk -v sha="$GITHUB_SHA" '$1 == sha { sub("^refs/tags/", "", $2); sub("\\^\\{\\}$", "", $2); print $2 }' \
+            "$RUNNER_TEMP/tags.ls" | sort -u > "$RUNNER_TEMP/here"
+          plan=$(python3 scripts/release-cut.py promotion --ref "$GITHUB_REF" \
+            --tags "$RUNNER_TEMP/tags" --here "$RUNNER_TEMP/here")
+          echo "$plan"
+          candidate=$(sed -n 's/^candidate=//p' <<<"$plan")
+          final=$(sed -n 's/^final=//p' <<<"$plan")
+
+          # On master: master's head, or behind it.
+          status=$(gh api "repos/${GITHUB_REPOSITORY}/compare/master...${GITHUB_SHA}" --jq .status 2>/dev/null || true)
+          if [ "$status" != "identical" ] && [ "$status" != "behind" ]; then
+            echo "::error::$candidate ($GITHUB_SHA) is not on master"
+            exit 1
+          fi
+          echo "$candidate is on master"
+
+          # Published by a cut: its pre-release exists, with the checksums release.yml wrote.
+          if ! gh release view "$candidate" --repo "$GITHUB_REPOSITORY" --json assets \
+              --jq '.assets[].name' | grep -qx SHA256SUMS; then
+            echo "::error::$candidate has no GitHub release with SHA256SUMS: only a published cut is promoted"
+            exit 1
+          fi
+
+          # The final tag is new, or already on this commit (a re-run). A final never moves.
+          if grep -qx "$final" "$RUNNER_TEMP/tags" && ! grep -qx "$final" "$RUNNER_TEMP/here"; then
+            echo "::error::$final is already tagged on another commit"
+            exit 1
+          fi
+          echo "$plan" >> "$GITHUB_OUTPUT"
+
+  # The final tag and GitHub release, with the candidate's assets. Idempotent: a re-run
+  # skips what exists and uploads again what is missing.
+  promote-release:
+    name: Promote - tag and release
+    needs: promote-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Set in the repository's settings before the first promotion: required reviewers
+    # (the release owners) and a deployment policy admitting only the candidate tags.
+    environment: release-promotion
+    permissions:
+      contents: write
+    steps:
+      - name: Tag and release the final
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ needs.promote-check.outputs.candidate }}
+          FINAL: ${{ needs.promote-check.outputs.final }}
+          LATEST: ${{ needs.promote-check.outputs.latest }}
+        run: |
+          set -euo pipefail
+          if ! gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${FINAL}" --silent 2>/dev/null; then
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" -f "ref=refs/tags/${FINAL}" -f "sha=${GITHUB_SHA}" --silent
+          fi
+          tagged=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${FINAL}" --jq .object.sha)
+          if [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "::error::$FINAL points at $tagged, not $GITHUB_SHA"
+            exit 1
+          fi
+          if ! gh release view "$FINAL" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$FINAL" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$FINAL" \
+              --latest="$LATEST" \
+              --notes "$FINAL is the candidate $CANDIDATE promoted unchanged: the same binaries (\`--version\` prints ${FINAL}+${CANDIDATE#"${FINAL}"-}), checksums and image. Its changes are in the notes of the candidates up to $CANDIDATE."
+          fi
+          mkdir -p assets
+          gh release download "$CANDIDATE" --repo "$GITHUB_REPOSITORY" --dir assets --clobber
+          (cd assets && sha256sum --check --ignore-missing --strict SHA256SUMS)
+          gh release upload "$FINAL" --repo "$GITHUB_REPOSITORY" --clobber assets/*
+
+  # The final image tag on the candidate image's digest (amd64 and arm64), and
+  # `latest` when the final is the highest. Nothing is rebuilt.
+  promote-image:
+    name: Promote - image
+    needs: [promote-check, promote-release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release-promotion
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag the candidate image as the final
+        env:
+          CANDIDATE: ${{ needs.promote-check.outputs.candidate }}
+          FINAL: ${{ needs.promote-check.outputs.final }}
+          LATEST: ${{ needs.promote-check.outputs.latest }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER}/merod"
+          digest=$(docker buildx imagetools inspect "$image:$CANDIDATE" --format '{{json .Manifest}}' | jq -r .digest)
+          tags=(-t "$image:$FINAL")
+          if [ "$LATEST" = "true" ]; then
+            tags+=(-t "$image:latest")
+          fi
+          docker buildx imagetools create "${tags[@]}" "$image@$digest"
+          docker buildx imagetools inspect "$image:$FINAL"
+
+  # The packages developers install through a package manager get the clean final
+  # X.Y.Z, rebuilt from the candidate's tag (this run's commit) and, before anything
+  # is uploaded, checked against the candidate the registry serves with a normalised
+  # diff: the version and the internal pins aside, the files must be the same
+  # (scripts/release-diff.py). They run after the final release exists, so no
+  # package is published for a core that is not. Each skips what is already there,
+  # so dispatching the promotion again resumes it.
+  promote-crates:
+    name: Promote - crates
+    needs: [promote-check, promote-release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Free Disk Space
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        with:
+          tool-cache: false
+
+      - name: Checkout core repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Rust CI
+        uses: ./.github/actions/setup-rust-ci
+        with:
+          shared-key: release-crates
+          save-if: "false"
+
+      - name: Publish the final crates
+        uses: ./.github/actions/publish-crates
+        with:
+          version: ${{ needs.promote-check.outputs.final }}
+          candidate: ${{ needs.promote-check.outputs.candidate }}
+          registry-token: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+  # mero-py's final on PyPI, in the `pypi` environment (its reviewers approve).
+  promote-sdk-mero-py:
+    name: Promote - mero-py
+    needs: [promote-check, promote-release]
+    permissions:
+      contents: read
+      id-token: write # PyPI trusted publishing
+    uses: ./.github/workflows/sdk-mero-py.yml
+    with:
+      publish: true
+      dry-run: false
+      version: ${{ needs.promote-check.outputs.final }}
+      candidate: ${{ needs.promote-check.outputs.candidate }}
+
+  # mero-kotlin's final on Maven Central, in the `maven-central` environment. Not
+  # compared with the candidate yet: the spec's Maven diff waits for a reproducible
+  # Gradle build (preserveFileTimestamps=false, reproducibleFileOrder=true, phase 1).
+  promote-sdk-mero-kotlin:
+    name: Promote - mero-kotlin
+    needs: [promote-check, promote-release]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/sdk-mero-kotlin.yml
+    with:
+      publish: true
+      dry-run: false
+      version: ${{ needs.promote-check.outputs.final }}
+    secrets:
+      MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+      MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+      SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+      SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+
+  # npm `latest` is what production runs, and it moves later than the rest: 48 hours
+  # after Calimero's own apps in rings 0 and 1 have moved to this release, if none of
+  # them has had an incident. The `npm-latest` environment's reviewers approve this
+  # job when that holds; the run waits for them (GitHub keeps a pending approval for
+  # 30 days; after that, dispatch the promotion again). The JavaScript SDKs are then
+  # rebuilt as X.Y.Z and published under `latest`, or `latest-X.Y` for an older line.
+  promote-npm-approval:
+    name: Promote - npm latest (rings 0 and 1 moved 48 h ago, no incident)
+    needs: [promote-check, promote-release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: npm-latest
+    permissions: {}
+    steps:
+      - name: npm takes the final
+        env:
+          FINAL: ${{ needs.promote-check.outputs.final }}
+          NPM_TAG: ${{ needs.promote-check.outputs.npm_tag }}
+        run: echo "the JavaScript SDKs publish $FINAL under the dist-tag $NPM_TAG"
+
+  promote-sdk-mero-js:
+    name: Promote - mero-js
+    needs: [promote-check, promote-npm-approval]
+    permissions:
+      contents: read
+      id-token: write # npm provenance
+    uses: ./.github/workflows/sdk-mero-js.yml
+    with:
+      publish: true
+      dry-run: false
+      version: ${{ needs.promote-check.outputs.final }}
+      dist-tag: ${{ needs.promote-check.outputs.npm_tag }}
+      candidate: ${{ needs.promote-check.outputs.candidate }}
+
+  promote-sdk-mero-react:
+    name: Promote - mero-react
+    # After mero-js: it depends on exactly this release of it.
+    needs: [promote-check, promote-sdk-mero-js]
+    permissions:
+      contents: read
+      id-token: write # npm provenance
+    uses: ./.github/workflows/sdk-mero-react.yml
+    with:
+      publish: true
+      dry-run: false
+      version: ${{ needs.promote-check.outputs.final }}
+      dist-tag: ${{ needs.promote-check.outputs.npm_tag }}
+      candidate: ${{ needs.promote-check.outputs.candidate }}
+
+  promote-sdk-mero-icons:
+    name: Promote - mero-icons
+    needs: [promote-check, promote-npm-approval]
+    permissions:
+      contents: read
+      id-token: write # npm provenance
+    uses: ./.github/workflows/sdk-mero-icons.yml
+    with:
+      publish: true
+      dry-run: false
+      version: ${{ needs.promote-check.outputs.final }}
+      dist-tag: ${{ needs.promote-check.outputs.npm_tag }}
+      candidate: ${{ needs.promote-check.outputs.candidate }}
+
+  promote-sdk-mero-tokens:
+    name: Promote - mero-tokens
+    needs: [promote-check, promote-npm-approval]
+    permissions:
+      contents: read
+      id-token: write # npm provenance
+    uses: ./.github/workflows/sdk-mero-tokens.yml
+    with:
+      publish: true
+      dry-run: false
+      version: ${{ needs.promote-check.outputs.final }}
+      dist-tag: ${{ needs.promote-check.outputs.npm_tag }}
+      candidate: ${{ needs.promote-check.outputs.candidate }}
+
+  promote-sdk-mero-design:
+    name: Promote - mero-design
+    needs: [promote-check, promote-sdk-mero-icons, promote-sdk-mero-tokens]
+    permissions:
+      contents: read
+      id-token: write # npm provenance
+    uses: ./.github/workflows/sdk-mero-design.yml
+    with:
+      publish: true
+      dry-run: false
+      version: ${{ needs.promote-check.outputs.final }}
+      dist-tag: ${{ needs.promote-check.outputs.npm_tag }}
+      candidate: ${{ needs.promote-check.outputs.candidate }}
+
+  promote-sdk-mero-charts:
+    name: Promote - mero-charts
+    needs: [promote-check, promote-sdk-mero-design]
+    permissions:
+      contents: read
+      id-token: write # npm provenance
+    uses: ./.github/workflows/sdk-mero-charts.yml
+    with:
+      publish: true
+      dry-run: false
+      version: ${{ needs.promote-check.outputs.final }}
+      dist-tag: ${{ needs.promote-check.outputs.npm_tag }}
+      candidate: ${{ needs.promote-check.outputs.candidate }}
+
+  # The finals, installed as a set from the registries that now serve them: every
+  # npm package at X.Y.Z under its dist-tag, mero-py importing at X.Y.Z, the crates
+  # resolving at =X.Y.Z, and Maven Central serving mero-kotlin X.Y.Z. A failure here
+  # is fixed forward: no registry takes a version back.
+  promote-smoke:
+    name: Promote - install the finals as a set
+    needs:
+      - promote-check
+      - promote-crates
+      - promote-sdk-mero-py
+      - promote-sdk-mero-kotlin
+      - promote-sdk-mero-react
+      - promote-sdk-mero-charts
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install the pinned Rust toolchain
+        uses: ./.github/actions/rust-toolchain
+
+      - name: Install the set
+        env:
+          FINAL: ${{ needs.promote-check.outputs.final }}
+          NPM_TAG: ${{ needs.promote-check.outputs.npm_tag }}
+        run: |
+          set -euo pipefail
+          # A registry serves a new version some minutes after its upload.
+          retry() {
+            local deadline=$(( $(date +%s) + $1 )); shift
+            until "$@"; do
+              if [ "$(date +%s)" -ge "$deadline" ]; then echo "::error::gave up: $*"; return 1; fi
+              sleep 30
+            done
+          }
+
+          packages=(mero-js mero-react mero-design mero-icons mero-tokens mero-charts)
+          for pkg in "${packages[@]}"; do
+            retry 900 sh -c "[ \"\$(npm view '@calimero-network/$pkg@$FINAL' version 2>/dev/null)\" = '$FINAL' ]"
+            tagged=$(npm view "@calimero-network/$pkg" "dist-tags.$NPM_TAG")
+            [ "$tagged" = "$FINAL" ] || { echo "::error::@calimero-network/$pkg $NPM_TAG is $tagged, not $FINAL"; exit 1; }
+          done
+          mkdir -p "$RUNNER_TEMP/npm" && cd "$RUNNER_TEMP/npm"
+          npm init -y >/dev/null
+          specs=()
+          for pkg in "${packages[@]}"; do specs+=("@calimero-network/$pkg@$FINAL"); done
+          npm install --no-audit --no-fund "${specs[@]}"
+          npm ls --depth=0
+          node -e "import('@calimero-network/mero-js').then(() => console.log('mero-js imports'))"
+
+          python -m venv "$RUNNER_TEMP/py"
+          retry 900 "$RUNNER_TEMP/py/bin/pip" install --quiet "mero-py==$FINAL"
+          (cd "$RUNNER_TEMP" && "$RUNNER_TEMP/py/bin/python" -c "import sys, calimero_client_py as c; v = c.VERSION; print('mero-py', v); sys.exit(v != sys.argv[1])" "$FINAL")
+
+          readarray -t crates < <(cd "$GITHUB_WORKSPACE" && python3 scripts/check-publishable-crates.py --list)
+          cargo new --lib --quiet "$RUNNER_TEMP/crates"
+          cd "$RUNNER_TEMP/crates"
+          for crate in "${crates[@]}"; do
+            cargo add --quiet "$crate@=$FINAL"
+          done
+          cargo generate-lockfile
+          cargo fetch
+
+          for artifact in mero-kotlin mero-kotlin-compose mero-kotlin-testkit; do
+            retry 2400 curl -sfI -o /dev/null "https://repo1.maven.org/maven2/network/calimero/$artifact/$FINAL/$artifact-$FINAL.pom"
+          done
+          echo "every final $FINAL installs"
+
+  # Homebrew installs what production runs: the formulas move only to a final, the
+  # very files the candidate shipped (the release `X.Y.Z` carries them), and only when
+  # it is the highest final, so a hotfix of an older line leaves them. A cut no longer
+  # moves them.
+  promote-brew:
+    name: Promote - Homebrew tap
+    if: needs.promote-check.outputs.latest == 'true'
+    runs-on: ubuntu-latest
+    needs: [promote-check, promote-release]
+    permissions: {}
+    steps:
+      - name: Create GitHub App Token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app-token
+        with:
+          app-id: ${{ vars.ACTIONS_APP_ID }}
+          private-key: ${{ secrets.ACTIONS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: |
+            homebrew-tap
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Checkout homebrew-tap
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/homebrew-tap
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
+
+      - name: Get GitHub App User ID
+        id: get-user-id
+        run: echo "user-id=$(gh api "/users/${STEPS_APP_TOKEN_OUTPUTS_APP_SLUG}[bot]" --jq .id)" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          STEPS_APP_TOKEN_OUTPUTS_APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+
+      - name: Configure Git
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          STEPS_APP_TOKEN_OUTPUTS_APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          STEPS_GET_USER_ID_OUTPUTS_USER_ID: ${{ steps.get-user-id.outputs.user-id }}
+        run: |
+          gh auth setup-git
+          git config --global user.name "${STEPS_APP_TOKEN_OUTPUTS_APP_SLUG}[bot]"
+          git config --global user.email "${STEPS_GET_USER_ID_OUTPUTS_USER_ID}+${STEPS_APP_TOKEN_OUTPUTS_APP_SLUG}[bot]@users.noreply.github.com"
+
+      # generate-formula.sh only downloads public release assets, so it runs without the app token.
+      # One branch and PR per release: a PR left open (or closed) for an earlier
+      # release must not swallow this one, as one shared branch did from rc.19 on.
+      - name: Update Formula
+        env:
+          FINAL: ${{ needs.promote-check.outputs.final }}
+        run: |
+          set -euo pipefail
+          branch="chore/bump-formulas-${FINAL}"
+          echo "BUMP_BRANCH=$branch" >> "$GITHUB_ENV"
+          # From the tap's default branch: an existing bump branch is not trusted to run its script.
+          git checkout -B "$branch"
+
+          readarray -t binaries <<< "$HOMEBREW_BINARIES"
+          for binary in "${binaries[@]}"; do
+            echo "Updating formula for ${binary}, version: ${FINAL}"
+            ./generate-formula.sh "${binary}" "${FINAL}"
+          done
+
+          git status
+          if git diff-index --quiet HEAD --; then
+            echo "::error::the formulas did not change for ${FINAL}"
+            exit 1
+          fi
+          git add Formula/
+          git commit -m "chore: bump formulas to ${FINAL}"
+
+      # The tap's `Test Brew Install` installs every formula; the PR merges itself
+      # when it passes (the tap must allow auto-merge), else it waits for a person.
+      - name: Open the bump PR
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          FINAL: ${{ needs.promote-check.outputs.final }}
+          CANDIDATE: ${{ needs.promote-check.outputs.candidate }}
+        run: |
+          set -euo pipefail
+          git -c core.hooksPath=/dev/null push --force origin "$BUMP_BRANCH"
+          url=$(gh pr list --head "$BUMP_BRANCH" --state open --json url --jq '.[0].url // empty')
+          if [ -z "$url" ]; then
+            url=$(gh pr create --head "$BUMP_BRANCH" --title "chore: bump formulas to ${FINAL}" \
+              --body "meroctl and merod ${FINAL}, promoted from ${CANDIDATE} in calimero-network/core: the same files. Merges when Test Brew Install passes.")
+          fi
+          echo "::notice::Homebrew bump: $url"
+          gh pr merge --auto --squash "$url" ||
+            echo "::warning::auto-merge is off in homebrew-tap (Settings, Allow auto-merge): $url waits for a person"

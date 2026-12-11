@@ -101,6 +101,7 @@ fn entry_checked(
         xcalls: Vec::new(),
         actions: Vec::new(),
         new_files: Vec::new(),
+        joined: Vec::new(),
         compute_starts: Vec::new(),
         compute_cancels: Vec::new(),
         ..out
@@ -1136,6 +1137,7 @@ impl TestApp {
                 if !is_view {
                     self.outbox.extend(sent);
                     self.files.apply(&out.new_files);
+                    self.files.consume(&out.joined);
                     for w in out.diff {
                         match w.value {
                             Some(v) => self.state.insert(w.key, v),
@@ -1230,6 +1232,7 @@ impl TestApp {
         let starts_action = matches!(m.kind, MethodKind::Action { .. }) && !view && !self.in_action;
         if (!matches!(m.kind, MethodKind::Call | MethodKind::View) && !starts_action)
             || m.compute_result
+            || m.job_delivery
         {
             return refuse("WrongKind");
         }

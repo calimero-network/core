@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use super::*;
 use crate::job_wire::{
-    sign_report, FailReason, OutputRef, Report, ReportStatus, ReportUsage, MAX_RUN_LOG_BYTES,
+    assignment_digest, sign_report, Assignment, FailReason, OutputRef, Report, ReportStatus,
+    ReportUsage, RunBudget, RunInput, MAX_RUN_LOG_BYTES,
 };
 
 pub(super) const DIGEST: [u8; 32] = [9; 32];
@@ -34,6 +35,11 @@ impl World {
         self.last += 1;
         self.r
             .apply(self.last, &crate::component::encode_entry(cmd))
+    }
+
+    pub(super) fn push_bytes(&mut self, bytes: &[u8]) -> Applied {
+        self.last += 1;
+        self.r.apply(self.last, bytes)
     }
 
     pub(super) fn record(&self, run: &str) -> RunRecord {
@@ -70,6 +76,54 @@ impl World {
         self.push(&attempt(run, n, signer, DIGEST))
     }
 
+    /// The next attempt of `run`, committing the digest a leader computes for the assignment it
+    /// builds from the run's record and blobs, as `build_assignment` does; answers it.
+    pub(super) fn assign_as_leader(
+        &mut self,
+        run: &str,
+        signer: &SigningKey,
+    ) -> (Applied, [u8; 32]) {
+        let rec = self.record(run);
+        let n = u32::try_from(rec.attempts.len()).unwrap() + 1;
+        let blobs = &self.r.machine.state.component.blobs.records;
+        let inputs = (rec.inputs.iter())
+            .map(|i| {
+                let file = &blobs[&crate::component::parse_hex32(&i.id).unwrap()].file;
+                RunInput {
+                    id: file.content_id().unwrap(),
+                    size: i.size,
+                    sha256: i.sha256.clone(),
+                    segments: file.segments.clone(),
+                }
+            })
+            .collect();
+        let assignment = Assignment {
+            app: self.r.machine.app_id.to_string(),
+            run: run.to_owned(),
+            attempt: n,
+            method: rec.method.clone(),
+            args: rec.args.0.clone(),
+            bundle: rec
+                .compute_bundle
+                .clone()
+                .unwrap_or_else(|| "00".repeat(32)),
+            caller: rec.caller.clone(),
+            owner: "bob".to_owned(),
+            start_ts_ms: rec.start_ts_ms,
+            budget: RunBudget {
+                fuel: rec.caps.fuel,
+                memory_mib: rec.caps.memory_mib,
+                wall_secs: rec.caps.wall_secs,
+            },
+            inputs,
+            seed: vec![1, 2, 3],
+            token: "ab".repeat(32),
+            signature: String::new(),
+        };
+        let digest = assignment_digest(&assignment).unwrap();
+        (self.push(&attempt(run, n, signer, digest)), digest)
+    }
+
     /// A valid job final of `run`'s latest attempt, to edit.
     pub(super) fn done(&self, run: &str, signer: &SigningKey) -> FinalEntry {
         let n = u32::try_from(self.record(run).attempts.len()).unwrap();
@@ -94,6 +148,7 @@ impl World {
             id_seq: 7,
             origins: Default::default(),
             pins: Vec::new(),
+            charged: 0,
         }
     }
 
@@ -150,7 +205,43 @@ fn attempt(run: &str, n: u32, signer: &SigningKey, digest: [u8; 32]) -> Componen
         assignment_digest: hex::encode(digest),
         ts_ms: 100 + u64::from(n),
         job_attestation: Some(job_doc(signer, u64::from(n) + 40)),
+        owner: "bob".into(),
     }))
+}
+
+#[test]
+fn an_attempts_assignment_names_the_owner_its_entry_recorded() {
+    let mut w = World::new();
+    w.start("r1");
+    let k = job_key(1);
+    let a = w.push(&attempt("r1", 1, &k, DIGEST));
+    assert!(!a.conflict, "{a:?}");
+    let rec = w.r.machine.run_record("r1").unwrap();
+    assert_eq!(rec.owner, "alice", "the owner when the run started");
+    assert_eq!(rec.attempt(1).unwrap().owner, "bob");
+    assert_eq!(
+        rec.owner_of(1, "carol"),
+        "bob",
+        "a new leader builds the same bytes"
+    );
+    assert_eq!(
+        rec.owner_of(2, "carol"),
+        "carol",
+        "the next attempt reads it again"
+    );
+    w.start("r2");
+    let ComponentCmd::ComputeAttempt(mut before) = attempt("r2", 1, &k, DIGEST) else {
+        unreachable!()
+    };
+    before.owner.clear();
+    let a = w.push(&ComponentCmd::ComputeAttempt(before));
+    assert!(!a.conflict, "{a:?}");
+    let rec = w.r.machine.run_record("r2").unwrap();
+    assert_eq!(
+        rec.owner_of(1, "carol"),
+        "alice",
+        "an entry from before names none"
+    );
 }
 
 /// A job node's attestation of `signer`'s key, as a leader would record it.
@@ -298,6 +389,7 @@ fn a_run_starts_on_the_bundle_that_ran_it_whatever_is_installed_later() {
     let upgrade = ComponentCmd::Upgrade {
         bundle: "b2".into(),
         compute_bundle: None,
+        job_delivery: None,
         base_index: w.last,
     };
     let _a = w.push(&upgrade);
@@ -317,6 +409,7 @@ fn a_run_pins_the_compute_component_the_groups_bundle_shipped_with() {
     let upgrade = |w: &World, bundle: &str, compute: Option<&str>| ComponentCmd::Upgrade {
         bundle: bundle.into(),
         compute_bundle: compute.map(str::to_owned),
+        job_delivery: None,
         base_index: w.last,
     };
     w.start("r1");
@@ -454,6 +547,7 @@ fn an_attempt_needs_an_active_run_without_a_cancel_and_hash_spelled_keys() {
             assignment_digest: digest,
             ts_ms: 1,
             job_attestation: None,
+            owner: String::new(),
         }));
         assert_eq!(
             why(&w.push(&bad)),
@@ -1244,7 +1338,7 @@ fn the_entries_have_a_fixed_wire_shape() {
             "op": "computeAttempt", "args": { "run": "r1", "attempt": 1, "node": 41,
             "jobKey": hex::encode(k.verifying_key().to_bytes()),
             "assignmentDigest": hex::encode(DIGEST), "tsMs": 101,
-            "jobAttestation": serde_json::to_value(job_doc(&k, 41)).unwrap() }
+            "jobAttestation": serde_json::to_value(job_doc(&k, 41)).unwrap(), "owner": "bob" }
         })
     );
     let wire = |o| serde_json::to_value(o).unwrap();
@@ -2490,4 +2584,240 @@ fn an_export_row_counts_the_files_its_entry_does_not_name() {
     assert_eq!(owner_cmd(&mut w, &exported).status, Status::Ok);
     let log = w.r.machine.bytes_egress(true).export_rows;
     assert_eq!((log[0].refs.len(), log[0].ref_count), (1, 100_000));
+}
+
+/// What the collect queue gives back for run `run` itself, past its files.
+fn run_dropped(w: &World, run: &str) -> u64 {
+    let queued = &w.r.machine.state.component.head.collect_files;
+    queued
+        .get(&format!("run-drop:{run}"))
+        .copied()
+        .unwrap_or_default()
+}
+
+/// Ends app run `run` done with output `out(1)`, its leader having charged `charged` for it.
+fn done_charged(w: &mut World, run: &str, charged: u64) {
+    w.start(run);
+    let _a = w.assign(run, &job_key(1));
+    let mut entry = w.done(run, &job_key(1));
+    entry.charged = charged;
+    let a = w.finish(entry);
+    assert!(a.status == Status::Ok, "{a:?}");
+}
+
+#[test]
+fn an_output_two_app_runs_both_charged_for_is_kept_once_and_the_other_charge_given_back() {
+    let mut w = World::new();
+    let size = out(1).size;
+    done_charged(&mut w, "r1", size);
+    done_charged(&mut w, "r2", size);
+    assert_eq!((run_dropped(&w, "r1"), run_dropped(&w, "r2")), (0, size));
+    done_charged(&mut w, "r3", 0);
+    assert_eq!(
+        run_dropped(&w, "r3"),
+        0,
+        "staged once the app held the bytes: never charged, nothing back"
+    );
+}
+
+#[test]
+fn a_join_refuses_an_input_an_active_run_pins() {
+    let mut w = World::new();
+    w.start("r1");
+    let b = &w.r.machine.state.component.blobs.records;
+    assert_eq!(b[&FileMark::fixture_id(INPUT)].refs, 1, "the run pins it");
+    let big = FileMark {
+        size: SEGMENT_BYTES as u64,
+        ..mark(2)
+    };
+    let made = file_call(w.last, 1, Status::Ok, vec![big], vec![]);
+    let _ = w.push_bytes(&made);
+    let join = join_call(w.last, 2, &[2, INPUT]);
+    let a = w.push_bytes(&join);
+    assert!(a.conflict, "{a:?}");
+    let b = &w.r.machine.state.component.blobs.records;
+    assert!(
+        b.contains_key(&FileMark::fixture_id(INPUT)),
+        "an active run's input was consumed by a join"
+    );
+}
+
+#[test]
+fn a_join_of_content_the_app_already_holds_gives_the_parts_charge_back() {
+    let mut w = World::new();
+    let made = file_call(w.last, 1, Status::Ok, part_marks(&[1, 2]), vec![]);
+    let _ = w.push_bytes(&made);
+    let (_, joined) = joined_mark(&[1, 2]);
+    let _ = w.push(&ComponentCmd::File {
+        mark: joined,
+        ts_ms: 2,
+        key: None,
+        uploader: None,
+    });
+    let a = w.push_bytes(&join_call(w.last, 3, &[1, 2]));
+    assert!(!a.conflict, "{a:?}");
+    let (jid, _) = joined_mark(&[1, 2]);
+    let records = &w.r.machine.state.component.blobs.records;
+    assert!(records.contains_key(&jid) && !records.contains_key(&FileMark::fixture_id(1)));
+    let head = &w.r.machine.state.component.head;
+    assert_eq!(
+        head.collect_files.values().sum::<u64>(),
+        SEGMENT_BYTES as u64 + 5,
+        "both parts' charges"
+    );
+    assert_eq!(queued(&w.r), sorted(vec![fid(1), fid(2)]));
+}
+
+#[test]
+fn a_join_whose_mark_is_not_its_parts_is_refused() {
+    let forge = |edit: &dyn Fn(&mut FileMark)| {
+        let mut w = World::new();
+        let made = file_call(w.last, 1, Status::Ok, part_marks(&[1, 2]), vec![]);
+        let _ = w.push_bytes(&made);
+        let (_, mut forged) = joined_mark(&[1, 2]);
+        edit(&mut forged);
+        let mut cmd: ComponentCmd = decode_entry(&join_call(w.last, 2, &[1, 2])).unwrap();
+        if let ComponentCmd::Call(c) = &mut cmd {
+            c.outcome.joins[0].id = forged.id.clone();
+            c.outcome.files = vec![forged];
+        }
+        let before = held(&w.r);
+        let a = w.push_bytes(&encode_entry(&cmd));
+        (a.conflict, held(&w.r) == before)
+    };
+    let (c, h) = forge(&|m| m.segments.reverse());
+    assert!(c && h, "segments out of order");
+    let (c, h) = forge(&|m| m.size += 1);
+    assert!(c && h, "a size that is not the sum");
+    let (c, h) = forge(&|m| m.segments = vec!["07".repeat(32)]);
+    assert!(c && h, "segments the parts do not list");
+}
+
+fn two_joins(base: u64, a: &[u8], b: &[u8]) -> Vec<u8> {
+    let ((ida, ma), (idb, mb)) = (joined_mark(a), joined_mark(b));
+    let diff = vec![store_blob("ka", ida), store_blob("kb", idb)];
+    let mut cmd: ComponentCmd = decode_entry(&call(base, None, diff)).unwrap();
+    if let ComponentCmd::Call(c) = &mut cmd {
+        c.ts_ms = 5;
+        let of = |m: &FileMark, parts: &[u8]| JoinMark {
+            id: m.id.clone(),
+            parts: parts.iter().map(|n| fid(*n)).collect(),
+        };
+        c.outcome.joins = vec![of(&mb, b), of(&ma, a)];
+        c.outcome.files = vec![mb, ma];
+    }
+    encode_entry(&cmd)
+}
+
+#[test]
+fn two_joins_sharing_a_part_are_refused_whether_their_files_are_new_or_held() {
+    for held_already in [false, true] {
+        let mut w = World::new();
+        let marks = [part_marks(&[1, 2]), vec![mark(3)]].concat();
+        let _ = w.push_bytes(&file_call(w.last, 1, Status::Ok, marks, vec![]));
+        if held_already {
+            let (_, mark) = joined_mark(&[1, 3]);
+            let _ = w.push(&ComponentCmd::File {
+                mark,
+                ts_ms: 2,
+                key: None,
+                uploader: None,
+            });
+        }
+        let before = held(&w.r);
+        let a = w.push_bytes(&two_joins(w.last, &[1, 2], &[1, 3]));
+        assert!(a.conflict, "held already: {held_already}: {a:?}");
+        assert_eq!(held(&w.r), before);
+        assert!(queued(&w.r).is_empty(), "nothing refunded");
+    }
+}
+
+#[test]
+fn a_ref_moved_or_kept_in_the_join_calls_own_diff_still_pins_the_part() {
+    for extra in [
+        vec![remove("a"), store_ref("a", 1)],
+        vec![remove("a"), store_ref("b", 1)],
+        vec![store_ref("b", 1), remove("a")],
+    ] {
+        let mut w = World::new();
+        let made = file_call(
+            w.last,
+            1,
+            Status::Ok,
+            part_marks(&[1, 2]),
+            vec![store_ref("a", 1)],
+        );
+        let _ = w.push_bytes(&made);
+        let a = w.push_bytes(&join_call_with(w.last, 2, &[1, 2], extra));
+        assert!(a.conflict, "{a:?}");
+    }
+}
+
+#[test]
+fn a_join_after_its_ref_is_removed_in_the_same_call_is_allowed() {
+    let mut w = World::new();
+    let made = file_call(
+        w.last,
+        1,
+        Status::Ok,
+        part_marks(&[1, 2]),
+        vec![store_ref("a", 1)],
+    );
+    let _ = w.push_bytes(&made);
+    let a = w.push_bytes(&join_call_with(w.last, 2, &[1, 2], vec![remove("a")]));
+    assert!(!a.conflict, "{a:?}");
+    let records = &w.r.machine.state.component.blobs.records;
+    assert!(!records.contains_key(&FileMark::fixture_id(1)));
+}
+
+#[test]
+fn a_join_of_an_input_a_run_started_in_the_same_call_is_refused() {
+    let mut w = World::new();
+    let made = file_call(w.last, 1, Status::Ok, part_marks(&[1, 2]), vec![]);
+    let _ = w.push_bytes(&made);
+    let mut cmd: ComponentCmd = decode_entry(&join_call(w.last, 2, &[1, 2])).unwrap();
+    if let ComponentCmd::Call(c) = &mut cmd {
+        let mut s = started("rj");
+        s.inputs[0].id = fid(1);
+        c.outcome.compute_starts = vec![s];
+    }
+    let before = held(&w.r);
+    let a = w.push_bytes(&encode_entry(&cmd));
+    assert!(a.conflict, "{a:?}");
+    assert!(w.r.machine.run_record("rj").is_none());
+    assert_eq!(held(&w.r), before, "the part stays");
+}
+
+#[test]
+fn a_join_with_no_parts_or_a_part_that_is_not_whole_segments_is_refused() {
+    let mut w = World::new();
+    let a = w.push_bytes(&join_call(w.last, 2, &[]));
+    assert!(a.conflict, "no parts: {a:?}");
+    let made = file_call(w.last, 1, Status::Ok, vec![mark(1), mark(2)], vec![]);
+    let _ = w.push_bytes(&made);
+    let a = w.push_bytes(&join_call(w.last, 3, &[1, 2]));
+    assert!(a.conflict, "a non-final part of 5 bytes: {a:?}");
+}
+
+#[test]
+fn a_join_of_a_part_an_xcall_of_the_same_call_carries_is_refused() {
+    let mut w = World::new();
+    let made = file_call(w.last, 1, Status::Ok, part_marks(&[1, 2]), vec![]);
+    let _ = w.push_bytes(&made);
+    let mut cmd: ComponentCmd = decode_entry(&join_call(w.last, 2, &[1, 2])).unwrap();
+    if let ComponentCmd::Call(c) = &mut cmd {
+        c.outcome.xcalls = vec![crate::component::xcall::XcallOut {
+            app: "b".into(),
+            method: "m".into(),
+            args: serde_json::Value::Null,
+            on_behalf_of: None,
+            budget: None,
+            refs: vec![fid(1)],
+        }];
+    }
+    let before = held(&w.r);
+    let a = w.push_bytes(&encode_entry(&cmd));
+    assert!(a.conflict, "{a:?}");
+    assert_eq!(held(&w.r), before, "nothing written");
+    assert!(w.r.machine.outgoing(0).is_none());
 }

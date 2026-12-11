@@ -14,4 +14,8 @@ records one too.
 1.0.0 (#5896, first released as 1.0.0-rc.42) restarted every stored format at 1, so no
 release candidate before it is read.
 
-Held now: 1.0.0-rc.42.
+The pull request that pins a release in `.github/upgrade-from` adds its directory:
+`upgrade-from-pin.yml` records it with the release's own linux x86_64 binaries when it
+opens that pull request (RELEASING.md, "The upgrade path pin").
+
+Held now: every release directory beside this file.

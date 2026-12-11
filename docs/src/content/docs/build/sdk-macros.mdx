@@ -37,6 +37,7 @@ use calimero_sdk::prelude::*;
 | `#[app::allow(action)]` | method | Only the app's own actions may call it. |
 | `#[app::compute(fuel = .., result = "..")]` | method | A compute method: runs on a job node over files, outside the log. |
 | `#[app::compute_result]` | method | The logged call the node runs with a compute run's outcome. |
+| `#[app::job_delivery]` | method | The logged call the node runs with each file a job delivers to the app; at most one per app. |
 | `#[app::error]` | enum | The app's errors: variant name = error code. |
 | `#[app::event]` | enum | The app's events: variant name = event name. |
 | `#[derive(Record)]` + `#[table(..)]` | struct | A table row: key, unique constraints, indexes, counts. |
@@ -222,6 +223,12 @@ The generated `handle`:
   public, that implies `allow(system)` and takes the run's whole
   `ComputeOutcome` as its one parameter. A compute method takes no other kind
   or access attribute. See [Compute actions](/build/guides/compute-actions/).
+- `#[app::job_delivery]` marks the one plain call method, at most one per app, the node runs
+  as the system with each file a job delivers: it takes the whole `compute::JobDelivery` as
+  its one parameter and reads the file with `files::received()`. Once the job ended and
+  every file delivery is resolved it runs once more, with no file and `end` set (`compute::JobEnd`: state,
+  reason, how many files were delivered and dropped). Only a delivery reaches it,
+  so it takes no access attribute and no `accepts_body`.
 - `#[app::action]` takes no `self`; its first parameter is
   `ctx: &mut ActionCtx`, with `ctx.view`, `ctx.call` and `ctx.fetch` (see
   [Outbound](/build/guides/outbound/)). `#[app::action(wall_secs = N)]` declares

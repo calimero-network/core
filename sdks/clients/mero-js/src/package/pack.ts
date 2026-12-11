@@ -1,5 +1,5 @@
 /**
- * Building and signing a compute-only pipeline package (`.mpk`), byte-compatible
+ * Building and signing a compute package (`.mpk`), byte-compatible
  * with core's `calimero-bundle`: the manifest, its RFC 8785 canonical form, the
  * domain-tagged signing payload and the archive layout are the ones core's
  * `scripts/pack-component.py` and `mero-sign` produce and its node verifies.
@@ -15,8 +15,8 @@ import { privateKey, buf, recoveryPublicKey } from '../client/recovery-key.js';
 import { b64url, fromB64url } from '../runtime/passkey.js';
 
 export const MAX_MANIFEST_BYTES = 1024 * 1024;
-export const MAX_PIPELINES_PER_PACKAGE = 16;
-export const MAX_PIPELINE_BYTES = 64 * 1024;
+export const MAX_RECIPES_PER_PACKAGE = 32; // core's calimero-bundle limit
+export const MAX_RECIPE_BYTES = 64 * 1024; // one recipe file
 export const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024; // decompressed
 export const MAX_MPK_BYTES = ((64 * 1024 * 1024 - 1024 * 1024) / 4) * 3; // what a node takes, compressed
 const DEV_SIGNER_ID = 'did:key:z6MknF3p5L5FDHJQ7FREUapuX4Wmp4MtF6WrHYaXS2B3eZQd'; // mero-sign --dev's public key
@@ -26,7 +26,7 @@ const MIN_RUNTIME_VERSION = '0.1.0';
 const ED25519_PUB_MULTICODEC = [0xed, 0x01];
 const BASE58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 const COMPONENT_HEADER = [0, 0x61, 0x73, 0x6d, 0x0d, 0, 0x01, 0]; // "\0asm" + component version 13, layer 1
-const PIPELINE_PATH = /^pipelines\/[A-Za-z0-9._-]+\.yaml$/;
+const RECIPE_PATH = /^recipes\/(?!\.)[A-Za-z0-9._-]+\.yaml$/; // core's validate_recipes
 const SEED_B64URL = /^[A-Za-z0-9_-]{43}$/;
 const SEMVER =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
@@ -58,14 +58,14 @@ export interface PackageMetadata {
 }
 
 export interface ComputePackageInput {
-  /** The package id, e.g. `com.example.pipeline`. */
+  /** The package id, e.g. `com.example.compute`. */
   package: string;
   /** The release's version, a semver such as `1.0.0`. */
   version: string;
-  /** The compute component (a `calimero:app` WASM component); none for a package of only pipelines. */
-  compute?: Uint8Array;
-  /** Pipeline YAML files, each at `pipelines/<name>.yaml`; without `compute`, every step names a registry module. */
-  pipelines: { path: string; source: string }[];
+  /** The compute component (a `calimero:app` WASM component). */
+  compute: Uint8Array;
+  /** Recipe YAML files, each at `recipes/<name>.yaml`: signed with the package and never interpreted. */
+  recipes?: { path: string; source: string }[];
   metadata?: PackageMetadata;
 }
 
@@ -223,19 +223,6 @@ function checkPathComponent(value: string, field: string): void {
   if (value.length >= 2 && value[1] === ':') throw new Error(`${field} appears to be an absolute path`);
 }
 
-// core's validate_artifact_path, then the layout a pipeline file must have.
-function checkPipelinePath(value: string, field: string): void {
-  if (!value) throw new Error(`${field} is empty`);
-  if (value.includes('\0')) throw new Error(`${field} contains null byte`);
-  if (value.includes('\\')) throw new Error(`${field} contains backslash (use forward slashes)`);
-  if (value.startsWith('/')) throw new Error(`${field} is an absolute path`);
-  if (value[1] === ':') throw new Error(`${field} appears to be an absolute Windows path`);
-  if (value.split('/').includes('..')) throw new Error(`${field} contains path traversal component '..'`);
-  if (!PIPELINE_PATH.test(value) || utf8(value).length > 100) {
-    throw new Error(`${field} must be pipelines/<name>.yaml (A-Z a-z 0-9 . _ -), at most 100 bytes`);
-  }
-}
-
 const METADATA_STRINGS = ['name', 'description', 'author', 'icon', 'license', 'category', 'guide'] as const;
 
 // Copies only the known string fields into a fresh object, so what is signed is what is archived.
@@ -305,7 +292,7 @@ export async function checkPackage(tar: Uint8Array, publicKey: Uint8Array): Prom
   const manifest = JSON.parse(new TextDecoder().decode(raw));
   await verifyManifestSignature(manifest);
   if (manifest.signature.publicKey !== b64url(publicKey)) throw new Error('the manifest is not signed by the publisher key');
-  const declared = [...(manifest.compute ? [manifest.compute] : []), ...(manifest.pipelines ?? [])];
+  const declared = [...(manifest.compute ? [manifest.compute] : []), ...(manifest.recipes ?? [])];
   const names = ['manifest.json', ...declared.map((a) => a.path)];
   if (names.length !== entries.size || names.some((n) => !entries.has(n))) {
     throw new Error('the archive does not hold exactly the files its manifest declares');
@@ -338,11 +325,10 @@ async function signerOf(key: PackKey, seed: Uint8Array | undefined, publicKey: U
 }
 
 /**
- * A signed compute-only `.mpk`: `manifest.json`, `compute.wasm` and the pipelines, as a tar.gz; with no
- * `compute`, a package of only pipelines (`manifest.json` and the pipelines), as `meroctl app pack --pipeline` packs it.
+ * A signed compute `.mpk`: `manifest.json`, `compute.wasm` and the recipes, as a tar.gz.
  * Refuses what core's node refuses at install, with core's messages, and checks its own output
  * before returning. It cannot check what the node compiles: that the component declares
- * compute methods and that the pipelines fit them.
+ * compute methods.
  */
 export async function packComputePackage(input: ComputePackageInput, key: PackKey): Promise<Uint8Array> {
   // Everything up to the first await copies and validates, so the caller's buffers cannot change under us.
@@ -376,15 +362,30 @@ function checkArchiveSize(sizes: number[]): void {
   }
 }
 
+// core's validate_recipes: how many, which paths, how large; the files as archive entries.
+function checkRecipes(recipes: { path: string; source: string }[]): [string, Uint8Array][] {
+  if (recipes.length > MAX_RECIPES_PER_PACKAGE) {
+    throw new Error(`bundle declares ${recipes.length} recipes, at most ${MAX_RECIPES_PER_PACKAGE} are allowed`);
+  }
+  const seen = new Set<string>();
+  return recipes.map(({ path, source }) => {
+    if (!RECIPE_PATH.test(path)) {
+      throw new Error(`recipe '${path}' is not recipes/<name>.yaml, with a name of letters, digits, '-', '_' and '.'`);
+    }
+    if (seen.has(path)) throw new Error(`recipe '${path}' is declared twice`);
+    seen.add(path);
+    const bytes = utf8(source);
+    if (bytes.length > MAX_RECIPE_BYTES) throw new Error(`recipe '${path}' exceeds the ${MAX_RECIPE_BYTES} byte cap`);
+    return [path, bytes];
+  });
+}
+
 // Validates the input and returns copies of what it archives, with the unsigned manifest.
 function prepare(input: ComputePackageInput) {
   checkPathComponent(input.package, 'package');
   checkPathComponent(input.version, 'appVersion');
   if (!SEMVER.test(input.version)) throw new Error(`appVersion '${input.version}' is not a semantic version`);
-  if (!input.compute?.length && !input.pipelines.length) throw new Error('the package ships no WASM');
-  if (input.pipelines.length > MAX_PIPELINES_PER_PACKAGE) {
-    throw new Error(`bundle declares ${input.pipelines.length} pipelines, at most ${MAX_PIPELINES_PER_PACKAGE} are allowed`);
-  }
+  if (!input.compute?.length) throw new Error('the package ships no WASM');
   const compute = input.compute?.length ? Uint8Array.from(input.compute) : undefined;
   if (compute) {
     checkArchiveSize([compute.length]);
@@ -392,14 +393,7 @@ function prepare(input: ComputePackageInput) {
       throw new Error('compute: not a WASM component (an SDK 0.12 core module is refused by the node)');
     }
   }
-  const files = input.pipelines.map((p, i): [string, Uint8Array] => {
-    checkPipelinePath(p.path, `pipelines[${i}].path`);
-    return [p.path, utf8(p.source)];
-  });
-  const big = files.find(([, b]) => b.length > MAX_PIPELINE_BYTES);
-  if (big) throw new Error(`pipeline '${big[0]}' exceeds the ${MAX_PIPELINE_BYTES} byte cap`);
-  const lower = files.map(([n]) => n.toLowerCase());
-  if (new Set(lower).size !== files.length) throw new Error('two pipelines have the same path');
+  const files = checkRecipes(input.recipes ?? []);
   const metadata = input.metadata === undefined ? undefined : normalizeMetadata(input.metadata);
   const manifest: { [key: string]: Json } = {
     version: '1.0',
@@ -408,7 +402,7 @@ function prepare(input: ComputePackageInput) {
     minRuntimeVersion: MIN_RUNTIME_VERSION,
     ...(metadata ? { metadata } : {}),
     ...(compute ? { compute: artifact('compute.wasm', compute) } : {}),
-    ...(files.length ? { pipelines: files.map(([n, b]) => artifact(n, b)) } : {}),
+    ...(files.length ? { recipes: files.map(([n, b]) => artifact(n, b)) } : {}),
   };
   return { manifest, compute, files };
 }

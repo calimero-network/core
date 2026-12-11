@@ -3,7 +3,7 @@
 //! the job node. The leader and the job node both build and check them here, so the signed
 //! bytes are defined once.
 
-use calimero_client::receipt::ReportFields;
+use calimero_client::receipt::{job_assignment_message, FileRef, JobAssignment, ReportFields};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use eyre::{bail, eyre, Result as EyreResult};
 use serde::{Deserialize, Serialize};
@@ -94,7 +94,7 @@ pub struct Assignment {
     /// Hex SHA-256 of the component.
     pub bundle: String,
     pub caller: Caller,
-    /// The app's owner as it was when the run started.
+    /// The app's owner as it was when the attempt was assigned.
     pub owner: String,
     /// The run's fixed clock.
     pub start_ts_ms: u64,
@@ -201,9 +201,40 @@ fn push_segments(m: &mut Vec<u8>, segments: &[String]) -> EyreResult<()> {
     Ok(())
 }
 
-/// SHA-256 of [`assignment_message`]: what a report is signed for.
+/// The bytes of `caller` as an assignment encodes it.
+pub(crate) fn caller_bytes(caller: &Caller) -> EyreResult<Vec<u8>> {
+    let mut out = Vec::new();
+    push_caller(&mut out, caller)?;
+    Ok(out)
+}
+
+/// What a report's digest hashes of `a`: all of it but the token and the wrapped seed.
+pub fn assignment_evidence(a: &Assignment) -> EyreResult<JobAssignment> {
+    Ok(JobAssignment {
+        method: a.method.clone(),
+        args_sha256: hex::encode(calimero_identity::sha256(&a.args)),
+        bundle: a.bundle.clone(),
+        caller: hex::encode(caller_bytes(&a.caller)?),
+        owner: a.owner.clone(),
+        start_ts_ms: a.start_ts_ms.to_string(),
+        fuel: a.budget.fuel.to_string(),
+        memory_mib: a.budget.memory_mib,
+        wall_secs: a.budget.wall_secs,
+        inputs: (a.inputs.iter())
+            .map(|i| FileRef {
+                id: i.id.clone(),
+                size: i.size,
+                sha256: i.sha256.clone(),
+            })
+            .collect(),
+    })
+}
+
+/// The SHA-256 a report is signed for: that of [`job_assignment_message`] over the assignment's
+/// public fields, so the receipt shows what it hashes without the run's token or seed.
 pub fn assignment_digest(a: &Assignment) -> EyreResult<[u8; 32]> {
-    Ok(calimero_identity::sha256(&assignment_message(a)?))
+    let message = job_assignment_message(&a.app, &a.run, a.attempt, &assignment_evidence(a)?)?;
+    Ok(calimero_identity::sha256(&message))
 }
 
 /// The signature (hex) of `assignment` under the cluster identity key.
@@ -976,5 +1007,18 @@ mod tests {
         assert_eq!(usage.gib_micros, 6_000_000);
         assert!((usage.gib_seconds() - 6.0).abs() < f64::EPSILON);
         assert_eq!(usage.fuel, 7);
+    }
+
+    /// An earlier release's job node signs its report over the SHA-256 of the whole assignment
+    /// message; the leader now holds a report to the digest of the public fields, so it refuses one.
+    #[test]
+    fn a_report_signed_over_the_old_whole_message_digest_is_not_the_assignments() {
+        let a = sample_assignment();
+        let old = calimero_identity::sha256(&assignment_message(&a).unwrap());
+        let new = assignment_digest(&a).unwrap();
+        assert_ne!(old, new);
+        let signed = sign_report(&key(7), &old, &report()).unwrap();
+        assert!(!verify_report(&public(7), &new, &report(), &signed));
+        assert!(verify_report(&public(7), &old, &report(), &signed));
     }
 }

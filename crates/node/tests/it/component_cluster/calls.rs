@@ -955,7 +955,7 @@ async fn a_logged_run_waiting_in_a_host_call_holds_up_no_apply_or_read_of_its_ap
                 let entry = calimero_node::component::encode_entry(
                     &calimero_node::component::ComponentCmd::Barrier,
                 );
-                g.write(entry).await.unwrap();
+                g.write(entry, calimero_log::testing::soon()).await.unwrap();
                 at.elapsed()
             })
         };
@@ -1052,7 +1052,7 @@ async fn a_call_whose_app_moved_on_while_it_ran_runs_again_and_answers_once() {
         let entry = calimero_node::component::encode_entry(
             &calimero_node::component::ComponentCmd::Barrier,
         );
-        g.write(entry).await.unwrap();
+        g.write(entry, calimero_log::testing::soon()).await.unwrap();
     };
     let (busy, answer, ()) = tokio::join!(busy, call, barrier);
     assert_eq!(busy.unwrap_err().code(), Some("TIMEOUT"));
@@ -1094,15 +1094,19 @@ async fn a_confirm_method_a_stale_front_missed_still_asks_for_a_passkey() {
     let leader = c.app_leader(&app).unwrap();
     let g = c.nodes[leader].as_ref().unwrap().node.hosted(&app).unwrap();
     let _p = g
-        .propose(|m, _| {
-            calimero_log::Proposal::Append(calimero_node::component::encode_entry(
-                &calimero_node::component::ComponentCmd::Upgrade {
-                    bundle: kv.clone(),
-                    compute_bundle: None,
-                    base_index: m.state.last_index,
-                },
-            ))
-        })
+        .propose(
+            |m, _| {
+                calimero_log::Proposal::Append(calimero_node::component::encode_entry(
+                    &calimero_node::component::ComponentCmd::Upgrade {
+                        bundle: kv.clone(),
+                        compute_bundle: None,
+                        job_delivery: None,
+                        base_index: m.state.last_index,
+                    },
+                ))
+            },
+            calimero_log::testing::soon(),
+        )
         .await
         .unwrap();
     drop(g);

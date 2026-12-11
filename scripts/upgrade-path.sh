@@ -12,7 +12,8 @@
 # Steps: read the pinned release (a `hard-cutover:` line reports the cutover and stops);
 # fetch its merod, meroctl (and mero-sign, for a release that shipped it) and kv fixture (scripts/fetch-release.sh) and build
 # its compute fixture from its tag (scripts/build-release-fixtures.sh); build this tree's
-# merod and meroctl, and kv with that meroctl (signed as kv 2.0.0, the app upgrade), in the
+# merod and meroctl, and kv with that meroctl (signed as kv 2.0.0, the app upgrade) and the compute
+# fixture (signed as 2.0.0, for deep cases seeded after the roll), in the
 # background beside the release's fixtures and the test's seed; the test waits for that build
 # before the roll.
 # A pinned tag that does not exist yet is reported and not run; a tag whose release
@@ -26,6 +27,24 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 cd "$ROOT"
 TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
 FROM_DIR="$TARGET/upgrade-from"
+BUILD_LOG="$TARGET/upgrade-path-build.log"
+BUILD_STATUS="$TARGET/upgrade-path-build.status"
+rm -f "$BUILD_STATUS"
+BUILD_PID=""
+
+# setup-rust-ci records HEAD in $RUNNER_TEMP/ci-cache-commit/commit as the commit the
+# cached target dir was built from, and on master this job saves that cache. That holds
+# only once this tree's build has finished: a run that stops before (a `hard-cutover:` or
+# untagged pin, a failed or stopped build) forgets the commit, so the next restore counts
+# every file as changed instead of trusting an older tree's crates as this one's.
+# shellcheck disable=SC2329 # the EXIT trap below runs it
+on_exit() {
+  if [ -n "$BUILD_PID" ]; then kill "$BUILD_PID" 2>/dev/null || true; fi
+  if [ -n "${RUNNER_TEMP:-}" ] && [ "$(cat "$BUILD_STATUS" 2>/dev/null || echo 1)" != 0 ]; then
+    rm -f "$RUNNER_TEMP/ci-cache-commit/commit"
+  fi
+}
+trap on_exit EXIT
 SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
 
 # Every case loads and describes itself for the coverage matrix (which the docs site writes
@@ -69,11 +88,6 @@ fi
 # This tree's binaries and fixtures build in the background, from here on beside the release's
 # fixtures and then the old cluster's boot and seed (which need only the fetched release); the
 # test waits for them before the roll.
-BUILD_LOG="$TARGET/upgrade-path-build.log"
-BUILD_STATUS="$TARGET/upgrade-path-build.status"
-RELEASE_FIXTURES_DONE="$TARGET/upgrade-path-release-fixtures.done"
-rm -f "$BUILD_STATUS" "$RELEASE_FIXTURES_DONE"
-
 build_this_tree() {
   cargo build --release -p merod -p meroctl
   MEROCTL="$TARGET/release/meroctl"
@@ -81,34 +95,29 @@ build_this_tree() {
   "$MEROCTL" app build apps/fixture-kv --out "$TARGET/app-components/kv.wasm"
   "$MEROCTL" app pack --wasm "$TARGET/app-components/kv.wasm" \
     --package com.calimero.kv-store --app-version 2.0.0 --out "$TARGET/upgrade-path-fixtures/kv-next.mpk"
-  until [ -e "$RELEASE_FIXTURES_DONE" ]; do sleep 1; done
-  # The pipeline cases' package, installed on the old release: the compute component the
-  # release's own tools built from its tag (build-release-fixtures.sh), so it imports no
-  # calimero:app version newer than that release knows, and the release's fanout pipeline.
-  # An older release keeps its test fixtures under apps/v2-fixtures/.
-  FANOUT="$FROM_DIR/src/apps/fixture-compute/pipelines/fanout.yaml"
-  [ -e "$FANOUT" ] || FANOUT="$FROM_DIR/src/apps/v2-fixtures/compute/pipelines/fanout.yaml"
-  "$MEROCTL" app pack --compute "$FROM_DIR/compute-compute.wasm" \
-    --pipeline "$FANOUT" \
-    --package com.calimero.upgrade.pipelines --app-version 1.0.0 --out "$TARGET/upgrade-path-fixtures/pipelines.mpk"
+  # This tree's compute fixture, for a deep case seeded after the roll (its `since` after the release).
+  "$MEROCTL" app build apps/fixture-compute --out "$TARGET/app-components/compute-app.wasm" \
+    --compute-out "$TARGET/app-components/compute-compute.wasm"
+  "$MEROCTL" app pack --wasm "$TARGET/app-components/compute-app.wasm" \
+    --compute "$TARGET/app-components/compute-compute.wasm" \
+    --package com.calimero.compute-fixture --app-version 2.0.0 --out "$TARGET/upgrade-path-fixtures/compute-next.mpk"
 }
 
 # The exit trap leaves the build's exit status where the test looks for it.
 ( trap 'echo $? >"$BUILD_STATUS"' EXIT; build_this_tree ) >"$BUILD_LOG" 2>&1 &
 BUILD_PID=$!
-# A failure below ends the script: stop waiting for the fixtures it never made.
-trap 'kill "$BUILD_PID" 2>/dev/null || true' EXIT
+# A failure below ends the script: on_exit stops the build.
 
 scripts/build-release-fixtures.sh "$FROM" "$FROM_DIR"
 # The deep cases' components and packages, from the same tag and tools.
 scripts/build-upgrade-deep-fixtures.sh "$FROM_DIR"
-touch "$RELEASE_FIXTURES_DONE"
 
 status=0
 python3 -I crates/node/tests/fault/upgrade_path.py --governance "${GOVERNANCE:-open}" --nodes "${NODES:-3}" \
   --from-dir "$FROM_DIR" \
   --to-merod "$TARGET/release/merod" --to-meroctl "$TARGET/release/meroctl" \
-  --kv-next "$TARGET/upgrade-path-fixtures/kv-next.mpk" --pipelines-mpk "$TARGET/upgrade-path-fixtures/pipelines.mpk" \
+  --kv-next "$TARGET/upgrade-path-fixtures/kv-next.mpk" \
+  --compute-next "$TARGET/upgrade-path-fixtures/compute-next.mpk" \
   --build-status "$BUILD_STATUS" \
   --workdir "$TARGET/upgrade-path" --json "$TARGET/upgrade-path.json" || status=$?
 

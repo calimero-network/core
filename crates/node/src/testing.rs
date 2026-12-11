@@ -6,9 +6,6 @@ use std::time::Duration;
 /// The tag of the state rows that hold a blob record.
 pub const BLOB_ROWS: u8 = crate::app::rows::CBLOB;
 
-/// The tag of the state rows that hold a run scope.
-pub const RUN_SCOPE_ROWS: u8 = crate::app::rows::CRUNSCOPE;
-
 /// Nodes whose `/attestation` answers late, by public URL.
 static SLOW_ATTESTATION: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
 
@@ -280,16 +277,6 @@ pub fn view_stream_load_budget(data_dir: &std::path::Path, mib: u64) {
     VIEW_STREAM_LOAD_BUDGET.set(data_dir, mib);
 }
 
-/// The scope checks a node lets pass before every file of a view stream reads as scope-lost.
-pub(crate) static VIEW_STREAM_SCOPE: PerNode<usize> = PerNode::new();
-
-/// Make the files the view streams of the node whose data directory is `data_dir` read be
-/// run-scoped files whose scope is gone from the `checks`th check on. Set it in
-/// `Cluster::start_with`'s `configure`.
-pub fn view_stream_scope_lost_after(data_dir: &std::path::Path, checks: usize) {
-    VIEW_STREAM_SCOPE.set(data_dir, checks);
-}
-
 /// The grace before a non-member's stream is cut without a confirmation of bytes egress.
 pub(crate) static EGRESS_GRACE: PerNode<Duration> = PerNode::new();
 
@@ -433,35 +420,6 @@ pub fn export_probe_deadline(data_dir: &std::path::Path, deadline: Duration) {
     EXPORT_PROBE.set(data_dir, deadline);
 }
 
-/// The leader lookups an export lets pass before it answers a file with a run scope.
-pub(crate) static EXPORT_SCOPE: PerNode<usize> = PerNode::new();
-
-/// Make the node whose data directory is `data_dir` answer the files an export looks up as
-/// run-scoped from the `lookups`th lookup on. Set it in `Cluster::start_with`'s `configure`.
-pub fn export_scope_after(data_dir: &std::path::Path, lookups: usize) {
-    EXPORT_SCOPE.set(data_dir, lookups);
-}
-
-/// The leader's `record` of a file an export asks about, with a run scope set from the lookup
-/// [`export_scope_after`] names on.
-pub(crate) fn scope_export_record(
-    data_dir: &std::path::Path,
-    record: Option<Option<(u64, crate::component::blobs::FileSeal)>>,
-) -> Option<Option<(u64, crate::component::blobs::FileSeal)>> {
-    let scoped = EXPORT_SCOPE.update(data_dir, |left| {
-        let scoped = *left == 0;
-        *left = left.saturating_sub(1);
-        scoped
-    });
-    match record {
-        Some(Some((size, mut seal))) if scoped == Some(true) => {
-            seal.scope = Some("run".to_owned());
-            Some(Some((size, seal)))
-        }
-        other => other,
-    }
-}
-
 /// The `(files, state bytes, time)` a whole-app export of nodes that allow less is built within.
 pub(crate) static EXPORT_BUILD: PerNode<(usize, u64, Duration)> = PerNode::new();
 
@@ -515,6 +473,20 @@ fn toggle(list: &Mutex<Vec<std::path::PathBuf>>, data_dir: &std::path::Path, on:
 
 fn is_on(list: &Mutex<Vec<std::path::PathBuf>>, data_dir: &std::path::Path) -> bool {
     list.lock().is_ok_and(|l| l.iter().any(|d| d == data_dir))
+}
+
+/// Data directories whose node keeps the app groups it is no longer meant to hold.
+static KEPT_APP_GROUPS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+/// Make the node whose data directory is `data_dir` keep every app group it holds when it
+/// is no longer meant to (`Node::reconcile` drops none), as it does until its next reconcile
+/// pass: a group a restore moved its app out of stays beside the app's new group.
+pub fn keep_app_groups(data_dir: &std::path::Path, on: bool) {
+    toggle(&KEPT_APP_GROUPS, data_dir, on);
+}
+
+pub(crate) fn app_groups_kept(data_dir: &std::path::Path) -> bool {
+    is_on(&KEPT_APP_GROUPS, data_dir)
 }
 
 /// Make the node whose data directory is `data_dir` leave queued xcalls undelivered.
@@ -731,61 +703,6 @@ pub fn shift_update_clock(secs: u64) {
 /// The shift [`shift_update_clock`] set.
 pub(crate) fn update_clock_shift() -> u64 {
     UPDATE_CLOCK_SHIFT.load(std::sync::atomic::Ordering::SeqCst)
-}
-
-/// Nodes whose leader answers a run list without the pipelines a key names, by public URL.
-static EVERY_RUN: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-/// Make the node at `public_url`, as an app's leader, ignore the pipeline names a pipeline key's
-/// run list asks for, so a test sees the API keep only the runs the key reaches.
-pub fn list_every_run(public_url: &str, on: bool) {
-    if let Ok(mut l) = EVERY_RUN.lock() {
-        l.retain(|u| u != public_url);
-        if on {
-            l.push(public_url.to_owned());
-        }
-    }
-}
-
-/// Whether [`list_every_run`] is on for the node at `public_url`.
-pub(crate) fn lists_every_run(public_url: &str) -> bool {
-    EVERY_RUN
-        .lock()
-        .is_ok_and(|l| l.iter().any(|u| u == public_url))
-}
-
-/// Nodes whose leader ignores the `fileIds` ask of a pipeline key's file read, as an older leader
-/// does, by public URL.
-static NO_FILE_IDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-/// Make the node at `public_url`, as an app's leader, answer a `fileIds` ask as a run list.
-pub fn ignore_file_ids(public_url: &str, on: bool) {
-    if let Ok(mut l) = NO_FILE_IDS.lock() {
-        l.retain(|u| u != public_url);
-        if on {
-            l.push(public_url.to_owned());
-        }
-    }
-}
-
-/// Whether [`ignore_file_ids`] is on for the node at `public_url`.
-pub(crate) fn ignores_file_ids(public_url: &str) -> bool {
-    NO_FILE_IDS
-        .lock()
-        .is_ok_and(|l| l.iter().any(|u| u == public_url))
-}
-
-/// The scans of a pipeline key's reachable files the API has made in this process.
-static KEY_SCANS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Counts one scan of the runs a pipeline key's files come from.
-pub(crate) fn count_key_scan() {
-    let _prev = KEY_SCANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// How many such scans the API has made, so a test sees what a read costs the leader.
-pub fn key_scans() -> u64 {
-    KEY_SCANS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Raft groups a node refuses every Raft message for, by its public URL.

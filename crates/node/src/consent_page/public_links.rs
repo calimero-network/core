@@ -62,7 +62,7 @@ pub(super) enum LinkAction {
     },
 }
 
-fn bounded(what: &str, v: &str) -> Result<(), ApiError> {
+pub(super) fn bounded(what: &str, v: &str) -> Result<(), ApiError> {
     if v.is_empty() || v.len() > MAX_LINK_SUBJECT_BYTES {
         return Err(ApiError::bad_request(
             "BAD_REQUEST",
@@ -73,7 +73,7 @@ fn bounded(what: &str, v: &str) -> Result<(), ApiError> {
 }
 
 /// The instance's name as the page shows it.
-fn app_name(app: &crate::types::AppRecord) -> String {
+pub(super) fn app_name(app: &crate::types::AppRecord) -> String {
     if app.name.is_empty() {
         app.app_id.clone()
     } else {

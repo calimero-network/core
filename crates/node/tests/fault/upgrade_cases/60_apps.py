@@ -124,11 +124,19 @@ class AccessKinds(DeepCase):
                 lambda app=app: anyone(w, "POST", f"apps/{app}/views", {"method": "get", "args": {"key": "k"}}))
         return out
 
-    def check(self, w, s):
+    def during_mix(self, w, s):
+        self.check(w, s, mixed=True)
+
+    def check(self, w, s, mixed=False):
         ace = person(w, "ace")
         for kind, app in s["apps"].items():
             eq(ace.get(f"apps/{app}").get("grants"), s["grants"][kind], f"the {kind} instance's grants")
-        same_decisions(self._decide(w, s), s["decisions"], "access kinds")
+        got = self._decide(w, s)
+        if mixed:
+            # An outsider's call answered by a leader still on the old release is refused until the cluster version advances.
+            got = {k: s["decisions"][k] if v == "FEATURE_NOT_ACTIVE" and s["decisions"][k] == "ok" else v
+                   for k, v in got.items()}
+        same_decisions(got, s["decisions"], "access kinds")
 
     def exercise(self, w, s):
         ace, mo, lis = people(w, "ace", "mo", "lis")

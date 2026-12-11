@@ -442,6 +442,13 @@ impl Rooms {
         Ok(())
     }
 
+    /// Receives a job's delivered file: answers how many files came with the delivery.
+    #[app::job_delivery]
+    pub fn on_delivered(&mut self, delivery: compute::JobDelivery) -> app::Result<u32> {
+        let _ = delivery;
+        Ok(u32::try_from(files::received().len()).unwrap_or(u32::MAX))
+    }
+
     fn slot_taken(&self, room_id: &str, start: u64) -> app::Result<bool> {
         let page = self.bookings.find(
             "byStart",

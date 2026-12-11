@@ -354,6 +354,18 @@ An in-memory ES256 passkey for scripts and tests against development clusters.
 `credential_id` is its credential id. Anything with `create(options)` and
 `get(challenge)` can stand in for it.
 
+## `verify_job_receipt`
+
+```python
+verify_job_receipt(answer_json, key_hex, expected_app, expected_job, min_version=2, skip_runs=False)
+```
+
+Checks a job receipt (`client.json.apps.job_receipt_receipt(app=..., job=..., version=2)`) offline.
+`answer_json` is the route's answer as JSON text, `key_hex` the answering node's receipt key from `verify_app_cluster`, and `expected_app`, `expected_job` and `min_version` (2 unless given) what the caller asked for.
+`skip_runs=True` skips the check of every run and answers no job keys; version 1 is taken only with `min_version=1` and `skip_runs=True`.
+Answers `{"receipt": {...}, "keys": {job_key: node}}`, or raises `ValueError` unless the key signed the receipt, it is of that app and job at that version or later, and every run's proof holds.
+The job keys' attestations are not checked here.
+
 ## `VERSION`
 
 The package version, as a string.

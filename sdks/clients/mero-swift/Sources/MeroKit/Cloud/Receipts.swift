@@ -5,15 +5,15 @@ import Foundation
 import FoundationNetworking
 #endif
 
-// Checking a pipeline run's receipt as core's `calimero-client` does
+// Checking a job's receipt as core's `calimero-client` does
 // (`Client::verify_app_cluster`, `attest::verify_receipt_key`,
-// `Client::verify_receipt`): the receipt is signed by the answering node's
-// receipt key, and that key is one every replica's quote attests, bound to the
-// cluster and node the entry node names. A quote of the unbound
-// `receipt-key.v2` form is never accepted. A version 2 receipt also proves
-// each job's report: its job key signed what the proof says, and a job node's
-// quote under the client's policy binds that key, node, cluster and cluster
-// identity. Port of mero-js `client/receipts.ts`.
+// `receipt::verify_signed_job_receipt`): the receipt is signed by the
+// answering node's receipt key, and that key is one every replica's quote
+// attests, bound to the cluster and node the entry node names. A quote of the
+// unbound `receipt-key.v2` form is never accepted. A version 2 receipt also
+// proves each run's report: its job key signed what the proof says, and a job
+// node's quote under the client's policy binds that key, node, cluster and
+// cluster identity. Port of mero-js `client/receipts.ts`.
 
 /// A receipt, or an attestation it rests on, that does not check out.
 /// (mero-js throws a plain `Error` with the same messages.)
@@ -27,7 +27,7 @@ public struct ReceiptError: Error, LocalizedError, Sendable, Equatable, CustomSt
 }
 
 /// A file named by id, size and plaintext SHA-256 (hex). (== mero-js `FileRef`.)
-public struct ReceiptFileRef: Codable, Sendable, Equatable {
+public struct ReceiptFileRef: Codable, Sendable, Equatable, Hashable {
     public var id: String
     public var size: UInt64
     public var sha256: String
@@ -56,13 +56,34 @@ public struct JobOutput: Codable, Sendable, Equatable {
     }
 }
 
+/// What a job run's assignment digest hashes besides the app, run and attempt
+/// its proof names: every field of the assignment but the run token and the
+/// wrapped noise seed. The argument bytes are given by hash, and `caller` is the
+/// assignment's encoding of the caller, in lowercase hex. (== mero-js `JobAssignment`.)
+public struct JobAssignment: Codable, Sendable, Equatable {
+    public var method: String
+    public var argsSha256: String
+    public var bundle: String
+    public var caller: String
+    public var owner: String
+    public var startTsMs: String
+    public var fuel: String
+    public var memoryMib: UInt32
+    public var wallSecs: UInt32
+    public var inputs: [ReceiptFileRef]
+}
+
 /// The rest of what a job's report signs: the result's hash, the failure
-/// text, each output's segment hashes, the module log. (== mero-js `JobEvidence`.)
+/// text, each output's segment hashes, the module log, and what its assignment
+/// digest hashes. (== mero-js `JobEvidence`.)
 public struct JobEvidence: Codable, Sendable, Equatable {
     public var resultSha256: String
     public var message: String?
     public var segments: [[String]]
     public var log: JobOutput?
+    public var assignment: JobAssignment?
+    /// What the run was started as: `<method>`, or `<package>@<version>:<method>` (version 2 only).
+    public var reference: String?
 }
 
 /// What one step run's proof records: which job node ran which assignment,
@@ -84,69 +105,47 @@ public struct StepRunProof: Codable, Sendable, Equatable {
     public var job: JobEvidence?
 }
 
-/// A run answered from the step cache: it ran nothing, so it has no proof. (== mero-js `CachedRun`.)
-public struct CachedRun: Codable, Sendable, Equatable {
+/// A file a job's runner delivered to its app. (== core `Delivered`.)
+public struct ReceiptDelivered: Codable, Sendable, Equatable {
     public var index: UInt32
-    public var cached: Bool
-    public var cacheKey: String
+    public var name: String
+    public var file: ReceiptFileRef
 }
 
-/// One run of a step: cached, or proven. (Core's untagged `RunEntry`.)
-public enum ReceiptRun: Codable, Sendable, Equatable {
-    case cached(CachedRun)
-    case proof(StepRunProof)
-
-    public init(from decoder: Decoder) throws {
-        if let cached = try? CachedRun(from: decoder) {
-            self = .cached(cached)
-        } else {
-            self = .proof(try StepRunProof(from: decoder))
-        }
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        switch self {
-        case .cached(let run): try run.encode(to: encoder)
-        case .proof(let run): try run.encode(to: encoder)
-        }
-    }
-
-    var index: UInt32 {
-        switch self {
-        case .cached(let run): return run.index
-        case .proof(let run): return run.index
-        }
-    }
+/// What a job used in all, as decimal strings. (== core `JobUsage`.)
+public struct JobReceiptUsage: Codable, Sendable, Equatable {
+    public var fuel: String
+    public var wallMs: String
 }
 
-/// One step of a receipt. (== mero-js `StepReceipt`.)
-public struct StepReceipt: Codable, Sendable, Equatable {
-    public var status: String
-    public var reason: String?
-    public var runs: [ReceiptRun]
-}
-
-/// What the node states about a finished pipeline run (core's
-/// `PipelineReceipt`), as parsed from the bytes its signature covers.
-/// `cluster` is the cluster identity key, hex. (== mero-js `PipelineReceipt`.)
-public struct PipelineReceipt: Codable, Sendable, Equatable {
+/// What the node states about an ended job (core's `JobReceipt`), as parsed
+/// from the bytes its signature covers. `cluster` is the cluster identity key, hex.
+public struct JobReceipt: Codable, Sendable, Equatable {
     public var version: UInt32
     public var cluster: String
     public var app: String
-    public var run: String
-    public var pipeline: String
+    public var job: String
     public var release: String
-    public var pipelineHash: String
-    public var modules: [String: String]
-    public var inputs: [String: [ReceiptFileRef]]
-    public var params: [String: JSONValue]
+    public var runner: String
     public var state: String
-    public var startTsMs: UInt64
-    public var endTsMs: UInt64
-    public var steps: [String: StepReceipt]
-    public var costSoFar: String?
+    public var reason: String?
+    public var createdTsMs: UInt64
+    /// The submitter as a run's assignment encodes its caller, hex (version 2 only).
+    public var submitter: String?
+    /// The app's owner every run's assignment names (version 2 only).
+    public var owner: String?
+    public var yaml: ReceiptFileRef
+    public var inputs: [ReceiptFileRef]
+    public var modules: [String: String]
+    public var deliveries: [ReceiptDelivered]
+    public var runs: [StepRunProof]
+    public var usage: JobReceiptUsage
     /// Each job key a proof names, its job node's attestation (version 2 only).
     public var jobAttestations: [String: JSONValue]?
+    /// The job this one resumed.
+    public var resumedFrom: String?
+    /// Proofs of the step runs inherited from the jobs it resumed, by (job id, start position).
+    public var inherited: [StepRunProof]?
 }
 
 /// Every replica of an app, attested: its receipt key by node id, the
@@ -194,16 +193,28 @@ public struct ReportFields: Codable, Sendable, Equatable {
 
 // MARK: - Bindings
 
-private let pipelineReceiptDomain = Data("calimero.pipeline.receipt.v1\0".utf8)
+private let jobReceiptDomain = Data("calimero.job.receipt.v1\0".utf8)
 private let jobReportDomain = Data("calimero.compute.report.v1\0".utf8)
 private let jobReportLogDomain = Data("calimero.compute.report.log.v1\0".utf8)
+private let jobAssignmentDomain = Data("calimero.compute.assignment.digest.v1\0".utf8)
 private let jobKeyDomain = Data("calimero.tee-attest.job-key.v1".utf8)
 private let receiptKeyDomain = Data("calimero.tee-attest.receipt-key.v3".utf8)
+private let receiptVersionSigned: UInt32 = 1
 private let receiptVersionJobs: UInt32 = 2
+/// The `modules` name of the app's own compute component.
+private let selfModule = "self"
 private let jobFailReasons: Set<String> = ["fuel", "memory", "trap", "app-error", "integrity", "cancelled"]
 private let leaderFailReasons: Set<String> = ["lost", "refused", "timeout", "quota", "not-granted", "too-large"]
 /// Leader reasons whose proof may carry the job's signed report of the same reason (a wall-capped attempt).
 private let signedLeaderReasons: Set<String> = ["timeout"]
+
+/// Equality by code units: Swift's `String ==` folds canonical equivalents (the Kelvin sign equals "K").
+private func same(_ a: String, _ b: String) -> Bool { a.utf8.elementsEqual(b.utf8) }
+
+/// A file as a set member by the code units of its fields, which `ReceiptFileRef`'s `Hashable` does not use.
+private func fileKey(_ f: ReceiptFileRef) -> [[UInt8]] {
+    [Array(f.id.utf8), Array(String(f.size).utf8), Array(f.sha256.utf8)]
+}
 
 private func prefixed(_ text: String) -> Data {
     let bytes = Data(text.utf8)
@@ -282,9 +293,9 @@ private func nodeId(_ value: JSONValue?, _ label: String) throws -> UInt64 {
     return UInt64(n)
 }
 
-/// A decimal `u64` as the receipt spells usage: digits only.
+/// A decimal `u64` as the receipt spells usage: its digits without a leading zero.
 private func decimal(_ text: String) throws -> UInt64 {
-    guard !text.isEmpty, text.utf8.allSatisfy({ (0x30...0x39).contains($0) }), let n = UInt64(text) else {
+    guard text.utf8.allSatisfy({ (0x30...0x39).contains($0) }), let n = UInt64(text), String(n) == text else {
         throw ReceiptError("\(CanonicalJSON.quote(text)) is not a decimal integer")
     }
     return n
@@ -315,10 +326,29 @@ public func reportMessage(_ f: ReportFields) throws -> Data {
     return out
 }
 
-/// The bytes a receipt's signature covers (core's `receipt_message`): the
-/// domain, then the receipt's canonical JSON. (== mero-js `receiptMessage`.)
-public func receiptMessage(_ receipt: JSONValue) -> Data {
-    pipelineReceiptDomain + Data(ReceiptJCS.string(receipt).utf8)
+/// The bytes whose SHA-256 is a job run's assignment digest (core's
+/// `job_assignment_message`): the domain, the length-prefixed app and run, the
+/// attempt, the length-prefixed method, the hashes as their 32 bytes, the
+/// length-prefixed caller bytes and owner, the clock and budget big-endian, then
+/// the inputs (id, size, SHA-256) behind their count. (== mero-js `jobAssignmentMessage`.)
+public func jobAssignmentMessage(app: String, run: String, attempt: UInt32, _ a: JobAssignment) throws -> Data {
+    guard a.caller.utf8.count % 2 == 0, a.caller.utf8.allSatisfy(Hex.isLowerHexDigit),
+        let caller = try? Hex.decodeUnsized(a.caller, label: "caller")
+    else { throw ReceiptError("the caller is not lowercase hex") }
+    var out = jobAssignmentDomain + prefixed(app) + prefixed(run) + BigEndian.u32(attempt)
+    out += prefixed(a.method) + (try hashBytes(a.argsSha256)) + (try hashBytes(a.bundle))
+    out += BigEndian.u32(UInt32(caller.count)) + caller + prefixed(a.owner)
+    out += BigEndian.u64(try decimal(a.startTsMs)) + BigEndian.u64(try decimal(a.fuel))
+    out += BigEndian.u32(a.memoryMib) + BigEndian.u32(a.wallSecs) + BigEndian.u32(UInt32(a.inputs.count))
+    for input in a.inputs {
+        out += try hashBytes(input.id) + BigEndian.u64(input.size) + hashBytes(input.sha256)
+    }
+    return out
+}
+
+/// The bytes a job receipt's signature covers (core's `job_receipt_message`).
+public func jobReceiptMessage(_ receipt: JSONValue) -> Data {
+    jobReceiptDomain + Data(ReceiptJCS.string(receipt).utf8)
 }
 
 // MARK: - Verifying
@@ -408,12 +438,56 @@ func attestAppCluster(
     return AttestedCluster(keys: keys, governance: governance, cluster: cluster)
 }
 
-/// Whether `answer` (`GET /apps/{app}/pipeline-runs/{run}/receipt`'s
-/// `{ receipt, node, signature }`) is signed by `key` (core's
-/// `verify_pipeline_receipt`). Answers the receipt as parsed from the
-/// canonical bytes that were verified, checked against core's receipt
-/// schema. (== mero-js `verifyReceiptSignature`.)
-public func verifyReceiptSignature(_ answer: JSONValue, key: Data) throws -> PipelineReceipt {
+/// What a caller holds a job receipt to besides its signature: the app and job it is of, and the
+/// lowest version.
+public struct JobExpect: Sendable, Equatable {
+    public let app: String
+    public let job: String
+    public let minVersion: UInt32
+
+    /// `minVersion` defaults to 2: accepting a version 1 receipt is an explicit `minVersion: 1`.
+    public init(app: String, job: String, minVersion: UInt32 = 2) {
+        (self.app, self.job, self.minVersion) = (app, job, minVersion)
+    }
+}
+
+/// Whether `answer` (`GET /apps/{app}/jobs/{job}/receipt`'s `{ receipt, node, signature }`) is
+/// signed by `key` under the job receipt domain (core's `verify_signed_job_receipt`). Answers the
+/// receipt as parsed from the canonical bytes that were verified, checked against core's schema,
+/// of a known version (1 or 2), at least `expect.minVersion`, of `expect.app` and `expect.job`.
+public func verifyJobReceiptSignature(_ answer: JSONValue, key: Data, expect: JobExpect) throws -> JobReceipt {
+    let receipt: JobReceipt = try verifiedReceipt(answer, key: key, domain: jobReceiptDomain, what: "job receipt") {
+        try ReceiptSchema.jobReceipt($0, "receipt")
+    }
+    guard receipt.version == receiptVersionSigned || receipt.version == receiptVersionJobs else {
+        throw ReceiptError("version \(receipt.version) is not a job receipt version")
+    }
+    guard receipt.version >= expect.minVersion else {
+        throw ReceiptError("the receipt is version \(receipt.version), below the \(expect.minVersion) expected")
+    }
+    guard same(receipt.app, expect.app), same(receipt.job, expect.job) else {
+        throw ReceiptError(
+            "the receipt is of job \(receipt.job) of app \(receipt.app), not job \(expect.job) of app \(expect.app)")
+    }
+    return receipt
+}
+
+/// The one-call job receipt check (core's client): the signature, the app, job and version it is
+/// held to, then every run (``verifyJobRuns(_:)``), answering the receipt and each job key that
+/// signed a report with its node. A version 1 receipt (`expect.minVersion` 1) carries nothing the
+/// run checks can hold, so it is refused unless `skipRuns` opts out of them, which answers no keys.
+/// Whose key each is (``verifyJobRunAttestation``) is for the caller to verify.
+public func verifyJobReceipt(
+    _ answer: JSONValue, key: Data, expect: JobExpect, skipRuns: Bool = false
+) throws -> (receipt: JobReceipt, keys: [String: UInt64]) {
+    let receipt = try verifyJobReceiptSignature(answer, key: key, expect: expect)
+    guard !skipRuns else { return (receipt, [:]) }
+    return (receipt, try verifyJobRuns(receipt))
+}
+
+private func verifiedReceipt<T: Decodable>(
+    _ answer: JSONValue, key: Data, domain: Data, what: String, schema: (JSONValue) throws -> Void
+) throws -> T {
     guard case .object(let fields) = answer else { throw ReceiptError("the receipt answer is not an object") }
     if let unknown = fields.keys.sorted().first(where: { !["receipt", "node", "signature"].contains($0) }) {
         throw ReceiptError("the receipt answer's \(unknown) is not a known field")
@@ -421,7 +495,7 @@ public func verifyReceiptSignature(_ answer: JSONValue, key: Data) throws -> Pip
     let signature = try strictHex(fields["signature"], "the signature", 64)
     guard let receipt = fields["receipt"] else { throw ReceiptError("the receipt answer carries no receipt") }
     let canonical = Data(ReceiptJCS.string(receipt).utf8)
-    guard Ed25519.verify(publicKey: key, signature: signature, message: pipelineReceiptDomain + canonical) else {
+    guard Ed25519.verify(publicKey: key, signature: signature, message: domain + canonical) else {
         throw ReceiptError("the receipt is not signed by that key")
     }
     let parsed: JSONValue
@@ -430,11 +504,11 @@ public func verifyReceiptSignature(_ answer: JSONValue, key: Data) throws -> Pip
     } catch {
         throw ReceiptError("the receipt is not JSON")
     }
-    try ReceiptSchema.pipelineReceipt(parsed, "receipt")
+    try schema(parsed)
     do {
-        return try MeroJSON.decode(PipelineReceipt.self, from: canonical)
+        return try MeroJSON.decode(T.self, from: canonical)
     } catch {
-        throw ReceiptError("the receipt does not read as a pipeline receipt")
+        throw ReceiptError("the receipt does not read as a \(what)")
     }
 }
 
@@ -451,18 +525,11 @@ private func signedReason(_ outcome: String, reported: Bool) throws -> String?? 
     return reported && signedLeaderReasons.contains(reason) ? .some(reason) : nil
 }
 
-/// Checks one step run's proof (core's `check_proof`): it is the run the
-/// receipt's run, step and index name, and either the leader ended it (no
-/// report, outputs or usage) or its job node signed a report that says
-/// exactly what the proof says (a wall-capped `failed:timeout` may carry its
+/// Checks one run's proof (core's `check_report`): either the leader ended it
+/// (no report, outputs or usage) or its job node signed a report of `app` that
+/// says exactly what the proof says (a wall-capped `failed:timeout` may carry its
 /// job's signed `timeout` report). Answers the job key and node of a signed one.
-private func checkProof(
-    _ receipt: PipelineReceipt, _ step: String, _ p: StepRunProof
-) throws -> (key: String, node: UInt64)? {
-    let expected = "\(receipt.run).\(step).\(p.index)"
-    guard p.run == expected, p.step == step else {
-        throw ReceiptError("the proof of \(p.run) is listed as \(expected)")
-    }
+private func checkReport(_ app: String, _ p: StepRunProof) throws -> (key: String, node: UInt64)? {
     let reported = p.signature != nil
     guard let signed = try signedReason(p.outcome, reported: reported) else {
         let zero = [p.usage.cpuMicros, p.usage.gibMicros, p.usage.fuel].allSatisfy { $0 == "0" }
@@ -491,7 +558,7 @@ private func checkProof(
     do {
         report = try reportMessage(
             ReportFields(
-                assignment: assignment, app: receipt.app, run: p.run, attempt: p.attempt, reason: signed,
+                assignment: assignment, app: app, run: p.run, attempt: p.attempt, reason: signed,
                 message: job.message ?? "", resultSha256: job.resultSha256, outputs: outputs,
                 usage: [p.usage.cpuMicros, p.usage.gibMicros, p.usage.fuel], log: job.log))
     } catch {
@@ -510,48 +577,173 @@ private func checkProof(
     return (jobKey, node)
 }
 
-/// Checks every step run's proof of a version 2 receipt (core's
-/// `verify_job_reports`), each step's runs listed once in index order, and
-/// answers each job key that signed a report with the node it ran on; a key
-/// named on two nodes is refused. Whose key each is (its attestation) is for
-/// the caller to verify. What a job signed is proven; the rest (step and run
-/// states, cached runs, and the node and key a leader-ended run names) is the
-/// signing replica's word. (== mero-js `verifyJobReports`.)
-public func verifyJobReports(_ receipt: PipelineReceipt) throws -> [String: UInt64] {
+/// What a run's job-signed report binds, held to the job (core's
+/// `check_assignment`): its assignment evidence hashes to the digest the report
+/// names, runs the method and module it was started as for the job's submitter and
+/// owner, and reads only files the receipt names as an input, the yaml or an output of an earlier run (`known`).
+private func checkAssignment(_ receipt: JobReceipt, _ known: Set<[[UInt8]]>, _ p: StepRunProof) throws {
+    guard let a = p.job?.assignment else { throw ReceiptError("\(p.run) has no assignment evidence") }
+    let hashed: Data
+    do {
+        hashed = try jobAssignmentMessage(app: receipt.app, run: p.run, attempt: p.attempt, a)
+    } catch {
+        throw ReceiptError("\(p.run): \(message(error))")
+    }
+    guard Hex.encode(sha256(hashed)) == p.assignmentDigest else {
+        throw ReceiptError("\(p.run): the assignment evidence does not hash to the digest the job signed")
+    }
+    let reference = p.job?.reference ?? ""
+    let (module, method): (String, String)
+    if let colon = reference.firstIndex(of: ":") {
+        let release = String(reference[..<colon])
+        (module, method) =
+            release.contains("@") ? (release, String(reference[reference.index(after: colon)...])) : ("", "")
+    } else {
+        (module, method) = (selfModule, reference)
+    }
+    let pinned = receipt.modules.first { same($0.key, module) }?.value
+    guard !method.isEmpty, same(method, a.method), pinned.map({ same($0, a.bundle) }) ?? false else {
+        throw ReceiptError("\(p.run) did not run the method and module it was started as")
+    }
+    guard same(a.caller, receipt.submitter ?? ""), same(a.owner, receipt.owner ?? "") else {
+        throw ReceiptError("\(p.run) ran for a caller or owner the job does not name")
+    }
+    if let input = a.inputs.first(where: { !known.contains(fileKey($0)) }) {
+        throw ReceiptError("\(p.run) read file \(input.id), which is no input of the job nor output of an earlier run")
+    }
+}
+
+/// Checks every run of a version 2 job receipt (core's `verify_job_runs`): each
+/// is one of the job's own runs, listed once in start order, and carries what its
+/// job node signed (`checkReport`) over an assignment that ran a pinned module on
+/// files of the job (`checkAssignment`). Answers each job key that signed a report
+/// with its node; a key named on two nodes is refused. Whose key each is
+/// (``verifyJobRunAttestation``) is for the caller to verify.
+public func verifyJobRuns(_ receipt: JobReceipt) throws -> [String: UInt64] {
     guard receipt.version == receiptVersionJobs else {
         throw ReceiptError(
             "the receipt is version \(receipt.version); only version \(receiptVersionJobs) carries what each job signed"
         )
     }
-    var keys: [String: UInt64] = [:]
-    for step in receipt.steps.keys.sorted() {
-        for (i, entry) in (receipt.steps[step]?.runs ?? []).enumerated() {
-            guard entry.index == i else {
-                throw ReceiptError("step \(step) lists run \(entry.index) where run \(i) belongs")
-            }
-            switch entry {
-            case .cached(let run):
-                guard run.cached else { throw ReceiptError("step \(step) run \(i) is listed as not cached") }
-            case .proof(let proof):
-                guard let proved = try checkProof(receipt, step, proof) else { continue }
-                if let other = keys[proved.key], other != proved.node {
-                    throw ReceiptError("job key \(proved.key) is named on two nodes")
-                }
-                keys[proved.key] = proved.node
-            }
-        }
+    let inherited = receipt.inherited ?? []
+    if receipt.resumedFrom == nil, !inherited.isEmpty {
+        throw ReceiptError("job \(receipt.job) resumed no job, yet lists inherited runs")
     }
+    var keys: [String: UInt64] = [:]
+    var known = Set(([receipt.yaml] + receipt.inputs).map(fileKey))
+    // Inherited runs ran first: their outputs are files the job's own runs may read.
+    var last: RunPosition?
+    for p in inherited {
+        guard let colon = p.run.firstIndex(of: ":"), p.run[..<colon] != receipt.job else {
+            throw ReceiptError("\(p.run) is no run of a job \(receipt.job) resumed")
+        }
+        let job = String(p.run[..<colon])
+        if jobRunPosition(job, p.run)?.1 == 0 { throw ReceiptError("\(p.run) is a tick; only steps are inherited") }
+        guard let order = drawn(job) else { throw ReceiptError("\(job) is no job id") }
+        try checkRun(receipt, (job, order), p, &last, &known, &keys)
+    }
+    last = nil
+    let own = (receipt.job, drawn(receipt.job) ?? JobDrawn(term: 0, seq: 0, n: 0))
+    for p in receipt.runs { try checkRun(receipt, own, p, &last, &known, &keys) }
+    // After the runs, so a run's own refusal is the one reported.
+    if receipt.modules.keys.contains(where: \.isEmpty) { throw ReceiptError("the receipt pins a module named empty") }
     return keys
+}
+
+private struct JobDrawn: Comparable {
+    let term: UInt64
+    let seq: UInt64
+    let n: UInt32
+
+    static func < (a: JobDrawn, b: JobDrawn) -> Bool { (a.term, a.seq, a.n) < (b.term, b.seq, b.n) }
+}
+
+private struct RunPosition: Comparable {
+    let drawn: JobDrawn
+    let tick: UInt32
+    let slot: UInt32
+
+    static func < (a: RunPosition, b: RunPosition) -> Bool {
+        (a.drawn, a.tick, a.slot) < (b.drawn, b.tick, b.slot)
+    }
+}
+
+/// Checks `p` is a run of the job in `jobOrder` listed after `last`, its report
+/// signed for the receipt's app and its assignment held to the job; adds its
+/// outputs to `known` and the job key it names to `keys`.
+private func checkRun(
+    _ receipt: JobReceipt, _ jobOrder: (String, JobDrawn), _ p: StepRunProof, _ last: inout RunPosition?,
+    _ known: inout Set<[[UInt8]]>, _ keys: inout [String: UInt64]
+) throws {
+    let (job, order) = jobOrder
+    guard let at = jobRunPosition(job, p.run) else {
+        throw ReceiptError("\(p.run) is no run of job \(job)")
+    }
+    // A tick has no step and its tick number for index; a step's index is its own.
+    let isTick = at.1 == 0
+    guard p.index == (isTick ? at.0 : at.1 - 1), !isTick || p.step.isEmpty else {
+        throw ReceiptError("the proof of \(p.run) names the wrong step or index")
+    }
+    let here = RunPosition(drawn: order, tick: at.0, slot: at.1)
+    if let last, last >= here { throw ReceiptError("\(p.run) is listed out of start order or twice") }
+    last = here
+    defer { known.formUnion(p.outputs.map(fileKey)) }
+    guard let proved = try checkReport(receipt.app, p) else { return }
+    try checkAssignment(receipt, known, p)
+    if let other = keys[proved.key], other != proved.node {
+        throw ReceiptError("job key \(proved.key) is named on two nodes")
+    }
+    keys[proved.key] = proved.node
+}
+
+/// The (term, seq, n) job id `j<term>-<seq>-<n>` was drawn at, which orders a resume chain's jobs; nil if it is not one.
+private func drawn(_ job: String) -> JobDrawn? {
+    guard job.hasPrefix("j") else { return nil }
+    let parts = job.dropFirst().split(separator: "-", omittingEmptySubsequences: false)
+    guard parts.count >= 3, let term = UInt64(parts[0]), let seq = UInt64(parts[1]), let n = UInt32(parts[2]) else {
+        return nil
+    }
+    return JobDrawn(term: term, seq: seq, n: n)
+}
+
+/// Where `run` falls in job `job`'s start order: `(tick, 0)` for `<job>:t<tick>`
+/// and `(tick, index + 1)` for `<job>:s<tick>.<index>`; nil for any other spelling.
+private func jobRunPosition(_ job: String, _ run: String) -> (UInt32, UInt32)? {
+    guard run.hasPrefix("\(job):") else { return nil }
+    let rest = run.dropFirst(job.count + 1)
+    let position: (UInt32, UInt32)
+    if rest.hasPrefix("t") {
+        guard let tick = UInt32(rest.dropFirst()) else { return nil }
+        position = (tick, 0)
+    } else if rest.hasPrefix("s") {
+        let parts = rest.dropFirst().split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2, let tick = UInt32(parts[0]), let index = UInt32(parts[1]), index < UInt32.max else {
+            return nil
+        }
+        position = (tick, index + 1)
+    } else {
+        return nil
+    }
+    let spelled = position.1 == 0 ? "\(job):t\(position.0)" : "\(job):s\(position.0).\(position.1 - 1)"
+    return same(spelled, run) ? position : nil
 }
 
 /// Checks that `receipt` carries the attestation of job key `key`: a job
 /// node's quote, under `policy`, binding that key to node `node` of
 /// `cluster` taking work from the cluster identity the receipt names.
-private func verifyJobAttestation(
-    _ receipt: PipelineReceipt, cluster: String, key: String, node: UInt64, policy: CloudPolicy,
-    session: URLSession
+func verifyJobRunAttestation(
+    _ receipt: JobReceipt, cluster: String, key: String, node: UInt64, policy: CloudPolicy, session: URLSession
 ) async throws {
-    guard let doc = receipt.jobAttestations?[key] else {
+    try await verifyJobKeyAttestation(
+        receipt.jobAttestations, identity: receipt.cluster, cluster: cluster, key: key, node: node, policy: policy,
+        session: session)
+}
+
+private func verifyJobKeyAttestation(
+    _ docs: [String: JSONValue]?, identity: String, cluster: String, key: String, node: UInt64,
+    policy: CloudPolicy, session: URLSession
+) async throws {
+    guard let doc = docs?[key] else {
         throw ReceiptError("the receipt carries no attestation for it")
     }
     guard doc["jobKey"] == .string(key) else { throw ReceiptError("its attestation is another key's") }
@@ -562,7 +754,7 @@ private func verifyJobAttestation(
             "it is attested as node \(docNode.map { ReceiptJCS.number($0) } ?? "undefined") of cluster "
                 + "\(docCluster ?? "undefined"), not node \(node) of \(cluster)")
     }
-    guard doc["clusterIdentity"] == .string(receipt.cluster) else {
+    guard doc["clusterIdentity"] == .string(identity) else {
         throw ReceiptError("its job node takes work from another cluster identity")
     }
     let nonce: Data
@@ -579,33 +771,6 @@ private func verifyJobAttestation(
     try await verifyQuoteBinding(
         quoteDoc(doc["quote"]?.stringValue ?? "", doc), nonce: nonce, suffix: binding, policy: policy,
         what: "job key", session: session)
-}
-
-/// Checks that the node that answered holds a receipt key attested under
-/// `policy` (`attested`), signed `answer` with it, that the receipt is for
-/// `app` and `run`, that every job report it names is signed by its job key
-/// (``verifyJobReports(_:)``), and that each such key is a job node's of the
-/// attested cluster and the receipt's cluster identity, under `policy`. A
-/// version 1 receipt is refused. Answers the receipt.
-func checkPipelineReceipt(
-    _ attested: AttestedCluster, app: String, run: String, answer: JSONValue, policy: CloudPolicy,
-    session: URLSession
-) async throws -> PipelineReceipt {
-    guard case .object = answer else { throw ReceiptError("the receipt answer is not an object") }
-    let node = try nodeId(answer["node"], "the receipt answer")
-    guard let key = attested.keys[node] else { throw ReceiptError("node \(node) is not an attested replica of \(app)") }
-    let receipt = try verifyReceiptSignature(answer, key: key)
-    guard receipt.app == app else { throw ReceiptError("the receipt is for app \(receipt.app), not \(app)") }
-    guard receipt.run == run else { throw ReceiptError("the receipt is for run \(receipt.run), not \(run)") }
-    for (jobKey, jobNode) in try verifyJobReports(receipt).sorted(by: { $0.key < $1.key }) {
-        do {
-            try await verifyJobAttestation(
-                receipt, cluster: attested.cluster, key: jobKey, node: jobNode, policy: policy, session: session)
-        } catch {
-            throw ReceiptError("job key \(jobKey): \(message(error))")
-        }
-    }
-    return receipt
 }
 
 // MARK: - Ed25519 as `verify_strict`
@@ -743,7 +908,6 @@ enum ReceiptSchema {
     static let bool: Check = { v, p in
         guard case .bool = v else { throw fail(p, "is not a boolean") }
     }
-    static let anything: Check = { _, _ in }
     static let obj: Check = { v, p in
         guard case .object = v else { throw fail(p, "is not an object") }
     }
@@ -806,8 +970,14 @@ enum ReceiptSchema {
 
     static let fileRef = structure(["id": str, "size": u64, "sha256": str])
     static let jobOutput = structure(["id": str, "size": u64, "sha256": str, "segments": list(str)])
+    static let jobAssignment = structure([
+        "method": str, "argsSha256": str, "bundle": str, "caller": str, "owner": str, "startTsMs": str, "fuel": str,
+        "memoryMib": u32, "wallSecs": u32, "inputs": list(fileRef),
+    ])
     static let jobEvidence = structure(
-        ["resultSha256": str, "segments": list(list(str))], optional: ["log": jobOutput], defaulted: ["message": str])
+        ["resultSha256": str, "segments": list(list(str))],
+        optional: ["log": jobOutput, "assignment": jobAssignment],
+        defaulted: ["message": str, "reference": str])
     static let attestationDoc = structure(
         [
             "quote": str, "transportKey": str, "appHash": str, "nonce": str,
@@ -825,22 +995,13 @@ enum ReceiptSchema {
             "node": u64, "jobKey": str, "assignmentDigest": str, "reportSha256": str, "signature": str,
             "job": jobEvidence,
         ])
-    static let cachedRun = structure(["index": u32, "cached": bool, "cacheKey": str])
-    // Core's `RunEntry` is untagged: a cached run first, else a step run proof.
-    static let runEntry: Check = { v, p in
-        do {
-            try cachedRun(v, p)
-        } catch {
-            try stepRun(v, p)
-        }
-    }
-    static let pipelineReceipt = structure(
+    static let jobReceipt = structure(
         [
-            "version": u32, "cluster": str, "app": str, "run": str, "pipeline": str, "release": str,
-            "pipelineHash": str, "modules": map(str), "inputs": map(list(fileRef)), "params": map(anything),
-            "state": str, "startTsMs": u64, "endTsMs": u64,
-            "steps": map(structure(["status": str, "runs": list(runEntry)], optional: ["reason": str])),
+            "version": u32, "cluster": str, "app": str, "job": str, "release": str, "runner": str, "state": str,
+            "createdTsMs": u64, "yaml": fileRef, "inputs": list(fileRef), "modules": map(str),
+            "deliveries": list(structure(["index": u32, "name": str, "file": fileRef])),
+            "runs": list(stepRun), "usage": structure(["fuel": str, "wallMs": str]),
         ],
-        optional: ["costSoFar": str],
+        optional: ["reason": str, "submitter": str, "owner": str, "resumedFrom": str, "inherited": list(stepRun)],
         defaulted: ["jobAttestations": map(attestationDoc)])
 }

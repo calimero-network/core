@@ -168,3 +168,13 @@ pub fn writes_queued(dir: &Path) -> usize {
         .map(|q| q.iter().filter(|d| *d == dir).count())
         .unwrap_or(0)
 }
+
+/// How long a test's write waits before it is cut ([`crate::Deadline`]): far past any commit a
+/// test expects, so only a write that would otherwise hang ends on it.
+pub const TEST_WRITE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A test write's deadline: [`TEST_WRITE_WAIT`] from now.
+#[must_use]
+pub fn soon() -> crate::Deadline {
+    tokio::time::Instant::now() + TEST_WRITE_WAIT
+}

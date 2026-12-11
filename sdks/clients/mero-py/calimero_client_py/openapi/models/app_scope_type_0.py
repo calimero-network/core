@@ -7,7 +7,6 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from ..models.app_scope_type_0_kind import AppScopeType0Kind
-from ..types import UNSET, Unset
 from typing import Union
 
 T = TypeVar("T", bound="AppScopeType0")

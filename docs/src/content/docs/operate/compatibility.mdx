@@ -26,14 +26,14 @@ which version it is, and how a change that cannot keep it is declared.
 
 | Surface | Version now | Where it is declared | Who reads it |
 | --- | --- | --- | --- |
-| Node release (`merod`, `meroctl`, the SDK) | `1.0.0-rc.45` | `[workspace.metadata.workspaces] version` in `Cargo.toml`; `--version` prints the cut as build metadata, `1.0.0+rc.45` | mdma (`release_compat`), the attestation (`--min-release`), a bundle's `minRuntimeVersion` |
-| App world (WIT) | `calimero:app@1.0.2` | `crates/app-wit/wit/calimero-app.wit` | The engine: a component importing `calimero:app/*@1.0.z` with `z` up to the world's links; anything else is refused at install |
+| Node release (`merod`, `meroctl`, the SDK) | `1.0.0`, cut `1.0.0-rc.46` | the release `X.Y.Z` in `[workspace.metadata.workspaces] version` in `Cargo.toml`; each cut is named `X.Y.Z-rc.N` by `release.yml` ([RELEASING.md](https://github.com/calimero-network/core/blob/master/RELEASING.md#how-a-release-is-cut)); `--version` prints the cut as build metadata, `1.0.0+rc.46` | mdma (`release_compat`), the attestation (`--min-release`), a bundle's `minRuntimeVersion` |
+| App world (WIT) | `calimero:app@1.0.8` | `crates/app-wit/wit/calimero-app.wit` | The engine: a component importing `calimero:app/*@1.0.z` with `z` up to the world's links; anything else is refused at install |
 | App ABI | `abiVersion` 1 | the SDK's `ABI_VERSION` (`crates/sdk-macros`), the host's `SUPPORTED_ABI_VERSIONS` (`crates/app-host`) | The host, when it loads a component's ABI |
 | App package (`.mpk`) | manifest `version` `1.0`, `minRuntimeVersion` | the bundle's `manifest.json` (`crates/bundle`) | The node at install: it refuses a package whose `minRuntimeVersion` is above its release |
 | Node API | none in the path | the routes of `crates/node/src/api.rs` and `api/`; deprecations in `crates/node/api-deprecations.toml` | mero-js, calimero-client-py, `meroctl`, app frontends |
 | Sealed channel and attestation | the envelope's version | `crates/sealed`, `crates/client/src/attest.rs` (mirrored by mero-js) | Every client and every peer |
 | Peer protocol | the node release | `/internal/*` and a job node's `/job/*` routes, Raft RPCs | The other nodes of a cluster, on this release or the one before |
-| Stored formats | store 1, snapshot 1, app entry 1, app files' segment list v2 (`calimero.file.segments.v2`) | `calimero_log::STORE_FORMAT`, `SNAPSHOT_FORMAT`, `component::ENTRY_FORMAT`, the file domain strings ([Storage schema](/protocol/storage/)) | The node that opens a data directory, installs a snapshot or applies an entry |
+| Stored formats | store 1, snapshot 1, app entry 2, app files' segment list v2 (`calimero.file.segments.v2`) | `calimero_log::STORE_FORMAT`, `SNAPSHOT_FORMAT`, `component::ENTRY_FORMAT`, the file domain strings ([Storage schema](/protocol/storage/)) | The node that opens a data directory, installs a snapshot or applies an entry |
 | Clients | mero-js `35.x`, calimero-client-py | their own repositories | Developers; `e2e.yml`'s `clients` job runs both against every PR's `merod` |
 | Operator tooling | mdma | `shared/mdma_common/release_compat.py` (`CUTOVERS`, `FEATURES`) | mdma, which refuses a rollout across a cutover |
 
@@ -82,11 +82,48 @@ Core's full-text search is removed; it moved to Confidential Docs (its `$text` /
 The WIT `search` interface stays at its version, so a component built against it still installs and runs; every query answers `"full-text search moved to Confidential Docs"`.
 A node deletes the indexes an earlier release left under `<data dir>/search` when it starts.
 
+**Pipelines run outside the node.** The node has no pipeline engine; the pipeline runner is an app-level service.
+These are gone:
+
+- Routes: `POST /pipelines/validate`, `POST /apps/{app}/pipelines/{name}/{runs,inputs,estimate}`, `GET /apps/{app}/pipeline-runs` and `/apps/{app}/pipeline-runs/{run}` with `/events`, `/receipt`, `/cancel` and `/retry`, `GET`/`PUT /apps/{app}/pipeline-settings`, and `GET /packages/{package}/{version}/pipelines`.
+- Reserved methods `__pipeline_start`, `__pipeline_cancel`, `__pipeline_input` and `__pipeline_settings`, and views `__pipeline_run` and `__pipeline_settings`.
+- Commands: `meroctl pipeline ...`, `meroctl cloud compute pipeline ...`, `meroctl package pipelines`, `meroctl app pack --pipeline` and `--service-pipeline`, and `meroctl account api-key create --pipelines`.
+- API keys: the `pipelines` scope, with its `PIPELINE_KEY_ONLY`, `BAD_PIPELINE_SCOPE` and `KEY_UPLOAD_LIMIT` errors.
+  A key stored with that scope (a log entry, snapshot or backup of 1.0.0-rc.45 or earlier) keeps it as a restriction: it calls only the methods it names (none, if it names none) and is refused on every other route, as it was; `POST /auth/apikeys` refuses a body that asks for it (`400 BAD_REQUEST`).
+- Packages: the manifest's `pipelines` field and `pipelines/*.yaml` files (`PipelineRef`, module pinning, `MODULE_IN_USE`) and releases that ship only pipelines; `recipes` are unchanged.
+- Files and SDK: run-scoped files (`FileSeal.scope`), the step cache, step proofs and the node's pipeline receipts, `resultDays` retention, and `calimero_sdk::pipeline`.
+
+**1.0.0-rc.46: a hard cutover from 1.0.0-rc.45.** The jobs stack and the
+removal of the in-node pipeline engine ship together as one cutover
+([#6008](https://github.com/calimero-network/core/pull/6008),
+[#6009](https://github.com/calimero-network/core/pull/6009), with
+#5863, #5865, #6012 and #6033 inside it). No rc.45 cluster rolls onto rc.46 in
+place (`compat.yaml` `breaks`, `.github/upgrade-from`, mdma's `CUTOVERS`):
+
+- **Data.** The app entry format is 2 and no reader for format 1 is kept: an
+  rc.46 replica stops its group at an rc.45 entry, and an rc.45 replica at an
+  rc.46 one, never applying part of it. Pipeline log entries, tables, pins and
+  quota are not read or migrated. A cluster on rc.45 is recreated on rc.46 with
+  no data carried over; the TEE-to-TEE handoff that would carry it is not built
+  yet (RELEASING.md, "Flag day").
+- **Job nodes.** Receipt v2 changes the digest a job node signs its report
+  over, so a job node of an earlier release does not match an rc.46 leader. A
+  job id is drawn at its entry, and ended jobs carry signed receipts that a
+  verifier of an earlier release refuses when they hold resumed or inherited runs.
+- **Apps.** The WIT world is `calimero:app@1.0.8` (`jobs.resume`, step input
+  selectors, a job's delivered files reaching the app as its own); an app built
+  against it does not load on a node that knows only an earlier minor. Pipelines
+  run outside the node (above): rebuild apps with the rc.46 SDK and move
+  pipelines to the jobs API.
+- **Clients.** The pipeline routes, reserved methods and `meroctl` commands are
+  gone (above, and the `[[cutover]]` entries); clients that verify job receipts
+  move to their rc.46 release.
+
 **1.0.0: a hard cutover from every release candidate.** Every stored format
 starts again at 1 under a new marker: the store's sealed node row is
 `store-format` (the release candidates' was `format`), a snapshot or backup
 file's first line is `CALIMERO-SNAPSHOT-V1-1`, an app entry's first byte is
-format 1, and the WIT world is `calimero:app@1.0.0`. No 1.0.0-rc.N store,
+format 2, and the WIT world is `calimero:app@1.0.0`. No 1.0.0-rc.N store,
 snapshot, backup, log entry or app component is read: a node refuses such a
 store as from a release before 1.0.0 and does not start, refuses such a
 snapshot by its first line, and stops a group on such an entry. Clusters are
@@ -131,12 +168,8 @@ It rides the cutover above, so a cluster on rc.40 is recreated:
 - **Apps.** The WIT world moves to `calimero:app@1.0.0` (`[[cutover]] wit`): `blobs`, `runs.uploader`, `runs.publish` and `runs.grant-export` are gone, and an app built on an earlier minor of the world is refused at install.
   A release whose manifest declares `files.grants` is refused with `REMOVED_DECLARATION`.
   Apps rebuild against the SDK: `BlobRef::info`, `BlobRef::grant`, `files::uploader`, `files::grant_export` and `compute::publish` are gone, and `files::info` answers a file's size, hash and content type.
-- **Clients.** The routes under `/apps/{app}/blobs` and `/apps/{app}/files`, the pipeline-run export route and the `storage` answer's `blobs` field are gone (`[[cutover]]` entries); clients send a file as a call's byte body and take it out with an export.
+- **Clients.** The routes under `/apps/{app}/blobs` and `/apps/{app}/files` and the `storage` answer's `blobs` field are gone (`[[cutover]]` entries); clients send a file as a call's byte body and take it out with an export.
   `meroctl blob ...` and `meroctl file ...` are gone.
-- **Pipelines.** Pipelines read their inputs through the removed routes, so these do not work:
-  - starting a run over files;
-  - a package that is only pipelines;
-  - downloading or verifying a run's outputs (`meroctl cloud compute pipeline download`, `receipt --verify` checks the signature only).
 
 **1.0.0-rc.40: the system group is sharded.** The control plane is a root group
 (the fleet, packages, accounts and their passkeys, the organization directory),
@@ -231,6 +264,13 @@ A hard cutover is declared in the PR that ships it, before the release:
    line in mdma's `CUTOVERS` (`shared/mdma_common/release_compat.py`) naming the
    first release of the new epoch, so mdma refuses a rollout across it.
 
+The release pull request that first ships it then says so too: its
+`Release cut compatibility` check lists the hard cutovers since the previous
+published release and fails until the body carries `Flag day accepted: <why>`
+and `Data: none carried` or `Data: <the migration>`; once `compat.yaml` names a
+`baseline`, `Data: none carried` fails
+([RELEASING.md, "Cutting a flag day"](https://github.com/calimero-network/core/blob/master/RELEASING.md#cutting-a-flag-day)).
+
 ## Changing a stored format
 
 A stored or replicated shape (a row, a log entry, a snapshot frame, a sealed
@@ -261,6 +301,7 @@ test>`. A shape with no reader is a hard cutover.
 | Format markers | the node, at start and at apply | A store, snapshot or app entry of a later format: refused by its version, never misread |
 | `Compatibility` | `ci-checks.yml` (part of the required `Rust` check), `scripts/check-api-compat.py` | A route or JSON field removed without a deprecation past its `remove_after` or a `[[cutover]]`; the WIT changed without a version bump, or a non-additive WIT change without a cutover (going back to the WIT of the release `Cargo.toml` names, which withdraws what no release shipped, passes); an ABI version dropped |
 | `Rust tests (2/4)`: "Apps of the previous release, on this tree's node" | `ci-checks.yml` (part of `Rust`) | The last published release's `kv-store-test-fixture.mpk` failing to install, run or upgrade to this tree's build on this tree's node (`crates/node/tests/previous-release/kv-store.json`) |
+| `Release cut compatibility` | `release-cut-compat.yml`, `scripts/release-cut.py check-compat` | A release cut (`chore(release): cut X.Y.Z`) that the previous published release cannot roll onto (a `hard-cutover` in `compat.yaml` since it, or `upgrade_from` not listing it) without `Flag day accepted:` and `Data:` lines in its body; `Data: none carried` once `compat.yaml` names a `baseline` |
 | `Compatibility door` | `pr-description.yml`, `scripts/check-compat-door.py` | `Door: one-way` with neither `Reader:` nor `Hard cutover:` (and `!` in the title); a format version moved with no door stated |
 | `Upgrade path` | `ci-checks.yml` (required through `Rust`), `crates/node/tests/fault/upgrade_path.py` | A cluster started on the release in `.github/upgrade-from`, written to, rolled onto this tree's `merod` as mdma rolls a Cloud cluster, then read back: anything lost fails it; a `hard-cutover:` line there reports the cutover instead of running |
 | `clients against merod` | `e2e.yml` | mero-js's or calimero-client-py's tests failing against this tree's `merod` |

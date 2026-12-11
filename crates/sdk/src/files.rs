@@ -107,6 +107,16 @@ pub fn open(id: &BlobRef) -> Result<Reader> {
     backend::open(&id.id()).map(Reader).map_err(fail)
 }
 
+/// Makes one file of `parts`, files this app holds (1 to 1,024, each once), in this order and
+/// without reading a byte: it lists their segments, so every part but the last must be a whole
+/// number of 16 MiB segments. The parts are consumed when the call commits and the new file's
+/// bytes are charged as theirs were. Logged writes only; soft errors as `Files`.
+pub fn join(parts: &[BlobRef]) -> Result<BlobRef> {
+    let ids: Vec<String> = parts.iter().map(BlobRef::id).collect();
+    let id = backend::join(&ids).map_err(fail)?;
+    BlobRef::parse(&id).ok_or_else(|| fail(format!("the host returned a malformed file id: {id}")))
+}
+
 /// A file's size and hash; none when the app holds no such file.
 pub fn info(id: &BlobRef) -> Option<FileInfo> {
     backend::info(&id.id())
@@ -119,8 +129,9 @@ pub fn body() -> Option<BlobRef> {
 }
 
 /// The refs another app sent this delivery with `env::xcall_with_bytes`, in the order they were
-/// sent, in a `#[app::accepts_body]` method; empty in any other run. They are this app's own once
-/// the delivery commits: store a ref to keep its bytes.
+/// sent, in a `#[app::accepts_body]` method, or the one file a job delivered, in the
+/// `#[app::job_delivery]` method; empty in any other run. They are this app's own once the delivery
+/// commits: store a ref to keep its bytes.
 pub fn received() -> Vec<BlobRef> {
     backend::received()
         .iter()

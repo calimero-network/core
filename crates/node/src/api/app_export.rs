@@ -23,14 +23,15 @@ use serde_json::json;
 
 use super::bytes_egress::{manager, BytesEgressLog};
 use super::exports::{require_export_budget, spend_export};
-use super::files::{reach_file, sealed_file};
+use super::files::sealed_file;
 use super::view_stream::{export_slot, pieces_of, serve_export};
-use super::{
-    consent, gate, manages_app, may_handle_files, parse_blob_id, ApiResult, ConfirmBody, Principal,
-};
+use super::{consent, gate, manages_app, may_handle_files, parse_blob_id, ApiResult, ConfirmBody};
 use crate::app::{rows, AppMachine};
 use crate::component::blobs::{BlobRecord, EgressState, FileSeal};
-use crate::component::tables::{JobDeliveries, JobPins, JobRuns, JobSteps, Jobs};
+use crate::component::tables::{
+    JobDeliveries, JobFiles, JobPins, JobReceiptFiles, JobReceiptKeys, JobReceiptProofs,
+    JobReleasing, JobRuns, JobSteps, Jobs, KeptJobs,
+};
 use crate::error::ApiError;
 use crate::node::{off_workers, require_caught_up, Node, SHARED_HTTP_TIMEOUT};
 use crate::recovery_disk::write_row;
@@ -220,10 +221,7 @@ impl Holder {
     }
 
     async fn leader_says(&self, node: &Node, id: &[u8; 32]) -> Leader {
-        let record = node.file_record_strong(&self.app, id).await;
-        #[cfg(feature = "testing")]
-        let record = crate::testing::scope_export_record(&node.config.data_dir, record);
-        judge(record)
+        judge(node.file_record_strong(&self.app, id).await)
     }
 }
 
@@ -240,7 +238,7 @@ async fn exporter(
     node: &Node,
     headers: &HeaderMap,
     app_id: &str,
-) -> Result<(AppRecord, Principal, String), ApiError> {
+) -> Result<(AppRecord, String), ApiError> {
     let app = node.app(&node.canonical_app_id(app_id)).await?;
     let p = gate(node, headers, &app, "__blob", false).await?;
     let Some(account) = p.caller.account().map(str::to_owned) else {
@@ -251,19 +249,17 @@ async fn exporter(
     if p.bound_app().is_some() || !may_handle_files(node, &app, Some(&account)) {
         return Err(ApiError::not_found("no such app"));
     }
-    Ok((app, p, account))
+    Ok((app, account))
 }
 
-/// One file the app holds, streamed with its record and trailer: a pipeline key reaches only
-/// its pipelines' files, as on the files routes.
+/// One file the app holds, streamed with its record and trailer.
 async fn export_ref(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path((app_id, reference)): Path<(String, String)>,
 ) -> Result<Response, ApiError> {
     let raw = parse_blob_id(&reference)?;
-    let (app, p, account) = exporter(&node, &headers, &app_id).await?;
-    reach_file(&node, &app, &p, &raw).await?;
+    let (app, account) = exporter(&node, &headers, &app_id).await?;
     let slot = export_slot(&node, &account, &app.app_id, false)?;
     spend_export(&node, &account)?;
     let (size, seal) = sealed_file(&node, &app, &raw, exportable).await?;
@@ -515,19 +511,18 @@ pub(crate) enum Row {
     File(ExportRef),
 }
 
-/// Whether a file's bytes may leave in an export: a run's log, a file no pipeline run lets out
-/// and a run-scoped file (no backup holds one) do not.
+/// Whether a file's bytes may leave in an export: a run's log and a file a run holds do not.
 pub(super) fn exportable(f: &FileSeal) -> bool {
-    !f.log && f.leaves() && f.scope.is_none()
+    !f.log && f.leaves()
 }
 
-/// Secrets, run scopes and what a job's runner wrote never leave; a file that may not leave,
+/// Secrets and what a job's runner wrote never leave; a file that may not leave,
 /// with its record, is not exported.
 pub(crate) fn classify(row: &PortableRow) -> eyre::Result<Row> {
     let PortableRow::Hidden { tag, key, value } = row else {
         return Ok(Row::State);
     };
-    if *tag == rows::CSECRET || *tag == rows::CRUNSCOPE {
+    if *tag == rows::CSECRET {
         return Ok(Row::Skip);
     }
     if *tag == rows::TABLES {
@@ -550,7 +545,7 @@ pub(crate) fn classify(row: &PortableRow) -> eyre::Result<Row> {
     })
 }
 
-/// Whether a table row is a job's record, pin, delivery or run: the runner writes their steps,
+/// Whether a table row is a job's record, pin, delivery, run, file or receipt record: the runner writes their steps,
 /// names, reasons and results.
 fn jobs_row(key: &[u8]) -> bool {
     let parts = key::decode(key).unwrap_or_default();
@@ -559,7 +554,13 @@ fn jobs_row(key: &[u8]) -> bool {
         JobPins::NAME,
         JobSteps::NAME,
         JobDeliveries::NAME,
+        JobFiles::NAME,
+        JobReceiptFiles::NAME,
+        JobReceiptProofs::NAME,
+        JobReceiptKeys::NAME,
         JobRuns::NAME,
+        JobReleasing::NAME,
+        KeptJobs::NAME,
     ];
     matches!(parts.first(), Some(KeyPart::Str(table)) if tables.contains(&table.as_str()))
 }

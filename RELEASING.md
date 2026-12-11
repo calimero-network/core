@@ -174,7 +174,9 @@ and each cut of it is numbered by CI; the rules above still apply to every title
   Deciding to cut a release and merging this pull request is
   a human's call; an agent drafts one only when asked. It runs `e2e.yml` in full
   before it merges (any other PR runs it after, on master): the merge publishes. Cut
-  it from a green master, with no open `master is red` issue.
+  it from a green master, with no open `master is red` issue. Its
+  `Release cut compatibility` check prints what the cut breaks and fails a flag day
+  the body does not acknowledge (below, "Cutting a flag day").
 - **Release notes, not a changelog file.** Core keeps no `CHANGELOG.md`: a
   hand-written one conflicted in nearly every pull request. The release's notes
   are generated when it is created (`gh release create --generate-notes`): every
@@ -192,13 +194,114 @@ and each cut of it is numbered by CI; the rules above still apply to every title
   binaries and the image, tests the image (`E2E on the merod image`), and then
   publishes. A manual dispatch of `release.yml` builds and tests the version the tree
   states without publishing.
-- **The upgrade path pin.** Once the release's assets are up, a follow-up pull
-  request (`chore(release): upgrade path from X`) sets `.github/upgrade-from` to
-  `X`, at the latest in the next release pull request, and adds `X` to
-  `upgrade_from` in `compat.yaml` (below). Hard cutovers set it to
-  `hard-cutover: ...` instead. See
+- **The upgrade path pin.** Once the cut's assets are up, `release.yml` opens the
+  pull request `chore(release): upgrade path from X` that sets `.github/upgrade-from`
+  to `X` and adds `X` to `upgrade_from` in `compat.yaml` (below, "The upgrade path
+  pin"). Hard cutovers set the pin to `hard-cutover: ...` instead. See
   [CONTRIBUTING.md, "Cutting a release"](CONTRIBUTING.md#cutting-a-release) and
   [Compatibility](docs/src/content/docs/operate/compatibility.mdx).
+
+### The upgrade path pin
+
+Every PR's `Upgrade path` job rolls a cluster on the release in `.github/upgrade-from`
+onto the PR's `merod`, and a release cut's `Upgrade range` rolls one from every build in
+compat.yaml's `upgrade_from`, which is also what `Release cut compatibility` and mdma
+read to decide whether clusters on the previous release roll in place. After a cut
+publishes `X`, both must name `X`, so the next cut is tested as an in-place upgrade from
+it.
+
+[`upgrade-from-pin.yml`](.github/workflows/upgrade-from-pin.yml) does that: `release.yml`
+calls it once the cut's binaries and kv fixture are uploaded (`Open the upgrade path PR`).
+On master's tree it checks that `X` is published (the release is no draft and lists
+`SHA256SUMS`, `kv-store-test-fixture.mpk` and `merod` and `meroctl` for both Linux triples;
+`scripts/fetch-release.sh X` fetches them as the job does, checked against `SHA256SUMS`),
+then [`scripts/release/upgrade-from-pin.py`](scripts/release/upgrade-from-pin.py) writes the
+pin and `upgrade_from` and requires `compat.py check` to pass. With the binaries it
+fetched, it records `X`'s replay fixture
+([`upgrade_fixture.py`](crates/node/tests/fault/upgrade_fixture.py) into
+`crates/node/tests/fixtures/upgrade/X`, which `upgrade_replay` replays) and requires
+`scripts/check-replay-fixture.py`, the `Scope` job's check that the pin has one, to pass:
+a pin without its fixture fails every check of its pull request. As the organization's
+GitHub App, it pushes the branch `chore/upgrade-from-X` (rebuilt from master on a re-run)
+and opens, or refreshes, the pull request `chore(release): upgrade path from X`; its own
+`Upgrade path` run is the first from `X`. Only an open pull request is refreshed (below,
+"How consumers are bumped"). Then it closes the pull requests an earlier
+cut's run left open (`scripts/close-superseded-pins.py --kind upgrade-from`, below, "How
+consumers are bumped"). Merging it is a human's call, like every pull request.
+
+- `upgrade_from` keeps the builds it lists and gains `X`, except a build a declared hard
+  cutover is newer than, which can no longer roll in place and is dropped (`compat.py
+  check` refuses one). Pruning releases that left `support_window_days` stays with the
+  release owners.
+- After a hard cutover (the pin is `hard-cutover: ...`, `upgrade_from` is empty), the
+  first cut that carries it puts a version back: the cutover's `since` is that cut or
+  earlier, so `X` reads its own data and is listed. For example, `1.0.0-rc.46` carries
+  the cutover core#6008 and core#6009 declare (`since: 1.0.0-rc.46`): after it, the pull
+  request pins `1.0.0-rc.46`; after `1.0.0-rc.47`, `1.0.0-rc.47`, and the cut after that
+  is tested as an upgrade from it.
+- It opens nothing, and the run's summary says why, when the pin already names `X` or a
+  later release (a re-run of an older cut), or when compat.yaml on master declares a hard
+  cutover newer than `X` (one merged after `X` was cut). Then master does not read what
+  `X` wrote: listing `X` would make mdma roll clusters across the cutover in place, and a
+  pin `upgrade_from` does not list fails `compat.py check`, so the `hard-cutover:` pin
+  stays and the next cut is a flag day for clusters on `X`, which its pull request
+  acknowledges ("Cutting a flag day", below). That cut's own run then pins it.
+- To run it by hand (a cut published before this workflow, or a run that failed):
+  `gh workflow run upgrade-from-pin.yml -f version=X` writes the pin and the body to the
+  run's summary, uploads the recorded fixture as the artifact `replay-fixture-X` and
+  pushes nothing; add `-f dry_run=false` to open the pull request.
+  Locally, with `gh release view X --json tagName,isDraft,assets > release.json`:
+  `python3 scripts/release/upgrade-from-pin.py X --release release.json` prints what it
+  would do (`--write` writes the two files).
+
+### Cutting a flag day
+
+A cut is a flag day for the clusters on the release before it when that release
+cannot roll onto it in place: compat.yaml declares a `hard-cutover` break with
+`since` after the previous published release and up to this cut, or its
+`upgrade_from` does not list the previous release (mdma offers only the jumps it
+lists). Every such cluster is recreated, and, with no data carried, every app on it
+starts empty. 1.0.0-rc.46 was one (core#6008, core#6009) and nobody noticed until
+after it was published; a cut now says so before it merges.
+
+The `Release cut compatibility` check (`release-cut-compat.yml`, on every pull
+request; any title but `chore(release): cut X.Y.Z` passes) runs
+`scripts/release-cut.py check-compat`. It names the cut (`X.Y.Z-rc.N`, as
+`release.yml` will), takes the previous published release (the highest candidate or
+final tag from 1.0.0 on below it), and prints:
+
+```text
+This cut of 1.0.0 is named 1.0.0-rc.46; the previous published release is 1.0.0-rc.45.
+Hard cutovers this cut introduces (compat.yaml breaks, since in (1.0.0-rc.45, 1.0.0-rc.46]):
+  - since 1.0.0-rc.46 core#6008 core#6009: Receipt v2 changes the digest a job node signs ...
+compat.yaml upgrade_from does not list 1.0.0-rc.45 (empty): mdma offers no in-place jump from it onto this cut.
+FLAG DAY: every cluster on 1.0.0-rc.45 is recreated on 1.0.0-rc.46, not rolled; with no data carried, every app on it starts empty.
+::error::this cut is a flag day for clusters on 1.0.0-rc.45: the PR body needs a line `Flag day accepted: ...` and a line `Data: ...`
+```
+
+A flag day passes only when the release pull request's body carries both lines
+(leading `-` or `**` are fine; lines in HTML comments or code blocks do not count):
+
+- `Flag day accepted: <why this release recreates clusters, and who agreed>`
+- `Data: none carried`, or `Data: <the migration that carries the data>`
+
+Once compat.yaml names a `baseline` (after 1.0.0 is final), `Data: none carried`
+fails outright, as mdma refuses a release that names a baseline with
+`data_handoff: none`: a flag day after a promoted release carries its data
+("Flag day", below). A hard cutover whose `since` is after the cut's name fails too:
+set it to the name the check prints.
+
+Run it before opening the pull request, with the body in a file:
+
+```bash
+python3 scripts/release-cut.py check-compat --body pr-body.md
+```
+
+It reads the tags with `git ls-remote --tags origin` (`--tags FILE` lists them
+instead) and checks the tree's release as a cut (`--subject` checks a title).
+Edit the body and the check runs again. To make it gate merges, add
+`Release cut compatibility` to the required status checks of the `master` ruleset;
+it reports in the merge queue as skipped, which passes.
 
 ### compat.yaml
 
@@ -218,11 +321,17 @@ and each cut of it is numbered by CI; the rules above still apply to every title
 Who reads it:
 
 - `Release records` (`release-records.yml`, every PR): `compat.py check` fails unless
-  `version` is the workspace's, `.github/upgrade-from` is in the range, and a
+  `version` is the workspace's, `.github/upgrade-from` is in the range, no build in the
+  range is older than a declared `hard-cutover` break, and a
   `hard-cutover` or `client-visible` break after `baseline` moves the major exactly
   once (and nothing else moves it). Which part moves is `compat.py part`.
+- `upgrade-from-pin.yml`, after a cut publishes: adds the cut to the range ("The
+  upgrade path pin", above).
 - `E2E` on a release-cut PR: `Upgrade range` runs the upgrade path from every build in
   `upgrade_from`, besides `Upgrade path` from `.github/upgrade-from` on every PR.
+- `Release cut compatibility` on a release-cut PR: the hard cutovers since the
+  previous published release, and whether `upgrade_from` lists it ("Cutting a flag
+  day", above).
 - The promotion of `releases/production.yaml`: a move across a `hard-cutover` break is
   a flag day (`compat.py cutovers FROM TO` exits 4), which needs two approvers and a
   fresh backup; `compat.py notes FROM TO` lists the breaks for the PR body.
@@ -302,17 +411,25 @@ clusters with no data carried over, and the 1.0.0 notice names the customers aff
 
 ### What a release publishes
 
-All from `release.yml`, on a cut (master only):
+All from `release.yml`. A cut (master only) publishes the candidate `X` =
+`X.Y.Z-rc.N`; a promotion (below) makes the final `X.Y.Z`. What each channel gets
+follows who installs it: what only Calimero runs (the binaries, the image) is
+built once and promoted unchanged; what developers install through a package
+manager (crates, npm, PyPI, Maven Central) is published as the candidate, then
+rebuilt as the clean `X.Y.Z` from the same tag at promotion.
 
-| What | Where |
-| --- | --- |
-| `merod` and `meroctl` (Linux x86_64 and aarch64), `meroctl` (macOS aarch64), `calimero-tee-verify` (Linux), `SHA256SUMS` with build provenance; `scripts/install.sh` installs them | the GitHub Release `X` |
-| `kv-store-test-fixture.mpk`, the kv app bundle the upgrade path and clients test with | the GitHub Release `X` |
-| the public crates (`cargo ws publish`) | crates.io |
-| the `merod` image, multi-arch: `X`, plus `latest` for a final or `prerelease` for a pre-release | `ghcr.io/calimero-network/merod` |
-| a `meroctl` formula bump | a pull request in `calimero-network/homebrew-tap` |
-| the SDKs under `sdks/`, all at `X`: mero-js and mero-react (npm, `next` for a pre-release), mero-py (PyPI), mero-kotlin (Maven Central); mero-swift needs no upload: SwiftPM installs it from this repository at the tag `X` (the root `Package.swift`) | npm, PyPI, Maven Central |
-| SDK pin bumps for consumers (cargo, tee; npm once the JS SDKs are out; mobile once mero-kotlin is on Maven Central) | pull requests opened by `fleet-bump.yml` (below) |
+| What | Cut (`X.Y.Z-rc.N`) | Promotion (`X.Y.Z`) |
+| --- | --- | --- |
+| `merod` and `meroctl` (Linux x86_64 and aarch64), `meroctl` (macOS aarch64), `calimero-tee-verify` (Linux), `SHA256SUMS` with build provenance; `scripts/install.sh` installs them | the GitHub pre-release `X.Y.Z-rc.N` | the same files on the GitHub release `X.Y.Z`, marked Latest when it is the highest final |
+| `kv-store-test-fixture.mpk`, the kv app bundle the upgrade path and clients test with | the GitHub pre-release | the same file |
+| the `merod` image, multi-arch (`ghcr.io/calimero-network/merod`) | `X.Y.Z-rc.N` and `prerelease` | the same digest as `X.Y.Z`, and `latest` when it is the highest final |
+| the `merod` and `meroctl` Homebrew formulas (`calimero-network/homebrew-tap`) | nothing | a pull request moving them to the final's files, when it is the highest final |
+| the public crates (`cargo ws publish`) | crates.io `X.Y.Z-rc.N` | crates.io `X.Y.Z`, rebuilt and diffed against the candidate |
+| mero-py | PyPI `X.Y.ZrcN` | PyPI `X.Y.Z`, rebuilt and diffed against the candidate |
+| mero-kotlin | Maven Central `X.Y.Z-rc.N` | Maven Central `X.Y.Z`, rebuilt (not diffed yet, below) |
+| mero-js, mero-react, mero-design, mero-icons, mero-tokens, mero-charts | npm `X.Y.Z-rc.N` under `next` | npm `X.Y.Z` under `latest` (`latest-X.Y` for an older line), rebuilt and diffed, once production's apps have moved (below) |
+| mero-swift: SwiftPM installs it from this repository's root `Package.swift` | the tag `X.Y.Z-rc.N` | the tag `X.Y.Z` on the same commit |
+| SDK pin bumps for consumers (cargo, tee; npm once the JS SDKs are out; mobile once mero-kotlin is on Maven Central) | pull requests opened by `fleet-bump.yml`; the apps repository takes them in `pins/staging/` (below) | the apps repository's `main` moves with `fleet-bump.yml` `mode: promotion`, dispatched apart (below) |
 
 Each binary is `<binary>_<target triple>.tar.gz`, e.g.
 `meroctl_x86_64-unknown-linux-gnu.tar.gz`. `meroctl` builds, packs, signs and
@@ -328,12 +445,84 @@ above. No other image tags are pushed: there is no `edge` or per-commit image.
 ### Pre-releases
 
 - Every cut is a candidate, `X.Y.Z-rc.N`: a GitHub pre-release, the
-  `prerelease` image tag, and pre-release crate and SDK versions.
-  Only a promotion makes a final `X.Y.Z`; it is not automated yet.
+  `prerelease` image tag, and pre-release crate and SDK versions (npm under
+  `next`, never `latest`). Homebrew does not move.
+  Only a promotion makes a final `X.Y.Z`.
+
+### Promoting a candidate
+
+A promotion makes the candidate `X.Y.Z-rc.N` the final `X.Y.Z`: `release.yml`
+dispatched from the candidate's tag with `promote`
+(`gh workflow run release.yml --ref X.Y.Z-rc.N -f promote=true`). Production only
+runs what staging ran: the binaries and the image are not rebuilt; only the
+packages are, as the clean `X.Y.Z`, and each must match its candidate.
+
+The run uses the workflow file at the candidate's tag, so a candidate is promoted
+by the jobs its own tag carries: one cut before the package jobs below landed
+gets the release, the image and nothing else.
+
+- **Checks** (`Promote - check the candidate`, `scripts/release-cut.py promotion`):
+  the run's ref is a candidate tag that its commit carries; the commit is on master
+  (the head or behind it); the candidate's GitHub
+  pre-release exists with its `SHA256SUMS`; and `X.Y.Z` is not tagged on another
+  commit. Any failure stops it before anything is written.
+- **What it writes**, in the `release-promotion` environment (its required reviewers
+  approve each run): the tag `X.Y.Z` on the candidate's commit; the GitHub release
+  `X.Y.Z` with the candidate's assets, checked against their `SHA256SUMS` (the binaries
+  still print `X.Y.Z+rc.N`); and the image tag `X.Y.Z` on the candidate image's digest.
+  Only a final higher than every other final is marked Latest and moves the `latest`
+  image tag, so a hotfix of an older line never does. A re-run skips what exists.
+- **Homebrew** (`Promote - Homebrew tap`): a pull request in
+  `calimero-network/homebrew-tap` moving the `merod` and `meroctl` formulas to the
+  release `X.Y.Z`, whose files are the candidate's; only for the highest final.
+- **The packages**, after the release `X.Y.Z` exists: each is rebuilt from the
+  candidate's commit with `scripts/release-cut.py stamp X.Y.Z`, then, before
+  anything is uploaded, compared with the candidate the registry serves
+  (`scripts/release-diff.py`): every spelling of the candidate's version
+  (`X.Y.Z-rc.N`, PyPI's `X.Y.ZrcN`) reads as `X.Y.Z`, in paths and contents, which
+  covers each package's version and its internal pins; any other difference, or a
+  file one side lacks, stops that package. Per registry:
+  - crates (`Promote - crates`, `.github/actions/publish-crates`): every
+    publishable crate is packaged and compared, the checksums of this release's own
+    crates in a packaged `Cargo.lock` aside (each is the hash of a package that
+    holds the version), then published as a cut publishes them.
+  - mero-py (`Promote - mero-py`, environment `pypi`): every wheel and the sdist
+    has its twin, the `.dist-info` name, `METADATA`, `RECORD`, the sdist's
+    `PKG-INFO`, and the `serialNumber` and `timestamp` of the SBOM maturin writes
+    into each wheel (new on every build) aside. The compiled extension module is not compared: it compiles
+    its version in (`m.add("VERSION", ...)` in `src/lib.rs`), so its bytes move with
+    the version's length; the sdist it is built from is compared in full.
+  - mero-kotlin (`Promote - mero-kotlin`, environment `maven-central`): rebuilt and
+    published, not compared yet: the comparison waits for a reproducible Gradle
+    build (`preserveFileTimestamps=false`, `reproducibleFileOrder=true`).
+  - npm (`Promote - mero-js` and the five others, in the cut's order): `latest` is
+    what production runs, and it moves 48 hours after Calimero's own apps in rings
+    0 and 1 have moved to this release, if none of them has had an incident. The
+    job `Promote - npm latest` waits in the `npm-latest` environment until a release
+    owner approves it on that condition; then each package is rebuilt, compared
+    and published under `latest` (`latest-X.Y` for a final of an older line; npm
+    refuses a tag that is a semver range). GitHub keeps a pending approval for 30
+    days; after that, dispatch the promotion again.
+  - mero-swift needs nothing: the tag `X.Y.Z` is on the candidate's commit.
+
+  Each skips what is already there (crates.io, npm, PyPI and Maven Central keep
+  every version forever), so dispatching the promotion again resumes it.
+  `Promote - install the finals as a set` then installs every npm package at
+  `X.Y.Z` under its tag, imports mero-py `X.Y.Z`, resolves every crate at `=X.Y.Z`
+  and waits for Maven Central to serve mero-kotlin `X.Y.Z`. A failure there is
+  fixed forward.
+- **Not here:** the apps repository's production pins move with `fleet-bump.yml`
+  `mode: promotion` (below), dispatched once the production cluster runs the
+  release, and the pin in mdma is the release process's promotion job's.
 
 ### Manual steps that need a human
 
-- Opening and merging the release pull request, and the upgrade path follow-up.
+- Opening and merging the release pull request; merging the upgrade path pull
+  request the cut opens (`chore(release): upgrade path from X`).
+- Dispatching a promotion, and approving it in the `release-promotion` environment;
+  then mero-py in `pypi` and mero-kotlin in `maven-central`; then, 48 hours after
+  Calimero's apps in rings 0 and 1 have moved with no incident, npm in
+  `npm-latest`.
 - A failed release build is fixed by re-running that same run (the tag points
   at its commit, and the re-run reuses its name), not by a new tag. A cut whose run
   was cancelled while it waited for the lock (a third cut arriving while one ran and
@@ -354,8 +543,15 @@ above. No other image tags are pushed: there is no `edge` or per-commit image.
 - `docker pull ghcr.io/calimero-network/merod:X` works.
 - crates.io lists the crates at `X`: `Release Crates` fails unless it serves every
   publishable crate at `X` (`scripts/check-publishable-crates.py --published X`).
-- The homebrew-tap pull request and the fleet-bump pull requests are open, and
-  the `Release` run on the merge commit is green.
+- The fleet-bump pull requests are open, and the `Release` run on the merge commit
+  is green.
+- `chore(release): upgrade path from X` is open in core, or `Open the upgrade path PR`'s
+  summary says why not (above, "The upgrade path pin").
+- After a promotion: the release `X.Y.Z` carries the candidate's `SHA256SUMS`;
+  `merod:X.Y.Z` has the candidate image's digest; the homebrew-tap pull request is
+  open (highest final only); crates.io, PyPI and Maven Central serve `X.Y.Z`; and,
+  once `npm-latest` is approved, `npm view @calimero-network/mero-js dist-tags`
+  shows `latest: X.Y.Z` and `Promote - install the finals as a set` is green.
 
 ### How consumers are bumped
 
@@ -371,6 +567,31 @@ consumer if missing), and a warning at the top of its body listing every pin tha
 crossed (`bump-fleet.sh` writes them to `MAJORS_OUT`). Within a major nothing
 changes.
 
+Only an open pull request on the branch is refreshed. When the branch's pull
+request was closed or merged, the push does not reopen it (GitHub refuses to
+reopen one whose branch was force-pushed after it closed), so a new one is
+opened, its body starting `Replaces #N, closed (or merged) before this branch was
+pushed again`. [`scripts/pin-pull-request.py`](scripts/pin-pull-request.py)
+decides (`plan`), and at the end checks (`require-open`): a run whose pushed
+branch has no open pull request fails, naming the closed ones. The same goes
+for the upgrade path pin.
+
+A later bump closes what an earlier one left open. Once the pull request for
+`X` is opened or refreshed, [`scripts/close-superseded-pins.py`](scripts/close-superseded-pins.py)
+closes every other open pull request in that repository that the App opened for
+the same kind and an earlier version, commenting `Superseded by #N: X.`, and
+deletes its branch when fleet-bump made it (the kind's branch name for that
+version, in that repository, with the App's commit at its head, and no other
+open pull request on it). The kind is the surface (`cargo`, `npm`, `mobile`,
+`tee`), matched on every title fleet-bump has written for it, the `chore(deps):
+pin ...` form included; a promotion (`chore(pins): promote core X: ...`) is a
+kind of its own, so a cut never closes a promotion or the reverse. A person's
+pull request, another kind's, and a later version's (a re-run of an older bump)
+stay open. Core's own `chore(release): upgrade path from X` pull requests are the kind
+`upgrade-from` ("The upgrade path pin", above). To see what it would close, without writing:
+`python3 -I scripts/close-superseded-pins.py --repo calimero-network/apps --kind cargo --version X --dry-run`
+(the token is `GH_TOKEN`, else `gh auth token`).
+
 - `mode` (`cut`, the default and what `release.yml` runs, or `promotion`):
   matters only for the apps repository, whose `main` holds production's pins
   and `pins/staging/` (`pins.toml` plus a copy of every lockfile) the candidate
@@ -383,8 +604,19 @@ changes.
   candidate (apps' `pins.staging_bump` decides which) with apps' `pins.write`,
   regenerates the lockfiles (`cargo update -p` for the core dependencies of each
   app, `pnpm install --lockfile-only` when a catalog entry moved) and copies the
-  lockfiles, then the values, back. Caret ranges (`^1.0.0-rc.N`) are not moved
-  by fleet-bump; the lockfiles decide what they resolve to. A cut moves pins and
+  lockfiles, then the values, back. The npm cut also moves, to exactly `X`, every
+  catalog pin of the six packages core publishes (mero-js, mero-react,
+  mero-design, mero-icons, mero-tokens, mero-charts) whose value, exact or a
+  `^`/`~` range, is an older version on core's line: that is what moves
+  mero-design and mero-icons (the default catalog, not on the candidate's
+  mero-js) with the SDKs. The two must stay on one version: mero-design depends
+  on mero-icons at its own exact version, so an app pinning icons elsewhere gets
+  two copies. mero-charts and mero-tokens are published with the set and move
+  the same way where a consumer pins them (no apps catalog does today; app-registry
+  pins mero-tokens and takes it in its ordinary bump). A pin on another line
+  (the conformance rig's mero-js 26 / mero-react 10) stays, and a catalog entry
+  marked `# fleet-bump: hold` never moves. apps' `--check staging` refuses a
+  range among the staged npm pins, so the set names one version per package. A cut moves pins and
   lockfiles only: it does not regenerate the ABIs or clients, so staging builds
   run the committed (production) ABIs and clients and skip the ABI comparison.
 - `main`'s committed pins move only at `promotion`, and only to the set staging
@@ -392,7 +624,9 @@ changes.
   `surfaces: cargo`, `dry_run: false` and the promoted version `X`. It refuses,
   writing nothing, unless every core-version pin in `pins/staging/pins.toml` is
   `X` (the pins production carries at its core version, as apps'
-  `pins.staging_bump` picks them); then it writes the staged values with apps'
+  `pins.staging_bump` picks them, plus every npm pin of the six packages
+  production carries on core's line and not held: mero-design and mero-icons
+  reach `main` only from the same candidate as the SDKs); then it writes the staged values with apps'
   `pins.write`, copies every lockfile from `pins/staging/` unchanged (no
   `cargo update`, no `pnpm install`), and requires
   `scripts/apply-pins.py --check production` to pass. Then it regenerates the
@@ -405,6 +639,18 @@ changes.
   `pins/staging/` stays as it is. The pull request is
   `chore/core-X` (`chore(pins): promote core X: main takes the staged pins and
   lockfiles`), and merging it publishes the apps.
+- The `mobile` surface on the apps repository has its own staged set, because
+  apps' `pins.toml` does not cover the native files: `pins/staging/mobile.toml`,
+  one `version`. A `cut` writes `X` there and leaves every native pin at
+  production's (branch `chore/core-staging-mobile-X`, `chore(pins): stage the
+  Calimero mobile SDKs X as the candidate pins`), so a store build never takes a
+  candidate. Dispatch `mode: promotion`, `surfaces: mobile`, `only: apps` with the
+  promoted `X` to move `main`'s native pins: it refuses, writing nothing, unless
+  `pins/staging/mobile.toml` names `X` and no native pin is already newer, then
+  rewrites them as the `mobile` bullet below describes (`chore/core-mobile-X`,
+  `chore(pins): promote core X: the mobile apps take the staged SDK pins`). A
+  candidate whose cut moved `main`'s native pins directly (before this) is
+  promoted by merging that pull request.
 - When to merge, by cluster. A `cut` pull request on apps may merge at any
   time: it affects only staging builds. Those builds are only meaningful once
   the staging cluster (`eu-shared-staging-1`) runs `X`. Dispatch a `promotion`
@@ -419,9 +665,9 @@ changes.
     node must be on `X`.
   - staging: the same with
     `https://manager.staging.cloud.calimero.network/api/directory/eu-shared-staging-1`.
-- Every other repository, and apps' `mobile` surface, is bumped the same in both
-  modes, as described below. An apps `main` without `pins/staging/` gets that
-  committed-pin rewrite in both modes, with a warning.
+- Every other repository is bumped the same in both modes, as described below.
+  An apps `main` without `pins/staging/` gets that committed-pin rewrite in both
+  modes, with a warning.
 
 - `cargo` surface (calimero-studio, and apps before its release line): pins
   `calimero-network/core` to the tag `X` (`chore(deps): pin the Calimero SDK to X`).
@@ -446,7 +692,8 @@ changes.
   `Package.swift`, the core pin in `Package.resolved` (to the commit `X` is tagged
   at), and the `libs.versions.toml` version the `network.calimero:mero-kotlin`
   entries read (`chore(deps): pin the Calimero mobile SDKs to X`). A line marked
-  `fleet-bump: hold` stays.
+  `fleet-bump: hold` stays. On the apps release line a cut stages `X` instead and
+  a promotion does this rewrite (above).
 - `npm` entries in `fleet.json` are read by mero-js, mero-react and
   design-system, whose own fleet bumps move the npm packages.
 

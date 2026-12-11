@@ -7,6 +7,9 @@ use serde_json::Value;
 
 use super::runs::{RunCaps, RunRecord};
 
+/// The reason a run ends when its budget cannot hold another attempt.
+pub const BUDGET_EXHAUSTED: &str = "BUDGET_EXHAUSTED";
+
 /// Fuel and wall time. Wall time is the total of the jobs' own (a job's cap is whole seconds),
 /// not the clock's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -228,6 +231,7 @@ mod tests {
             assignment_digest: String::new(),
             ts_ms,
             job_attestation: None,
+            owner: String::new(),
         }
     }
 
@@ -270,9 +274,7 @@ mod tests {
                 message: String::new(),
                 reported: false,
             }),
-            pipeline: None,
             job: None,
-            cache_key: None,
             pool: None,
             log: None,
         }

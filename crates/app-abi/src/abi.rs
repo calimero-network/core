@@ -80,6 +80,7 @@ pub struct Method {
     /// A view clients may watch for its answer to change.
     pub subscribable: bool,
     pub accepts_body: bool,   // a call that takes the request's byte body
+    pub job_delivery: bool,   // receives a job's delivered files; only the node calls it
     pub public_view: bool,    // a view served to anyone at `GET /apps/{app}/public/{method}`
     pub answers_stream: bool, // a view whose answer is a stream of file bytes, not a value
     /// The most often a watch of it is sent a new answer, in milliseconds (set by the app).
@@ -96,10 +97,13 @@ pub struct Method {
 
 impl Method {
     /// Whether a client calls it over the API: a call or a view that is not reserved for the
-    /// node (`computeResult`) or for the app's actions (`allow(action)`).
+    /// node (`computeResult`, `jobDelivery`) or for the app's actions (`allow(action)`).
     #[must_use]
     pub fn client_callable(&self) -> bool {
-        matches!(self.kind, Kind::Call | Kind::View) && !self.compute_result && !self.allow_action
+        matches!(self.kind, Kind::Call | Kind::View)
+            && !self.compute_result
+            && !self.job_delivery
+            && !self.allow_action
     }
 
     /// Whether the node answers it as a view: a view that needs no passkey. A `confirm` view
@@ -443,6 +447,7 @@ fn method(name: &str, json: &Value) -> EyreResult<Method> {
         compute_result: flag(fields, "computeResult", name)?,
         subscribable: flag(fields, "subscribable", name)?,
         accepts_body: flag(fields, "acceptsBody", name)?,
+        job_delivery: flag(fields, "jobDelivery", name)?,
         public_view: flag(fields, "publicView", name)?,
         answers_stream: flag(fields, "answersStream", name)?,
         watch_interval_ms: fields.get("watchIntervalMs").and_then(Value::as_u64),

@@ -164,10 +164,10 @@ async fn unknown_methods_and_init_are_refused_by_the_node() {
     assert_eq!(applied(), at, "a refused call was logged");
 }
 
-/// A compute method and its result method are the node's: no client can call either through
-/// `/intents` or `/views`, and a refused call leaves no log entry.
+/// A compute method, its result method and the job delivery method are the node's: no client can
+/// call one through `/intents` or `/views`, and a refused call leaves no log entry.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn compute_and_compute_result_methods_are_refused_to_clients() {
+async fn compute_result_and_job_delivery_methods_are_refused_to_clients() {
     let c = Cluster::start(3).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let bundle = alice
@@ -193,7 +193,7 @@ async fn compute_and_compute_result_methods_are_refused_to_clients() {
             .applied()
     };
     let at = applied();
-    for method in ["digest", "onDone"] {
+    for method in ["digest", "onDone", "onDelivered"] {
         let e = alice
             .apps()
             .call(&app, method, Some(json!({})), None, None, None)
@@ -256,15 +256,19 @@ async fn the_abi_gate_reads_the_bundle_the_app_runs() {
     let leader = c.app_leader(&app).unwrap();
     let g = c.nodes[leader].as_ref().unwrap().node.hosted(&app).unwrap();
     let _p = g
-        .propose(|m, _| {
-            calimero_log::Proposal::Append(calimero_node::component::encode_entry(
-                &calimero_node::component::ComponentCmd::Upgrade {
-                    bundle: kv.clone(),
-                    compute_bundle: None,
-                    base_index: m.state.last_index,
-                },
-            ))
-        })
+        .propose(
+            |m, _| {
+                calimero_log::Proposal::Append(calimero_node::component::encode_entry(
+                    &calimero_node::component::ComponentCmd::Upgrade {
+                        bundle: kv.clone(),
+                        compute_bundle: None,
+                        job_delivery: None,
+                        base_index: m.state.last_index,
+                    },
+                ))
+            },
+            calimero_log::testing::soon(),
+        )
         .await
         .unwrap();
     for i in 0..3 {

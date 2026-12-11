@@ -369,7 +369,7 @@ impl Log {
                     label: "ci".into(),
                     apps: None,
                     methods: None,
-                    pipelines: None,
+                    legacy_pipelines: None,
                     read_only: true,
                     allow_confirm: false,
                     expires_at: u64::MAX / 2,

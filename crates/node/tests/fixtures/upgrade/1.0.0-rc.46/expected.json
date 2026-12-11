@@ -1,0 +1,1915 @@
+{
+ "apps": {
+  "org": "_DMXoYKXwN14dTXIu8fAtw",
+  "own": "NLgbjNfTGEaLuHFkiZgVVA",
+  "team": "bZyOZlvw9uBt2U-cpv1HUA"
+ },
+ "cluster": "upgrade-replay",
+ "keys": {
+  "alice": "cal_JITcep5bDTKhoQLOIl7zwnX3GEqZlFAUW0ly1HABURM",
+  "bob": "cal_-i7CNZqDwkw2tbcoSWgjLVMj0FJjWXdaOkApqmRqDo0",
+  "carol": "cal_CYZE2T66dyJdwWASyAFwR9dH4neR1WeNeG188GTmeD8",
+  "ro": "cal_lIb7Lb3KeA-bPOSwvydwrPopRG11HXcsilw8OrxzU2k"
+ },
+ "merod": "merod 1.0.0+rc.46",
+ "nodeRelease": "1.0.0-rc.46",
+ "port": 7790,
+ "reads": [
+  {
+   "answer": {
+    "accountId": "Vz7yZqaKoM0r1P_WiQzYI85I9_eXv45h47q37YPxm7w",
+    "app": null,
+    "name": "alice",
+    "orgs": [
+     {
+      "name": "Replay Org",
+      "orgId": "zlostxznwdtK2d5iyeRocQ",
+      "personal": false,
+      "role": "owner"
+     }
+    ],
+    "origin": null,
+    "passkeyId": null,
+    "passkeys": [
+     {
+      "addedAt": 1796988474,
+      "id": "C697TisNqR2Q-SpqASKk0g",
+      "label": null,
+      "lastSignInAt": 1796988474,
+      "signCount": 10
+     },
+     {
+      "addedAt": 1796988475,
+      "id": "AAn7xqBUA0nQ8yPY1uqJrw",
+      "label": "laptop",
+      "lastSignInAt": null,
+      "signCount": 0
+     }
+    ],
+    "recoveryCode": true,
+    "recoveryPending": null,
+    "via": "apiKey"
+   },
+   "as": "alice",
+   "body": null,
+   "method": "GET",
+   "path": "auth/me",
+   "status": 200
+  },
+  {
+   "answer": {
+    "accountId": "NcsGzNximNtO1VNVhoGi3gdZzQzBv0YXUxOgCAO4NG4",
+    "app": null,
+    "name": "bob",
+    "orgs": [
+     {
+      "name": "Replay Org",
+      "orgId": "zlostxznwdtK2d5iyeRocQ",
+      "personal": false,
+      "role": "member"
+     }
+    ],
+    "origin": null,
+    "passkeyId": null,
+    "passkeys": [
+     {
+      "addedAt": 1796988474,
+      "id": "6gTfSkRWGa43aO8TVq7lFQ",
+      "label": null,
+      "lastSignInAt": 1796988474,
+      "signCount": 2
+     }
+    ],
+    "recoveryCode": false,
+    "recoveryPending": null,
+    "via": "apiKey"
+   },
+   "as": "bob",
+   "body": null,
+   "method": "GET",
+   "path": "auth/me",
+   "status": 200
+  },
+  {
+   "answer": {
+    "allowGuests": true,
+    "allowPublicLinks": true,
+    "approvedReleases": [
+     "1.0.0-rc.46"
+    ],
+    "capabilities": {},
+    "defaultCapabilities": 4,
+    "egressOff": false,
+    "memberMetadata": {},
+    "members": {
+     "NcsGzNximNtO1VNVhoGi3gdZzQzBv0YXUxOgCAO4NG4": "member",
+     "Vz7yZqaKoM0r1P_WiQzYI85I9_eXv45h47q37YPxm7w": "owner"
+    },
+    "metadata": {
+     "plan": "replay"
+    },
+    "mode": "legacy",
+    "name": "Replay Org",
+    "newWorkStopped": null,
+    "nextMembersAfter": null,
+    "nextTeamsAfter": null,
+    "orgId": "zlostxznwdtK2d5iyeRocQ",
+    "outboundApprovals": {},
+    "publishes": [],
+    "releaseApprovers": [
+     "Vz7yZqaKoM0r1P_WiQzYI85I9_eXv45h47q37YPxm7w"
+    ],
+    "teams": {
+     "u1yxbs4knCEKfs18m7j-PA": {
+      "capabilities": {
+       "NcsGzNximNtO1VNVhoGi3gdZzQzBv0YXUxOgCAO4NG4": 4
+      },
+      "join": "invite",
+      "members": {
+       "NcsGzNximNtO1VNVhoGi3gdZzQzBv0YXUxOgCAO4NG4": false,
+       "Vz7yZqaKoM0r1P_WiQzYI85I9_eXv45h47q37YPxm7w": true
+      },
+      "metadata": null,
+      "name": "core",
+      "parent": null,
+      "readOnly": [],
+      "removed": [],
+      "teamId": "u1yxbs4knCEKfs18m7j-PA"
+     }
+    },
+    "upgradeRuns": {}
+   },
+   "as": "alice",
+   "body": null,
+   "method": "GET",
+   "path": "orgs/zlostxznwdtK2d5iyeRocQ",
+   "status": 200
+  },
+  {
+   "answer": {
+    "allowGuests": true,
+    "allowPublicLinks": true,
+    "approvedReleases": [
+     "1.0.0-rc.46"
+    ],
+    "capabilities": {},
+    "defaultCapabilities": 4,
+    "egressOff": false,
+    "memberMetadata": {},
+    "members": {
+     "NcsGzNximNtO1VNVhoGi3gdZzQzBv0YXUxOgCAO4NG4": "member",
+     "Vz7yZqaKoM0r1P_WiQzYI85I9_eXv45h47q37YPxm7w": "owner"
+    },
+    "metadata": {
+     "plan": "replay"
+    },
+    "mode": "legacy",
+    "name": "Replay Org",
+    "newWorkStopped": null,
+    "nextMembersAfter": null,
+    "nextTeamsAfter": null,
+    "orgId": "zlostxznwdtK2d5iyeRocQ",
+    "outboundApprovals": {},
+    "publishes": [],
+    "releaseApprovers": [
+     "Vz7yZqaKoM0r1P_WiQzYI85I9_eXv45h47q37YPxm7w"
+    ],
+    "teams": {
+     "u1yxbs4knCEKfs18m7j-PA": {
+      "capabilities": {
+       "NcsGzNximNtO1VNVhoGi3gdZzQzBv0YXUxOgCAO4NG4": 4
+      },
+      "join": "invite",
+      "members": {
+       "NcsGzNximNtO1VNVhoGi3gdZzQzBv0YXUxOgCAO4NG4": false,
+       "Vz7yZqaKoM0r1P_WiQzYI85I9_eXv45h47q37YPxm7w": true
+      },
+      "metadata": null,
+      "name": "core",
+      "parent": null,
+      "readOnly": [],
+      "removed": [],
+      "teamId": "u1yxbs4knCEKfs18m7j-PA"
+     }
+    },
+    "upgradeRuns": {}
+   },
+   "as": "bob",
+   "body": null,
+   "method": "GET",
+   "path": "orgs/zlostxznwdtK2d5iyeRocQ",
+   "status": 200
+  },
+  {
+   "answer": {
+    "error": "NOT_FOUND",
+    "message": "no such organization",
+    "status": 404
+   },
+   "as": "carol",
+   "body": null,
+   "method": "GET",
+   "path": "orgs/zlostxznwdtK2d5iyeRocQ",
+   "status": 404
+  },
+  {
+   "answer": {
+    "apps": [
+     {
+      "appId": "bZyOZlvw9uBt2U-cpv1HUA",
+      "name": "replay-team"
+     }
+    ],
+    "children": [],
+    "defaultCapabilities": null,
+    "join": "invite",
+    "member": true,
+    "members": [
+     {
+      "account": "NcsGzNximNtO1VNVhoGi3gdZzQzBv0YXUxOgCAO4NG4",
+      "capabilities": 4,
+      "role": "member"
+     },
+     {
+      "account": "Vz7yZqaKoM0r1P_WiQzYI85I9_eXv45h47q37YPxm7w",
+      "capabilities": 4294967295,
+      "role": "lead"
+     }
+    ],
+    "metadata": null,
+    "myRole": "lead",
+    "name": "core",
+    "package": null,
+    "parent": null,
+    "teamId": "u1yxbs4knCEKfs18m7j-PA"
+   },
+   "as": "alice",
+   "body": null,
+   "method": "GET",
+   "path": "orgs/zlostxznwdtK2d5iyeRocQ/teams/u1yxbs4knCEKfs18m7j-PA",
+   "status": 200
+  },
+  {
+   "answer": {
+    "invites": [
+     {
+      "allApps": false,
+      "createdAt": 1796988477,
+      "createdBy": "Vz7yZqaKoM0r1P_WiQzYI85I9_eXv45h47q37YPxm7w",
+      "expired": false,
+      "expiresAt": 1797593277,
+      "inviteKey": "ebca628df2f23dd3a1d4bdb7e139c229486de50fed6500c66a5779207ac876ba",
+      "role": "member",
+      "teams": [
+       "u1yxbs4knCEKfs18m7j-PA"
+      ],
+      "usesLeft": 5
+     }
+    ]
+   },
+   "as": "alice",
+   "body": null,
+   "method": "GET",
+   "path": "orgs/zlostxznwdtK2d5iyeRocQ/invites",
+   "status": 200
+  },
+  {
+   "answer": {
+    "appId": "_DMXoYKXwN14dTXIu8fAtw",
+    "bundle": "0701080823017b33b46853d837c3941e068f4a3270a67ab4f17819683b91416d",
+    "confirmMethods": [],
+    "createdAt": 1796988478,
+    "executor": "component",
+    "grants": [
+     {
+      "kind": "org"
+     }
+    ],
+    "group": 1099511627777,
+    "metadata": {
+     "color": "teal"
+    },
+    "name": "replay-kv",
+    "org": "zlostxznwdtK2d5iyeRocQ",
+    "owner": "Vz7yZqaKoM0r1P_WiQzYI85I9_eXv45h47q37YPxm7w",
+    "replicas": [
+     1
+    ]
+   },
+   "as": "alice",
+   "body": null,
+   "method": "GET",
+   "path": "apps/_DMXoYKXwN14dTXIu8fAtw",
+   "status": 200
+  },
+  {
+   "answer": {
+    "blobBytes": 10240,
+    "bytes": 891,
+    "keys": 20,
+    "lastWriteAt": 1796988480
+   },
+   "as": "alice",
+   "body": null,
+   "method": "GET",
+   "path": "apps/_DMXoYKXwN14dTXIu8fAtw/storage",
+   "status": 200
+  },
+  {
+   "answer": {
+    "abi": {
+     "abiVersion": 1,
+     "errors": {
+      "BeatFailed": {},
+      "CaptchaFailed": {},
+      "NotFound": {
+       "key": "string"
+      }
+     },
+     "events": {
+      "Cleared": {},
+      "Inserted": {
+       "key": "string",
+       "value": "string"
+      },
+      "Removed": {
+       "key": "string"
+      },
+      "Told": {
+       "text": "string"
+      },
+      "Updated": {
+       "key": "string",
+       "value": "string"
+      }
+     },
+     "methods": {
+      "actionFailures": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "What `onActionFailed` was told, by method.",
+       "kind": "view",
+       "params": [],
+       "public": false,
+       "returns": "std::collections::BTreeMap<String,String>"
+      },
+      "applyEnrichment": {
+       "allowAction": true,
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Only the app's own actions write here (`allow(action)`).",
+       "kind": "call",
+       "params": [
+        [
+         "key",
+         "string"
+        ],
+        [
+         "value",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "askWho": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Asks app `app`'s `whoView` synchronously: whom it saw this run serve.",
+       "kind": "call",
+       "params": [
+        [
+         "app",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": "string"
+      },
+      "attach": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Names a file the app holds `name`: state refers to it from now on.",
+       "kind": "call",
+       "params": [
+        [
+         "name",
+         "string"
+        ],
+        [
+         "blob",
+         "BlobRef"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "beat": {
+       "allowSystem": true,
+       "confirm": false,
+       "doc": "A timer: records the tick's slot and the previous one. A tick fails while\nits slot is within a `failBeats` window, and spins (until the node's deadline)\nwhile its entry time is within a `stallBeats` window.",
+       "every": "1h",
+       "kind": "timer",
+       "params": [],
+       "public": false,
+       "returns": null
+      },
+      "beats": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Every `beat` tick applied, oldest first (up to 1000).",
+       "kind": "view",
+       "params": [],
+       "public": false,
+       "returns": "list<BeatOut>"
+      },
+      "bounce": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Counts one more under `bounces`, then sends `bounce` to app `app`. To an app that does\nnot exist it is dead-lettered, and `onXcallFailed` sends it again: a loop through\nfailures that, once a client starts it, no client keeps going.",
+       "kind": "call",
+       "params": [
+        [
+         "app",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "bumpBoth": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Calls `slowBump { key, spins }` on apps `a` and `b` together (`app::join!`): one\nbatch, which the node runs at once, so this run waits for the slower of the two, not\nfor both. Answers their counts; with `stall`, then runs until the node's deadline\nstops it (a timeout is not logged, so a retry with the same key runs this again, and\nthe two calls replay their answers instead of counting twice).",
+       "kind": "call",
+       "params": [
+        [
+         "a",
+         "string"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "key",
+         "string"
+        ],
+        [
+         "spins",
+         "u32"
+        ],
+        [
+         "stall",
+         "option<bool>"
+        ]
+       ],
+       "public": false,
+       "returns": "list<u32>"
+      },
+      "callWho": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Calls `recordWho { key }` on app `app` synchronously.",
+       "kind": "call",
+       "params": [
+        [
+         "app",
+         "string"
+        ],
+        [
+         "key",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "captchaStatus": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "The state of challenge `challenge` in the captcha service `captcha`, read through\na synchronous `xcall.view`.",
+       "kind": "view",
+       "params": [
+        [
+         "captcha",
+         "string"
+        ],
+        [
+         "challenge",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": "string"
+      },
+      "clear": {
+       "allowSystem": false,
+       "confirm": true,
+       "doc": "Removes every entry. Needs a fresh passkey confirmation.",
+       "kind": "call",
+       "params": [],
+       "public": false,
+       "returns": null
+      },
+      "detach": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Drops the name; the file goes once nothing refers to it.",
+       "kind": "call",
+       "params": [
+        [
+         "name",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": "bool"
+      },
+      "dropBody": {
+       "acceptsBody": true,
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Answers the id of the call's byte body and keeps nothing: the file goes after its hold.",
+       "kind": "call",
+       "params": [],
+       "public": false,
+       "returns": "option<string>"
+      },
+      "enrich": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "An action: reads `key` through `enrichSource`, sends it to the echo host with the\naction's key, and writes what came back through `applyEnrichment`. A secret the\nrelease binds to the echo host (`ECHO_KEY`, in tests) is attached by the node, never\nnamed here.",
+       "kind": "action",
+       "params": [
+        [
+         "key",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "enrichFrom": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "An action that reads app `app`'s `enrichSource` for `key` through a synchronous xcall.",
+       "kind": "action",
+       "params": [
+        [
+         "app",
+         "string"
+        ],
+        [
+         "key",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "enrichMetered": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "An action: `enrich`, then reports `amount` of `unit` as what that request used, as a\nconnector that meters what it calls does.",
+       "kind": "action",
+       "params": [
+        [
+         "key",
+         "string"
+        ],
+        [
+         "unit",
+         "string"
+        ],
+        [
+         "amount",
+         "u64"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "enrichSource": {
+       "allowAction": true,
+       "allowApps": [
+        "*"
+       ],
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "The value `enrich` sends for `key`. Only the app's own actions read it\n(`allow(action)`); `allow(app = \"*\")` leaves that the only check another app fails.",
+       "kind": "view",
+       "params": [
+        [
+         "key",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": "option<string>"
+      },
+      "enrichment": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "What `enrich` wrote for `key`.",
+       "kind": "view",
+       "params": [
+        [
+         "key",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": "option<string>"
+      },
+      "entries": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Every entry (up to 1000).",
+       "kind": "view",
+       "params": [],
+       "public": false,
+       "returns": "std::collections::BTreeMap<String,String>",
+       "subscribable": true
+      },
+      "explode": {
+       "allowApps": [
+        "*"
+       ],
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "An action that fails at once with an app error. Another app's delivery may start it.",
+       "kind": "action",
+       "params": [],
+       "public": false,
+       "returns": null
+      },
+      "failBeats": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Makes the `beat` ticks of the next `n` slots (from this call's time) fail.",
+       "kind": "call",
+       "params": [
+        [
+         "n",
+         "u32"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "file": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "The file named `name`, with what the node recorded of it; `null` if the name is\nunknown or the file is gone.",
+       "kind": "view",
+       "params": [
+        [
+         "name",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": "option<FileOut>"
+      },
+      "fill": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Writes `n` keys (`fill-0` ..) of `size` bytes each, one `Inserted` event per new key.",
+       "kind": "call",
+       "params": [
+        [
+         "n",
+         "u32"
+        ],
+        [
+         "size",
+         "u32"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "fillQuiet": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Writes `n` keys (`quiet-0` ..) of `size` bytes each without events, so only the run's\nwrite limits (10,000 writes, 1 MiB) stop it: the refused write's typed `RunLimit`.",
+       "kind": "call",
+       "params": [
+        [
+         "n",
+         "u32"
+        ],
+        [
+         "size",
+         "u32"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "get": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "The value of `key`, or `null`. Watches of it run at most every 250 ms.",
+       "kind": "view",
+       "params": [
+        [
+         "key",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": "option<string>",
+       "subscribable": true,
+       "watchIntervalMs": 250
+      },
+      "getResult": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "The value of `key`; `NotFound` when absent.",
+       "kind": "view",
+       "params": [
+        [
+         "key",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": "string"
+      },
+      "grantScope": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "The scope of the caller's grant (`env::grant_scope`): what the instance's managers set\non the person's grant, which the app would use to keep a guest to part of it; none for\na caller reaching the app another way.",
+       "kind": "view",
+       "params": [],
+       "public": false,
+       "returns": "option<string>"
+      },
+      "hold": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Holds `pages` 64 KiB pages of heap, one byte of each written (writing them all would\nspend the run's fuel), and returns how many bytes it held: the run's linear memory\ngrows past what the module declares (the memory meter).",
+       "kind": "view",
+       "params": [
+        [
+         "pages",
+         "u32"
+        ]
+       ],
+       "public": false,
+       "returns": "u64"
+      },
+      "hop": {
+       "allowApps": [
+        "*"
+       ],
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Counts one more under `hops`, then sends this app `hop { fanout }` `fanout` times:\na chain of xcalls that, once a client starts it, no client keeps going.",
+       "kind": "call",
+       "params": [
+        [
+         "fanout",
+         "u32"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "init": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "`links`: the apps the node created with this instance, when its release creates\nany (the node passes them; a client never does).",
+       "kind": "init",
+       "params": [
+        [
+         "links",
+         "option<std::collections::BTreeMap<String,String>>"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "len": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "How many keys there are.",
+       "kind": "view",
+       "params": [],
+       "public": false,
+       "returns": "u32"
+      },
+      "linked": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "The app linked under `name` now (`env::linked`): a member made with this instance or\nan app its owner attached since.",
+       "kind": "view",
+       "params": [
+        [
+         "name",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": "option<string>"
+      },
+      "links": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "What `init` was told of the apps created with this instance.",
+       "kind": "view",
+       "params": [],
+       "public": false,
+       "returns": "std::collections::BTreeMap<String,String>"
+      },
+      "longEnrich": {
+       "action": {
+        "wallSecs": 120
+       },
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "`enrich` with a 120 s budget, which its request to the echo host gets too.",
+       "kind": "action",
+       "params": [
+        [
+         "key",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "macSign": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "The app's tag of `data` (`env::sign`).",
+       "kind": "view",
+       "params": [
+        [
+         "data",
+         "bytes"
+        ]
+       ],
+       "public": false,
+       "returns": "bytes"
+      },
+      "macSignAction": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "An action: signs `data` and writes the tag, as a JSON byte array, under `key`.",
+       "kind": "action",
+       "params": [
+        [
+         "key",
+         "string"
+        ],
+        [
+         "data",
+         "bytes"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "macVerify": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Whether `tag` is the app's tag of `data` (`env::verify`).",
+       "kind": "view",
+       "params": [
+        [
+         "data",
+         "bytes"
+        ],
+        [
+         "tag",
+         "bytes"
+        ]
+       ],
+       "public": false,
+       "returns": "bool"
+      },
+      "myRole": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "The caller's role in the app's org (`env::org_role`), or `null`: a view that reads\nthe directory, which a system change (a promotion, a removal) changes.",
+       "kind": "view",
+       "params": [],
+       "public": false,
+       "returns": "option<string>",
+       "subscribable": true
+      },
+      "newId": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "A fresh unique id; writes nothing.",
+       "kind": "call",
+       "params": [],
+       "public": false,
+       "returns": "string"
+      },
+      "note": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Writes note `id`.",
+       "kind": "call",
+       "params": [
+        [
+         "id",
+         "string"
+        ],
+        [
+         "title",
+         "string"
+        ],
+        [
+         "body",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "onActionFailed": {
+       "allowApps": [
+        "*"
+       ],
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "The platform's report of an action that failed for good, as its starter (another app,\nfor one a delivery started), recorded with who that was.",
+       "kind": "call",
+       "params": [
+        [
+         "actionId",
+         "string"
+        ],
+        [
+         "method",
+         "string"
+        ],
+        [
+         "reason",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "onXcallFailed": {
+       "allowSystem": true,
+       "confirm": false,
+       "doc": "The platform's report of an xcall it dead-lettered.",
+       "kind": "call",
+       "params": [
+        [
+         "app",
+         "string"
+        ],
+        [
+         "method",
+         "string"
+        ],
+        [
+         "reason",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "probe": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "How many of the keys `p0` .. `p<n-1>` are set: `n` point reads, so a watch past the\nnode's read-set cap is refused.",
+       "kind": "view",
+       "params": [
+        [
+         "n",
+         "u32"
+        ]
+       ],
+       "public": false,
+       "returns": "u32",
+       "subscribable": true
+      },
+      "put": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Sets `key` without an event (for values over the 16 KiB event limit).",
+       "kind": "call",
+       "params": [
+        [
+         "key",
+         "string"
+        ],
+        [
+         "value",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "putBody": {
+       "acceptsBody": true,
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Keeps the byte body of the call under its id and answers the id; none for a call without one.",
+       "kind": "call",
+       "params": [],
+       "public": false,
+       "returns": "option<string>"
+      },
+      "recordWho": {
+       "allowApps": [
+        "*"
+       ],
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Stores under `key` who called and through which app (`env::caller`, `env::via`).",
+       "kind": "call",
+       "params": [
+        [
+         "key",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "relay": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Sends `setFromApp { key, value }` to app `app`.",
+       "kind": "call",
+       "params": [
+        [
+         "app",
+         "string"
+        ],
+        [
+         "key",
+         "string"
+        ],
+        [
+         "value",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "relayStart": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Asks app `app`, through a delivered xcall, to start its action `method`.",
+       "kind": "call",
+       "params": [
+        [
+         "app",
+         "string"
+        ],
+        [
+         "method",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "relayToSet": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Sends `set { key, value }` to app `app`, which takes no xcalls.",
+       "kind": "call",
+       "params": [
+        [
+         "app",
+         "string"
+        ],
+        [
+         "key",
+         "string"
+        ],
+        [
+         "value",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "relayWho": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Sends `recordWho { key }` to app `app`: the target stores whom this run served.",
+       "kind": "call",
+       "params": [
+        [
+         "app",
+         "string"
+        ],
+        [
+         "key",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "remove": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Removes `key`; returns the value it had.",
+       "kind": "call",
+       "params": [
+        [
+         "key",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": "option<string>"
+      },
+      "reportUsage": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "An action: reports `amount` of `unit` as the app's usage (`env::usage`).",
+       "kind": "action",
+       "params": [
+        [
+         "unit",
+         "string"
+        ],
+        [
+         "amount",
+         "u64"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "set": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Sets `key`; emits `Inserted` for a new key, `Updated` for an existing one.",
+       "kind": "call",
+       "params": [
+        [
+         "key",
+         "string"
+        ],
+        [
+         "value",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "setFromApp": {
+       "allowApps": [
+        "*"
+       ],
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Sets `key` from another app's xcall.",
+       "kind": "call",
+       "params": [
+        [
+         "key",
+         "string"
+        ],
+        [
+         "value",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "setHuman": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Sets `key` as `set` does, once the captcha service `captcha` (another app of the\norganization) accepted `answer` to its challenge `challenge`: a synchronous xcall,\nin this same call, before anything is written.",
+       "kind": "call",
+       "params": [
+        [
+         "key",
+         "string"
+        ],
+        [
+         "value",
+         "string"
+        ],
+        [
+         "captcha",
+         "string"
+        ],
+        [
+         "challenge",
+         "string"
+        ],
+        [
+         "answer",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "setHumanTurnstile": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Sets `key` as `set` does, once the captcha service `captcha` accepted Cloudflare\nTurnstile token `token`: the service checks it with Turnstile from its own call,\nall inside this one.",
+       "kind": "call",
+       "params": [
+        [
+         "key",
+         "string"
+        ],
+        [
+         "value",
+         "string"
+        ],
+        [
+         "captcha",
+         "string"
+        ],
+        [
+         "token",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "signGuestbook": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "A public method: anyone the instance lets in calls it, a visitor through a public\nlink included (whatever the instance's access). Stores who signed under `sign:<who>`\nand answers who it was (`visitor:<link>:<key>` for a visitor).",
+       "kind": "call",
+       "params": [
+        [
+         "note",
+         "string"
+        ]
+       ],
+       "public": true,
+       "returns": "string"
+      },
+      "slowBump": {
+       "allowApps": [
+        "*"
+       ],
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Draws 1 MiB of randomness from the host `spins` times, then counts one more under\n`key` and answers the count: a slow target for `bumpBoth`. The host fills the bytes,\nwhich costs fuel per byte, so the test sizing it in wall time lifts its fuel.\nAlso stores the run's time\n(the entry's, stamped as the run starts) under `<key>@<count>`, so a test tells calls\nthat started together from calls that took turns.",
+       "kind": "call",
+       "params": [
+        [
+         "key",
+         "string"
+        ],
+        [
+         "spins",
+         "u32"
+        ]
+       ],
+       "public": false,
+       "returns": "u32"
+      },
+      "spin": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Never returns: runs until the node's fuel or wall-clock budget stops it.",
+       "kind": "call",
+       "params": [],
+       "public": false,
+       "returns": null
+      },
+      "stallBeats": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Makes `beat` ticks that run within `ms` of this call's time spin until they time\nout; returns the app time the window ends at.",
+       "kind": "call",
+       "params": [
+        [
+         "ms",
+         "u64"
+        ]
+       ],
+       "public": false,
+       "returns": "u64"
+      },
+      "stamp": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "The entry timestamp this call ran at; writes nothing.",
+       "kind": "call",
+       "params": [],
+       "public": false,
+       "returns": "u64"
+      },
+      "startEnrich": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Starts the `enrich` action for `key`; returns its key.",
+       "kind": "call",
+       "params": [
+        [
+         "key",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": "string"
+      },
+      "startFromApp": {
+       "allowApps": [
+        "*"
+       ],
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "A delivery that starts this app's action `method`, as the sending app.",
+       "kind": "call",
+       "params": [
+        [
+         "method",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": "string"
+      },
+      "startStream": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Starts the `stream` action for `prompt`, echoed back `chunk` characters an event,\n`pace_ms` apart; returns its key.",
+       "kind": "call",
+       "params": [
+        [
+         "prompt",
+         "string"
+        ],
+        [
+         "chunk",
+         "u32"
+        ],
+        [
+         "paceMs",
+         "u32"
+        ]
+       ],
+       "public": false,
+       "returns": "string"
+      },
+      "stream": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "An action: asks the echo host for a streamed answer, which echoes the request body\nback as events, and writes the answer under the action's key through `applyEnrichment`.",
+       "kind": "action",
+       "params": [
+        [
+         "prompt",
+         "string"
+        ],
+        [
+         "chunk",
+         "u32"
+        ],
+        [
+         "paceMs",
+         "u32"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "tell": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Emits `Told { text }` to `to`: `all`, `caller`, `org`, `admins`, `team:<id>`\nor `accounts:<a>,<b>`.",
+       "kind": "call",
+       "params": [
+        [
+         "to",
+         "string"
+        ],
+        [
+         "text",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "timeNow": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "The time a view sees: the last applied entry's timestamp.",
+       "kind": "view",
+       "params": [],
+       "public": false,
+       "returns": "u64"
+      },
+      "unitOf": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "The instance whose unit this app is a member of (`env::unit_of`): the one whose\nrelease created it; none for an app created on its own.",
+       "kind": "view",
+       "params": [],
+       "public": false,
+       "returns": "option<string>"
+      },
+      "viewWithRun": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Views `method` of app `app` with `{ run }`, as a hand-written xcall would.",
+       "kind": "view",
+       "params": [
+        [
+         "app",
+         "string"
+        ],
+        [
+         "method",
+         "string"
+        ],
+        [
+         "run",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": null
+      },
+      "whoView": {
+       "allowApps": [
+        "*"
+       ],
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "Who called and through which app, as `recordWho` stores it.",
+       "kind": "view",
+       "params": [],
+       "public": false,
+       "returns": "string"
+      },
+      "whoamiPublic": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "A public view: who is calling (`visitor:<link>:<key>` for a visitor).",
+       "kind": "view",
+       "params": [],
+       "public": true,
+       "returns": "string"
+      },
+      "wipe": {
+       "allowSystem": false,
+       "confirm": true,
+       "doc": "The same as `clear`, under the brief's name.",
+       "kind": "call",
+       "params": [],
+       "public": false,
+       "returns": null
+      },
+      "xcallFailures": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "What `onXcallFailed` was told, by method.",
+       "kind": "view",
+       "params": [],
+       "public": false,
+       "returns": "std::collections::BTreeMap<String,String>"
+      },
+      "xviewId": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "`method` of app `app` with `{ id }`, read through a synchronous `xcall.view`.",
+       "kind": "view",
+       "params": [
+        [
+         "app",
+         "string"
+        ],
+        [
+         "method",
+         "string"
+        ],
+        [
+         "id",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": "string"
+      },
+      "xviewParts": {
+       "allowSystem": false,
+       "confirm": false,
+       "doc": "`method` of app `app` with `{ parts: [{ id }] }`, read through a synchronous `xcall.view`.",
+       "kind": "view",
+       "params": [
+        [
+         "app",
+         "string"
+        ],
+        [
+         "method",
+         "string"
+        ],
+        [
+         "id",
+         "string"
+        ]
+       ],
+       "public": false,
+       "returns": "string"
+      }
+     },
+     "state": {
+      "fields": {
+       "actionFailures": "unorderedMap",
+       "beatCount": "counter",
+       "beatFaults": "unorderedMap",
+       "beats": "table",
+       "enrichments": "unorderedMap",
+       "entries": "table",
+       "files": "unorderedMap",
+       "links": "unorderedMap",
+       "notes": "table",
+       "size": "counter",
+       "xcallFailures": "unorderedMap"
+      },
+      "version": 1
+     },
+     "types": {
+      "BeatOut": {
+       "fields": [
+        [
+         "scheduled",
+         "string"
+        ],
+        [
+         "previous",
+         "option<string>"
+        ],
+        [
+         "at",
+         "string"
+        ]
+       ],
+       "kind": "record"
+      },
+      "BlobRef": {
+       "kind": "newtype",
+       "type": "string"
+      },
+      "FileOut": {
+       "fields": [
+        [
+         "id",
+         "string"
+        ],
+        [
+         "size",
+         "string"
+        ],
+        [
+         "mime",
+         "string"
+        ]
+       ],
+       "kind": "record"
+      }
+     },
+     "world": "calimero:app@1.0.8"
+    },
+    "bundle": "0701080823017b33b46853d837c3941e068f4a3270a67ab4f17819683b91416d"
+   },
+   "as": "alice",
+   "body": null,
+   "method": "GET",
+   "path": "apps/_DMXoYKXwN14dTXIu8fAtw/abi",
+   "status": 200
+  },
+  {
+   "answer": {
+    "apiKeys": 2,
+    "apps": 3,
+    "bundleBytes": "1295795",
+    "developerFuelToday": "0",
+    "developerWritesToday": "0",
+    "fileBytes": {
+     "account:Vz7yZqaKoM0r1P_WiQzYI85I9_eXv45h47q37YPxm7w": 0,
+     "zlostxznwdtK2d5iyeRocQ": 10240
+    },
+    "orgsOwned": 1,
+    "quotas": {
+     "computeFuelPerOrg": 10000000000000,
+     "maxAccounts": 100000,
+     "maxAnonymousViewStreamsPerApp": 2,
+     "maxAnonymousViewStreamsPerNode": 8,
+     "maxApiKeysPerAccount": 50,
+     "maxAppsPerAccount": 100,
+     "maxBodiesPerAccount": 2,
+     "maxBundleBytesPerAccount": 1073741824,
+     "maxConcurrentRunsPerOrg": 4,
+     "maxEgressStartsPerMinute": 120,
+     "maxExportStreamsPerNode": 32,
+     "maxFileBytesPerOrg": 50000000000,
+     "maxFuelPerDeveloperPerDay": "0",
+     "maxMetadataBytesPerAccount": 2097152,
+     "maxMetadataBytesPerOrg": 1048576,
+     "maxOrgsPerAccount": 20,
+     "maxRefExportStreamsPerNode": 24,
+     "maxTeamsPerOrg": 1000,
+     "maxViewStreamsPerAccount": 4,
+     "maxViewStreamsPerApp": 8,
+     "maxViewStreamsPerNode": 16
+    }
+   },
+   "as": "alice",
+   "body": null,
+   "method": "GET",
+   "path": "auth/usage",
+   "status": 200
+  },
+  {
+   "answer": {
+    "index": 26,
+    "receipt": {
+     "app": "_DMXoYKXwN14dTXIu8fAtw",
+     "index": 26,
+     "key": "1b9492914b524f6704453de7cff2afa8cc7aa68f586aaae97d7f3f9cef13fb17",
+     "node": 1,
+     "resultHash": "8772ba697449b347c3ca8bac314af0bc96417633f687c0fa07f107668e6d4571",
+     "signature": "24f992fe94ecf9e40870f4f5da949d623210d5b12f14a329facb5ea47753b0ac435d96a9c5e7cfd6ba8a09741acdf374676c34a9bd7a94065b34c3c0ea4fb408"
+    },
+    "result": {
+     "k0": "v12",
+     "k1": "v13",
+     "k10": "v10",
+     "k11": "v11",
+     "k2": "v14",
+     "k4": "v16",
+     "k5": "v17",
+     "k6": "v18",
+     "k7": "v19",
+     "k8": "v8",
+     "k9": "v9"
+    }
+   },
+   "as": "alice",
+   "body": {
+    "args": {},
+    "method": "entries"
+   },
+   "method": "POST",
+   "path": "apps/_DMXoYKXwN14dTXIu8fAtw/views",
+   "status": 200
+  },
+  {
+   "answer": {
+    "index": 26,
+    "receipt": {
+     "app": "_DMXoYKXwN14dTXIu8fAtw",
+     "index": 26,
+     "key": "1b9492914b524f6704453de7cff2afa8cc7aa68f586aaae97d7f3f9cef13fb17",
+     "node": 1,
+     "resultHash": "4fc82b26aecb47d2868c4efbe3581732a3e7cbcc6c2efb32062c08170a05eeb8",
+     "signature": "ebc3605e5f68ccbaa046534db8cc6d4b436db7669b2d507dea4986a996c9ac0dae003c3187e7d5172923b88e2d4f5b94235f21d35bbc53a4e505bfab67968902"
+    },
+    "result": 11
+   },
+   "as": "bob",
+   "body": {
+    "args": {},
+    "method": "len"
+   },
+   "method": "POST",
+   "path": "apps/_DMXoYKXwN14dTXIu8fAtw/views",
+   "status": 200
+  },
+  {
+   "answer": {
+    "index": 26,
+    "receipt": {
+     "app": "_DMXoYKXwN14dTXIu8fAtw",
+     "index": 26,
+     "key": "1b9492914b524f6704453de7cff2afa8cc7aa68f586aaae97d7f3f9cef13fb17",
+     "node": 1,
+     "resultHash": "c417bd45f9966239ca744c4f1b5efc57fcc6ccb4de515623f4e41f3ea3032e65",
+     "signature": "b49d5655c0162efaa410c81ec464032a1801ab3b7d6d93ee15627c7e1a2e30751a3471b99b43ef3e8df5e77a12d012b09fc5504f665e4bcb9dd406c08958b407"
+    },
+    "result": {
+     "id": "5d3935db8f53992ccc85558e7753a578d4aaf026ab8ad6142d935cf2b5ff2123",
+     "mime": "",
+     "size": "10240"
+    }
+   },
+   "as": "alice",
+   "body": {
+    "args": {
+     "name": "doc"
+    },
+    "method": "file"
+   },
+   "method": "POST",
+   "path": "apps/_DMXoYKXwN14dTXIu8fAtw/views",
+   "status": 200
+  },
+  {
+   "answer": {
+    "index": 26,
+    "receipt": {
+     "app": "_DMXoYKXwN14dTXIu8fAtw",
+     "index": 26,
+     "key": "1b9492914b524f6704453de7cff2afa8cc7aa68f586aaae97d7f3f9cef13fb17",
+     "node": 1,
+     "resultHash": "0ac875d28fe8477138a45767085c977dd24762102e19348db0a684d8596a9e09",
+     "signature": "b940a937c02b749b89801e46b724df4ab2e735eaa9bc88f3e581ccebf40911a5ac95ab7b2300e75550ffadf40607b6948f828385b6fde329b91995ce6c8cbf08"
+    },
+    "result": "v13"
+   },
+   "as": "ro",
+   "body": {
+    "args": {
+     "key": "k1"
+    },
+    "method": "get"
+   },
+   "method": "POST",
+   "path": "apps/_DMXoYKXwN14dTXIu8fAtw/views",
+   "status": 200
+  },
+  {
+   "answer": {
+    "error": "FORBIDDEN",
+    "message": "read-only API key",
+    "status": 403
+   },
+   "as": "ro",
+   "body": {
+    "args": {
+     "key": "x",
+     "value": "y"
+    },
+    "method": "set"
+   },
+   "method": "POST",
+   "path": "apps/_DMXoYKXwN14dTXIu8fAtw/intents",
+   "status": 403
+  },
+  {
+   "answer": {
+    "error": "NOT_FOUND",
+    "message": "no such app",
+    "status": 404
+   },
+   "as": "carol",
+   "body": {
+    "args": {},
+    "method": "len"
+   },
+   "method": "POST",
+   "path": "apps/_DMXoYKXwN14dTXIu8fAtw/views",
+   "status": 404
+  },
+  {
+   "answer": {
+    "index": 3,
+    "receipt": {
+     "app": "bZyOZlvw9uBt2U-cpv1HUA",
+     "index": 3,
+     "key": "1b9492914b524f6704453de7cff2afa8cc7aa68f586aaae97d7f3f9cef13fb17",
+     "node": 1,
+     "resultHash": "e201fbda57ea961b5eb3f19c12e9cc618d7f321e6cd095ab85641e9ede86ee8e",
+     "signature": "9b1fcdaa34e67ddd16fe2ef2436d75a3172f789010c3d2f84a1d1970c122417a4a89485f1cca335168a86b4466b4450a6201d377238a9de9f2f528121d04290e"
+    },
+    "result": "team"
+   },
+   "as": "bob",
+   "body": {
+    "args": {
+     "key": "t"
+    },
+    "method": "get"
+   },
+   "method": "POST",
+   "path": "apps/bZyOZlvw9uBt2U-cpv1HUA/views",
+   "status": 200
+  },
+  {
+   "answer": {
+    "index": 3,
+    "receipt": {
+     "app": "NLgbjNfTGEaLuHFkiZgVVA",
+     "index": 3,
+     "key": "1b9492914b524f6704453de7cff2afa8cc7aa68f586aaae97d7f3f9cef13fb17",
+     "node": 1,
+     "resultHash": "c0a7f2fb3edce6b334503bcb25ca560cc40ecb58b0ef3aef2e09921d4d07cc07",
+     "signature": "a083885f74629ce9eaf390e91515f004f382fcf8efc2d2532dd644d81d73731b4b9976129d8822670fefb01a2b2090e7f674cbbcd10dd1db78c92a8c52719903"
+    },
+    "result": "own"
+   },
+   "as": "bob",
+   "body": {
+    "args": {
+     "key": "o"
+    },
+    "method": "get"
+   },
+   "method": "POST",
+   "path": "apps/NLgbjNfTGEaLuHFkiZgVVA/views",
+   "status": 200
+  },
+  {
+   "answer": {
+    "index": 3,
+    "receipt": {
+     "app": "NLgbjNfTGEaLuHFkiZgVVA",
+     "index": 3,
+     "key": "1b9492914b524f6704453de7cff2afa8cc7aa68f586aaae97d7f3f9cef13fb17",
+     "node": 1,
+     "resultHash": "c0a7f2fb3edce6b334503bcb25ca560cc40ecb58b0ef3aef2e09921d4d07cc07",
+     "signature": "a083885f74629ce9eaf390e91515f004f382fcf8efc2d2532dd644d81d73731b4b9976129d8822670fefb01a2b2090e7f674cbbcd10dd1db78c92a8c52719903"
+    },
+    "result": "own"
+   },
+   "as": "alice",
+   "body": {
+    "args": {
+     "key": "o"
+    },
+    "method": "get"
+   },
+   "method": "POST",
+   "path": "apps/NLgbjNfTGEaLuHFkiZgVVA/views",
+   "status": 200
+  },
+  {
+   "answer": {
+    "computeFuelPerOrg": 10000000000000,
+    "maxAccounts": 100000,
+    "maxAnonymousViewStreamsPerApp": 2,
+    "maxAnonymousViewStreamsPerNode": 8,
+    "maxApiKeysPerAccount": 50,
+    "maxAppsPerAccount": 100,
+    "maxBodiesPerAccount": 2,
+    "maxBundleBytesPerAccount": 1073741824,
+    "maxConcurrentRunsPerOrg": 4,
+    "maxEgressStartsPerMinute": 120,
+    "maxExportStreamsPerNode": 32,
+    "maxFileBytesPerOrg": 50000000000,
+    "maxFuelPerDeveloperPerDay": "0",
+    "maxMetadataBytesPerAccount": 2097152,
+    "maxMetadataBytesPerOrg": 1048576,
+    "maxOrgsPerAccount": 20,
+    "maxRefExportStreamsPerNode": 24,
+    "maxTeamsPerOrg": 1000,
+    "maxViewStreamsPerAccount": 4,
+    "maxViewStreamsPerApp": 8,
+    "maxViewStreamsPerNode": 16,
+    "orgs": {}
+   },
+   "as": "ops",
+   "body": null,
+   "method": "GET",
+   "path": "ops/quotas",
+   "status": 200
+  },
+  {
+   "answer": {
+    "cluster": "upgrade-replay",
+    "inviteRequired": false,
+    "orgInvites": true,
+    "passkeyTag": "3e8c",
+    "policy": "open",
+    "signUpInvites": true
+   },
+   "as": "anon",
+   "body": null,
+   "method": "GET",
+   "path": "sign-up",
+   "status": 200
+  }
+ ],
+ "release": "1.0.0-rc.46",
+ "snapshotsHeld": [],
+ "systemApplied": {
+  "applied": 58,
+  "group": 1,
+  "is_leader": true,
+  "last_log": 58,
+  "leader": 1,
+  "learners": [],
+  "term": 1,
+  "voters": [
+   1
+  ]
+ }
+}

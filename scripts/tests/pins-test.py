@@ -35,27 +35,27 @@ class Files(unittest.TestCase):
 
     def test_stage_writes_the_candidate_set_and_keeps_comments(self):
         before = self.staging.read_text()
-        self.assertEqual(pins.stage("2.3.171", "1.0.0-rc.46", "refs/heads/master", self.staging), 0)
+        self.assertEqual(pins.stage("2.3.174", "1.0.0-rc.47", "refs/heads/master", self.staging), 0)
         after = self.staging.read_text()
         self.assertEqual(
             pins.load("staging", self.staging)["platform"],
-            {"core": "1.0.0-rc.46", "build": "rc.46", "mero_tee": "2.3.171"},
+            {"core": "1.0.0-rc.47", "build": "rc.47", "mero_tee": "2.3.174"},
         )
         self.assertEqual([x for x in before.splitlines() if x.startswith("#")], [x for x in after.splitlines() if x.startswith("#")])
-        self.assertEqual(pins.stage("2.3.171", "1.0.0+rc.46", "refs/heads/master", self.staging), 2)
+        self.assertEqual(pins.stage("2.3.174", "1.0.0+rc.47", "refs/heads/master", self.staging), 2)
 
     def test_a_frozen_staging_takes_only_its_branch(self):
         self.staging.write_text(pins.rewrite(self.staging.read_text(), top={"frozen": "release/1.0"}))
-        self.assertEqual(pins.stage("2.3.171", "1.0.0-rc.46", "refs/heads/master", self.staging), 3)
-        self.assertEqual(pins.stage("2.3.171", "1.0.0-rc.46", "refs/heads/release/1.0", self.staging), 0)
+        self.assertEqual(pins.stage("2.3.174", "1.0.0-rc.47", "refs/heads/master", self.staging), 3)
+        self.assertEqual(pins.stage("2.3.174", "1.0.0-rc.47", "refs/heads/release/1.0", self.staging), 0)
 
     def test_promote_copies_staging_with_the_clean_version(self):
-        self.assertEqual(pins.promote("2.3.170", self.staging, self.production), 0)
+        self.assertEqual(pins.promote("2.3.173", self.staging, self.production), 0)
         self.assertEqual(
             pins.load("production", self.production)["platform"],
-            {"core": "1.0.0", "build": "rc.45", "mero_tee": "2.3.170"},
+            {"core": "1.0.0", "build": "rc.46", "mero_tee": "2.3.173"},
         )
-        self.assertEqual(pins.promote("2.3.170", self.staging, self.production), 2)
+        self.assertEqual(pins.promote("2.3.173", self.staging, self.production), 2)
 
     def test_promote_refuses_what_staging_does_not_run(self):
         with self.assertRaises(pins.PinError):

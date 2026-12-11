@@ -110,6 +110,7 @@ use crate::packages::Via;
 use crate::system::{PackageRef, PackageVersion, ReleaseScope};
 use crate::types::{now_secs, Caller, OrgRole};
 
+mod bytes_egress;
 mod diff;
 mod orgs;
 mod public_links;
@@ -317,6 +318,11 @@ pub enum CreateBody {
         subject: public_links::RevokePublicLinkSubject,
         return_to: String,
     },
+    /// Turn an instance's public file links on or off.
+    SetBytesEgress {
+        subject: bytes_egress::SetBytesEgressSubject,
+        return_to: String,
+    },
 }
 
 impl CreateBody {
@@ -329,7 +335,8 @@ impl CreateBody {
             | Self::Delegate { .. }
             | Self::AcceptInvite { .. }
             | Self::CreatePublicLink { .. }
-            | Self::RevokePublicLink { .. } => true,
+            | Self::RevokePublicLink { .. }
+            | Self::SetBytesEgress { .. } => true,
             Self::UpdatePolicy { subject, .. } => subject.names_app(),
             _ => false,
         }
@@ -591,6 +598,13 @@ enum Action {
     Org(orgs::OrgAction),
     /// A public link of an instance made or revoked (`public_links`).
     PublicLink(public_links::LinkAction),
+    /// An instance's bytes egress switched (`bytes_egress`).
+    BytesEgress {
+        app: String,
+        on: bool,
+        /// The organization the sheet named.
+        org: String,
+    },
     /// The first of two approvals of a red update (`secondApprover`): `app` to `version`,
     /// with `unit` its members too.
     ApproveFirst {
@@ -1360,6 +1374,11 @@ async fn create_here(
             let (action, model) =
                 public_links::revoke_request(&node, &p, &account, subject).await?;
             (Action::PublicLink(action), model, to)
+        }
+        CreateBody::SetBytesEgress { subject, return_to } => {
+            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
+            let (action, model) = bytes_egress::request(&node, &p, subject).await?;
+            (action, model, to)
         }
         CreateBody::Install { subject, return_to } => {
             let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
@@ -3631,6 +3650,14 @@ fn still_current(node: &Node, req: &ConsentRequest) -> Result<(), ApiError> {
         | Action::CreateInvite { .. }
         | Action::AcceptInvite { .. }
         | Action::PublicLink(_) => Ok(()),
+        Action::BytesEgress { app, org, .. } => {
+            // Root's mirror can lag a move; the tenant's record cannot.
+            let now = node.authoritative_app(app).map(|a| a.org);
+            if now.as_ref() != Some(org) {
+                return Err(stale("the app's organization"));
+            }
+            Ok(())
+        }
         Action::Org(a) => orgs::still_current(node, a),
         Action::Updates { .. } => Ok(()),
         Action::Install { install, mpk } => {
@@ -3837,6 +3864,9 @@ async fn act(
     let Json(v) = match &req.action {
         Action::Org(a) => return orgs::act(node, &p, a, confirm).await,
         Action::PublicLink(a) => return public_links::act(node, &p, a, confirm).await,
+        Action::BytesEgress { app, on, .. } => {
+            return bytes_egress::act(node, &p, app, *on, confirm).await
+        }
         Action::Updates { org } => {
             // Nothing is logged: the passkey shows the list to the person on this page,
             // never to the app that holds its address.

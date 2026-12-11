@@ -1,6 +1,6 @@
 //! The node's own records in a component app's group, as `calimero-collections` tables over the
-//! group's hidden rows: actions, the xcall outbox and dead letters, compute runs, pipeline runs
-//! with their keys, step items, proofs, reports and job attestations, the step cache, and jobs.
+//! group's hidden rows: actions, the xcall outbox and dead letters, compute runs, job
+//! attestations, and jobs.
 //!
 //! Spec: [An app group's tables](https://calimero-network.github.io/core/protocol/storage/#an-app-groups-tables)
 //!
@@ -14,16 +14,15 @@
 
 use std::sync::Arc;
 
-use calimero_client::receipt::{JobEvidence, StepRunProof};
+use calimero_client::receipt::StepRunProof;
 use calimero_collections::encoding::key::KeyPart;
 use calimero_collections::table::FieldSet;
 use calimero_log::{GroupState, StateTx};
 
 use super::action::ActionRecord;
+use super::job_receipts::SealedFile;
 use super::jobs::{Delivery, Job, JobPin, StepRow};
-use super::pipelines::{ItemRow, PipelineRun};
 use super::runs::RunRecord;
-use super::step_cache::CacheEntry;
 use super::xcall::{DeadLetter, Outgoing};
 use crate::app::rows;
 use crate::attest::AttestationDoc;
@@ -57,48 +56,126 @@ table!(
     DeadLetters, "deadLetters", u64, DeadLetter
 );
 table!(
-    /// Pipeline run records, without their steps' item rows, by pipeline run id.
-    Pipelines, "pipelines", String, PipelineRun
+    /// Compute run records, active or among the last finished, by run id.
+    Runs, "runs", String, RunRecord
 );
+/// Jobs, open or ended, by job id; its `slim` index lists them by when a sweep drops them, the
+/// first due, the unslimmed last (an index entry exists for a null part too, ahead of the rest),
+/// and its `kept` index those whose files are kept for a resume by when that keep runs out.
+pub struct Jobs;
+
+impl Collection for Jobs {
+    const NAME: &'static str = "jobs";
+    type Key = String;
+    type Value = Job;
+    const INDEXES: &'static [FieldSet] = &[("slim", &["slimUntilMs"]), ("kept", &["keptUntilMs"])];
+
+    fn field(value: &Job, field: &str) -> KeyPart {
+        match field {
+            "slimUntilMs" => KeyPart::Int(match value.slim_until_ms {
+                0 => i128::from(u64::MAX),
+                at => i128::from(at),
+            }),
+            "keptUntilMs" => KeyPart::Int(i128::from(value.kept_until_ms())),
+            _ => KeyPart::None,
+        }
+    }
+}
 table!(
-    /// The pipeline run a keyed start made, by the key's hash; dropped with the run.
-    PipelineKeys, "pipelineKeys", String, String
+    /// How many ended jobs each submitting account keeps their rows and receipt rows of, by
+    /// account; a row is gone at zero.
+    KeptJobs, "keptJobs", String, u32
 );
-table!(
-    /// What a step run made, by `(pipeline run, step, index)`: a step's rows are one key range.
-    StepItems, "stepItems", (String, String, u32), ItemRow
-);
-table!(
-    /// The proof of each step run that ran, by step run id.
-    StepProofs, "stepProofs", String, StepRunProof
-);
-table!(
-    /// What each step run's job report signs beyond its proof, by step run id.
-    JobReports, "jobReports", String, JobEvidence
-);
-table!(
-    /// Jobs, open or ended, by job id.
-    Jobs, "jobs", String, Job
-);
+/// The ended jobs whose rows sweeps are releasing, by job id, with when each was queued or last
+/// passed over unfinished; its `queued` index lists them in that order, so a sweep takes the
+/// longest waiting first.
+pub struct JobReleasing;
+
+impl Collection for JobReleasing {
+    const NAME: &'static str = "jobReleasing";
+    type Key = String;
+    type Value = u64;
+    const INDEXES: &'static [FieldSet] = &[("queued", &["queuedMs"])];
+
+    fn field(value: &u64, field: &str) -> KeyPart {
+        match field {
+            "queuedMs" => KeyPart::Int(i128::from(*value)),
+            _ => KeyPart::None,
+        }
+    }
+}
 table!(
     /// The packages each job pinned, by `(job, package, version)`.
     JobPins, "jobPins", (String, String, String), JobPin
 );
+/// The steps of each job's ticks, by `(job, tick, index in start order)`, its `step` index each
+/// job's steps of one name, so a selector reads those rows alone.
+pub struct JobSteps;
+
+impl Collection for JobSteps {
+    const NAME: &'static str = "jobSteps";
+    type Key = (String, u32, u32);
+    type Value = StepRow;
+    const INDEXES: &'static [FieldSet] = &[("step", &["job", "step"])];
+
+    fn field(value: &StepRow, field: &str) -> KeyPart {
+        match field {
+            "job" => KeyPart::Str(value.job.clone()),
+            "step" => KeyPart::Str(value.step.clone()),
+            _ => KeyPart::None,
+        }
+    }
+}
+/// The files jobs delivered not yet delivered to the app, by `(job, delivery index)`, its
+/// `queued` index in the order they were queued.
+pub struct JobDeliveries;
+
+impl Collection for JobDeliveries {
+    const NAME: &'static str = "jobDeliveries";
+    type Key = (String, u32);
+    type Value = Delivery;
+    const INDEXES: &'static [FieldSet] = &[("queued", &["queuedMs"])];
+
+    fn field(value: &Delivery, field: &str) -> KeyPart {
+        match field {
+            "queuedMs" => KeyPart::Int(i128::from(value.queued_ms)),
+            _ => KeyPart::None,
+        }
+    }
+}
 table!(
-    /// The steps of each job's ticks, by `(job, tick, index in start order)`.
-    JobSteps, "jobSteps", (String, u32, u32), StepRow
+    /// The proof of each run of a job that ended, by `(job, run id)`: a job's are a range of the key.
+    JobReceiptProofs, "jobReceiptProofs", (String, String), StepRunProof
 );
 table!(
-    /// The files each job delivered, by `(job, delivery index)`.
-    JobDeliveries, "jobDeliveries", (String, u32), Delivery
+    /// The attestation of each job node a job's runs ran on, by `(job, job key)`.
+    JobReceiptKeys, "jobReceiptKeys", (String, String), AttestationDoc
 );
 table!(
-    /// The attestation of each job node a pipeline run's steps ran on, by `(pipeline run, job key)`.
-    JobAttestations, "jobAttestations", (String, String), AttestationDoc
+    /// The files a job's receipt names, by `(job, kind, index)`: its pipeline file, inputs and deliveries.
+    JobReceiptFiles, "jobReceiptFiles", (String, u32, u32), SealedFile
 );
 
+/// The files jobs hold, by file id, each naming its job; its `job` index each job's, so an
+/// ended job's are released a bounded step at a time.
+pub struct JobFiles;
+
+impl Collection for JobFiles {
+    const NAME: &'static str = "jobFiles";
+    type Key = String;
+    type Value = String;
+    const INDEXES: &'static [FieldSet] = &[("job", &["job"])];
+
+    fn field(value: &String, field: &str) -> KeyPart {
+        match field {
+            "job" => KeyPart::Str(value.clone()),
+            _ => KeyPart::None,
+        }
+    }
+}
+
 /// The runs jobs started, ticks and steps, by run id, its `active` index listing those not ended
-/// and its `job` index each job's:
+/// and its `job` index each job's, the ended ones first:
 /// never in `runs`, so no run set, index or export of the app's names one.
 pub struct JobRuns;
 
@@ -106,53 +183,12 @@ impl Collection for JobRuns {
     const NAME: &'static str = "jobRuns";
     type Key = String;
     type Value = RunRecord;
-    const INDEXES: &'static [FieldSet] = &[("active", &["active"]), ("job", &["job"])];
+    const INDEXES: &'static [FieldSet] = &[("active", &["active"]), ("job", &["job", "active"])];
 
     fn field(value: &RunRecord, field: &str) -> KeyPart {
         match field {
             "active" => KeyPart::Bool(value.state.is_active()),
             "job" => KeyPart::Str(value.job.clone().unwrap_or_default()),
-            _ => KeyPart::None,
-        }
-    }
-}
-
-/// Compute run records, active or among the last finished, by run id, indexed by the pipeline
-/// run and step a run belongs to (none for a run a call started): a pipeline run's runs, or one
-/// step's, are a range of the `pipeline` index.
-pub struct Runs;
-
-impl Collection for Runs {
-    const NAME: &'static str = "runs";
-    type Key = String;
-    type Value = RunRecord;
-    const INDEXES: &'static [FieldSet] = &[("pipeline", &["pipeline", "step"])];
-
-    fn field(value: &RunRecord, field: &str) -> KeyPart {
-        let Some(link) = &value.pipeline else {
-            return KeyPart::None;
-        };
-        match field {
-            "pipeline" => KeyPart::Str(link.run.clone()),
-            "step" => KeyPart::Str(link.step.clone()),
-            _ => KeyPart::None,
-        }
-    }
-}
-
-/// The pipeline step cache, by cache key, indexed by age (`seq`, rising with each write or use):
-/// the oldest entry is the first of the `age` index.
-pub struct StepCache;
-
-impl Collection for StepCache {
-    const NAME: &'static str = "stepCache";
-    type Key = String;
-    type Value = CacheEntry;
-    const INDEXES: &'static [FieldSet] = &[("age", &["seq"])];
-
-    fn field(value: &CacheEntry, field: &str) -> KeyPart {
-        match field {
-            "seq" => KeyPart::Int(i128::from(value.seq)),
             _ => KeyPart::None,
         }
     }
@@ -166,18 +202,17 @@ pub const VERSIONS: &[(&str, u32)] = &[
     (Outbox::NAME, Outbox::VERSION),
     (DeadLetters::NAME, DeadLetters::VERSION),
     (Runs::NAME, Runs::VERSION),
-    (Pipelines::NAME, Pipelines::VERSION),
-    (PipelineKeys::NAME, PipelineKeys::VERSION),
-    (StepItems::NAME, StepItems::VERSION),
-    (StepProofs::NAME, StepProofs::VERSION),
-    (JobReports::NAME, JobReports::VERSION),
-    (JobAttestations::NAME, JobAttestations::VERSION),
-    (StepCache::NAME, StepCache::VERSION),
     (Jobs::NAME, Jobs::VERSION),
+    (KeptJobs::NAME, KeptJobs::VERSION),
+    (JobReleasing::NAME, JobReleasing::VERSION),
     (JobPins::NAME, JobPins::VERSION),
     (JobSteps::NAME, JobSteps::VERSION),
     (JobDeliveries::NAME, JobDeliveries::VERSION),
+    (JobReceiptProofs::NAME, JobReceiptProofs::VERSION),
+    (JobReceiptKeys::NAME, JobReceiptKeys::VERSION),
+    (JobReceiptFiles::NAME, JobReceiptFiles::VERSION),
     (JobRuns::NAME, JobRuns::VERSION),
+    (JobFiles::NAME, JobFiles::VERSION),
 ];
 
 /// An app group's tables over its store. With no group (a state not yet opened) the store holds
@@ -245,35 +280,15 @@ impl AppTables {
         Rows::over(self.store.clone())
     }
 
-    pub fn pipelines(&self) -> Rows<Pipelines> {
-        Rows::over(self.store.clone())
-    }
-
-    pub fn pipeline_keys(&self) -> Rows<PipelineKeys> {
-        Rows::over(self.store.clone())
-    }
-
-    pub fn step_items(&self) -> Rows<StepItems> {
-        Rows::over(self.store.clone())
-    }
-
-    pub fn step_proofs(&self) -> Rows<StepProofs> {
-        Rows::over(self.store.clone())
-    }
-
-    pub fn job_reports(&self) -> Rows<JobReports> {
-        Rows::over(self.store.clone())
-    }
-
-    pub fn job_attestations(&self) -> Rows<JobAttestations> {
-        Rows::over(self.store.clone())
-    }
-
-    pub fn step_cache(&self) -> Rows<StepCache> {
-        Rows::over(self.store.clone())
-    }
-
     pub fn jobs(&self) -> Rows<Jobs> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn kept_jobs(&self) -> Rows<KeptJobs> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn job_releasing(&self) -> Rows<JobReleasing> {
         Rows::over(self.store.clone())
     }
 
@@ -289,7 +304,23 @@ impl AppTables {
         Rows::over(self.store.clone())
     }
 
+    pub fn job_receipt_proofs(&self) -> Rows<JobReceiptProofs> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn job_receipt_keys(&self) -> Rows<JobReceiptKeys> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn job_receipt_files(&self) -> Rows<JobReceiptFiles> {
+        Rows::over(self.store.clone())
+    }
+
     pub fn job_runs(&self) -> Rows<JobRuns> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn job_files(&self) -> Rows<JobFiles> {
         Rows::over(self.store.clone())
     }
 

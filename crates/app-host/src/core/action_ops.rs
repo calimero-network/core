@@ -20,7 +20,7 @@ use crate::types::{HostDenied, InvocationKind};
 use crate::units::USAGE_NOT_METERED;
 
 /// An action's `view` or `call` of a reserved `__` method: the node's own views
-/// (`__secrets`, `__run`, `__pipeline_run`) and commands are its routes', never an app's,
+/// (`__secrets`, `__run`) and commands are its routes', never an app's,
 /// so an action cannot read its app's secret fingerprints through them.
 pub const ACTION_RESERVED_METHOD: &str = "reserved method";
 /// The refusal of an `action.*` call outside an action, or without the node's runner.

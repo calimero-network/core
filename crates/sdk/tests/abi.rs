@@ -201,7 +201,7 @@ fn abi_lists_every_method_with_its_attributes() {
     );
 
     assert_eq!(abi_json["abiVersion"], 1);
-    assert_eq!(abi_json["world"], "calimero:app@1.0.2");
+    assert_eq!(abi_json["world"], "calimero:app@1.0.8");
     assert_eq!(
         abi_json["state"],
         json!({
@@ -259,6 +259,27 @@ fn abi_types_carry_the_shapes_methods_answer_and_the_json_matches() {
                     ["start", "u64"],
                     ["title", "string"],
                     ["checkedIn", "bool"],
+                ],
+            },
+            "JobDelivery": {
+                "kind": "record",
+                "fields": [
+                    ["job", "string"],
+                    ["index", "u32"],
+                    ["name", "string"],
+                    ["submitter", "string"],
+                    ["via", "option<string>"],
+                    ["end", "option<JobEnd>", { "optional": true }],
+                ],
+            },
+            "JobEnd": {
+                "kind": "record",
+                "fields": [
+                    ["state", "string"],
+                    ["reason", "option<string>"],
+                    ["delivered", "u32"],
+                    ["dropped", "u32"],
+                    ["droppedCodes", "list<string>"],
                 ],
             },
             "Meter": { "kind": "record", "fields": [["readings", "list<Reading>"]] },
@@ -496,6 +517,54 @@ fn callers_follow_d13() {
     // A timer method is not callable as a call, and init only as init.
     assert_eq!(app_error(&app.call("releaseNoShows", b"{}")).0, "WrongKind");
     assert_eq!(app_error(&app.call("init", b"{}")).0, "WrongKind");
+}
+
+/// A `#[app::job_delivery]` method runs only as the system's call, the node's delivery, with the
+/// delivery as its one parameter; the app refuses every other invocation of it.
+#[test]
+fn a_job_delivery_method_runs_only_as_the_systems_call() {
+    let abi = Abi::from_json(&built().abi.clone().unwrap()).unwrap();
+    assert!(abi.methods["onDelivered"].job_delivery);
+    let mut app = App::new();
+    let delivery = args(json!({
+        "job": "j1", "index": 0, "name": "out.txt", "submitter": "alice", "via": null,
+    }));
+    let out = app.run(
+        InvocationKind::Call,
+        Caller::System,
+        "onDelivered",
+        &delivery,
+        None,
+    );
+    assert_eq!(ok_json(&out), json!(0));
+    for (kind, caller, code) in [
+        (
+            InvocationKind::Call,
+            Caller::Account("alice".into()),
+            "WrongKind",
+        ),
+        (
+            InvocationKind::Call,
+            Caller::App("com.x".into()),
+            "WrongKind",
+        ),
+        (InvocationKind::Call, Caller::Public, "WrongKind"),
+        (InvocationKind::XcallDeliver, Caller::System, "WrongKind"),
+        (
+            InvocationKind::XcallDeliver,
+            Caller::App("com.x".into()),
+            "WrongKind",
+        ),
+        (InvocationKind::Timer, Caller::System, "WrongKind"),
+        (InvocationKind::View, Caller::System, "NotAView"),
+    ] {
+        let slot = (kind == InvocationKind::Timer).then_some(TimerCtx {
+            scheduled_ms: ENTRY_TS_MS,
+            previous_ms: None,
+        });
+        let out = app.run(kind, caller.clone(), "onDelivered", &delivery, slot);
+        assert_eq!(app_error(&out).0, code, "{kind:?} {caller:?}");
+    }
 }
 
 /// `init` takes arguments by name, like a call: what the node passes from `POST /apps`

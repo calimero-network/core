@@ -95,7 +95,7 @@ async fn a_member_reads_whether_egress_is_on_and_not_who_set_it() {
     let off = read(&w, &w.bob).await;
     assert_eq!(
         off,
-        json!({ "declared": true, "on": false, "switch": null }),
+        json!({ "declared": true, "on": false, "switch": null, "canChange": false }),
         "never set"
     );
 
@@ -108,7 +108,7 @@ async fn a_member_reads_whether_egress_is_on_and_not_who_set_it() {
     applied_everywhere(&w.c, &w.app, logged.index).await;
     assert_eq!(
         read(&w, &w.bob).await,
-        json!({ "declared": true, "on": true, "switch": null }),
+        json!({ "declared": true, "on": true, "switch": null, "canChange": false }),
         "a member sees no switch fields"
     );
     let owner = read(&w, &w.alice).await;
@@ -138,7 +138,7 @@ async fn a_member_reads_whether_egress_is_on_and_not_who_set_it() {
     applied_everywhere(&w.c, &w.app, logged.index).await;
     assert_eq!(
         read(&w, &w.bob).await,
-        json!({ "declared": true, "on": false, "switch": null })
+        json!({ "declared": true, "on": false, "switch": null, "canChange": false })
     );
 }
 
@@ -274,12 +274,19 @@ async fn create(w: &World, name: &str, grants: Value) -> String {
     s(&w.alice.apps().create(typed(body)).await.map(wire).unwrap()["appId"])
 }
 
-/// A session bound to an app's own page is not an account holder's console session.
+/// A session on the app's own page reads its package's instances' switch, with `canChange` for who
+/// manages the app, but cannot set it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_session_on_the_apps_own_page_does_not_read_the_switch() {
+async fn a_session_on_the_apps_own_page_reads_the_switch_and_cannot_set_it() {
     let w = open_with(true, |cfg| cfg.apps_domain = Some("localhost".into())).await;
     let page = on_own_page(&w.c, 0, &w.alice_pk).await;
-    let e = page.apps().bytes_egress_read(&w.app).await.unwrap_err();
+    let read = page.apps().bytes_egress_read(&w.app).await.unwrap();
+    assert_eq!(read.can_change, Some(true), "the owner on the page");
+    let e = page
+        .apps()
+        .bytes_egress_set(&w.app, true, None)
+        .await
+        .unwrap_err();
     assert_eq!(code(&e).0, 403, "the owner on the page: {e}");
 }
 

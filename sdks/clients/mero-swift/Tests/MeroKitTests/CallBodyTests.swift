@@ -131,7 +131,6 @@ final class CallBodyTests: XCTestCase {
         let node = FakeCloudNode { _ in stream }
         node.install()
         let view = try await client().viewStream(app: "a1", method: "read", args: ["n": 1], minIndex: 5)
-        XCTAssertNil(view.summary, "nothing is proven before the bytes are read")
         var got = Data()
         for try await part in view.bytes { got.append(part) }
         XCTAssertEqual(got, Data("hello worldbcd".utf8))

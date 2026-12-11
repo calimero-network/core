@@ -22,7 +22,6 @@ app.mpk (tar.gz)
 ├── app.wasm                 wasm      (or services[i].wasm for a multi-service bundle)
 ├── abi.json                 abi       (optional)
 ├── compute.wasm             compute   (optional: the component job nodes run)
-├── pipelines/*.yaml         pipelines (at most 16, 64 KiB each)
 ├── recipes/<name>.yaml      recipes   (at most 32, 64 KiB each; never interpreted)
 └── frontend/**              frontend.files (32 MiB in all; served per version)
 ```
@@ -85,7 +84,7 @@ flowchart TD
 | `src/test_support.rs` | Test-only fixtures every test file shares: `manifest_json`, `merged`, `artifact`, `pack`, `signed_bundle`, `open`, `refused`, `assert_signature_covers` |
 
 Tests live beside the module they test, one file per module: `src/<module>/tests.rs` (declared `#[cfg(test)] mod tests;` at the bottom of `src/<module>.rs`).
-The archive's are split by kind of artifact under `src/archive/tests/` (`compute.rs`, `pipelines.rs`, `recipes.rs`, `sparse_entry.rs`).
+The archive's are split by kind of artifact under `src/archive/tests/` (`compute.rs`, `recipes.rs`, `sparse_entry.rs`).
 Build manifests and archives with `test_support`, never a private copy of the same helper.
 
 ## Signing
@@ -109,7 +108,7 @@ canonical bytes  (RFC 8785: sorted keys, canonical numbers)
 
 `VerifiedBundle::open(data, runtime_version)` is the only constructor, and every accessor checks digests first, so unverified artifact bytes have no type to live in.
 
-1. `extract_bundle_manifest` scans at most 8 MiB decompressed for a top-level `manifest.json` (at most `MAX_MANIFEST_BYTES`, 1 MiB), parses it and runs `validate_manifest`: package and version safe as path components, every artifact path relative with no `..`, the pipeline and recipe limits, and `minRuntimeVersion` not above the running node.
+1. `extract_bundle_manifest` scans at most 8 MiB decompressed for a top-level `manifest.json` (at most `MAX_MANIFEST_BYTES`, 1 MiB), parses it and runs `validate_manifest`: package and version safe as path components, every artifact path relative with no `..`, the recipe limits, and `minRuntimeVersion` not above the running node.
 2. `verify_manifest_signature` checks the signature and signer.
 3. Only then `ensure_single_manifest` walks the whole archive (bounded by `MAX_ARCHIVE_BYTES`, 512 MiB) and refuses a second `manifest.json`.
 4. `contents()` reads every declared file in one walk: frontend rules first, each read bounded by its declared size (a wasm or compute component is read whole), each declaration checked against its own digest.
@@ -118,7 +117,7 @@ canonical bytes  (RFC 8785: sorted keys, canonical numbers)
 
 | Field | Type | What it says | Enforced by |
 | --- | --- | --- | --- |
-| `wasm`/`abi`/`compute`/`pipelines` or `services` | `BundleArtifact`, `BundleService` | The code: one service at the top, or named services (a non-empty `services` wins) | `artifacts()`, `contents()` |
+| `wasm`/`abi`/`compute` or `services` | `BundleArtifact`, `BundleService` | The code: one service at the top, or named services (a non-empty `services` wins) | `artifacts()`, `contents()` |
 | `recipes` | `Vec<BundleArtifact>` | `recipes/<name>.yaml`, signed bytes never interpreted | `validate_recipes` |
 | `frontend` | `BundleFrontend` | The static web build, its entry and `connect` origins | `BundleFrontend::validate`, `verify_frontend_file` |
 | `outbound` | `Vec<String>` | `https://` prefixes the app's requests may go under | `is_outbound_url`; `calimero-outbound` at run time |
@@ -154,7 +153,7 @@ The full rules are the module docs in `src/update.rs`.
 ## Invariants and gotchas
 
 - **No `..` in `BundleManifest::artifacts()`.** The destructure names every field, so a new field does not compile until it is listed as an artifact or ignored on purpose. The node's tests build a `BundleManifest` literal with no `..Default::default()`, so a new field must be handled there too.
-- **Every artifact is signed and digest-checked**, the compute component, pipelines and recipes included. What a compute component or pipeline may contain is the engine's, the pipeline crate's and the node's rule, not this crate's.
+- **Every artifact is signed and digest-checked**, the compute component and recipes included. What a compute component or recipe may contain is the engine's and the node's rule, not this crate's.
 - **One walk, whole paths.** `extract_bundle_files` reads every wanted path in a single pass and matches whole archive paths (a leading `./` aside); a duplicated entry at a wanted path refuses the archive. A sparse or other non-regular entry is refused, since `tar` would expand its holes without reading the capped stream.
 - **`is_bundle_blob` mirrors `extract_bundle_manifest`'s walk and predicate.** Where they disagree, one path installs a verified bundle the other serves as raw bytes.
 - **`_`-prefixed fields never reach the signed bytes.** Never add a signed field with a leading underscore.

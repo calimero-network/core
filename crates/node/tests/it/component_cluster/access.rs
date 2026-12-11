@@ -371,3 +371,28 @@ async fn an_api_keys_scope_holds_on_every_route_not_only_calls() {
         .unwrap_err();
     assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
 }
+
+/// A key asked for with a field the node does not read, such as the `pipelines` scope
+/// clients of earlier releases send, is refused: made without it, the key would reach every
+/// method of every app the account reaches.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_asked_with_a_scope_the_node_does_not_read_is_refused() {
+    let c = Cluster::start(1).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let e = alice
+        .transport()
+        .confirmed(
+            Request::new(Method::POST, "auth/apikeys")
+                .json(json!({ "label": "nightly", "pipelines": ["nightly"] })),
+            &mut pk,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("BAD_REQUEST"), "{e}");
+    let keys = alice
+        .transport()
+        .json(Request::new(Method::GET, "auth/apikeys"))
+        .await
+        .unwrap();
+    assert_eq!(keys["keys"], json!([]), "no key made: {keys}");
+}

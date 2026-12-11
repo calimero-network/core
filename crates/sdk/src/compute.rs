@@ -12,6 +12,15 @@ use crate::blob::BlobRef;
 use crate::error::{AppError, Result};
 use crate::AbiType;
 
+// The node's own limits on a start and on a job runner's command list, so a runner checks the same.
+pub use calimero_app_wit::jobs::{
+    MAX_DELIVER_NAME_BYTES, MAX_FAIL_REASON_BYTES, MAX_INHERITED_OUTPUTS, MAX_INHERITED_STEPS,
+    MAX_JOB_DELIVERIES, MAX_JOB_KEPT_OUTPUTS, MAX_JOB_RUNS, MAX_START_INPUTS, MAX_STEP_NAME_BYTES,
+    MAX_TICK_DELIVERS, MAX_TICK_LOOKUPS, MAX_TICK_STARTS, MAX_TICK_START_INPUTS,
+    MAX_TICK_STEP_OUTPUTS,
+};
+pub use calimero_app_wit::{MAX_COMPUTE_ARGS_BYTES, MAX_RUN_INPUTS};
+
 /// The id of a compute run: opaque, safe to store and to send in JSON.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, AbiType)]
 #[serde(transparent)]
@@ -69,6 +78,26 @@ mod backend {
     pub fn job_status(_id: &str) -> Result<super::JobStatus, String> {
         core::arch::wasm32::unreachable()
     }
+
+    pub fn cancel_job(_id: &str) -> Result<(), String> {
+        core::arch::wasm32::unreachable()
+    }
+
+    pub fn job_receipt(_id: &str, _evidence: bool) -> Result<String, String> {
+        core::arch::wasm32::unreachable()
+    }
+
+    pub fn release_job(_id: &str) -> Result<(), String> {
+        core::arch::wasm32::unreachable()
+    }
+
+    pub fn resume_job(_id: &str, _max_usage: Option<(u64, u64)>) -> Result<String, String> {
+        core::arch::wasm32::unreachable()
+    }
+
+    pub fn job_reason(_id: &str) -> Result<Option<String>, String> {
+        core::arch::wasm32::unreachable()
+    }
 }
 
 #[cfg(all(target_arch = "wasm32", not(calimero_compute)))]
@@ -117,6 +146,28 @@ mod backend {
             delivered: s.delivered,
         })
     }
+
+    pub fn cancel_job(id: &str) -> Result<(), String> {
+        crate::bindings::calimero::app::jobs::cancel(id)
+    }
+
+    pub fn job_receipt(id: &str, evidence: bool) -> Result<String, String> {
+        crate::bindings::calimero::app::jobs::receipt(id, evidence)
+    }
+
+    pub fn release_job(id: &str) -> Result<(), String> {
+        crate::bindings::calimero::app::jobs::release(id)
+    }
+
+    pub fn resume_job(id: &str, max_usage: Option<(u64, u64)>) -> Result<String, String> {
+        use crate::bindings::calimero::app::jobs;
+        let max_usage = max_usage.map(|(fuel, wall_ms)| jobs::Units { fuel, wall_ms });
+        jobs::resume(id, max_usage)
+    }
+
+    pub fn job_reason(id: &str) -> Result<Option<String>, String> {
+        crate::bindings::calimero::app::jobs::reason(id)
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -144,6 +195,26 @@ mod backend {
     }
 
     pub fn job_status(_id: &str) -> Result<super::JobStatus, String> {
+        Err("jobs need a node".to_owned())
+    }
+
+    pub fn cancel_job(_id: &str) -> Result<(), String> {
+        Err("jobs need a node".to_owned())
+    }
+
+    pub fn job_receipt(_id: &str, _evidence: bool) -> Result<String, String> {
+        Err("jobs need a node".to_owned())
+    }
+
+    pub fn release_job(_id: &str) -> Result<(), String> {
+        Err("jobs need a node".to_owned())
+    }
+
+    pub fn resume_job(_id: &str, _max_usage: Option<(u64, u64)>) -> Result<String, String> {
+        Err("jobs need a node".to_owned())
+    }
+
+    pub fn job_reason(_id: &str) -> Result<Option<String>, String> {
         Err("jobs need a node".to_owned())
     }
 }
@@ -218,6 +289,37 @@ pub fn job_status(id: &str) -> std::result::Result<JobStatus, String> {
     backend::job_status(id)
 }
 
+/// Cancels job `id`, which the call's caller submitted and is still running; its pending
+/// deliveries still go out. The node's refusal code otherwise.
+pub fn cancel_job(id: &str) -> std::result::Result<(), String> {
+    backend::cancel_job(id)
+}
+
+/// Resumes job `id`, which failed or was cancelled and which the call's caller submitted or whose
+/// app it owns, as a new job with its runner, pins and files and its done steps; the runner's
+/// first tick lists them as `inherited`. Its budget is the one the call's caller stated, lowered
+/// by `max_usage` (fuel, wall milliseconds). Answers the new id, or the node's refusal code.
+pub fn resume_job(id: &str, max_usage: Option<(u64, u64)>) -> std::result::Result<String, String> {
+    backend::resume_job(id, max_usage)
+}
+
+/// The signed receipt of an ended job as JSON, or the node's refusal code; in a view only.
+pub fn job_receipt(id: &str, evidence: bool) -> std::result::Result<String, String> {
+    backend::job_receipt(id, evidence)
+}
+
+/// Lets go of the caller's ended job: the node frees the files and state a resume needs; its
+/// receipt, status and reason stay 90 days. Only its submitter, in a logged write.
+pub fn release_job(id: &str) -> std::result::Result<(), String> {
+    backend::release_job(id)
+}
+
+/// Why job `id` failed or was cancelled (a node code such as `EXPIRED`, or its runner's own
+/// reason); none while it runs or once it finished. The node's refusal code otherwise.
+pub fn job_reason(id: &str) -> std::result::Result<Option<String>, String> {
+    backend::job_reason(id)
+}
+
 /// Asks for an active run to end: its result method then receives a cancelled outcome.
 pub fn cancel(run: &RunId) -> Result<()> {
     backend::cancel(run.as_str()).map_err(fail)
@@ -265,6 +367,34 @@ pub struct ComputeOutcome {
     pub result: Option<String>,
     pub outputs: Vec<ComputeOutput>,
     pub usage: ComputeUsage,
+}
+
+/// What a `#[app::job_delivery]` method takes as its one parameter: which file of which job this
+/// is, and who submitted the job. The file is the one ref `files::received()` lists. A job's
+/// final delivery, queued once after it ended and every file delivery resolved, has no file
+/// and carries `end`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, AbiType)]
+#[serde(rename_all = "camelCase")]
+pub struct JobDelivery {
+    pub job: String,
+    pub index: u32,
+    pub name: String,
+    pub submitter: String,
+    pub via: Option<String>,
+    #[serde(default)]
+    pub end: Option<JobEnd>,
+}
+
+/// How a job ended: `state` is `finished`, `failed` or `cancelled`; `delivered` and `dropped`
+/// count its file deliveries acknowledged and dead-lettered, `dropped_codes` the codes of the latter.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, AbiType)]
+#[serde(rename_all = "camelCase")]
+pub struct JobEnd {
+    pub state: String,
+    pub reason: Option<String>,
+    pub delivered: u32,
+    pub dropped: u32,
+    pub dropped_codes: Vec<String>,
 }
 
 fn fail(message: String) -> AppError {

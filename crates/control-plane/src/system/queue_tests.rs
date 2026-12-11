@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use calimero_pipeline::PriceTable;
+use crate::system::PriceTable;
 use serde_json::json;
 
 use super::{

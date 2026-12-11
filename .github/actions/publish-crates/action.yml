@@ -1,0 +1,79 @@
+name: Publish the crates
+description: >-
+  Publish every publishable workspace crate to crates.io under one release name:
+  a cut's candidate (X.Y.Z-rc.N) or, from a promotion, the final (X.Y.Z) rebuilt
+  from the candidate's tag and checked against it first (scripts/release-diff.py).
+  Runs in a checkout with full history and the pinned Rust toolchain.
+
+inputs:
+  version:
+    description: "The name the crates go out under: X.Y.Z-rc.N (a cut) or X.Y.Z (a promotion)"
+    required: true
+  candidate:
+    description: "A promotion: the candidate X.Y.Z-rc.N crates.io serves, which every rebuilt crate must match, the version aside"
+    required: false
+    default: ""
+  registry-token:
+    description: "The crates.io token"
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # The crates go out under the release's name, whatever suffix the commit still has.
+    - name: Stamp the release's version
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: python3 scripts/release-cut.py stamp "$VERSION"
+
+    - name: Version the crates
+      shell: bash
+      run: |
+        set -x
+        cargo install --git https://github.com/calimero-network/cargo-workspaces --rev 9b079f98de701b7d4c30d86ca5bf555a9a2a3928 cargo-workspaces # v0.3.0
+        cargo ws version --yes --force '*' --no-git-tag --no-git-commit --no-git-push
+
+    # Packaged as `cargo ws publish` packages them (no verify: the cut built and
+    # tested this commit), then compared with the candidate's crates on crates.io
+    # before any is uploaded: crates.io keeps every version forever.
+    - name: The rebuild is the candidate, the version aside
+      if: inputs.candidate != ''
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        CANDIDATE: ${{ inputs.candidate }}
+      run: |
+        set -euo pipefail
+        readarray -t crates < <(python3 scripts/check-publishable-crates.py --list)
+        args=()
+        files=()
+        for crate in "${crates[@]}"; do
+          args+=(-p "$crate")
+          files+=("${CARGO_TARGET_DIR:-target}/package/$crate-$VERSION.crate")
+        done
+        cargo package --no-verify --allow-dirty "${args[@]}"
+        python3 scripts/release-diff.py crates --candidate "$CANDIDATE" --final "$VERSION" "${files[@]}"
+
+    - name: Publish calimero-workspaces on crates.io
+      shell: bash
+      env:
+        CARGO_REGISTRY_TOKEN: ${{ inputs.registry-token }}
+      run: |
+        # Versions are set once: a publish that versions again finds nothing to bump and publishes nothing.
+        # --from-git publishes the tree as it is and skips crates already on crates.io, so a retry resumes.
+        for attempt in 1 2 3 4 5; do
+          if cargo ws publish --from-git --yes --allow-dirty --no-verify --no-git-tag --no-git-commit --no-git-push; then
+            exit 0
+          fi
+          echo "::warning::cargo ws publish attempt ${attempt} failed; retrying in 60s"
+          sleep 60
+        done
+        echo "::error::cargo ws publish failed after 5 attempts"
+        exit 1
+
+    - name: Every publishable crate is on crates.io at the release version
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: python3 scripts/check-publishable-crates.py --published "$VERSION"

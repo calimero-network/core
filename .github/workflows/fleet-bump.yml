@@ -26,7 +26,7 @@ on:
         default: false
         type: boolean
       mode:
-        description: "cut (a release candidate: apps gets it in pins/staging/) or promotion (apps' main pins move to it)"
+        description: "cut (a release candidate: apps gets it in pins/staging/, the mobile SDKs too) or promotion (apps' main pins move to it)"
         required: false
         default: "cut"
         type: string
@@ -56,7 +56,7 @@ on:
         default: true
         type: boolean
       mode:
-        description: "cut (a release candidate: apps gets it in pins/staging/) or promotion (apps' main pins move to it)"
+        description: "cut (a release candidate: apps gets it in pins/staging/, the mobile SDKs too) or promotion (apps' main pins move to it)"
         required: false
         default: "cut"
         type: choice
@@ -254,9 +254,10 @@ jobs:
           done
 
       # `mode` matters only for a repository with a candidate pin set
-      # (pins/staging/, the apps repository): a cut writes the release there and
-      # leaves main's pins at production's; promotion moves main's pins. Every
-      # other repository is rewritten the same in both (bump-fleet.sh, --mode).
+      # (pins/staging/, the apps repository): a cut writes the release there
+      # (pins.toml and its lockfiles; the mobile SDKs in mobile.toml) and leaves
+      # main's pins at production's; promotion moves main's pins. Every other
+      # repository is rewritten the same in both (bump-fleet.sh, --mode).
       - name: Rewrite the pins
         id: bump
         env:
@@ -301,9 +302,13 @@ jobs:
           echo "staged=$staged" >> "$GITHUB_OUTPUT"
           # Promoted: the staged set was copied onto main (bump-fleet.sh routes a
           # promotion of a checkout with pins/staging/ to fleet-pins.py).
+          # The mobile surface's staged set is pins/staging/mobile.toml.
           promoted=false
-          if [ "$code" = 0 ] && [ "$MODE" = promotion ] && [ "$SURFACE" = cargo ] && [ -f consumer/pins/staging/pins.toml ]; then
-            promoted=true
+          if [ "$code" = 0 ] && [ "$MODE" = promotion ] && [ -f consumer/pins/staging/pins.toml ]; then
+            case "$SURFACE" in
+              cargo) promoted=true ;;
+              mobile) [ -f consumer/pins/staging/mobile.toml ] && promoted=true ;;
+            esac
           fi
           echo "promoted=$promoted" >> "$GITHUB_OUTPUT"
           # A major is crossed, never skipped: the pull request says so instead.
@@ -345,6 +350,7 @@ jobs:
         run: echo "uid=$(gh api "/users/${SLUG}[bot]" --jq .id)" >> "$GITHUB_OUTPUT"
 
       - name: Open or refresh the pull request
+        id: pr
         if: steps.bump.outputs.code == '0' && inputs.dry_run != true
         working-directory: consumer
         env:
@@ -379,9 +385,13 @@ jobs:
             branch="${branch/chore\/core-/chore/core-staging-}"
             if [ "$SURFACE" = "npm" ]; then
               title="chore(pins): stage the Calimero JavaScript SDKs $VERSION as the candidate pins"
+            elif [ "$SURFACE" = "mobile" ]; then
+              title="chore(pins): stage the Calimero mobile SDKs $VERSION as the candidate pins"
             else
               title="chore(pins): stage the Calimero SDK $VERSION as the candidate pins"
             fi
+          elif [ "$PROMOTED" = "true" ] && [ "$SURFACE" = "mobile" ]; then
+            title="chore(pins): promote core $VERSION: the mobile apps take the staged SDK pins"
           elif [ "$PROMOTED" = "true" ]; then
             title="chore(pins): promote core $VERSION: main takes the staged pins and lockfiles"
           fi
@@ -391,12 +401,13 @@ jobs:
           flag_breaking() {
             gh label create breaking --repo "$REPO" --color B60205 \
               --description "Moves a dependency across a major version" >/dev/null 2>&1 || true
-            gh pr edit "$branch" --repo "$REPO" --title "$title" --add-label breaking \
-              || echo "::warning::could not flag $branch as breaking in $REPO; do it by hand"
+            gh pr edit "$number" --repo "$REPO" --title "$title" --add-label breaking \
+              || echo "::warning::could not flag #$number ($branch) as breaking in $REPO; do it by hand"
           }
           if [ "$BREAKING" = "true" ]; then
             title="${title/): /)!: }"
           fi
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
 
           git config user.name "${SLUG}[bot]"
           git config user.email "${APP_UID}+${SLUG}[bot]@users.noreply.github.com"
@@ -420,12 +431,21 @@ jobs:
           # than opening a second pull request. Do not hand-edit it.
           git push --force origin "$branch"
 
-          if gh pr view "$branch" --repo "$REPO" >/dev/null 2>&1; then
-            echo "::notice::refreshed the existing pull request for $branch"
+          # Only an OPEN pull request is refreshed. A closed or merged one on this
+          # branch is not: GitHub will not reopen it now that the branch was
+          # force-pushed, so a new one is opened, naming it (pin-pull-request.py).
+          pin_pr="$GITHUB_WORKSPACE/producer/scripts/pin-pull-request.py"
+          python3 -I "$pin_pr" plan --repo "$REPO" --branch "$branch" > "$RUNNER_TEMP/pr-plan.txt"
+          action=$(sed -n 's/^action=//p' "$RUNNER_TEMP/pr-plan.txt")
+          number=$(sed -n 's/^number=//p' "$RUNNER_TEMP/pr-plan.txt")
+          note=$(sed -n 's/^note=//p' "$RUNNER_TEMP/pr-plan.txt")
+
+          if [ "$action" = "refresh" ]; then
+            echo "::notice::refreshed the open pull request #$number for $branch"
             if [ "$BREAKING" = "true" ]; then
               flag_breaking
             fi
-            gh pr view "$branch" --repo "$REPO" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
+            gh pr view "$number" --repo "$REPO" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
@@ -648,13 +668,52 @@ jobs:
             mv "$RUNNER_TEMP/pr-body.breaking.md" "$RUNNER_TEMP/pr-body.md"
           fi
 
+          # The closed or merged pull request this one replaces, first in the body.
+          if [ -n "$note" ]; then
+            echo "::notice::$note"
+            {
+              printf '%s\n\n' "$note"
+              cat "$RUNNER_TEMP/pr-body.md"
+            } > "$RUNNER_TEMP/pr-body.replaces.md"
+            mv "$RUNNER_TEMP/pr-body.replaces.md" "$RUNNER_TEMP/pr-body.md"
+          fi
+
           gh pr create \
             --repo "$REPO" \
             --head "$branch" \
             --title "$title" \
             --body-file "$RUNNER_TEMP/pr-body.md"
+
+          # The branch was pushed: without an open pull request on it, the run fails.
+          number=$(python3 -I "$pin_pr" require-open --repo "$REPO" --branch "$branch")
           if [ "$BREAKING" = "true" ]; then
             flag_breaking
           fi
 
-          gh pr view "$branch" --repo "$REPO" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
+          gh pr view "$number" --repo "$REPO" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
+
+      # A later cut supersedes the pin pull requests an earlier one left open: close
+      # the App's own pull requests of this kind (surface; a promotion is a kind of
+      # its own) for an earlier version, and delete the branches it made for them.
+      # A person's pull request, another kind's, and a later version's stay open.
+      - name: Close the pull requests this one supersedes
+        if: steps.pr.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          VERSION: ${{ inputs.version }}
+          REPO: ${{ github.repository_owner }}/${{ matrix.repo }}
+          SLUG: ${{ steps.token.outputs.app-slug }}
+          SURFACE: ${{ matrix.surface }}
+          PROMOTED: ${{ steps.bump.outputs.promoted }}
+          BRANCH: ${{ steps.pr.outputs.branch }}
+        run: |
+          set -euo pipefail
+          kind="$SURFACE"
+          if [ "$PROMOTED" = "true" ]; then
+            kind="$SURFACE-promotion"
+          fi
+          # The OPEN pull request on the branch: `gh pr view <branch>` would also
+          # name a closed one, and then close the rest in favour of it.
+          keep=$(python3 -I producer/scripts/pin-pull-request.py require-open --repo "$REPO" --branch "$BRANCH")
+          python3 -I producer/scripts/close-superseded-pins.py \
+            --repo "$REPO" --kind "$kind" --version "$VERSION" --keep "$keep" --bot "${SLUG}[bot]"

@@ -44,7 +44,6 @@ The engine orders opaque command bytes. The node gives them meaning:
 | `componentBarrier` | The leader settles which earlier entries stand | Nothing |
 | `componentRestored` | A restored group's first entry after the backup's rows | Ids continue past every term the backup carries |
 | `computeAttempt`, `computeFinal` | The leader assigned a compute run to a job node; the run ended | Records the attempt; registers the outputs and applies the result method's outcome ([Compute actions](/protocol/compute-actions/)) |
-| `pipelineStart`, `pipelineStep`, `pipelineCancel` | A pipeline run starts, a step is decided, a run is cancelled | Moves the pipeline run's record |
 
 A `componentCall` entry records the method, arguments, caller, idempotency key,
 the passkey consent for a confirm method, the leader's timestamp, the xcall it
@@ -55,7 +54,7 @@ happened), the events with their audiences, the xcalls and actions it started,
 the outbound HTTP exchange it recorded, the files it wrote and the compute runs
 it started or cancelled.
 
-An entry is format 1 (`component::ENTRY_FORMAT`): its first byte is the format,
+An entry is format 2 (`component::ENTRY_FORMAT`): its first byte is the format,
 a CBOR integer below 24, then the command as CBOR (`{ "op", "args" }`). A
 release that changes what an entry means raises the format, and writes it only
 once every replica of the group reads it, or declares a cutover; a replica that

@@ -33,6 +33,10 @@ jobs:
       - name: Test compat.py
         run: python3 scripts/tests/compat-test.py
 
+      # What the pull request a published cut opens writes (upgrade-from-pin.yml).
+      - name: Test upgrade-from-pin.py
+        run: python3 scripts/tests/upgrade-from-pin-test.py
+
       # version is the workspace's, .github/upgrade-from is in the range, and a break
       # after the baseline moves the major exactly once.
       - name: Check compat.yaml

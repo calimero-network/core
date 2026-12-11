@@ -18,6 +18,7 @@ class ConsentResultKind(str, Enum):
     REVOKEINVITE = "revokeInvite"
     REVOKEPUBLICLINK = "revokePublicLink"
     SETALLAPPS = "setAllApps"
+    SETBYTESEGRESS = "setBytesEgress"
     SETCAPABILITIES = "setCapabilities"
     SETEGRESS = "setEgress"
     SETMEMBERROLE = "setMemberRole"

@@ -6,16 +6,17 @@
 //! retried rather than logged as the app's choice.
 //! Spec: [Blobs](https://calimero-network.github.io/core/protocol/blobs/).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::HostCore;
 use crate::files::{
-    is_content_type, FileError, FileInfo, FileRead, FileWrite, NewFile, ReadError, StreamPart,
-    BAD_CONTENT_TYPE, EGRESS_OFF, FILE_CORRUPT, FILE_FAILED, FILE_FINISHED, FILE_TOO_LARGE,
-    FILE_TOO_MANY_NEW, FILE_TOO_MANY_OPEN, FILE_UNAVAILABLE, MAX_COMPUTE_FILE_BYTES,
-    MAX_FILE_BYTES, MAX_NEW_FILES, MAX_OPEN_FILES, MAX_READ_CHUNK, MAX_RUN_FILE_BYTES,
-    MAX_RUN_READ_BYTES, MAX_STREAM_PARTS, NO_SUCH_FILE, READ_TOO_LARGE, RUN_READ_TOO_MUCH,
-    RUN_WROTE_TOO_MUCH, STREAM_BAD_RANGE, STREAM_NO_PARTS, STREAM_TOO_MANY_PARTS, STREAM_TWICE,
+    is_content_type, FileError, FileInfo, FileRead, FileWrite, Joined, NewFile, ReadError,
+    StreamPart, BAD_CONTENT_TYPE, EGRESS_OFF, FILE_CORRUPT, FILE_FAILED, FILE_FINISHED,
+    FILE_TOO_LARGE, FILE_TOO_MANY_NEW, FILE_TOO_MANY_OPEN, FILE_UNAVAILABLE, JOIN_DUPLICATE,
+    JOIN_NO_PARTS, JOIN_TOO_MANY_PARTS, MAX_COMPUTE_FILE_BYTES, MAX_FILE_BYTES, MAX_JOIN_PARTS,
+    MAX_NEW_FILES, MAX_OPEN_FILES, MAX_READ_CHUNK, MAX_RUN_FILE_BYTES, MAX_RUN_READ_BYTES,
+    MAX_STREAM_PARTS, NO_SUCH_FILE, READ_TOO_LARGE, RUN_READ_TOO_MUCH, RUN_WROTE_TOO_MUCH,
+    STREAM_BAD_RANGE, STREAM_NO_PARTS, STREAM_TOO_MANY_PARTS, STREAM_TWICE,
 };
 use crate::fuel::FUEL_HOST_CALL;
 use crate::read_set::ReadSet;
@@ -65,6 +66,8 @@ pub(crate) struct FileTable {
     next: u32,
     written: u64,
     created: Vec<NewFile>,
+    /// The files among `created` made by `files.join`.
+    joined: Vec<Joined>,
     /// What `bytes.open` readers returned so far.
     read: u64,
     /// The parts the view streams; none until it does.
@@ -82,8 +85,8 @@ impl FileTable {
         self.stream.take().unwrap_or_default()
     }
 
-    pub(crate) fn into_outputs(self) -> Vec<NewFile> {
-        self.created
+    pub(crate) fn into_outputs(self) -> (Vec<NewFile>, Vec<Joined>) {
+        (self.created, self.joined)
     }
 
     fn open_count(&self) -> usize {
@@ -233,6 +236,54 @@ impl HostCore {
                 self.file_error(error).map(Err)
             }
         }
+    }
+
+    /// Makes one file of the app's files `parts`, in order, without reading a byte into the guest;
+    /// they are consumed by the entry that commits it. Logged writes only.
+    pub fn files_join(&mut self, parts: &[String]) -> Result<Result<String, String>, HostDenied> {
+        self.burn_bytes(parts.iter().map(String::len).sum());
+        if !self.is_logged_write() {
+            return Err(self.denied("files.join"));
+        }
+        if parts.is_empty() {
+            return Ok(Err(JOIN_NO_PARTS.to_owned()));
+        }
+        if parts.len() > MAX_JOIN_PARTS {
+            return Ok(Err(JOIN_TOO_MANY_PARTS.to_owned()));
+        }
+        if self.files.created.len() >= MAX_NEW_FILES {
+            return Ok(Err(FILE_TOO_MANY_NEW.to_owned()));
+        }
+        if parts.iter().collect::<BTreeSet<_>>().len() != parts.len() {
+            return Ok(Err(JOIN_DUPLICATE.to_owned()));
+        }
+        let consumed = |id: &String| self.files.joined.iter().any(|j| j.parts.contains(id));
+        let mut total = 0u64;
+        for id in parts {
+            let held = (!consumed(id) && !self.provider.scoped(id))
+                .then(|| self.provider.info(id))
+                .flatten();
+            let Some(info) = held else {
+                return Ok(Err(NO_SUCH_FILE.to_owned()));
+            };
+            total = total.saturating_add(info.size);
+        }
+        if total > MAX_FILE_BYTES {
+            return Ok(Err(FILE_TOO_LARGE.to_owned()));
+        }
+        // The node hashes the whole content once to name the file, as a read would.
+        self.burn_bytes(usize::try_from(total).unwrap_or(usize::MAX));
+        let file = match self.provider.join(parts) {
+            Ok(file) => file,
+            Err(error) => return self.file_error(error).map(Err),
+        };
+        let id = file.id.clone();
+        self.files.created.push(file);
+        self.files.joined.push(Joined {
+            id: id.clone(),
+            parts: parts.to_vec(),
+        });
+        Ok(Ok(id))
     }
 
     /// Drops a writer (the WIT resource's destructor); an unfinished one leaves no file.
@@ -444,9 +495,12 @@ impl HostCore {
             .flatten()
     }
 
-    /// The refs an xcall delivered to the run, as the host reports them; none in any other kind.
+    /// The refs an xcall or a job's delivery carried to the run, as the host reports them; none
+    /// in any other run.
     pub fn bytes_received(&self) -> Vec<String> {
-        if self.inv.kind == InvocationKind::XcallDeliver {
+        let job_delivery = self.inv.kind == InvocationKind::Call
+            && (self.abi.methods.get(&self.inv.method)).is_some_and(|m| m.job_delivery);
+        if self.inv.kind == InvocationKind::XcallDeliver || job_delivery {
             self.provider.received()
         } else {
             Vec::new()

@@ -91,8 +91,7 @@ pub(crate) mod rows {
     /// A component's storage (`crate::component`): its stored keys.
     pub const CKV: u8 = b'c';
     /// The node's own records of a component app, `calimero-collections` tables (actions, the
-    /// xcall outbox and dead letters, compute and pipeline runs, step items, proofs, reports,
-    /// job attestations and the step cache; `crate::component::tables`): each row's hidden key
+    /// xcall outbox and dead letters and compute runs; `crate::component::tables`): each row's hidden key
     /// is its tuple key, led by the table's name.
     pub const TABLES: u8 = b't';
     /// A component's idempotency records, by `caller|key`.
@@ -105,9 +104,6 @@ pub(crate) mod rows {
     /// A component's own secret values (`crate::component::InstanceSecrets`), one row:
     /// `s ‖ all`. Never in the app's storage: no run reads it, only the node's outbound gate.
     pub const CSECRET: u8 = b's';
-    /// A pipeline run's scope, the runs that hold it (`crate::component::run_scope`), keyed by
-    /// the run id. Never in a backup or a recovery file.
-    pub const CRUNSCOPE: u8 = b'r';
 
     pub fn corder(class: u8, n: u64) -> Vec<u8> {
         let mut k = vec![CORDER, class];
@@ -623,13 +619,13 @@ pub struct StorageStats {
     /// Their keys' and values' bytes, as the app sees them (before sealing).
     pub bytes: u64,
     /// A component's sealed files that may leave: id, plaintext size and plaintext SHA-256. A run's
-    /// log and a pipeline run's held files are not among them.
+    /// log and a run's held files are not among them.
     #[serde(skip)]
     pub files: Vec<([u8; 32], u64, [u8; 32])>,
     /// The content type of each file that has one, by hex id.
     #[serde(skip)]
     pub content_types: BTreeMap<String, String>,
-    /// Sealed files held inside pipeline runs: in no list, but part of the app's file count.
+    /// Sealed files held inside runs: in no list, but part of the app's file count.
     #[serde(skip)]
     pub hidden_files: u64,
     pub blob_bytes: u64,

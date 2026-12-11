@@ -90,7 +90,7 @@ pub(crate) use app_export::clear_leftovers;
 mod backup_keys;
 mod bytes_egress;
 mod call_body;
-pub(crate) use bytes_egress::{named, EGRESS_UNCONFIRMED};
+pub(crate) use bytes_egress::{may_set_bytes_egress, named, set_bytes_egress, EGRESS_UNCONFIRMED};
 mod calls;
 mod deployments;
 mod deprecation;
@@ -101,6 +101,8 @@ mod files;
 #[cfg(test)]
 mod golden;
 mod internal;
+pub(crate) mod job_receipt;
+mod jobs;
 mod limits;
 #[cfg(test)]
 mod openapi;
@@ -109,9 +111,6 @@ mod orgs;
 mod origins;
 mod packages;
 mod passkeys;
-mod pipeline_events;
-pub(crate) mod pipeline_receipt;
-pub(crate) mod pipelines;
 mod public_links;
 pub(crate) mod public_views;
 pub(crate) use public_links::{
@@ -143,7 +142,6 @@ pub(crate) use orgs::{
     rename_org, revoke_invite, set_all_apps, set_capabilities, set_member_role, set_member_teams,
     CapabilitiesBody, InviteBody,
 };
-pub use pipeline_events::MAX_RUN_SUBSCRIBERS_PER_APP;
 pub(crate) use public_links::VisitorLimits;
 pub(crate) use sign_up::SignUpLimit;
 pub use sign_up::SIGN_UPS_PER_MINUTE;
@@ -898,26 +896,9 @@ impl Principal {
         self.api_key.as_ref().is_some_and(|k| k.upgrades.is_some())
     }
 
-    /// Whether the caller is a pipeline key ([`ApiKeyRecord::pipelines`]).
-    pub(crate) fn pipeline_key(&self) -> bool {
-        self.api_key.as_ref().is_some_and(|k| k.pipelines.is_some())
-    }
-
-    /// The name the caller's uploads are recorded under: the account, and for a pipeline key
-    /// the account with the key, so what the key uploads is its own.
+    /// The name the caller's uploads are recorded under: the account.
     pub(crate) fn uploader(&self) -> Option<String> {
-        let account = self.caller.account()?;
-        Some(
-            match self.api_key.as_ref().filter(|k| k.pipelines.is_some()) {
-                Some(k) => crate::node::key_uploader(account, &k.key_id),
-                None => account.to_owned(),
-            },
-        )
-    }
-
-    /// Whether the caller may reach `pipeline`'s runs: only a pipeline key is held to names.
-    pub(crate) fn runs_pipeline(&self, pipeline: &str) -> bool {
-        self.api_key.as_ref().is_none_or(|k| k.runs(pipeline))
+        self.caller.account().map(str::to_owned)
     }
 
     /// The package a session opened on that package's frontend origin is
@@ -1094,7 +1075,7 @@ impl Principal {
     pub(crate) fn settings_write(&self) -> Result<(), ApiError> {
         match &self.api_key {
             Some(k) if k.read_only => Err(ApiError::forbidden("read-only API key")),
-            Some(k) if k.methods.is_some() => Err(ApiError::forbidden(
+            Some(k) if k.method_scoped() => Err(ApiError::forbidden(
                 "this API key is scoped to methods; changing settings needs an unscoped key or a passkey session",
             )),
             _ => Ok(()),
@@ -1106,7 +1087,7 @@ impl Principal {
     /// a passkey session, as installing does ([`installer`]).
     pub(crate) fn unscoped(&self) -> Result<(), ApiError> {
         match &self.api_key {
-            Some(k) if k.read_only || k.apps.is_some() || k.methods.is_some() => {
+            Some(k) if k.read_only || k.apps.is_some() || k.method_scoped() => {
                 Err(ApiError::forbidden(
                     "this API key is scoped; this needs an unscoped key or a passkey session",
                 ))
@@ -1158,18 +1139,21 @@ async fn holder(node: &Node, headers: &HeaderMap) -> Result<Principal, ApiError>
 }
 
 /// Who is calling, refusing a key made for one thing: an upgrade key upgrades one app
-/// (`POST /apps/{app}/upgrade`, [`credential`]) and a pipeline key reaches only what
-/// [`gate`] and [`pipeline_gate`] admit. Both are refused everywhere else, reads included.
+/// (`POST /apps/{app}/upgrade`, [`credential`]) and a pipeline-scoped key
+/// ([`ApiKeyRecord::pipeline_scoped`]) calls its methods ([`gate`]); both are refused
+/// everywhere else, reads included.
 async fn principal(node: &Node, headers: &HeaderMap) -> Result<Option<Principal>, ApiError> {
     let p = credential(node, headers).await?;
     if p.as_ref().is_some_and(Principal::upgrade_key) {
         return Err(upgrade_key_only());
     }
-    if p.as_ref().is_some_and(Principal::pipeline_key) {
-        return Err(ApiError::new(
-            403,
-            "PIPELINE_KEY_ONLY",
-            "this API key runs pipelines: it reaches their runs and the methods it names",
+    // A key stored with a pipeline scope calls its methods through `gate` and does nothing else.
+    if p.as_ref()
+        .and_then(|p| p.api_key.as_ref())
+        .is_some_and(ApiKeyRecord::pipeline_scoped)
+    {
+        return Err(ApiError::forbidden(
+            "this API key has a pipeline scope: it calls only the methods it names",
         ));
     }
     // A visitor's credential opens its instance's public methods (`gate`) and nothing else.
@@ -1481,7 +1465,7 @@ async fn installer(node: &Node, headers: &HeaderMap) -> Result<Principal, ApiErr
     let p = signed_in(node, headers).await?;
     p.unbound()?;
     if let Some(k) = &p.api_key {
-        if k.read_only || k.apps.is_some() || k.methods.is_some() {
+        if k.read_only || k.apps.is_some() || k.method_scoped() {
             return Err(ApiError::forbidden(
                 "this API key is scoped; installing code and creating apps needs an unscoped key or a passkey session",
             ));
@@ -2117,18 +2101,7 @@ async fn gate(
     method: &str,
     write: bool,
 ) -> Result<Principal, ApiError> {
-    gate_for(node, headers, app, method, write, false).await
-}
-
-/// [`gate`] for a pipeline run route, which needs `*` of a method-scoped key. A pipeline key
-/// passes whatever its methods: the route holds it to its names ([`Principal::runs_pipeline`]).
-async fn pipeline_gate(
-    node: &Node,
-    headers: &HeaderMap,
-    app: &crate::types::AppRecord,
-    write: bool,
-) -> Result<Principal, ApiError> {
-    gate_for(node, headers, app, "*", write, true).await
+    gate_for(node, headers, app, method, write).await
 }
 
 async fn gate_for(
@@ -2137,7 +2110,6 @@ async fn gate_for(
     app: &crate::types::AppRecord,
     method: &str,
     write: bool,
-    pipeline_route: bool,
 ) -> Result<Principal, ApiError> {
     // The organization's own state (members, roles, teams) lives in its tenant group, which
     // root's round in `credential` does not cover: both rounds run together.
@@ -2188,7 +2160,7 @@ async fn gate_for(
         if !key_scoped_to(k, &app.app_id) {
             return Err(key_not_scoped());
         }
-        if !(pipeline_route && k.pipelines.is_some()) && !k.calls(method) {
+        if !k.calls(method) {
             return Err(ApiError::forbidden("API key not scoped to this method"));
         }
     }
@@ -2411,7 +2383,7 @@ async fn step_up(
 /// another node included. False ends the stream, as does a replica that cannot catch up in
 /// `Config::read_wait`; the subscriber opens it again through `gate`. Every stream judges
 /// each batch it sends with it (`local_events` with the same round, the presence stream,
-/// a pipeline run's events, an event stream proxied from another replica), never only
+/// an event stream proxied from another replica), never only
 /// when it opened. Regressions: `a_removed_member_stops_receiving_presence`,
 /// `a_revoked_key_or_session_stops_its_event_and_presence_streams`,
 /// `a_removed_member_stops_receiving_a_runs_events`.

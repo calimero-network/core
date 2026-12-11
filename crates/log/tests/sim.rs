@@ -297,7 +297,10 @@ impl Sim {
         let cmd = format!("{key}={value}").into_bytes();
         let wrote = tokio::time::timeout(
             WRITE_WAIT,
-            g.propose(|_m, _applied| Proposal::Append(cmd.clone())),
+            g.propose(
+                |_m, _applied| Proposal::Append(cmd.clone()),
+                calimero_log::testing::soon(),
+            ),
         )
         .await;
         match wrote {
@@ -434,7 +437,10 @@ impl Sim {
             if let Some(id) = self.leader() {
                 let g = Arc::clone(&self.groups[&id]);
                 if let Ok(p) = g
-                    .propose(|_m, _| Proposal::Append(b"settled=yes".to_vec()))
+                    .propose(
+                        |_m, _| Proposal::Append(b"settled=yes".to_vec()),
+                        calimero_log::testing::soon(),
+                    )
                     .await
                 {
                     last = p.index;

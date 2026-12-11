@@ -7,7 +7,6 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from ..models.sign_up import SignUp
-from ..types import UNSET, Unset
 from typing import cast
 from typing import Union
 

@@ -2,7 +2,6 @@
 //! cluster tests call). Method names and arguments are the ABI's camelCase ones.
 
 use calimero_sdk::files;
-use calimero_sdk::pipeline as pipeline_runs;
 use calimero_sdk::prelude::*;
 use calimero_sdk::Request;
 
@@ -33,16 +32,6 @@ pub struct Beat {
     pub previous: u64,
     /// The entry timestamp the tick ran at.
     pub at: u64,
-}
-
-/// A pipeline run's budget as `pipelineStart` takes it.
-#[derive(serde::Deserialize, AbiType)]
-#[serde(rename_all = "camelCase")]
-pub struct Budget {
-    #[serde(with = "calimero_sdk::json::u64_str")]
-    pub fuel: u64,
-    #[serde(with = "calimero_sdk::json::u64_str")]
-    pub wall_ms: u64,
 }
 
 /// A `beat` tick as `beats` lists it (64-bit integers as decimal strings).
@@ -619,44 +608,6 @@ impl Kv {
     /// Asks app `app`'s `whoView` synchronously: whom it saw this run serve.
     pub async fn ask_who(&mut self, app: String) -> app::Result<String> {
         env::xcall_view(&app, "whoView", &NoArgs {}).await
-    }
-
-    /// Starts a run of `pipeline` on the pipeline app `app` over files it holds, and answers
-    /// the run's id; with `stall`, then runs until the node's deadline stops it.
-    pub async fn pipeline_start(
-        &mut self,
-        app: String,
-        pipeline: String,
-        inputs: std::collections::BTreeMap<String, Vec<String>>,
-        key: Option<String>,
-        stall: Option<bool>,
-        max_usage: Option<Budget>,
-    ) -> app::Result<String> {
-        let start = pipeline_runs::Start {
-            inputs,
-            max_usage: max_usage.map(|b| pipeline_runs::Usage {
-                fuel: b.fuel,
-                wall_ms: b.wall_ms,
-            }),
-            idempotency_key: key,
-            ..Default::default()
-        };
-        let started = pipeline_runs::start(&app, &pipeline, &start).await?;
-        while stall == Some(true) {
-            let _ = std::hint::black_box(env::random_bytes(1 << 20));
-        }
-        Ok(started.run)
-    }
-
-    /// The run `run` of the pipeline app `app`, as JSON text.
-    #[app::view]
-    pub async fn pipeline_get(&self, app: String, run: String) -> app::Result<String> {
-        Ok(pipeline_runs::get(&app, &run).await?.to_string())
-    }
-
-    /// Cancels the run `run` of the pipeline app `app`.
-    pub async fn pipeline_cancel(&mut self, app: String, run: String) -> app::Result<()> {
-        pipeline_runs::cancel(&app, &run).await
     }
 
     /// Views `method` of app `app` with `{ run }`, as a hand-written xcall would.

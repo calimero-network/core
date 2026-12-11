@@ -74,3 +74,23 @@ fn finish_returns_the_blob_ref_of_the_content() {
     let id = w.finish().unwrap();
     assert_eq!(id, BlobRef::from_sha256(Sha256::digest(b"x").into()));
 }
+
+#[test]
+fn a_join_concatenates_the_parts_in_order_and_consumes_them() {
+    let make = |bytes: &[u8]| {
+        let mut w = files::create().unwrap();
+        w.write_all(bytes).unwrap();
+        w.finish().unwrap()
+    };
+    let (a, b) = (make(b"join-a"), make(b"join-b"));
+    let joined = files::join(&[b, a]).unwrap();
+    let mut text = String::new();
+    files::open(&joined)
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    assert_eq!(text, "join-bjoin-a");
+    assert!(files::info(&a).is_none() && files::info(&b).is_none());
+    assert_eq!(files::join(&[]).err().unwrap().code, "Files");
+    assert_eq!(files::join(&[joined, joined]).err().unwrap().code, "Files");
+}

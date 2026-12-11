@@ -105,7 +105,7 @@ pub(crate) async fn offered_bundle(
                     let r = s
                         .offered_release(o)
                         .filter(|r| s.offer_serves_with(d, r, &serve))?;
-                    Some((o.version.clone(), r.app_parts().clone(), r.app_compute()))
+                    Some((o.version.clone(), r.app_parts().clone(), r.compute.clone()))
                 })
                 .collect();
             releases.sort_by(|a, b| a.0.cmp(&b.0));
@@ -609,12 +609,7 @@ async fn create_instance(
     // The executor is decided once, here, from the WASM the bundle names (a
     // package's service, or the raw upload), and recorded with the app. A core
     // module (an SDK 0.12 app) makes no app.
-    // A release of only pipelines has no WASM to name an executor.
-    let executor = if node.sys(|s| s.pipelines_only_release(release.as_ref())) {
-        crate::types::Executor::Component
-    } else {
-        node.executor_of(&bundle).await?
-    };
+    let executor = node.executor_of(&bundle).await?;
     if executor != crate::types::Executor::Component {
         return Err(ApiError::unsupported_bundle());
     }
@@ -807,7 +802,7 @@ async fn create_instance(
         })
         .await?;
     // Wait for the app's first entry (init) to commit somewhere; a compute-only app's is empty,
-    // but its group cannot take a pipeline start before it.
+    // but its group takes no run before it.
     let deadline = tokio::time::Instant::now() + node.app_start_wait();
     loop {
         match app_ready(node, &app_id).await {
@@ -857,7 +852,7 @@ fn chosen_parts(node: &Node, r: &PackageRef) -> Result<(String, Option<String>),
                 .get(&r.package)?
                 .versions
                 .get(&r.version)?;
-            Some((v.app_parts().clone(), v.app_compute()))
+            Some((v.app_parts().clone(), v.compute.clone()))
         })
         .ok_or_else(|| ApiError::not_found("no such package version"))?;
     let key = r.service.as_deref().unwrap_or_default();
@@ -1526,16 +1521,19 @@ async fn app_transfer(
     )
     .await?;
     let org = node.org_of(&app.org).map(Box::new);
-    Ok(Json(
-        node.sys_write(&SystemCmd::TransferApp {
-            app_id,
-            to: body.to,
+    let done = node
+        .sys_write(&SystemCmd::TransferApp {
+            app_id: app_id.clone(),
+            to: body.to.clone(),
             actor,
             consent,
             org,
         })
-        .await?,
-    ))
+        .await?;
+    if app.executor == crate::types::Executor::Component {
+        node.end_transferred_jobs(&app_id).await;
+    }
+    Ok(Json(done))
 }
 
 #[derive(Deserialize)]
@@ -1755,9 +1753,6 @@ async fn app_abi(
     // The ABI the component embeds (its `calimero:abi` section), of the
     // bundle the app group runs.
     let bundle = node.running_bundle(&app);
-    if node.sys(|s| s.pipelines_only_release(app.release.as_ref())) {
-        return Ok(Json(json!(AppAbi { bundle, abi: None })));
-    }
     let wasm = node.bundle_wasm(&bundle).await?;
     let abi = crate::component::embedded_abi(&wasm);
     Ok(Json(json!(AppAbi { bundle, abi })))
@@ -1777,9 +1772,6 @@ async fn app_openapi(
         return Err(ApiError::unsupported_engine());
     }
     let bundle = node.running_bundle(&app);
-    if node.sys(|s| s.pipelines_only_release(app.release.as_ref())) {
-        return Err(ApiError::not_found("this app's bundle embeds no ABI"));
-    }
     let wasm = node.bundle_wasm(&bundle).await?;
     let Some(abi) = crate::component::embedded_abi(&wasm) else {
         return Err(ApiError::not_found("this app's bundle embeds no ABI"));
@@ -2303,98 +2295,6 @@ async fn app_secret_clear(
     })))
 }
 
-/// `GET /apps/{app}/pipeline-settings`: the app's owner or whoever manages its organization's
-/// apps; from the app's leader.
-async fn app_pipeline_settings(
-    State(node): State<Arc<Node>>,
-    headers: HeaderMap,
-    Path(app_id): Path<String>,
-) -> ApiResult {
-    let (p, app) = pipeline_settings_gate(&node, &headers, &app_id, false).await?;
-    let held = node
-        .view(&ViewRequest::new(
-            app.app_id.clone(),
-            crate::node::PIPELINE_SETTINGS_VIEW.to_owned(),
-            Value::Null,
-            p.caller,
-        ))
-        .await?
-        .result;
-    Ok(Json(json!(PipelineSettings {
-        result_days: held["resultDays"].as_u64().unwrap_or_default(),
-    })))
-}
-
-/// `PUT /apps/{app}/pipeline-settings`: same rules as reading it, with a step-up over
-/// `{ resultDays }`.
-async fn app_pipeline_settings_set(
-    State(node): State<Arc<Node>>,
-    headers: HeaderMap,
-    Path(app_id): Path<String>,
-    Json(mut body): Json<PipelineSettingsBody>,
-) -> ApiResult {
-    let (p, app) = pipeline_settings_gate(&node, &headers, &app_id, true).await?;
-    if !u32::try_from(body.result_days)
-        .is_ok_and(|d| crate::component::RESULT_DAYS_RANGE.contains(&d))
-    {
-        return Err(ApiError::bad_request(
-            "BAD_RESULT_DAYS",
-            "resultDays is a whole number of days from 1 to 90",
-        ));
-    }
-    let _consent = consent(
-        &node,
-        &p,
-        &app.app_id,
-        "__set_pipeline_settings",
-        &json!({ "resultDays": body.result_days }),
-        body.confirm.take(),
-    )
-    .await?;
-    let a = node
-        .call(&CallRequest {
-            sys_index: p.sys_index,
-            ..CallRequest::host(
-                app.app_id.clone(),
-                "__pipeline_settings",
-                json!({ "resultDays": body.result_days }),
-                p.caller,
-            )
-        })
-        .await?;
-    if a.status != Status::Ok {
-        return Err(ApiError::conflict(a.error.as_str().unwrap_or("refused")));
-    }
-    Ok(Json(json!(PipelineSettingsSet {
-        result_days: body.result_days,
-        index: a.index,
-    })))
-}
-
-/// The caller of the pipeline settings routes, who must manage `app_id`; `holder_only` for a write.
-async fn pipeline_settings_gate(
-    node: &Node,
-    headers: &HeaderMap,
-    app_id: &str,
-    holder_only: bool,
-) -> Result<(Principal, crate::types::AppRecord), ApiError> {
-    let app_id = node.canonical_app_id(app_id);
-    let p = if holder_only {
-        holder(node, headers).await?
-    } else {
-        signed_in(node, headers).await?
-    };
-    let app = node.app(&app_id).await?;
-    p.within(node, &app)?;
-    if !manages_app(node, &app, p.caller.account()) {
-        let refused = ApiError::forbidden(
-            "only the app's owner, or whoever manages its organization's apps, handles its pipeline settings",
-        );
-        return Err(hidden_from(node, &app, p.caller.account(), refused));
-    }
-    Ok((p, app))
-}
-
 /// The references of the release `app` runs (`uses` in its signed manifest), by name; none
 /// for an app without a release.
 pub(crate) async fn release_uses(
@@ -2841,10 +2741,6 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/apps/{app}/links", get(app_links))
         .route("/apps/{app}/links/{name}", put(app_link).delete(app_unlink))
         .route("/apps/{app}/xcalls", get(app_xcalls))
-        .route(
-            "/apps/{app}/pipeline-settings",
-            get(app_pipeline_settings).put(app_pipeline_settings_set),
-        )
         .route("/apps/{app}/secrets", get(app_secrets))
         .route(
             "/apps/{app}/secrets/{name}",
@@ -3031,30 +2927,6 @@ pub(super) struct SecretView {
     set_at: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     managed: bool,
-}
-
-/// `PUT /apps/{app}/pipeline-settings`: how many days a pipeline run's final outputs are held.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct PipelineSettingsBody {
-    result_days: u64,
-    #[serde(default)]
-    confirm: Option<ConfirmBody>,
-}
-
-/// What `GET /apps/{app}/pipeline-settings` answers.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct PipelineSettings {
-    result_days: u64,
-}
-
-/// What `PUT /apps/{app}/pipeline-settings` answers: the days and the app log's entry.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct PipelineSettingsSet {
-    result_days: u64,
-    index: u64,
 }
 
 /// What `PUT /apps/{app}/secrets/{name}` answers: the value's fingerprint and the app log's entry.

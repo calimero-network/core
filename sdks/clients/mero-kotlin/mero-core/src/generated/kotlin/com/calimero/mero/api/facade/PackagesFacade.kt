@@ -173,23 +173,6 @@ class PackagesFacade internal constructor(
         api(null, null, emptySet()).packages.packageList()
 
     /**
-     * A release's pipelines
-     *
-     * The pipelines the release registers, by name: `hash`, `worstCaseFuel` (a decimal string), the `modules` they pin and the canonical `pipeline`. `404` for a release the caller may not see.
-     *
-     * **Who:** signed in (a session or an API key).
-     *
-     * `GET /packages/{package}/{version}/pipelines` (`package_pipelines`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun pipelines(
-        `package`: kotlin.String,
-        version: kotlin.String,
-    ): kotlin.collections.Map<kotlin.String, ReleasePipeline> =
-        api(null, null, emptySet()).packages.packagePipelines(`package` = `package`, version = version)
-
-    /**
      * A release's recipes
      *
      * The recipes the release ships, by name: the SHA-256 `hash` and the `source` of each, as signed. They are never compiled or resolved at install, so one may name a module that is not installed. `404` for a release the caller may not see.

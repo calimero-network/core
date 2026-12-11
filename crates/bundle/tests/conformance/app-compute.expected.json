@@ -5,13 +5,9 @@
   "signerId": "did:key:z6MkghLt1e8m1fmANsdJJco3aCLV8Xnigr5UWwC3u5iZFPd3",
   "slots": [
     "wasm",
-    "compute",
-    "pipelines"
+    "compute"
   ],
   "services": [],
-  "pipelines": [
-    "digest"
-  ],
   "recipes": [],
   "computeMethods": [
     "summarize"

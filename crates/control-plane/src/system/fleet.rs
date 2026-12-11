@@ -15,6 +15,30 @@
 )]
 use super::*;
 
+/// The operator's prices, in micro-units of the billing currency per unit.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PriceTable {
+    /// Strictly increasing; a run records the version it was admitted under.
+    pub version: u64,
+    /// Fuel one vCPU-second is worth, about 1e9.
+    pub fuel_per_vcpu_second: u64,
+    pub vcpu_second: u64,
+    pub gib_second: u64,
+    /// Stored now, used once connectors exist.
+    pub connector_gib: u64,
+    pub storage_gib_month: u64,
+    pub egress_gib: u64,
+}
+
+impl PriceTable {
+    /// A table prices fuel in vCPU-seconds, so the rate cannot be zero.
+    #[must_use]
+    pub const fn is_valid(&self) -> bool {
+        self.fuel_per_vcpu_second != 0
+    }
+}
+
 /// The fleet area's tables. [`SystemState`] holds them flattened (`fleet`), so the state's rows
 /// and its JSON are what they were when these were its own fields: each keeps its row name.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -281,7 +305,7 @@ fn register_node(state: &mut SystemState, node: NodeRecord) -> Result<Value, Rej
 
 /// Set the price table: a valid one, the next version.
 fn set_price_table(state: &mut SystemState, table: PriceTable) -> Result<Value, Rejection> {
-    if table.validate().is_err() {
+    if !table.is_valid() {
         return Err(BAD_PRICES.into());
     }
     if table.version != state.fleet.price_table.map_or(0, |current| current.version) + 1 {
