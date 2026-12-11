@@ -43,10 +43,19 @@ Which pins move. Two rules, each owned where it belongs:
 
   - the VALUE rule is the apps repository's: `pins.staging_bump(root, old, new)`
     moves every staging value that is exactly OLD, plus the merod image's
-    `:OLD` tag. A caret range (`^1.0.0-rc.43`) or any other value stays. It runs
-    on a throwaway copy of pins.toml; its answer is only the set of keys. On an
-    apps checkout whose pins.py predates it, the same rule is applied here
-    (`same_rule`).
+    `:OLD` tag. It runs on a throwaway copy of pins.toml; its answer is only the
+    set of keys. On an apps checkout whose pins.py predates it, the same rule is
+    applied here (`same_rule`).
+  - the npm surface adds the RELEASE-LINE rule (`on_line`): a catalog pin of a
+    `--pkg` package (the six core publishes, all at one version) moves to
+    exactly the release whenever its value, exact or a `^`/`~` range, is a
+    version on core's line (the major of OLD or of the release) older than the
+    release. mero-design and mero-icons sit in the default catalog, not on OLD
+    (mero-design depends on mero-icons at its own exact version, so the two must
+    move together, or an app gets two copies of the icons); this is what moves
+    them with mero-js and mero-react. A pin marked `# fleet-bump: hold` in
+    pnpm-workspace.yaml (the conformance rig's mero-js 26 / mero-react 10)
+    never moves, by either rule.
   - the SURFACE rule is this script's, so one surface never moves another's
     pins (a cargo cut must not move npm catalog entries whose packages are not
     published yet): `cargo` is every key outside pnpm-workspace.yaml, `npm` the
@@ -55,8 +64,13 @@ Which pins move. Two rules, each owned where it belongs:
 OLD is the staging core tag (the first `Cargo.toml:workspace.dependencies.*`
 key) for `cargo`, and the staging `catalogs.component` mero-js (the JS SDK on
 core's release line) for `npm`. Every other pin of the surface stays (held
-catalog entries, caret ranges, a per-app pin running ahead) and is listed in
+catalog entries, another line, a per-app pin running ahead) and is listed in
 UNCLAIMED_OUT.
+
+A promotion holds the npm pins to the same rule: every core npm pin production
+carries on core's line (CORE_NPM, not held) must be the promoted version in
+pins/staging/, as the core tag must, so main never takes a mero-design or
+mero-icons from another candidate than its SDKs.
 
 Exit status and the CHANGED_FILES_OUT / UNCLAIMED_OUT files are bump-fleet.sh's
 contract: 0 changed, 3 nothing of this surface, 4 already at the version, 1
@@ -85,6 +99,10 @@ WORKSPACE_PREFIX = "pnpm-workspace.yaml:"
 CARGO_ANCHOR_PREFIX = "Cargo.toml:workspace.dependencies."
 NPM_ANCHOR = "pnpm-workspace.yaml:catalogs.component.@calimero-network/mero-js"
 IMAGE_KEY = "mero-apps.merod-image"
+# The npm packages core publishes, all at the release's version (fleet-bump.yml's list).
+CORE_NPM = ("mero-js", "mero-react", "mero-design", "mero-icons", "mero-tokens", "mero-charts")
+EXACT = re.compile(r"^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$")
+HOLD = re.compile(r"#\s*fleet-bump:\s*hold\b")
 PIN_LINE = re.compile(r'^(?P<head>.*=\s*)"(?P<val>[^"\\]*)"(?P<tail>\s*(#.*)?)$')
 
 
@@ -151,6 +169,43 @@ def old_version(staging: dict[str, str], surface: str) -> str | None:
         if k.startswith(CARGO_ANCHOR_PREFIX):
             return v
     return None
+
+
+def on_line(value: str, old: str, new: str) -> bool:
+    """VALUE (an exact version or a ^/~ range of one) is on core's line and older than NEW."""
+    base = value[1:] if value[:1] in "^~" else value
+    if not EXACT.match(base) or not EXACT.match(new):
+        return False
+    majors = {v.split(".", 1)[0] for v in (old, new) if v}
+    return base.split(".", 1)[0] in majors and semver_key(base) < semver_key(new)
+
+
+def held_keys(root: Path) -> set[str]:
+    """pnpm-workspace.yaml catalog keys (as pins.py names them) whose line says `# fleet-bump: hold`."""
+    path = root / "pnpm-workspace.yaml"
+    if not path.exists():
+        return set()
+    out: set[str] = set()
+    section = name = ""
+    for line in path.read_text().split("\n"):
+        top = re.match(r"^(\w+):\s*(#.*)?$", line)
+        if top:
+            section, name = top.group(1), ""
+            continue
+        if section == "catalogs":
+            sub = re.match(r"^  ([^\s#:][^:]*):\s*(#.*)?$", line)
+            if sub:
+                name = sub.group(1).strip("\"'")
+                continue
+        pkg = re.match(r"^\s+[\"']?(@calimero-network/[^\"':\s]+)", line)
+        if pkg and section in ("catalog", "catalogs") and HOLD.search(line):
+            prefix = "catalog" if section == "catalog" else f"catalogs.{name}"
+            out.add(f"{WORKSPACE_PREFIX}{prefix}.{pkg.group(1)}")
+    return out
+
+
+def core_npm_pin(key: str) -> bool:
+    return key.startswith(WORKSPACE_PREFIX) and "@calimero-network/" in key and key.rsplit("/", 1)[-1] in CORE_NPM
 
 
 def run(cmd: list[str], cwd: Path) -> None:
@@ -221,6 +276,12 @@ def cut(a, root: Path, stage: Path, pins, pkgs: dict[str, str]) -> int:
         for k, v in value_rule(pins, staging, text, old, new).items():
             if keys.get(k) == new:
                 moved[k] = v
+    if a.surface == "npm":
+        held = held_keys(root)
+        for k, new in keys.items():
+            if k not in moved and on_line(staging[k], old, new):
+                moved[k] = new
+        moved = {k: v for k, v in moved.items() if k not in held}
     unclaimed: list[str] = []
     already = 0
     for k, new in keys.items():
@@ -235,7 +296,7 @@ def cut(a, root: Path, stage: Path, pins, pkgs: dict[str, str]) -> int:
     print(head, file=sys.stderr)
     if unclaimed and os.environ.get("UNCLAIMED_OUT"):
         Path(os.environ["UNCLAIMED_OUT"]).write_text(
-            f"Not exactly the staging set's old version {old} (held, a range, or on another line), so this cut left them alone:\n" + "\n".join(unclaimed) + "\n"
+            f"Not moved by this cut from {old} (held, on another line, or ahead of the release):\n" + "\n".join(unclaimed) + "\n"
         )
     if not moved:
         note("the staging set is already at the requested version" if already else "no staging pin is on the old version")
@@ -336,6 +397,13 @@ def promote(a, root: Path, stage: Path, pins) -> int:
         rule = value_rule(pins, committed, rewrite_toml(text, committed), prod, a.version)
     else:
         rule = {k: v for k, v in committed.items() if same_rule(k, v, prod, prod) is not None}
+    # The npm packages core publishes move as one set with the core tag: every one
+    # production carries on core's line (mero-design and mero-icons included,
+    # whatever their range) must be staged at exactly the promoted version.
+    held = held_keys(root)
+    for k, v in committed.items():
+        if core_npm_pin(k) and k not in held and k not in rule and (on_line(v, prod, a.version) or v == a.version):
+            rule[k] = a.version
     off = sorted(f"  {k} = {staging[k]} (want {v})" for k, v in rule.items() if staging[k] != v)
     if not rule or off:
         err(f"pins/staging/ is not the {a.version} candidate, so it cannot be promoted; nothing written")
