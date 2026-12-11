@@ -1,6 +1,7 @@
 use serde_json::json;
 
 use super::*;
+use crate::SecretFrom;
 
 const AI: &str = "https://inference.near.ai/v1/";
 const ACME: &str = "https://api.acme.com/";
@@ -290,6 +291,48 @@ fn a_new_or_moved_secret_binding_is_red() {
         )],
     ));
     assert_eq!(classify(&before, &narrowed).class, Class::Green);
+}
+
+/// A binding that comes to take its value only from the deployment sends the credential no
+/// further, so the update stays green; one that lifts it lets the instance's own value
+/// (perhaps set long before, and ignored until then) supply it again, which is red.
+#[test]
+fn lifting_a_bindings_deployment_restriction_is_red_and_adding_it_green() {
+    let with = |version: &str, from: Option<SecretFrom>| {
+        Unit::of(Release {
+            secrets: BTreeMap::from([(
+                "KEY".to_owned(),
+                BundleSecret {
+                    from,
+                    ..BundleSecret::header("api.acme.com", &["/v1/"], "authorization", None)
+                },
+            )]),
+            ..with_outbound(release("p", version), &[ACME])
+        })
+    };
+    let any = with("1.0.0", None);
+    let deployment = with("1.1.0", Some(SecretFrom::Deployment));
+    assert_eq!(classify(&any, &deployment).class, Class::Green, "adding it");
+    assert_eq!(
+        classify(&deployment, &with("1.2.0", Some(SecretFrom::Deployment))).class,
+        Class::Green,
+        "keeping it"
+    );
+    let lifted = classify(&deployment, &with("1.2.0", None));
+    assert_eq!(codes(&lifted), ["secretBindingChanged"], "lifting it");
+    assert_eq!(
+        lifted.reasons[0],
+        Reason::SecretBindingChanged {
+            member: None,
+            name: "KEY".to_owned(),
+            before: Some(
+                "sends KEY as the Authorization header to api.acme.com under /v1/, its value \
+                 from the deployment or an operator, never the instance's own"
+                    .to_owned()
+            ),
+            after: "sends KEY as the Authorization header to api.acme.com under /v1/".to_owned(),
+        }
+    );
 }
 
 #[test]

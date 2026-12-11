@@ -77,7 +77,7 @@ flowchart TD
 | `src/url.rs` | `is_web_url`, `is_outbound_url`, `outbound_host`, `MAX_OUTBOUND_URL_BYTES` |
 | `src/approval.rs` | `Approval`, `merge_approval`, `MAX_OUTBOUND_APPROVALS`: what an approver approved of the declared prefixes (the control plane keeps it, `calimero-outbound` checks runs against it) |
 | `src/uses.rs` | `BundleUse`, `UseMode`, `BundleManifest::check_uses`, `UsesError` and the name rules |
-| `src/secrets.rs` | `BundleSecret`, `SecretPlacement`, `BundleManifest::check_secrets`, `path_covers`, `describe`/`narrows`, the limits |
+| `src/secrets.rs` | `BundleSecret`, `SecretPlacement`, `SecretFrom` (`from`: a value only from the deployment or an operator), `BundleManifest::check_secrets`, `path_covers`, `describe`/`narrows`, the limits |
 | `src/frontend.rs` | `BundleFrontend::validate`, `verify_frontend_file`, `is_connect_origin`, `mime_type`, `FrontendError` |
 | `src/html.rs` | `check_frontend_html` (feature `html`, which only `meroctl` enables) |
 | `src/update.rs` | `classify`, `Release`, `Unit`, `Reason`, `covers`: the update classifier; its rules are the module docs |
@@ -121,7 +121,7 @@ canonical bytes  (RFC 8785: sorted keys, canonical numbers)
 | `recipes` | `Vec<BundleArtifact>` | `recipes/<name>.yaml`, signed bytes never interpreted | `validate_recipes` |
 | `frontend` | `BundleFrontend` | The static web build, its entry and `connect` origins | `BundleFrontend::validate`, `verify_frontend_file` |
 | `outbound` | `Vec<String>` | `https://` prefixes the app's requests may go under | `is_outbound_url`; `calimero-outbound` at run time |
-| `secrets` | `BTreeMap<String, BundleSecret>` | Credentials: one host, path prefixes, one header or body field | `check_secrets` |
+| `secrets` | `BTreeMap<String, BundleSecret>` | Credentials: one host, path prefixes, one header or body field, and optionally who supplies the value (`from`) | `check_secrets` |
 | `uses` | `BTreeMap<String, BundleUse>` | Other apps it calls, their range, lock and delegated methods | `check_uses` |
 | `upgrades`, `instanceOrg`, `guests`, `lineage` | `policy.rs` enums | Who upgrades, where instances go, guests, pinning | The node, from `PackageVersion` |
 | `files` | the removed declaration, kept as raw JSON | Nothing: a manifest with a `files` block is refused | `BundleManifest::check_removed` (`RemovedError`, `REMOVED_DECLARATION`) |

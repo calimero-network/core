@@ -54,6 +54,7 @@ use tracing::debug;
 
 use self::files::{blobs_of, stored_of_blobs, Blob, NodeFiles, PendingBytes, Stored};
 use super::{status_of, CallRequest, Node, ViewAnswer, ViewRequest, APP_WRITE_TIMEOUT};
+use crate::api::apps::SECRET_FROM_DEPLOYMENT;
 use crate::api::{Reach, FEATURE_NOT_ACTIVE};
 use crate::app::{AppMachine, Status};
 use crate::component::action::Admit;
@@ -3499,13 +3500,19 @@ impl Node {
 
     /// An instance's own secret on its leader: `__secret_set { name, value, fingerprint, by,
     /// at }` or `__secret_clear { name }`, built by the API after judging who may and that the
-    /// release declares the name.
+    /// release declares the name. A value is judged again here against the release the
+    /// instance runs now: one its binding takes only from the deployment is refused
+    /// (`SECRET_FROM_DEPLOYMENT`), as the API refuses it, and a run would not use it anyway.
     pub(super) async fn component_secret_cmd(
         &self,
         g: &Group<AppMachine>,
         req: &CallRequest,
     ) -> Result<crate::app::Applied, WriteError> {
         let name = req.args["name"].as_str().unwrap_or_default().to_owned();
+        if req.method == "__secret_set" && !self.takes_instance_value(&req.app_id, &name) {
+            let refused = crate::component::host_answer(g.applied(), false, SECRET_FROM_DEPLOYMENT);
+            return Ok(to_host_applied(refused));
+        }
         let cmd = if req.method == "__secret_set" {
             ComponentCmd::SecretSet {
                 name,
@@ -3533,6 +3540,22 @@ impl Node {
         let a: Applied = serde_json::from_slice(&p.output)
             .map_err(|e| WriteError::Unavailable(e.to_string()))?;
         Ok(to_host_applied(a))
+    }
+
+    /// Whether the release `app_id` runs lets the instance's own value supply its secret
+    /// `name`: not when its binding takes the value only from the deployment
+    /// ([`calimero_bundle::BundleSecret::takes_instance_value`]). A name the release does not
+    /// declare, or an app without a release, is left to the API's own checks.
+    fn takes_instance_value(&self, app_id: &str, name: &str) -> bool {
+        self.sys(|s| s.apps.records.get(app_id).cloned())
+            .and_then(|a| self.release_of_app(&a))
+            .and_then(|r| {
+                r.version
+                    .secrets
+                    .get(name)
+                    .map(|b| b.takes_instance_value())
+            })
+            .unwrap_or(true)
     }
 
     /// Start the app's pending actions this node is not running yet, as its leader, in the

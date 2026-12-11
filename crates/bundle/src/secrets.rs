@@ -24,6 +24,13 @@
 //! The binding is signed and shown before install; a new binding, or one moved or widened,
 //! makes an update red (`update::Reason::SecretBindingChanged`); one narrowed to fewer
 //! paths does not.
+//!
+//! `from` (absent by default) restricts who may supply the value. `"deployment"`
+//! ([`SecretFrom::Deployment`]): only the instance's deployment, or an operator (the cluster
+//! operator's secret, a node's `[outbound]` value), never the instance's own value, for a
+//! credential the publisher means to hold (the deployment's account with a service), which
+//! an instance's owner must not swap for their own. Lifting it is red; adding it is not.
+//! See [Secrets](https://calimero-network.github.io/core/protocol/secrets/#who-supplies-the-value).
 
 use std::collections::BTreeSet;
 
@@ -115,6 +122,21 @@ pub struct BundleSecret {
     /// value split across events. A request carrying it may ask for a stream only with this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream: Option<BundleStream>,
+    /// Who may supply its value: absent, the instance's own value first, then its
+    /// deployment's, then an operator's; [`SecretFrom::Deployment`], never the instance's
+    /// own. Left out when absent, so a release that does not restrict it reads, signs and
+    /// installs as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<SecretFrom>,
+}
+
+/// Who may supply a binding's value ([`BundleSecret::from`]).
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SecretFrom {
+    /// The instance's deployment (a unit's member: the deployment it carries), or an
+    /// operator; never a value the instance's owner sets on the instance.
+    Deployment,
 }
 
 /// Where a server-sent event carries a streamed answer's text ([`BundleSecret::stream`]).
@@ -180,15 +202,23 @@ impl BundleSecret {
         self.paths.iter().any(|p| path_covers(p, path))
     }
 
-    /// Whether `self` sends to no more than `before` does: the same host and place, and
-    /// every path of `self` covered by one of `before`'s. A narrowed binding is no new
-    /// reach, so it leaves an update green.
+    /// Whether the instance's own value may supply it: no [`Self::from`] restriction.
+    #[must_use]
+    pub const fn takes_instance_value(&self) -> bool {
+        self.from.is_none()
+    }
+
+    /// Whether `self` sends to no more than `before` does: the same host and place, every
+    /// path of `self` covered by one of `before`'s, and its value from no more sources (a
+    /// restriction `before` has, `self` keeps). A narrowed binding is no new reach, so it
+    /// leaves an update green.
     #[must_use]
     pub fn narrows(&self, before: &Self) -> bool {
         self.host == before.host
             && self.header == before.header
             && self.format == before.format
             && self.body_field == before.body_field
+            && (before.from.is_none() || self.from == before.from)
             && self
                 .paths
                 .iter()
@@ -206,9 +236,21 @@ impl BundleSecret {
     }
 
     /// The binding in one line, as the consent page and `meroctl` show it: "sends NAME as
-    /// the Authorization header (Bearer …) to api.openai.com under /v1/".
+    /// the Authorization header (Bearer …) to api.openai.com under /v1/", and for one
+    /// restricted by [`Self::from`] where its value comes from ("…, its value from the
+    /// deployment or an operator, never the instance's own").
     #[must_use]
     pub fn describe(&self, name: &str) -> String {
+        let sends = self.describe_place(name);
+        match self.from {
+            None => sends,
+            Some(SecretFrom::Deployment) => format!(
+                "{sends}, its value from the deployment or an operator, never the instance's own"
+            ),
+        }
+    }
+
+    fn describe_place(&self, name: &str) -> String {
         let to = self.destination();
         match self.placement() {
             Some(SecretPlacement::Header { name: h, format }) if format == SECRET_FORMAT_SLOT => {

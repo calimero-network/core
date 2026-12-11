@@ -120,7 +120,9 @@ def sync_detailed(
     shown again (`app_secrets` answers its fingerprint), kept in the app's log on its replicas, out of
     the app's own reach. The owner, or whoever manages the organization's apps, with a step-up over `{
     name, fingerprint }`: the value is never in the consent. `404` for a name the release does not
-    declare; `403 SECRET_MANAGED`, before any step-up, for one a secret of the cluster operator's covers
+    declare; `403 SECRET_FROM_DEPLOYMENT`, before any step-up and again on the app's leader, for one
+    whose binding takes its value only from the deployment or an operator (`from` in `app_secrets`);
+    `403 SECRET_MANAGED`, before any step-up, for one a secret of the cluster operator's covers
     (`managed` in `app_secrets`); 1 to 4,096 bytes (`400 BAD_SECRET`); `409 CLUSTER_NOT_UPGRADED` while
     a node runs an earlier release.
 
@@ -167,7 +169,9 @@ def sync(
     shown again (`app_secrets` answers its fingerprint), kept in the app's log on its replicas, out of
     the app's own reach. The owner, or whoever manages the organization's apps, with a step-up over `{
     name, fingerprint }`: the value is never in the consent. `404` for a name the release does not
-    declare; `403 SECRET_MANAGED`, before any step-up, for one a secret of the cluster operator's covers
+    declare; `403 SECRET_FROM_DEPLOYMENT`, before any step-up and again on the app's leader, for one
+    whose binding takes its value only from the deployment or an operator (`from` in `app_secrets`);
+    `403 SECRET_MANAGED`, before any step-up, for one a secret of the cluster operator's covers
     (`managed` in `app_secrets`); 1 to 4,096 bytes (`400 BAD_SECRET`); `409 CLUSTER_NOT_UPGRADED` while
     a node runs an earlier release.
 
@@ -209,7 +213,9 @@ async def asyncio_detailed(
     shown again (`app_secrets` answers its fingerprint), kept in the app's log on its replicas, out of
     the app's own reach. The owner, or whoever manages the organization's apps, with a step-up over `{
     name, fingerprint }`: the value is never in the consent. `404` for a name the release does not
-    declare; `403 SECRET_MANAGED`, before any step-up, for one a secret of the cluster operator's covers
+    declare; `403 SECRET_FROM_DEPLOYMENT`, before any step-up and again on the app's leader, for one
+    whose binding takes its value only from the deployment or an operator (`from` in `app_secrets`);
+    `403 SECRET_MANAGED`, before any step-up, for one a secret of the cluster operator's covers
     (`managed` in `app_secrets`); 1 to 4,096 bytes (`400 BAD_SECRET`); `409 CLUSTER_NOT_UPGRADED` while
     a node runs an earlier release.
 
@@ -254,7 +260,9 @@ async def asyncio(
     shown again (`app_secrets` answers its fingerprint), kept in the app's log on its replicas, out of
     the app's own reach. The owner, or whoever manages the organization's apps, with a step-up over `{
     name, fingerprint }`: the value is never in the consent. `404` for a name the release does not
-    declare; `403 SECRET_MANAGED`, before any step-up, for one a secret of the cluster operator's covers
+    declare; `403 SECRET_FROM_DEPLOYMENT`, before any step-up and again on the app's leader, for one
+    whose binding takes its value only from the deployment or an operator (`from` in `app_secrets`);
+    `403 SECRET_MANAGED`, before any step-up, for one a secret of the cluster operator's covers
     (`managed` in `app_secrets`); 1 to 4,096 bytes (`400 BAD_SECRET`); `409 CLUSTER_NOT_UPGRADED` while
     a node runs an earlier release.
 

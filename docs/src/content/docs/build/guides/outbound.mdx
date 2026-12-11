@@ -72,6 +72,7 @@ header = "authorization"         # lowercase
 format = "Bearer {}"             # `{}` once, where the value goes; absent: the value alone
 description = "OpenAI API key"
 required = true                  # refuse the request while nobody set a value
+# from = "deployment"            # the value only from the deployment or an operator, never the instance's own
 ```
 
 The node sends `Authorization: Bearer sk-…` on every request the app makes to
@@ -136,14 +137,16 @@ Authorization header (Bearer …) to api.openai.com under /v1/chat/completions")
 and so does the consent page of an install. An upgrade that adds a secret,
 binds one to another host or place, or widens its paths is red
 (`secretBindingChanged`), so it never applies without a person's approval; one
-that only narrows its paths stays green.
+that only narrows its paths stays green, and so does one that comes to take a
+value only from the deployment (`from`); one that lifts `from` is red.
 
 Whoever deploys an instance may supply a declared secret's value for that
 instance alone, instead of the operator:
 
 - `PUT /apps/{app}/secrets/{name} { value }` (the owner, or whoever manages the
   organization's apps, with a passkey step-up over the name and the value's
-  fingerprint, never the value). It is kept in the app's log on its replicas,
+  fingerprint, never the value), unless the binding says `from = "deployment"`
+  (`403 SECRET_FROM_DEPLOYMENT`, [below](#a-value-only-from-the-deployment)). It is kept in the app's log on its replicas,
   sealed, and out of the app's own reach (no host function reads it). It is
   attached only where its binding says, and it wins over the operator's value
   for that name.
@@ -178,6 +181,34 @@ more of it. See [Deployments](/protocol/governance/#deployments).
 Read it left to right: the first value found wins, each source only for a name
 your release binds, and whichever wins is attached by the node in that one
 place and never comes back in a response.
+
+### A value only from the deployment
+
+An instance created from your deployment lives in your customer's organization,
+so its owner can set its own value of any secret your release binds. For a
+credential that must be yours (the account your app's payments or licensing go
+through), say where its value comes from:
+
+```toml
+[package.metadata.calimero.secrets.BILLING_KEY]
+host = "api.billing.example"
+paths = ["/v1/prices"]
+header = "authorization"
+format = "Bearer {}"
+from = "deployment"   # the deployment's value, or an operator's; never the instance's own
+```
+
+Then a run skips the instance's own value of that name, even one set earlier:
+it takes the deployment's (a unit's member: the deployment it carries), else a
+node's operator value, and a covering secret of the cluster operator's is still
+the only one. Setting the instance's own value is refused
+(`403 SECRET_FROM_DEPLOYMENT`), and `GET /apps/{app}/secrets` lists the name
+with `from: "deployment"`, never `source: app`. The capability card and the
+consent page say it in the binding's words ("…, its value from the deployment
+or an operator, never the instance's own"). A release that says `from` installs
+only on a cluster whose nodes all read it (cluster version 1.0.2); before that
+the install is refused `409 FEATURE_NOT_ACTIVE`. See
+[Who supplies the value](/protocol/secrets/#who-supplies-the-value).
 
 Why the node attaches it: if the app could put a key anywhere in a request, it
 could put it where an honest service reads it as content and answers it back:
