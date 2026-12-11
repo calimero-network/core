@@ -898,6 +898,20 @@ expect_file "$D/apps/kv/app/src/generated/client.ts" 'written by meroctl 0.11.0-
 expect_file "$CH" 'scripts/install-meroctl.sh' "  the installer is staged with the bump"
 expect_absent "$UNCLAIMED" 'NOT REGENERATED' "  ...and nothing is left to regenerate by hand"
 
+# A cut's meroctl prints its name as build metadata: release 0.11.0-rc.2 says
+# `meroctl 0.11.0+rc.2 (...)`, and it is that release's binary.
+mkdir -p "$STUBS/meroctl-cut"
+printf '#!/usr/bin/env bash\ncase "$1" in\n  --version) echo "meroctl %s (abc, abc)" ;;\n  app) echo "written by meroctl %s" > src/generated/client.ts ;;\nesac\n' 0.11.0+rc.2 0.11.0-rc.2 \
+  > "$STUBS/meroctl-cut/meroctl"
+chmod +x "$STUBS/meroctl-cut/meroctl"
+D=$(mkfixture generator-meroctl-cut); mkmeroctl "$D" 0.11.0-rc.1; commit "$D"
+UNCLAIMED="$ROOT/unclaimed-generator-meroctl-cut.txt"
+expect_exit 0 "a cut's meroctl, which says X+rc.N to --version, regenerates the clients" \
+  env PATH="$STUBS/pnpm-meroctl:$PATH" MERO_APP_BUILD_BIN="$STUBS/meroctl-cut/meroctl" UNCLAIMED_OUT="$UNCLAIMED" \
+  bash "$BUMP" --surface cargo --version 0.11.0-rc.2 --dir "$D" --no-lock
+expect_file "$D/apps/kv/app/src/generated/client.ts" 'written by meroctl 0.11.0-rc.2' "  the client is the release meroctl's"
+expect_absent "$UNCLAIMED" 'NOT REGENERATED' "  ...and nothing is left to regenerate by hand"
+
 D=$(mkfixture generator-meroctl-wrong); mkmeroctl "$D" 0.11.0-rc.1; commit "$D"
 UNCLAIMED="$ROOT/unclaimed-generator-meroctl-wrong.txt"
 expect_exit 0 "a meroctl of another release is not run" \

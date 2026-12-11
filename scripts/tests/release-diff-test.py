@@ -140,6 +140,29 @@ class Pypi(unittest.TestCase):
         problems, skipped = diff(cand, final, "pypi", ["*.so"])
         self.assertEqual((problems, skipped), ([], ["calimero_client_py/_native.abi3.so"]))
 
+    def sbom(self, version: str, serial: str, stamp: str, dep: str = "1.0.235") -> bytes:
+        return json.dumps(
+            {
+                "bomFormat": "CycloneDX",
+                "serialNumber": f"urn:uuid:{serial}",
+                "metadata": {"timestamp": stamp, "component": {"name": "mero-py", "version": version}},
+                "components": [{"name": "serde", "version": dep}],
+            }
+        ).encode()
+
+    def test_the_sboms_serial_number_and_timestamp_are_ignored(self):
+        path = lambda v: f"mero_py-{rd.pep440(v)}.dist-info/sboms/mero-py.cyclonedx.json"
+        cand = ("c.whl", whl({path(C): self.sbom(C, "c757e1e6", "2026-12-10T22:14:07Z")}))
+        final = ("f.whl", whl({path(F): self.sbom(F, "0b1d2e3f", "2026-12-12T09:00:00Z")}))
+        self.assertEqual(diff(cand, final, "pypi")[0], [])
+
+    def test_a_dependency_change_in_the_sbom_fails(self):
+        path = lambda v: f"mero_py-{rd.pep440(v)}.dist-info/sboms/mero-py.cyclonedx.json"
+        cand = ("c.whl", whl({path(C): self.sbom(C, "c757e1e6", "2026-12-10T22:14:07Z")}))
+        final = ("f.whl", whl({path(F): self.sbom(F, "0b1d2e3f", "2026-12-12T09:00:00Z", dep="1.0.236")}))
+        problems, _ = diff(cand, final, "pypi")
+        self.assertEqual([p.split(" (")[0] for p in problems], ["differs: mero_py-1.0.0.dist-info/sboms/mero-py.cyclonedx.json"])
+
     def test_the_sdist_pkg_info_is_ignored(self):
         def sdist(v: str, info: bytes) -> bytes:
             root = f"mero_py-{rd.pep440(v)}"
