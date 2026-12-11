@@ -419,6 +419,21 @@ consumer if missing), and a warning at the top of its body listing every pin tha
 crossed (`bump-fleet.sh` writes them to `MAJORS_OUT`). Within a major nothing
 changes.
 
+A later bump closes what an earlier one left open. Once the pull request for
+`X` is opened or refreshed, [`scripts/close-superseded-pins.py`](scripts/close-superseded-pins.py)
+closes every other open pull request in that repository that the App opened for
+the same kind and an earlier version, commenting `Superseded by #N: X.`, and
+deletes its branch when fleet-bump made it (the kind's branch name for that
+version, in that repository, with the App's commit at its head, and no other
+open pull request on it). The kind is the surface (`cargo`, `npm`, `mobile`,
+`tee`), matched on every title fleet-bump has written for it, the `chore(deps):
+pin ...` form included; a promotion (`chore(pins): promote core X: ...`) is a
+kind of its own, so a cut never closes a promotion or the reverse. A person's
+pull request, another kind's, and a later version's (a re-run of an older bump)
+stay open. To see what it would close, without writing:
+`python3 -I scripts/close-superseded-pins.py --repo calimero-network/apps --kind cargo --version X --dry-run`
+(the token is `GH_TOKEN`, else `gh auth token`).
+
 - `mode` (`cut`, the default and what `release.yml` runs, or `promotion`):
   matters only for the apps repository, whose `main` holds production's pins
   and `pins/staging/` (`pins.toml` plus a copy of every lockfile) the candidate
