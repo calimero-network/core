@@ -128,7 +128,9 @@ every Raft group write and membership change by a deadline, so a group that
 cannot commit answers `503` instead of holding up reconcile, other apps or a
 stop ([#6067](https://github.com/calimero-network/core/pull/6067),
 [#6068](https://github.com/calimero-network/core/pull/6068),
-[#6075](https://github.com/calimero-network/core/pull/6075)), and an API key
+[#6075](https://github.com/calimero-network/core/pull/6075)), a backup takes
+only the group that serves an app, never one a restore or an undo left behind
+([#6084](https://github.com/calimero-network/core/pull/6084)), and an API key
 stored with the rc.45 `pipelines` scope stays restricted
 ([#6060](https://github.com/calimero-network/core/pull/6060)).
 
