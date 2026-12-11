@@ -29,6 +29,7 @@ use crate::attest::{verify_job_key, AttestationDoc, VerifierUnavailable};
 use crate::error::ApiError;
 use crate::job_node::CANCEL_WAIT;
 use crate::job_wire::{self, Assignment};
+use crate::system::SystemCmd;
 use crate::types::AppRecord;
 
 /// How long an attested job node is trusted before it is attested again.
@@ -76,6 +77,8 @@ pub(super) struct JobNodes {
     /// Job nodes this node attested, with when and the directory epoch it was made for
     /// ([`Node::attest_job`]).
     attested: Mutex<HashMap<NodeId, (Instant, u64, JobPeer)>>,
+    /// Job nodes whose admission is under way, so a tick starts one at a time per node.
+    admitting: Mutex<std::collections::HashSet<NodeId>>,
     /// Whether every replica was lately at this release: what [`Node::replicas_take_logs`] answers.
     replicas_current: TtlFlag,
     /// Bounds the transfers to job nodes under way at once.
@@ -88,6 +91,7 @@ impl Default for JobNodes {
     fn default() -> Self {
         Self {
             attested: Mutex::new(HashMap::new()),
+            admitting: Mutex::new(std::collections::HashSet::new()),
             replicas_current: TtlFlag::default(),
             ops: tokio::sync::Semaphore::new(MAX_INFLIGHT_JOB_OPS),
             control: tokio::sync::Semaphore::new(MAX_INFLIGHT_JOB_CONTROL),
@@ -335,12 +339,59 @@ impl Node {
                 Some((url, s.fleet.node_epoch.get(&id).copied().unwrap_or(0)))
             })
             .ok_or(JobAttestError::NotRegistered(id))?;
-        if let Some(p) = self.jobs.remembered(id, epoch, &url)? {
-            return Ok(p);
-        }
-        let peer = self.fetch_job_attestation(id, &url).await?;
-        self.jobs.remember(id, epoch, peer.clone())?;
+        let peer = match self.jobs.remembered(id, epoch, &url)? {
+            Some(p) => p,
+            None => {
+                let peer = self.fetch_job_attestation(id, &url).await?;
+                self.jobs.remember(id, epoch, peer.clone())?;
+                peer
+            }
+        };
+        self.record_job_slots(&peer, epoch).await;
         Ok(peer)
+    }
+
+    /// The leader attests each job node that has not reported its slots, so one is admitted
+    /// without waiting for a poll of `/ops/job-nodes/{id}/attestation`.
+    pub(crate) fn admit_job_nodes(self: &Arc<Self>) {
+        if !self.system.status().is_leader {
+            return;
+        }
+        for id in self.sys(|s| {
+            s.job_nodes()
+                .filter(|n| n.slots == 0)
+                .map(|n| n.id)
+                .collect::<Vec<_>>()
+        }) {
+            if !self.jobs.admitting.lock().is_ok_and(|mut a| a.insert(id)) {
+                continue;
+            }
+            let node = Arc::clone(self);
+            drop(tokio::spawn(async move {
+                let _admitted = node.job_attestation(id).await;
+                if let Ok(mut a) = node.jobs.admitting.lock() {
+                    let _was = a.remove(&id);
+                }
+            }));
+        }
+    }
+
+    /// The leader logs the slots `peer`'s verified attestation reported, once its record differs;
+    /// a write that does not land is tried again on the next attestation.
+    async fn record_job_slots(&self, peer: &JobPeer, epoch: u64) {
+        let Some(slots) = peer.doc.slots else { return };
+        let recorded = self.sys(|s| s.job_nodes().find(|n| n.id == peer.id).map(|n| n.slots));
+        if recorded == Some(slots) || !self.system.status().is_leader {
+            return;
+        }
+        let cmd = SystemCmd::SetJobNodeSlots {
+            id: peer.id,
+            epoch,
+            slots,
+        };
+        if let Err(e) = self.sys_write(&cmd).await {
+            tracing::debug!(node = peer.id, error = %e.message, "job node slots not yet recorded");
+        }
     }
 
     /// The cluster's identity key (public half): what a job node is started with to take this

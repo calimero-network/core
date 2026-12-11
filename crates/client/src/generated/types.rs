@@ -4569,7 +4569,7 @@ impl<'de> Deserialize<'de> for NodeRole {
     }
 }
 
-/// A registered node: its id, address, zone, role and (a job node's) compute pool, absent for none.
+/// A registered node: its id, address, zone, role and (a job node's) compute pool, absent for none, and the runs a job node reported taking at once (absent until the leader admitted it).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NodeRecord {
     pub id: u64,
@@ -4578,6 +4578,8 @@ pub struct NodeRecord {
     pub role: NodeRole,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slots: Option<u64>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

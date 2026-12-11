@@ -175,6 +175,7 @@ fn the_fleet_and_quotas_need_the_operators_signature() {
         zone: "z".into(),
         role: crate::types::NodeRole::Replica,
         pool: String::new(),
+        slots: 0,
     };
     needs_signature(
         &mut m,
@@ -194,6 +195,7 @@ fn the_fleet_and_quotas_need_the_operators_signature() {
         zone: "z".into(),
         role: crate::types::NodeRole::Job,
         pool: String::new(),
+        slots: 0,
     };
     needs_signature(
         &mut m,
@@ -313,6 +315,7 @@ fn a_cluster_founded_again_keeps_its_people_and_waits_for_its_apps() {
         zone: String::new(),
         role: crate::types::NodeRole::Replica,
         pool: String::new(),
+        slots: 0,
     };
     let mut s = before.clone();
     super::refound(&mut s, &[node(1), node(5)], 3);

@@ -4,8 +4,11 @@
 //!
 //! Spec: [Limits](https://calimero-network.github.io/core/protocol/limits/).
 
-/// How many compute runs one job node takes at once.
+/// How many compute runs one job node takes at once unless it is started with `--job-slots`.
 pub const RUNS_PER_JOB_NODE: usize = 2;
+
+/// Most runs one job node may report taking at once.
+pub const MAX_JOB_SLOTS: usize = 64;
 
 /// How deep `create` references may nest: an app, the apps it creates, theirs.
 pub const MAX_UNIT_DEPTH: usize = 3;

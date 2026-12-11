@@ -170,7 +170,7 @@ Each input is **pinned** as one more reference while the run is active, so [rete
 An active run with the same method, arguments and inputs is answered instead of a second one.
 The run is **queued**.</li>
 <li>**Queue and caps.** The leader asks the system group for a place (`AcquireRun`).
-The system group grants it while the organization is under `maxConcurrentRunsPerOrg` (4), its reserved fuel plus this run's fuel is within `computeFuelPerOrg` (10 times the fuel cap), and fewer than job nodes times 2 runs are granted in all.
+The system group grants it while the organization is under `maxConcurrentRunsPerOrg` (4), its reserved fuel plus this run's fuel is within `computeFuelPerOrg` (10 times the fuel cap), and fewer runs are granted in all than the job nodes reported they take at once (their slots).
 Otherwise the run waits, the organization whose oldest waiting run is oldest first.</li>
 <li>**Attempt.** The leader picks the least-loaded job node (fewest runs, then lowest id; a node that lost an attempt of this run is chosen only if no other is free) and attests it.
 It delivers the run's compute component (never the app component), the assignment (each input's id, size, SHA-256 and segment hashes, the wrapped noise seed, a capability token and the budget, signed with the cluster identity) and the inputs' segments over the job node's attested sealed channel; the job node checks each segment against its hash.
@@ -496,7 +496,8 @@ A job node exposes no usage series.
 | Leader deadline past the wall cap | 60 s | `DEADLINE_GRACE` |
 | A cancel the job node does not confirm | 20 s healthy time (at most 200 s wall time), from the current leader's first sight, then the run ends | `CANCEL_DEADLINE` |
 | A granted run no job node takes | 10 minutes healthy time (at most 20 minutes), from the current leader's first sight, then failed `refused` | `QUEUED_RUN_TIMEOUT` |
-| Runs one job node takes at once | 2 | `RUNS_PER_JOB_NODE` |
+| Runs one job node takes at once | `--job-slots`, default 2 | `RUNS_PER_JOB_NODE` |
+| Most runs one job node may report | 64 | `MAX_JOB_SLOTS` |
 | Concurrent job operations per node | 8 | `MAX_INFLIGHT_JOB_OPS` |
 | Concurrent runs per organization | 4 | `Quotas.maxConcurrentRunsPerOrg` |
 | Reserved fuel per organization | 10 times the fuel cap | `Quotas.computeFuelPerOrg` |
@@ -588,7 +589,7 @@ A node registered as a replica becomes a learner only after it attests its trans
 #### The job node process
 
 `merod run --job-node` calls `run_job(JobConfig)`: no store, K_c, KMS, Raft or system group.
-It serves `/health`, `/attestation` and `GET /job/load` (`{ running, capacity }`; capacity is `--job-slots`, default `RUNS_PER_JOB_NODE`; a signature the cluster identity made for this node is checked, `403 BAD_SIGNATURE` if it is wrong; a request without one is still answered, until a later release requires it).
+It serves `/health`, `/attestation` and `GET /job/load` (`{ running, capacity }`; capacity is `--job-slots`, default `RUNS_PER_JOB_NODE`, at most `MAX_JOB_SLOTS`; a signature the cluster identity made for this node is checked, `403 BAD_SIGNATURE` if it is wrong; a request without one is still answered, until a later release requires it).
 `/attestation` answers only `purpose=jobs`; any other purpose, or none, is `404`.
 Its Ed25519 job key is made in memory at start.
 
@@ -752,12 +753,17 @@ The export answers it `404`.
 - Reachability and approved releases are the leader's attested view, not replicated state, so apply cannot count them and the leader bounds a run's wait instead.
 
 **Pools.** `Fleet::pools` is set by `POST /ops/pools` (operator-signed `cluster / __set_pools / { pools }`), each with `runsPerNode` and `maxMemoryMib`.
-A job node's `NodeRecord::pool` places it (empty is `DEFAULT_POOL`, `"standard"`), and a pool's capacity is its nodes times `runsPerNode` (`pool_capacity`).
+A job node's `NodeRecord::pool` places it (empty is `DEFAULT_POOL`, `"standard"`), and a pool's capacity is the sum over its nodes of the lesser of `runsPerNode` and the node's own slots (`pool_capacity`).
 A node in a pool the cluster does not define adds no capacity.
 A run goes to the smallest pool that fits its memory (`pool_for`),.
 `AcquireRun` refuses a run no pool fits (`RUN_NO_POOL`), and `pick_job` keeps only the slot's pool's nodes.
 `SetPools` refuses to remove a pool with job nodes or runs (`409 POOL_IN_USE`).
-With no pools defined, capacity is the registered job nodes times `RUNS_PER_JOB_NODE`.
+With no pools defined, capacity is the sum of the registered job nodes' slots.
+
+**Slots.** A job node's `--job-slots` travels in its jobs attestation (`slots`), which its quote binds with its keys (`job_key_binding`), so only the attested node can state it.
+The leader that verified the attestation logs `SetJobNodeSlots { id, epoch, slots }` (1 to `MAX_JOB_SLOTS`, for the registration's current `epoch`), and `NodeRecord::slots` holds it.
+A job node counts for nothing until then (`slots` is `0`), and registering it again clears the count until the leader attests it again.
+The leader attests every job node with no recorded slots on each driving round, and `GET /ops/job-nodes/{id}/attestation` records them too.
 
 **Prices and quotas.** `Fleet::price_table` (`GET`/`POST /ops/prices`, `cluster / __set_price_table / { table }`) holds a `PriceTable`.
 `SetPriceTable` takes only `version` = current + 1 (`409 PRICE_VERSION`) and a nonzero fuel rate (`400 BAD_PRICES`).

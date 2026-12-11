@@ -164,6 +164,7 @@ async fn a_jobs_ticks_run_on_job_nodes_carrying_the_runners_state_until_it_finis
     }
     let job_node = c.start_job_node(4, |_| {}).await;
     c.register_job_node(4, &job_node.url).await;
+    c.wait_job_slots(4).await;
     let yaml = owner
         .upload_bytes(&app, b"steps: []".to_vec())
         .await
@@ -258,6 +259,7 @@ async fn with_job_node(c: &Cluster) -> impl Sized {
     }
     let job_node = c.start_job_node(4, |_| {}).await;
     c.register_job_node(4, &job_node.url).await;
+    c.wait_job_slots(4).await;
     job_node
 }
 
@@ -475,6 +477,7 @@ async fn a_jobs_finals_draw_no_id_app_code_could_count() {
     }
     let job_node = c.start_job_node(4, |_| {}).await;
     c.register_job_node(4, &job_node.url).await;
+    c.wait_job_slots(4).await;
     let yaml = owner
         .upload_bytes(&app, b"steps: []".to_vec())
         .await

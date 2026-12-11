@@ -146,6 +146,7 @@ impl Node {
             kms: None,
             job_key: None,
             cluster_identity: None,
+            slots: None,
             interval: None,
             scratch: None,
         };

@@ -711,6 +711,7 @@ impl Node {
     pub fn drive_runs(self: &Arc<Self>) {
         self.sweep_watches();
         self.settle_ledgers();
+        self.admit_job_nodes();
         for (group, g) in self.led_component_groups() {
             if !locked(&self.compute.driving).insert(group) {
                 continue;

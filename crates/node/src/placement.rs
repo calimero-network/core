@@ -230,6 +230,7 @@ mod family_tests {
                     zone: zone.into(),
                     role,
                     pool: String::new(),
+                    slots: 0,
                 },
             );
         }
@@ -392,6 +393,7 @@ mod set_tests {
                     zone: String::new(),
                     role,
                     pool: String::new(),
+                    slots: 0,
                 },
             );
         }
