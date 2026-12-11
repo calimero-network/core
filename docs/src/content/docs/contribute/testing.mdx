@@ -831,6 +831,24 @@ tests. A request a test expects to answer `503` is sent once through
 `client.transport()`: the client's `call` and `view` send it again while the node
 answers `503` (D70), about seven times. A new slow test is made fast, not listed.
 
+**A flaky test is a bug, and it gets an owner the day it shows.** A test that
+fails on a change it has nothing to do with (a pull request, a merge-queue entry,
+a push to master) gets an issue that day, from whoever saw it: the `technical_issue`
+template, titled `Flaky test: <module>::<test>`, with the failing run's link and
+the failure's output. Within 48 hours the test is fixed, or quarantined by a pull
+request that marks it `#[ignore = "flaky: <the issue's URL>"]`; the fix that
+closes the issue takes the `#[ignore]` off. CI retries no test (no nextest
+`retries`), and a red job is not re-run to get a pull request past a flaky test
+that has no issue yet. A fix shows the failure reproduced under load (several
+copies of the test binary at once, `--exact <test>`, round after round until one
+fails), its root cause, and the same loop passing; a sleep, or a longer timeout
+where the bound was right, is not a fix:
+
+```bash
+cargo test -p calimero-node --test it --no-run   # names the test binary
+for i in $(seq 8); do target/debug/deps/it-<hash> --exact <module>::<test> & done; wait
+```
+
 `.github/workflows/e2e.yml` runs on every push to master whose change reaches code
 (after the merge), and nightly on master with the long soak; a PR runs it first
 only when labelled `ci:e2e` or when it cuts a release (its workspace version has
