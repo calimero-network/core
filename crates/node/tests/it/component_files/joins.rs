@@ -28,6 +28,13 @@ impl Fixture {
             .await?;
         Ok((r.result.as_str().unwrap().to_owned(), r.index))
     }
+
+    /// Waits for each of the three replicas to apply the entry at `index`.
+    async fn all_applied(&self, index: u64) {
+        for i in 0..3 {
+            self.node_applied(i, index).await;
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -42,9 +49,7 @@ async fn two_parts_join_into_one_file_the_parts_go_and_the_bytes_are_counted_onc
     f.set_file_quota(total).await;
 
     let (joined, index) = f.join(&[&a, &b]).await.unwrap();
-    for i in 0..3 {
-        f.node_applied(i, index).await;
-    }
+    f.all_applied(index).await;
     assert_eq!(f.charged().await, total, "once, not twice");
     assert_eq!(
         f.segments_of(&joined),
@@ -107,7 +112,11 @@ async fn a_joined_file_streams_whole_and_by_range_across_the_part_boundary_from_
 async fn a_join_the_node_refuses_leaves_the_parts_and_their_bytes_as_they_were() {
     let f = start_with(Cluster::start_with(3, more_time).await).await;
     let (small, _) = f.kept_body(5000, 5).await;
-    let (other, _) = f.kept_body(TAIL, 6).await;
+    let (other, index) = f.kept_body(TAIL, 6).await;
+    // The call answers once its entry commits and node 0 applied it: a follower may not hold
+    // `other` yet, and `marks` counts every replica's records.
+    f.all_applied(index).await;
+    f.until_charged((5000 + TAIL) as u64).await;
     let before = (f.marks(), f.charged().await);
     let ghost = "0".repeat(64);
     // A part that is not whole segments cannot sit before another; a file the app lacks; a repeat.
@@ -122,6 +131,8 @@ async fn a_join_the_node_refuses_leaves_the_parts_and_their_bytes_as_they_were()
         assert_eq!(status(e).0, 422, "{text}");
         assert!(text.contains(why), "{ids:?}: {text}");
     }
+    // Whatever the leader applied by now, every replica has too, before their records are counted.
+    f.all_applied(f.c.applied_on(f.leader(), &f.app)).await;
     assert_eq!((f.marks(), f.charged().await), before);
     let (one, _) = f.join(&[&small]).await.unwrap();
     assert_eq!(one, small, "one part is that file");
