@@ -324,6 +324,7 @@ from .openapi.models import ConsentPageCreateBodyType20
 from .openapi.models import ConsentPageCreateBodyType21
 from .openapi.models import ConsentPageCreateBodyType22
 from .openapi.models import ConsentPageCreateBodyType23
+from .openapi.models import ConsentPageCreateBodyType24
 from .openapi.models import ConsentPageCreateBodyType3
 from .openapi.models import ConsentPageCreateBodyType4
 from .openapi.models import ConsentPageCreateBodyType5
@@ -841,9 +842,9 @@ class Apps(Group):
     def bytes_egress_read(self, *, app):
         """Whether an app allows public file links (`GET /apps/{app}/egress/bytes`, `bytes_egress_read`).
 
-        Whether the app's release declares `bytes.egress` and whether "Allow public file links" is on: whether callers outside the instance's grants may receive the app's bytes (`on`: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`.
+        Whether the app's release declares `bytes.egress` and whether "Allow public file links" is on: whether callers outside the instance's grants may receive the app's bytes (`on`: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`, and `canChange` saying whether the caller may change it. An app's own page (a session bound to its package) reads its package's instances; another package's instance is `404`. It asks for the change on the consent page (`kind: setBytesEgress`), because `POST` refuses it.
 
-        **Who:** an account holder (a passkey session not bound to an app's frontend).
+        **Who:** a passkey session (an API key is refused).
 
         Args:
             app: path
@@ -2686,6 +2687,7 @@ _CONSENT_PAGE_CREATE = Operation(
         ConsentPageCreateBodyType21,
         ConsentPageCreateBodyType22,
         ConsentPageCreateBodyType23,
+        ConsentPageCreateBodyType24,
         ConsentPageCreateBodyType3,
         ConsentPageCreateBodyType4,
         ConsentPageCreateBodyType5,
@@ -2715,7 +2717,7 @@ class Consent(Group):
         **Who:** a passkey session (an API key is refused).
 
         Args:
-            body: the body, one of ConsentPageCreateBodyType0, ConsentPageCreateBodyType1, ConsentPageCreateBodyType10, ConsentPageCreateBodyType11, ConsentPageCreateBodyType12, ConsentPageCreateBodyType13, ConsentPageCreateBodyType14, ConsentPageCreateBodyType15, ConsentPageCreateBodyType16, ConsentPageCreateBodyType17, ConsentPageCreateBodyType18, ConsentPageCreateBodyType19, ConsentPageCreateBodyType2, ConsentPageCreateBodyType20, ConsentPageCreateBodyType21, ConsentPageCreateBodyType22, ConsentPageCreateBodyType23, ConsentPageCreateBodyType3, ConsentPageCreateBodyType4, ConsentPageCreateBodyType5, ConsentPageCreateBodyType6, ConsentPageCreateBodyType7, ConsentPageCreateBodyType8, ConsentPageCreateBodyType9
+            body: the body, one of ConsentPageCreateBodyType0, ConsentPageCreateBodyType1, ConsentPageCreateBodyType10, ConsentPageCreateBodyType11, ConsentPageCreateBodyType12, ConsentPageCreateBodyType13, ConsentPageCreateBodyType14, ConsentPageCreateBodyType15, ConsentPageCreateBodyType16, ConsentPageCreateBodyType17, ConsentPageCreateBodyType18, ConsentPageCreateBodyType19, ConsentPageCreateBodyType2, ConsentPageCreateBodyType20, ConsentPageCreateBodyType21, ConsentPageCreateBodyType22, ConsentPageCreateBodyType23, ConsentPageCreateBodyType24, ConsentPageCreateBodyType3, ConsentPageCreateBodyType4, ConsentPageCreateBodyType5, ConsentPageCreateBodyType6, ConsentPageCreateBodyType7, ConsentPageCreateBodyType8, ConsentPageCreateBodyType9
 
         Returns: ConsentRequestMade
         """

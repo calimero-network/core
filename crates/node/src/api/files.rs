@@ -9,7 +9,7 @@ use super::*;
 
 /// A change logged on the app: the index of its entry.
 #[derive(Debug, Serialize, Deserialize)]
-pub(super) struct Logged {
+pub(crate) struct Logged {
     pub(super) index: u64,
 }
 

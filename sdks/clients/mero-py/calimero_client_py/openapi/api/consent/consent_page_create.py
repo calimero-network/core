@@ -24,6 +24,7 @@ from ...models.consent_page_create_body_type_20 import ConsentPageCreateBodyType
 from ...models.consent_page_create_body_type_21 import ConsentPageCreateBodyType21
 from ...models.consent_page_create_body_type_22 import ConsentPageCreateBodyType22
 from ...models.consent_page_create_body_type_23 import ConsentPageCreateBodyType23
+from ...models.consent_page_create_body_type_24 import ConsentPageCreateBodyType24
 from ...models.consent_page_create_body_type_3 import ConsentPageCreateBodyType3
 from ...models.consent_page_create_body_type_4 import ConsentPageCreateBodyType4
 from ...models.consent_page_create_body_type_5 import ConsentPageCreateBodyType5
@@ -57,6 +58,7 @@ def _get_kwargs(
         "ConsentPageCreateBodyType21",
         "ConsentPageCreateBodyType22",
         "ConsentPageCreateBodyType23",
+        "ConsentPageCreateBodyType24",
         "ConsentPageCreateBodyType3",
         "ConsentPageCreateBodyType4",
         "ConsentPageCreateBodyType5",
@@ -119,6 +121,8 @@ def _get_kwargs(
     elif isinstance(body, ConsentPageCreateBodyType21):
         _kwargs["json"] = body.to_dict()
     elif isinstance(body, ConsentPageCreateBodyType22):
+        _kwargs["json"] = body.to_dict()
+    elif isinstance(body, ConsentPageCreateBodyType23):
         _kwargs["json"] = body.to_dict()
     else:
         _kwargs["json"] = body.to_dict()
@@ -205,6 +209,7 @@ def sync_detailed(
         "ConsentPageCreateBodyType21",
         "ConsentPageCreateBodyType22",
         "ConsentPageCreateBodyType23",
+        "ConsentPageCreateBodyType24",
         "ConsentPageCreateBodyType3",
         "ConsentPageCreateBodyType4",
         "ConsentPageCreateBodyType5",
@@ -239,9 +244,10 @@ def sync_detailed(
             'ConsentPageCreateBodyType18', 'ConsentPageCreateBodyType19',
             'ConsentPageCreateBodyType2', 'ConsentPageCreateBodyType20',
             'ConsentPageCreateBodyType21', 'ConsentPageCreateBodyType22',
-            'ConsentPageCreateBodyType23', 'ConsentPageCreateBodyType3', 'ConsentPageCreateBodyType4',
-            'ConsentPageCreateBodyType5', 'ConsentPageCreateBodyType6', 'ConsentPageCreateBodyType7',
-            'ConsentPageCreateBodyType8', 'ConsentPageCreateBodyType9']):
+            'ConsentPageCreateBodyType23', 'ConsentPageCreateBodyType24',
+            'ConsentPageCreateBodyType3', 'ConsentPageCreateBodyType4', 'ConsentPageCreateBodyType5',
+            'ConsentPageCreateBodyType6', 'ConsentPageCreateBodyType7', 'ConsentPageCreateBodyType8',
+            'ConsentPageCreateBodyType9']):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -283,6 +289,7 @@ def sync(
         "ConsentPageCreateBodyType21",
         "ConsentPageCreateBodyType22",
         "ConsentPageCreateBodyType23",
+        "ConsentPageCreateBodyType24",
         "ConsentPageCreateBodyType3",
         "ConsentPageCreateBodyType4",
         "ConsentPageCreateBodyType5",
@@ -317,9 +324,10 @@ def sync(
             'ConsentPageCreateBodyType18', 'ConsentPageCreateBodyType19',
             'ConsentPageCreateBodyType2', 'ConsentPageCreateBodyType20',
             'ConsentPageCreateBodyType21', 'ConsentPageCreateBodyType22',
-            'ConsentPageCreateBodyType23', 'ConsentPageCreateBodyType3', 'ConsentPageCreateBodyType4',
-            'ConsentPageCreateBodyType5', 'ConsentPageCreateBodyType6', 'ConsentPageCreateBodyType7',
-            'ConsentPageCreateBodyType8', 'ConsentPageCreateBodyType9']):
+            'ConsentPageCreateBodyType23', 'ConsentPageCreateBodyType24',
+            'ConsentPageCreateBodyType3', 'ConsentPageCreateBodyType4', 'ConsentPageCreateBodyType5',
+            'ConsentPageCreateBodyType6', 'ConsentPageCreateBodyType7', 'ConsentPageCreateBodyType8',
+            'ConsentPageCreateBodyType9']):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -356,6 +364,7 @@ async def asyncio_detailed(
         "ConsentPageCreateBodyType21",
         "ConsentPageCreateBodyType22",
         "ConsentPageCreateBodyType23",
+        "ConsentPageCreateBodyType24",
         "ConsentPageCreateBodyType3",
         "ConsentPageCreateBodyType4",
         "ConsentPageCreateBodyType5",
@@ -390,9 +399,10 @@ async def asyncio_detailed(
             'ConsentPageCreateBodyType18', 'ConsentPageCreateBodyType19',
             'ConsentPageCreateBodyType2', 'ConsentPageCreateBodyType20',
             'ConsentPageCreateBodyType21', 'ConsentPageCreateBodyType22',
-            'ConsentPageCreateBodyType23', 'ConsentPageCreateBodyType3', 'ConsentPageCreateBodyType4',
-            'ConsentPageCreateBodyType5', 'ConsentPageCreateBodyType6', 'ConsentPageCreateBodyType7',
-            'ConsentPageCreateBodyType8', 'ConsentPageCreateBodyType9']):
+            'ConsentPageCreateBodyType23', 'ConsentPageCreateBodyType24',
+            'ConsentPageCreateBodyType3', 'ConsentPageCreateBodyType4', 'ConsentPageCreateBodyType5',
+            'ConsentPageCreateBodyType6', 'ConsentPageCreateBodyType7', 'ConsentPageCreateBodyType8',
+            'ConsentPageCreateBodyType9']):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -432,6 +442,7 @@ async def asyncio(
         "ConsentPageCreateBodyType21",
         "ConsentPageCreateBodyType22",
         "ConsentPageCreateBodyType23",
+        "ConsentPageCreateBodyType24",
         "ConsentPageCreateBodyType3",
         "ConsentPageCreateBodyType4",
         "ConsentPageCreateBodyType5",
@@ -466,9 +477,10 @@ async def asyncio(
             'ConsentPageCreateBodyType18', 'ConsentPageCreateBodyType19',
             'ConsentPageCreateBodyType2', 'ConsentPageCreateBodyType20',
             'ConsentPageCreateBodyType21', 'ConsentPageCreateBodyType22',
-            'ConsentPageCreateBodyType23', 'ConsentPageCreateBodyType3', 'ConsentPageCreateBodyType4',
-            'ConsentPageCreateBodyType5', 'ConsentPageCreateBodyType6', 'ConsentPageCreateBodyType7',
-            'ConsentPageCreateBodyType8', 'ConsentPageCreateBodyType9']):
+            'ConsentPageCreateBodyType23', 'ConsentPageCreateBodyType24',
+            'ConsentPageCreateBodyType3', 'ConsentPageCreateBodyType4', 'ConsentPageCreateBodyType5',
+            'ConsentPageCreateBodyType6', 'ConsentPageCreateBodyType7', 'ConsentPageCreateBodyType8',
+            'ConsentPageCreateBodyType9']):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

@@ -303,6 +303,8 @@ export interface ConsentOutcomes {
   createPublicLink: Required<Pick<GeneratedOutcome, 'link' | 'token'>>;
   /** The instance and the link revoked. */
   revokePublicLink: Required<Pick<GeneratedOutcome, 'app' | 'link'>>;
+  /** The instance and the switch's new state. */
+  setBytesEgress: Required<Pick<GeneratedOutcome, 'app' | 'on'>>;
 }
 
 /** The route's generated answer, whose one `outcome` has every kind's fields optional. */

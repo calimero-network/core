@@ -60,7 +60,7 @@ export function createRoutes(api: RouteClient) {
       /**
        * Whether an app allows public file links.
        *
-       * `GET /apps/{app}/egress/bytes` (`bytes_egress_read`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * `GET /apps/{app}/egress/bytes` (`bytes_egress_read`). **Who:** a passkey session (an API key is refused).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
       bytesEgressRead: (args: operations['bytes_egress_read']['parameters']['path'], options?: MethodOptions): Promise<operations['bytes_egress_read']['responses'][200]['content']['application/json']> =>

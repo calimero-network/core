@@ -90,7 +90,7 @@ pub(crate) use app_export::clear_leftovers;
 mod backup_keys;
 mod bytes_egress;
 mod call_body;
-pub(crate) use bytes_egress::{named, EGRESS_UNCONFIRMED};
+pub(crate) use bytes_egress::{may_set_bytes_egress, named, set_bytes_egress, EGRESS_UNCONFIRMED};
 mod calls;
 mod deployments;
 mod deprecation;
