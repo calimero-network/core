@@ -26,7 +26,7 @@ which version it is, and how a change that cannot keep it is declared.
 
 | Surface | Version now | Where it is declared | Who reads it |
 | --- | --- | --- | --- |
-| Node release (`merod`, `meroctl`, the SDK) | `1.0.0`, cut `1.0.0-rc.46` | the release `X.Y.Z` in `[workspace.metadata.workspaces] version` in `Cargo.toml`; each cut is named `X.Y.Z-rc.N` by `release.yml` ([RELEASING.md](https://github.com/calimero-network/core/blob/master/RELEASING.md#how-a-release-is-cut)); `--version` prints the cut as build metadata, `1.0.0+rc.46` | mdma (`release_compat`), the attestation (`--min-release`), a bundle's `minRuntimeVersion` |
+| Node release (`merod`, `meroctl`, the SDK) | `1.0.0`, cut `1.0.0-rc.47` | the release `X.Y.Z` in `[workspace.metadata.workspaces] version` in `Cargo.toml`; each cut is named `X.Y.Z-rc.N` by `release.yml` ([RELEASING.md](https://github.com/calimero-network/core/blob/master/RELEASING.md#how-a-release-is-cut)); `--version` prints the cut as build metadata, `1.0.0+rc.47` | mdma (`release_compat`), the attestation (`--min-release`), a bundle's `minRuntimeVersion` |
 | App world (WIT) | `calimero:app@1.0.8` | `crates/app-wit/wit/calimero-app.wit` | The engine: a component importing `calimero:app/*@1.0.z` with `z` up to the world's links; anything else is refused at install |
 | App ABI | `abiVersion` 1 | the SDK's `ABI_VERSION` (`crates/sdk-macros`), the host's `SUPPORTED_ABI_VERSIONS` (`crates/app-host`) | The host, when it loads a component's ABI |
 | App package (`.mpk`) | manifest `version` `1.0`, `minRuntimeVersion` | the bundle's `manifest.json` (`crates/bundle`) | The node at install: it refuses a package whose `minRuntimeVersion` is above its release |
@@ -118,6 +118,19 @@ place (`compat.yaml` `breaks`, `.github/upgrade-from`, mdma's `CUTOVERS`):
 - **Clients.** The pipeline routes, reserved methods and `meroctl` commands are
   gone (above, and the `[[cutover]]` entries); clients that verify job receipts
   move to their rc.46 release.
+
+**1.0.0-rc.47: rolls in place from 1.0.0-rc.46.** No stored format, wire
+shape or WIT world changes from rc.46, so an rc.46 cluster moves onto rc.47 node
+by node with its data (`compat.yaml` `upgrade_from`, `.github/upgrade-from`;
+the upgrade path and replay fixture run from rc.46). A cluster on rc.45 or
+earlier still crosses the rc.46 cutover above and is recreated. rc.47 bounds
+every Raft group write and membership change by a deadline, so a group that
+cannot commit answers `503` instead of holding up reconcile, other apps or a
+stop ([#6067](https://github.com/calimero-network/core/pull/6067),
+[#6068](https://github.com/calimero-network/core/pull/6068),
+[#6075](https://github.com/calimero-network/core/pull/6075)), and an API key
+stored with the rc.45 `pipelines` scope stays restricted
+([#6060](https://github.com/calimero-network/core/pull/6060)).
 
 **1.0.0: a hard cutover from every release candidate.** Every stored format
 starts again at 1 under a new marker: the store's sealed node row is
