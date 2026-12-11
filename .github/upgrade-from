@@ -15,4 +15,4 @@
 # compat.yaml's `upgrade_from` must list this release (or be empty across a cutover):
 # `Release records` checks it, and a release cut runs the upgrade from every build there.
 
-hard-cutover: SLOTS a job node reports its slots in its attestation, which its quote binds, and the leader records them in its node record; an earlier job node is not admitted and no capacity is granted for it
+hard-cutover: 6078 a job node reports its slots in its attestation, which its quote binds, and the leader records them in its node record; an earlier job node is not admitted and no capacity is granted for it
