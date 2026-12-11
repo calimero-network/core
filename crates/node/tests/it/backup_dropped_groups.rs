@@ -11,7 +11,9 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use calimero_client::Request;
 use calimero_node::testing;
+use reqwest::Method;
 use serde_json::json;
 
 use crate::harness;
@@ -131,6 +133,145 @@ async fn a_backup_skips_a_group_dropped_from_the_node_while_it_runs() {
         assert!(
             named.contains(subject.as_str()),
             "session group {k}, still on node 4, is backed up: {answer:?}"
+        );
+    }
+}
+
+/// The backup files of `app` in backup directory `dir`, by name.
+fn app_backups(dir: &std::path::Path, app: &str) -> BTreeSet<String> {
+    std::fs::read_dir(dir.join(app))
+        .map(|d| {
+            d.filter_map(Result::ok)
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|n| n.ends_with(".snap"))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A restore moves an app to a new group, and the node holds the old one beside it until its
+/// next reconcile drops it. A backup of every group taken then lists the app once, under the
+/// group it is in now: the old group's snapshot is not backed up under the app, and the answer
+/// never names the app both backed up and skipped (as it did when the old group was dropped
+/// while the backup ran).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_backup_takes_only_the_group_an_app_was_restored_into() {
+    let c = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let bundle = alice
+        .packages()
+        .bundle_put(harness::kv_wasm())
+        .await
+        .unwrap()
+        .hash;
+    let app = alice
+        .apps()
+        .create(harness::typed(json!({ "name": "kv", "bundle": &bundle })))
+        .await
+        .unwrap()
+        .app_id;
+    for v in ["1", "2", "3"] {
+        let _i = alice
+            .apps()
+            .call(
+                &app,
+                "set",
+                Some(json!({ "key": "a", "value": v })),
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    let at = harness::poll::found(harness::poll::EVENTUALLY, "the app has a leader", || {
+        c.app_leader(&app)
+    })
+    .await;
+    let node = Arc::clone(&c.nodes[at].as_ref().unwrap().node);
+    let dir = node.config.backup_dir.clone().unwrap();
+    let _first = node.backup_everything().await.unwrap();
+    let name = app_backups(&dir, &app)
+        .pop_last()
+        .expect("a backup of the app on its leader");
+    let old = node.hosted(&app).unwrap().id();
+    // Written after the backup: the old group applied more than the restored one starts from.
+    for v in ["4", "5", "6"] {
+        let _i = alice
+            .apps()
+            .call(
+                &app,
+                "set",
+                Some(json!({ "key": "a", "value": v })),
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+    }
+
+    // The node keeps the old group past the restore.
+    testing::keep_app_groups(&node.config.data_dir, true);
+    let ops = c.client(at);
+    ops.use_api_key("ops-secret").await;
+    let out = ops
+        .transport()
+        .approved(
+            Request::new(Method::POST, format!("ops/apps/{app}/restore"))
+                .json(json!({ "backup": name })),
+            None,
+            Some(&harness::operator_sign),
+        )
+        .await
+        .unwrap();
+    let new = out["group"].as_u64().unwrap();
+    assert!(new > old, "a new group: {out}");
+    harness::poll::until(
+        harness::poll::EVENTUALLY,
+        "the node holds the restored group beside the old one",
+        || {
+            node.sys(|s| s.apps.records[&app].restore.is_none())
+                && node.holds_app_group(new)
+                && node.holds_app_group(old)
+        },
+    )
+    .await;
+
+    // The backup lists the node's groups with both app groups held, then the old one is dropped.
+    let before = app_backups(&dir, &app);
+    testing::hold_backups(&dir);
+    let backup = {
+        let node = Arc::clone(&node);
+        tokio::spawn(async move { node.backup_everything().await })
+    };
+    harness::poll::until(FOUNDED, "the backup listed its groups", || {
+        testing::backup_held(&dir)
+    })
+    .await;
+    testing::keep_app_groups(&node.config.data_dir, false);
+    harness::poll::until(FOUNDED, "the node dropped the old group", || {
+        !node.holds_app_group(old)
+    })
+    .await;
+    testing::release_backups(&dir);
+    let answer = backup.await.unwrap().unwrap();
+    eprintln!("the backup answered {answer:?}");
+
+    assert!(
+        answer.backed_up.contains(&app) && !answer.skipped.contains(&app),
+        "the app is backed up, not skipped: {answer:?}"
+    );
+    // Every backup of the app this one wrote is of the group the app is in now.
+    for written in app_backups(&dir, &app).difference(&before) {
+        let group = written
+            .split('.')
+            .nth(1)
+            .and_then(|g| g.parse::<u64>().ok());
+        assert_eq!(
+            group,
+            Some(new),
+            "{written}: a backup of the app from a group it is not in"
         );
     }
 }

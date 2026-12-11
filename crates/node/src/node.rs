@@ -2452,6 +2452,13 @@ impl Node {
         (page, next)
     }
 
+    /// Test hook: whether this node holds app group `group`, the app's current one or not.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn holds_app_group(&self, group: GroupId) -> bool {
+        self.app_group(group).is_some()
+    }
+
     /// Test hook: whether this node hosts organization `org`'s tenant group.
     #[cfg(feature = "testing")]
     #[must_use]
@@ -4218,6 +4225,10 @@ impl Node {
                 m.app_of_group(group)
                     .is_some_and(|a| a.replicas.contains(&self.config.node_id))
             });
+            #[cfg(feature = "testing")]
+            if !keep && crate::testing::app_groups_kept(&self.config.data_dir) {
+                continue;
+            }
             if !keep {
                 let stopped = self.apps.write().ok().and_then(|mut a| a.remove(&group));
                 // A deleted app's files go with it; an app restored into a new
@@ -7006,6 +7017,11 @@ impl Node {
                     self.back_up_group(&dir, &subject, g).await
                 }
                 Listed::Tenant(_, g) => self.back_up_group(&dir, &subject, g).await,
+                // Checked again here: a restore or an undo may have moved the app to a new
+                // group since the list was taken, and this group's snapshot is not the app's.
+                Listed::App(_, g) if !self.serves_app(g) => {
+                    Err(eyre::eyre!("the app moved to another group"))
+                }
                 Listed::App(_, g) => self.back_up_group(&dir, &subject, g).await,
             };
             match done {
@@ -7067,7 +7083,10 @@ impl Node {
     /// or as the system group's leader, the system group, each session group and
     /// each tenant group (its pending invites and used proofs are in no other
     /// backup: root mirrors its records, not those); then the app groups this
-    /// node leads (every one with `everything`).
+    /// node leads (every one with `everything`), each only while it is the group its
+    /// app is in here ([`Self::serves_app`]). A group a restore or an undo moved its
+    /// app out of is held until the next reconcile drops it, beside the app's new
+    /// group: its snapshot is not the app's state, and is not backed up under the app.
     fn backup_groups(&self, everything: bool) -> Vec<Listed> {
         let mut listed = Vec::new();
         if everything || self.system.status().is_leader {
@@ -7091,7 +7110,7 @@ impl Node {
             .map(|a| a.values().cloned().collect())
             .unwrap_or_default();
         for g in groups {
-            if !everything && !g.status().is_leader {
+            if (!everything && !g.status().is_leader) || !self.serves_app(&g) {
                 continue;
             }
             let app_id = g.read_local(|m, _| m.app_id.clone());
@@ -7100,8 +7119,18 @@ impl Node {
         listed
     }
 
+    /// Whether app group `g` is the group its app is in, with this node one of its
+    /// replicas: what keeps it held here (`Node::reconcile`).
+    fn serves_app(&self, g: &Group<AppMachine>) -> bool {
+        self.sys_machine(|m| {
+            m.app_of_group(g.id())
+                .is_some_and(|a| a.replicas.contains(&self.config.node_id))
+        })
+    }
+
     /// Whether this node still holds the group a backup listed, as that same
-    /// replica: one dropped (and maybe hosted again since) is not.
+    /// replica: one dropped (and maybe hosted again since) is not, nor an app
+    /// group its app moved out of ([`Self::serves_app`]).
     fn still_holds(&self, item: &Listed) -> bool {
         match item {
             Listed::Root => true,
@@ -7117,12 +7146,14 @@ impl Node {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(org)
                 .is_some_and(|h| Arc::ptr_eq(h, g)),
-            Listed::App(_, g) => self
-                .apps
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(&g.id())
-                .is_some_and(|h| Arc::ptr_eq(h, g)),
+            Listed::App(_, g) => {
+                self.apps
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(&g.id())
+                    .is_some_and(|h| Arc::ptr_eq(h, g))
+                    && self.serves_app(g)
+            }
         }
     }
 

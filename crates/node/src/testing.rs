@@ -475,6 +475,20 @@ fn is_on(list: &Mutex<Vec<std::path::PathBuf>>, data_dir: &std::path::Path) -> b
     list.lock().is_ok_and(|l| l.iter().any(|d| d == data_dir))
 }
 
+/// Data directories whose node keeps the app groups it is no longer meant to hold.
+static KEPT_APP_GROUPS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+/// Make the node whose data directory is `data_dir` keep every app group it holds when it
+/// is no longer meant to (`Node::reconcile` drops none), as it does until its next reconcile
+/// pass: a group a restore moved its app out of stays beside the app's new group.
+pub fn keep_app_groups(data_dir: &std::path::Path, on: bool) {
+    toggle(&KEPT_APP_GROUPS, data_dir, on);
+}
+
+pub(crate) fn app_groups_kept(data_dir: &std::path::Path) -> bool {
+    is_on(&KEPT_APP_GROUPS, data_dir)
+}
+
 /// Make the node whose data directory is `data_dir` leave queued xcalls undelivered.
 pub fn pause_xcalls(data_dir: &std::path::Path, on: bool) {
     toggle(&PAUSED_XCALLS, data_dir, on);

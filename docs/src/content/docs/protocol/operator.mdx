@@ -278,7 +278,10 @@ was none) of what the node had applied (`applied`). A group leaves a node
 while a backup runs when an app is deleted or moves off it, and, on more than
 three nodes, when the node is no longer meant to hold an organization's tenant
 group and drops it: that group's snapshot fails, the group is skipped and
-named, and the rest are still backed up. Any other group's failure fails the
+named, and the rest are still backed up. An app a restore or an undo moved to a
+new group is backed up from that group alone: the node holds the old group until
+its next pass drops it, and a backup neither lists it nor writes its snapshot
+under the app (one the app leaves after the backup listed it is skipped). Any other group's failure fails the
 backup once the rest have been tried: one group that fails every time (a Raft
 core stopped on an entry it cannot decode) does not keep the groups after it
 from being backed up. A group named in `behind` misses what the node applied since its
