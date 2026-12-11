@@ -10587,7 +10587,8 @@
                   "confirm": {
                     "$ref": "#/components/schemas/Confirm"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -42374,6 +42375,12 @@
               "signer",
               "proofKey"
             ]
+          },
+          "pipelines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
@@ -42386,7 +42393,7 @@
           "allowConfirm",
           "expiresAt"
         ],
-        "description": "An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key."
+        "description": "An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key; `pipelines`, only on a key made on 1.0.0-rc.45 or earlier, holds it to its `methods` (none when `null`)."
       },
       "Org": {
         "type": "object",

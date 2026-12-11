@@ -89,6 +89,7 @@ These are gone:
 - Reserved methods `__pipeline_start`, `__pipeline_cancel`, `__pipeline_input` and `__pipeline_settings`, and views `__pipeline_run` and `__pipeline_settings`.
 - Commands: `meroctl pipeline ...`, `meroctl cloud compute pipeline ...`, `meroctl package pipelines`, `meroctl app pack --pipeline` and `--service-pipeline`, and `meroctl account api-key create --pipelines`.
 - API keys: the `pipelines` scope, with its `PIPELINE_KEY_ONLY`, `BAD_PIPELINE_SCOPE` and `KEY_UPLOAD_LIMIT` errors.
+  A key stored with that scope (a log entry, snapshot or backup of 1.0.0-rc.45 or earlier) keeps it as a restriction: it calls only the methods it names (none, if it names none) and is refused on every other route, as it was; `POST /auth/apikeys` refuses a body that asks for it (`400 BAD_REQUEST`).
 - Packages: the manifest's `pipelines` field and `pipelines/*.yaml` files (`PipelineRef`, module pinning, `MODULE_IN_USE`) and releases that ship only pipelines; `recipes` are unchanged.
 - Files and SDK: run-scoped files (`FileSeal.scope`), the step cache, step proofs and the node's pipeline receipts, `resultDays` retention, and `calimero_sdk::pipeline`.
 

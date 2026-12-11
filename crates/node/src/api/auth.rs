@@ -1559,8 +1559,10 @@ async fn me(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<Json
     }))
 }
 
+/// Closed: a field the node does not read (such as the `pipelines` scope of earlier releases)
+/// is refused rather than dropped, which would widen the key.
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ApiKeyBody {
     #[serde(default)]
     label: String,
@@ -2041,6 +2043,7 @@ async fn apikey_create_here(node: &Arc<Node>, headers: &HeaderMap, body: ApiKeyB
         label: body.label,
         apps: body.apps,
         methods: body.methods,
+        legacy_pipelines: None,
         read_only: body.read_only,
         allow_confirm: body.allow_confirm,
         expires_at: now_secs()

@@ -15366,7 +15366,7 @@ public enum Components {
                 case versions
             }
         }
-        /// An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key.
+        /// An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key; `pipelines`, only on a key made on 1.0.0-rc.45 or earlier, holds it to its `methods` (none when `null`).
         ///
         /// - Remark: Generated from `#/components/schemas/ApiKey`.
         public struct ApiKey: Codable, Hashable, Sendable {
@@ -15423,6 +15423,8 @@ public enum Components {
             }
             /// - Remark: Generated from `#/components/schemas/ApiKey/upgrades`.
             public var upgrades: Components.Schemas.ApiKey.UpgradesPayload?
+            /// - Remark: Generated from `#/components/schemas/ApiKey/pipelines`.
+            public var pipelines: [Swift.String]?
             /// Creates a new `ApiKey`.
             ///
             /// - Parameters:
@@ -15435,6 +15437,7 @@ public enum Components {
             ///   - allowConfirm:
             ///   - expiresAt:
             ///   - upgrades:
+            ///   - pipelines:
             public init(
                 keyId: Swift.String,
                 account: Swift.String,
@@ -15444,7 +15447,8 @@ public enum Components {
                 readOnly: Swift.Bool,
                 allowConfirm: Swift.Bool,
                 expiresAt: Swift.Int64,
-                upgrades: Components.Schemas.ApiKey.UpgradesPayload? = nil
+                upgrades: Components.Schemas.ApiKey.UpgradesPayload? = nil,
+                pipelines: [Swift.String]? = nil
             ) {
                 self.keyId = keyId
                 self.account = account
@@ -15455,6 +15459,7 @@ public enum Components {
                 self.allowConfirm = allowConfirm
                 self.expiresAt = expiresAt
                 self.upgrades = upgrades
+                self.pipelines = pipelines
             }
             public enum CodingKeys: String, CodingKey {
                 case keyId
@@ -15466,6 +15471,7 @@ public enum Components {
                 case allowConfirm
                 case expiresAt
                 case upgrades
+                case pipelines
             }
         }
         /// An organization as `GET /orgs/{org}` answers it. `members` maps each account to its role, `capabilities` and `defaultCapabilities` are capability bits, `outboundApprovals` is keyed by package signer, `upgradeRuns` by run id; `recovery` is absent when the organization set no recovery key, `allApps` when no member gets every app added later. `allowGuests`: whether its instances take guests (its owner or an admin sets it, `POST /orgs/{org}/settings`). `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster (`POST /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its apps' own and the first approvals of red updates waiting for a second (absent when none).
@@ -31142,6 +31148,56 @@ public enum Operations {
                         case upgrades
                         case then
                         case confirm
+                    }
+                    public init(from decoder: any Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.label = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .label
+                        )
+                        self.apps = try container.decodeIfPresent(
+                            [Swift.String].self,
+                            forKey: .apps
+                        )
+                        self.methods = try container.decodeIfPresent(
+                            [Swift.String].self,
+                            forKey: .methods
+                        )
+                        self.readOnly = try container.decodeIfPresent(
+                            Swift.Bool.self,
+                            forKey: .readOnly
+                        )
+                        self.allowConfirm = try container.decodeIfPresent(
+                            Swift.Bool.self,
+                            forKey: .allowConfirm
+                        )
+                        self.ttlSecs = try container.decodeIfPresent(
+                            Swift.Int64.self,
+                            forKey: .ttlSecs
+                        )
+                        self.upgrades = try container.decodeIfPresent(
+                            Operations.ApikeyCreate.Input.Body.JsonPayload.UpgradesPayload.self,
+                            forKey: .upgrades
+                        )
+                        self.then = try container.decodeIfPresent(
+                            Operations.ApikeyCreate.Input.Body.JsonPayload.ThenPayload.self,
+                            forKey: .then
+                        )
+                        self.confirm = try container.decodeIfPresent(
+                            Components.Schemas.Confirm.self,
+                            forKey: .confirm
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "label",
+                            "apps",
+                            "methods",
+                            "readOnly",
+                            "allowConfirm",
+                            "ttlSecs",
+                            "upgrades",
+                            "then",
+                            "confirm"
+                        ])
                     }
                 }
                 /// - Remark: Generated from `#/paths/auth/apikeys/POST/requestBody/content/application\/json`.
