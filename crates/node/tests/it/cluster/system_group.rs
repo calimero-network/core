@@ -218,7 +218,10 @@ async fn a_stopped_node_with_an_apply_held_releases_its_store() {
 /// ([The system group's tables](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-tables)).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_lagging_system_replica_installs_a_snapshot_of_roots_rows() {
-    let mut c = Cluster::start(3).await;
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it stops a node by index and has every
+    // other one purge its log, so that only a snapshot brings it up; three more voters, which
+    // may lead and did not purge, would send it the log instead.
+    let mut c = Cluster::start_dense(3).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let leader = (0..3)
         .find(|i| c.nodes[*i].as_ref().unwrap().node.system.status().is_leader)
@@ -297,6 +300,68 @@ async fn a_lagging_system_replica_installs_a_snapshot_of_roots_rows() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(agreed, "the two never stood at one index");
+}
+
+/// A session group's leader adds the system members it lacks as learners, and one that is
+/// down holds up none of the others. The leader waited for each to catch up, with no time
+/// limit, so a member down at that moment held its reconcile pass, and every session group
+/// it tends after, until the member came back; a sign-in whose session lands in a group not
+/// yet on the node it was sent to answered `503` for that long
+/// ([The system group's tables](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-tables)).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_learner_that_is_down_holds_up_no_other_learner_of_a_session_group() {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it names a session group's learners by
+    // node and stops one.
+    let mut c = Cluster::start_dense(6).await;
+    let shards = u32::try_from(calimero_node::Node::session_group_ids().len()).unwrap();
+    let leading = |c: &Cluster, k: u32| {
+        c.nodes.iter().flatten().find_map(|r| {
+            let st = r.node.session_status(k)?;
+            st.is_leader.then(|| (r.node.config.node_id, st))
+        })
+    };
+    // A session group with two learners at least, as its leader sees it.
+    let (k, x, y) = harness::poll::found(
+        harness::poll::EVENTUALLY,
+        "a session group with two learners",
+        || {
+            (0..shards).find_map(|k| {
+                let (_, st) = leading(&c, k)?;
+                let mut learners = st.learners;
+                learners.sort_unstable();
+                Some((k, *learners.first()?, *learners.get(1)?))
+            })
+        },
+    )
+    .await;
+    let at = |c: &Cluster, id: u64| {
+        c.nodes
+            .iter()
+            .position(|r| r.as_ref().is_some_and(|r| r.node.config.node_id == id))
+            .unwrap()
+    };
+    // `x` is down and both leave the group: the leader's next pass adds `x` first, then `y`.
+    let down = at(&c, x);
+    c.stop(down).await;
+    // On whichever node leads the group now (it moves to its preferred voter), tried again
+    // while the leader's own change of the group's members (a third learner) is under way.
+    let c = &c;
+    harness::poll::eventually(
+        harness::poll::EVENTUALLY,
+        "x and y removed",
+        || async move {
+            let (leader, _) = leading(c, k).ok_or_else(|| eyre::eyre!("no leader"))?;
+            let node = &c.nodes[at(c, leader)].as_ref().unwrap().node;
+            node.remove_session_learners(k, [x, y].into()).await
+        },
+    )
+    .await;
+    harness::poll::until(
+        harness::poll::EVENTUALLY,
+        "the up learner joins the session group again while the one before it is down",
+        || leading(c, k).is_some_and(|(_, st)| st.learners.contains(&y)),
+    )
+    .await;
 }
 
 /// A system write the group cannot commit answers `503 UNAVAILABLE` in

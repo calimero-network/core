@@ -2280,6 +2280,25 @@ impl Node {
             .collect()
     }
 
+    /// Test hook: the status of session group `k` on this node (`None` when it does not host it).
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn session_status(&self, k: u32) -> Option<calimero_log::Status> {
+        self.hosted_session(k).map(|g| g.status())
+    }
+
+    /// Test hook: remove learners `ids` from session group `k`, as its leader here.
+    ///
+    /// # Errors
+    /// When this node does not host the group, or its leader cannot change its members.
+    #[cfg(feature = "testing")]
+    pub async fn remove_session_learners(&self, k: u32, ids: BTreeSet<NodeId>) -> eyre::Result<()> {
+        let g = self
+            .hosted_session(k)
+            .ok_or_else(|| eyre::eyre!("session group {k} is not hosted here"))?;
+        g.remove_learners(ids).await.map_err(|e| eyre::eyre!("{e}"))
+    }
+
     /// Record each system-family group's state size for `/metrics`
     /// (`calimero_system_state_bytes`, `calimero_system_family_state_bytes`): the bytes of
     /// its latest snapshot here, which carries every row of its state
@@ -3080,7 +3099,7 @@ impl Node {
                 tokio::time::timeout_at(deadline, self.system_shard(&shard).write(bytes.clone()))
                     .await
             else {
-                return Err(self.system_stalled());
+                return Err(self.system_stalled(&shard));
             };
             match written {
                 Ok((index, out)) => {
@@ -3107,7 +3126,7 @@ impl Node {
                     let forwarded = tokio::select! {
                         r = tokio::time::timeout_at(deadline, forward) => match r {
                             Ok(r) => Some(r),
-                            Err(_) => return Err(self.system_stalled()),
+                            Err(_) => return Err(self.system_stalled(&shard)),
                         },
                         () = moved => None,
                     };
@@ -3145,33 +3164,42 @@ impl Node {
                 .await
                 .is_err()
             {
-                return Err(self.system_stalled());
+                return Err(self.system_stalled(&shard));
             }
         }
-        Err(self.system_stalled())
+        Err(self.system_stalled(&shard))
     }
 
     /// The `503` of a system write that did not commit in
-    /// [`SYSTEM_WRITE_TIMEOUT`], naming the system group as this node sees it:
+    /// [`SYSTEM_WRITE_TIMEOUT`], naming the group it was written to (root, or the session or
+    /// tenant group `shard` routes to) as this node sees it:
     /// its leader, voters and learners, and on the leader the members whose
     /// log is behind. The write may still commit later; nothing here undoes it.
-    fn system_stalled(&self) -> ApiError {
-        let status = self.system.status();
+    fn system_stalled(&self, shard: &crate::system::shard::ShardId) -> ApiError {
+        use crate::system::shard::ShardId;
+        let group = self.system_shard(shard);
+        let status = group.status();
         let ids = |v: &[NodeId]| {
             v.iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(", ")
         };
+        // A session or tenant group this node hosts; root's when it hosts none.
+        let which = match shard {
+            ShardId::Session(k) if group.id() != self.system.id() => format!("session group {k}, "),
+            ShardId::Tenant(_) if group.id() != self.system.id() => "tenant group, ".to_owned(),
+            _ => String::new(),
+        };
         let mut why = format!(
-            "the system group did not commit this write in {} s (leader {}, voters [{}], learners [{}]",
+            "the system group did not commit this write in {} s ({which}leader {}, voters [{}], learners [{}]",
             SYSTEM_WRITE_TIMEOUT.as_secs(),
             status.leader.map_or_else(|| "none".to_owned(), |l| l.to_string()),
             ids(&status.voters),
             ids(&status.learners),
         );
         if status.is_leader {
-            let metrics = self.system.metrics();
+            let metrics = group.metrics();
             let last = metrics.last_log_index.unwrap_or(0);
             let behind: Vec<NodeId> = metrics
                 .replication
@@ -5121,8 +5149,9 @@ impl Node {
             .filter(|id| !st.voters.contains(id) && !st.learners.contains(id))
             .filter_map(|id| self.sys(|s| s.fleet.nodes.get(id).map(|n| (*id, n.addr.clone()))))
             .collect();
+        // Not waiting for each to catch up, as `add_system_learners` does not.
         for (id, addr) in joining {
-            if let Err(e) = g.add_learner(id, addr).await {
+            if let Err(e) = g.add_learner_unwaited(id, addr).await {
                 debug!(error = %e, "tenant group learner not yet added");
             }
         }
@@ -5153,8 +5182,10 @@ impl Node {
             .filter(|id| !st.voters.contains(id) && !st.learners.contains(id))
             .filter_map(|id| self.sys(|s| s.fleet.nodes.get(&id).map(|n| (id, n.addr.clone()))))
             .collect();
+        // Not waiting for each to catch up: one that is down would hold this pass, and every
+        // group the node tends after it, until it came back.
         for (id, addr) in joining {
-            if let Err(e) = g.add_learner(id, addr).await {
+            if let Err(e) = g.add_learner_unwaited(id, addr).await {
                 debug!(error = %e, "session group learner not yet added");
             }
         }
