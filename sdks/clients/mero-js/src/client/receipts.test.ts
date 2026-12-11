@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { fromHex, hex } from '../crypto/internal.js';
 import { MOCK_QUOTE_HEADER, type NodePolicy } from '../runtime/attestation.js';
 import type { Governance } from './approvals.js';
+import { jcs } from '../package/pack.js';
 import { privateKey } from './recovery-key.js';
 import { governanceCanonical, receiptKeyBinding } from '../recovery/backup-files.js';
 import binding from '../recovery/rust-binding.json';
@@ -22,13 +23,9 @@ import {
   verifyJobReceiptSignature,
   type JobAssignment,
   type JobExpect,
-  verifyJobReports,
+  type JobReceipt,
   verifyJobRuns,
-  verifyPipelineReceipt,
-  verifyReceiptSignature,
-  receiptMessage,
   verifyReceiptKey,
-  type PipelineReceipt,
   type ReceiptAnswer,
   type ReceiptKeyDoc,
   type ReportFields,
@@ -43,17 +40,12 @@ interface Vectors {
   nodes: Record<string, string>;
   mockDoc: ReceiptKeyDoc;
   unboundMockDoc: ReceiptKeyDoc;
-  receiptAnswer: ReceiptAnswer;
-  /** Raw JSON of answers signed over params with floats, and with integers past 2^53. */
-  floatAnswerText: string;
-  bigNumberAnswerText: string;
   loneSurrogateAnswerText: string;
   loneSurrogateNodeAnswerText: string;
   reportMessages: (ReportFields & { messageHex: string; sha256: string })[];
   assignmentMessages: { app: string; run: string; attempt: number; assignment: JobAssignment; messageHex: string; sha256: string }[];
   jobKeyBindings: { transportKey: string; jobKey: string; release: string; cluster: string; node: number; clusterIdentity: string | null; binding: string }[];
   jobScratchBindings: { inner: string; scratch: string; kms: Record<string, unknown> | null; binding: string }[];
-  jobReceipt: { clusterIdentity: string; jobNonce: string; answer: ReceiptAnswer };
   jobRunReceipt: { clusterIdentity: string; jobNonce: string; answer: ReceiptAnswer; handedOnAnswer: ReceiptAnswer; largeFileAnswer: ReceiptAnswer; expect: JobExpect; refused: { what: string; stage: 'signature' | 'runs'; error?: string; expect?: JobExpect; ops: [string, unknown?][] }[] };
 }
 const v = JSON.parse(
@@ -75,7 +67,6 @@ function patched<T>(base: T, ops: [string, unknown?][]): T {
 
 const MOCK: NodePolicy = { allowMock: true };
 const APP = 'app-1';
-const RUN = 'run-1';
 const nonce = fromHex(v.nonce, 'nonce', 32);
 const keyOf = (node: string) => fromHex(v.nodes[node], 'key', 32);
 
@@ -228,60 +219,6 @@ describe('verifyAppCluster', () => {
   });
 });
 
-const jobAnswer = v.jobReceipt.answer;
-
-describe('verifyPipelineReceipt', () => {
-  const both = () => cluster([{ node: 1 }, { node: 2 }]);
-
-  it('accepts the answer core signed under its node key and answers the receipt', async () => {
-    const receipt = await verifyPipelineReceipt(both(), APP, RUN, jobAnswer, MOCK);
-    expect(receipt).toEqual(JSON.parse(JSON.stringify(jobAnswer.receipt)));
-  });
-
-  it('refuses the version 1 receipt core also signs, though its signature holds', async () => {
-    await refuses(verifyPipelineReceipt(both(), APP, RUN, v.receiptAnswer, MOCK), 'the receipt is version 1');
-    expect((await verifyReceiptSignature(v.receiptAnswer, keyOf('1'))).version).toBe(1);
-  });
-
-  it('refuses a receipt signed by a node that is not the one answering', async () => {
-    await expect(verifyPipelineReceipt(both(), APP, RUN, { ...jobAnswer, node: 2 }, MOCK)).rejects.toThrow('not signed by that key');
-  });
-
-  it('refuses a node that is not an attested replica', async () => {
-    await expect(verifyPipelineReceipt(cluster([{ node: 2 }]), APP, RUN, jobAnswer, MOCK)).rejects.toThrow('not an attested replica');
-  });
-
-  it('refuses a receipt with one byte changed', async () => {
-    const receipt = { ...(jobAnswer.receipt as object), state: 'succeedeD' };
-    await expect(verifyPipelineReceipt(both(), APP, RUN, { ...jobAnswer, receipt }, MOCK)).rejects.toThrow('not signed by that key');
-  });
-
-  it('refuses a signature that is not 64 bytes of hex', async () => {
-    await expect(verifyPipelineReceipt(both(), APP, RUN, { ...jobAnswer, signature: 'abcd' }, MOCK)).rejects.toThrow('signature');
-  });
-
-  it('accepts params holding floats as core canonicalizes them', async () => {
-    const answer = JSON.parse(v.floatAnswerText) as ReceiptAnswer;
-    const receipt = await verifyReceiptSignature(answer, keyOf('1'));
-    expect(receipt.params).toMatchObject({ a: 0.1, b: 1e21, d: 5e-324, e: 1.5 });
-  });
-
-  it('accepts integers past 2^53 as core canonicalizes them (every number as f64)', async () => {
-    const answer = JSON.parse(v.bigNumberAnswerText) as ReceiptAnswer;
-    const receipt = await verifyReceiptSignature(answer, keyOf('1'));
-    expect(receipt.params).toMatchObject({ a: 9007199254740992, b: 5e18, c: -9223372036854775808, d: 1e19, e: 1e19 });
-  });
-
-  it('refuses a receipt for another app', async () => {
-    const attestedFor = cluster([{ node: 1 }]);
-    await expect(verifyPipelineReceipt(attestedFor, 'app-2', RUN, jobAnswer, MOCK)).rejects.toThrow('is for app app-1, not app-2');
-  });
-
-  it('refuses an unattested cluster before looking at the receipt', async () => {
-    await expect(verifyPipelineReceipt(cluster([{ node: 1, unbound: true }]), APP, RUN, jobAnswer, MOCK)).rejects.toThrow('replica 1');
-  });
-});
-
 describe('governanceCanonical against the code it replaced', () => {
   // The old binding hashed `JSON.stringify(governance)` of the node's own JSON.
   const shapes: Governance[] = [binding.governance as Governance, v.governance, ...v.bindings.map((b) => b.governance)];
@@ -297,7 +234,6 @@ describe('the client verifies under its own policy', () => {
   it('fails, never passes, when the client was built with no attestation policy', async () => {
     const client = new CalimeroClient({ baseUrl: 'http://node.test', policy: undefined as unknown as NodePolicy });
     await expect(client.verifyAppCluster(APP)).rejects.toThrow('no attestation policy');
-    await expect(client.verifyPipelineReceipt(APP, RUN, jobAnswer)).rejects.toThrow('no attestation policy');
   });
 
   it('uses the policy the client was built with: a mock quote needs allowMock there', async () => {
@@ -311,13 +247,18 @@ describe('the client verifies under its own policy', () => {
   });
 });
 
-/** An answer for `receipt`, signed by node 1's key (the Rust program's seed), as the node would. */
+type Doc = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+const held = v.jobRunReceipt.expect;
+
+/** An answer for the job receipt `receipt`, signed by node 1's key (the Rust program's seed), as the node would. */
 async function signed(receipt: unknown, node: unknown = 1): Promise<ReceiptAnswer> {
   const key = await privateKey(new Uint8Array(32).fill(11), false);
-  const sig = new Uint8Array(await crypto.subtle.sign('Ed25519', key, receiptMessage(receipt)));
+  const message = new TextEncoder().encode(`calimero.job.receipt.v1\0${jcs(receipt as Parameters<typeof jcs>[0], true)}`);
+  const sig = new Uint8Array(await crypto.subtle.sign('Ed25519', key, message));
   return { receipt, node, signature: hex(sig) };
 }
-const goodReceipt = () => JSON.parse(JSON.stringify(jobAnswer.receipt)) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+const goodReceipt = () => structuredClone(v.jobRunReceipt.answer.receipt) as Doc;
+const goodAnswer = v.jobRunReceipt.answer;
 
 /** Rejects with a plain `Error` carrying `message`, never a `TypeError` from poking at bad input. */
 async function refuses(p: Promise<unknown>, message: string | RegExp) {
@@ -329,14 +270,9 @@ async function refuses(p: Promise<unknown>, message: string | RegExp) {
   expect(error).not.toBeInstanceOf(TypeError);
   expect((error as Error).message).toMatch(message);
 }
-const check = (answer: unknown, app = APP, run = RUN) =>
-  verifyPipelineReceipt(cluster([{ node: 1 }, { node: 2 }]), app, run, answer as ReceiptAnswer, MOCK);
+const check = async (answer: unknown) => (await verifyJobReceipt(answer as ReceiptAnswer, keyOf('1'), held)).receipt;
 
-describe('the receipt is for this run', () => {
-  it('refuses a receipt for another run of the same app', async () => {
-    await refuses(check(jobAnswer, APP, 'run-2'), 'is for run run-1, not run-2');
-  });
-
+describe('the receipt is for this cluster', () => {
   it('answers the cluster every quote bound', async () => {
     expect((await verifyAppCluster(cluster([{ node: 1 }]), APP, MOCK)).cluster).toBe(v.cluster);
   });
@@ -345,19 +281,17 @@ describe('the receipt is for this run', () => {
 describe('the receipt keeps to core schema', () => {
   it('accepts a signed receipt with an absent or null optional field', async () => {
     const r = goodReceipt();
-    r.costSoFar = null;
-    expect((await check(await signed(r))).run).toBe(RUN);
+    r.reason = null;
+    expect((await check(await signed(r))).job).toBe(held.job);
   });
 
-  const mutations: [string, (r: Record<string, any>) => void, RegExp][] = [ // eslint-disable-line @typescript-eslint/no-explicit-any
+  const mutations: [string, (r: Doc) => void, RegExp][] = [
     ['an unknown field', (r) => (r.extra = 1), /receipt\.extra is not a known field/],
-    ['a missing field', (r) => delete r.pipeline, /receipt\.pipeline is missing/],
+    ['a missing field', (r) => delete r.runner, /receipt\.runner is missing/],
     ['a wrong type', (r) => (r.state = 5), /receipt\.state is not a string/],
-    ['a negative size', (r) => (r.inputs.data[0].size = -1), /inputs\.data\[0\]\.size is not an unsigned integer/],
-    ['an unknown nested field', (r) => (r.steps.load.extra = 1), /steps\.load\.extra is not a known field/],
-    ['a wrong nested type', (r) => (r.steps.load.runs[0].index = '0'), /steps\.load\.runs\[0\]/],
-    ['a run that is neither cached nor a proof', (r) => (r.steps.load.runs[1] = { index: 1 }), /steps\.load\.runs\[1\]/],
-    ['params that are not an object', (r) => (r.params = []), /receipt\.params is not an object/],
+    ['a negative size', (r) => (r.inputs[0].size = -1), /inputs\[0\]\.size is not an unsigned integer/],
+    ['an unknown nested field', (r) => (r.usage.extra = 1), /usage\.extra is not a known field/],
+    ['a wrong nested type', (r) => (r.runs[0].index = '0'), /runs\[0\]/],
   ];
   for (const [name, mutate, message] of mutations) {
     it(`refuses ${name}, even under a valid signature`, async () => {
@@ -369,12 +303,6 @@ describe('the receipt keeps to core schema', () => {
 });
 
 describe('node ids', () => {
-  for (const node of ['1', true, [1], -1, 2 ** 53, 1.5, 1n, null, undefined]) {
-    it(`refuses ${String(typeof node)} ${String(node)} as the answering node`, async () => {
-      await refuses(check({ ...jobAnswer, node }), 'not a node id');
-    });
-  }
-
   it('refuses a replica or document whose node is not a node id', async () => {
     const odd = (patch: (a: any) => void) => { // eslint-disable-line @typescript-eslint/no-explicit-any
       const c = cluster([{ node: 1 }]);
@@ -394,12 +322,12 @@ describe('node ids', () => {
 
 describe('hex is read as core reads it', () => {
   it('accepts an upper-case signature', async () => {
-    const answer = { ...jobAnswer, signature: (jobAnswer.signature as string).toUpperCase() };
-    expect((await check(answer)).run).toBe(RUN);
+    const answer = { ...goodAnswer, signature: (goodAnswer.signature as string).toUpperCase() };
+    expect((await check(answer)).job).toBe(held.job);
   });
 
   it('refuses a padded signature, which fromHex would trim', async () => {
-    await refuses(check({ ...jobAnswer, signature: ` ${jobAnswer.signature as string}\n` }), 'signature');
+    await refuses(check({ ...goodAnswer, signature: ` ${goodAnswer.signature as string}\n` }), 'signature');
   });
 
   it('refuses a padded receipt key', async () => {
@@ -439,9 +367,9 @@ describe('what is returned is what was signed', () => {
 describe('malformed input is an Error', () => {
   for (const [name, answer] of [
     ['a null answer', null],
-    ['a non-string signature', { ...jobAnswer, signature: 5 }],
-    ['an undefined receipt', { ...jobAnswer, receipt: undefined }],
-    ['a receipt that is a string', { ...jobAnswer, receipt: 'x' }],
+    ['a non-string signature', { ...goodAnswer, signature: 5 }],
+    ['an undefined receipt', { ...goodAnswer, receipt: undefined }],
+    ['a receipt that is a string', { ...goodAnswer, receipt: 'x' }],
   ] as [string, unknown][]) {
     it(`rejects ${name}`, async () => {
       await refuses(check(answer), /./);
@@ -508,15 +436,19 @@ describe("each job's report (core receipt_vectors)", () => {
   });
 });
 
-type Doc = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 const JOB_KEY = hex(fromHex(v.jobKeyBindings[0].jobKey, 'job key', 32));
-const loadRun = (r: Doc): Doc => r.steps.load.runs[0];
-const mergeRun = (r: Doc): Doc => r.steps.merge.runs[0];
+const loadRun = (r: Doc): Doc => r.runs[1];
+const mergeRun = (r: Doc): Doc => r.runs[2];
+// No later run reads its outputs, so a test can rewrite them.
+const lastRun = (r: Doc): Doc => r.runs[3];
 
-/** Refuses the receipt `r`, signed again by node 1, as run `run`. */
-async function refusedAs(r: Doc, message: string | RegExp, run = RUN, policy: NodePolicy = MOCK, replicas = [{ node: 1 }, { node: 2 }]) {
-  await refuses(verifyPipelineReceipt(cluster(replicas), APP, run, await signed(r), policy), message);
-}
+/** Refuses the job receipt `r` at its runs. */
+const refusedAs = (r: Doc, message: string | RegExp) => refuses(verifyJobRuns(r as JobReceipt), message);
+
+/** Refuses the attestation `r` carries for the job key, as the client's policy checks it. */
+const attestedAs = (r: Doc, message: string | RegExp, policy: NodePolicy = MOCK) =>
+  refuses(verifyJobAttestation(r as JobReceipt, v.cluster, JOB_KEY, 4, policy), message);
+const attested = (r: Doc, policy: NodePolicy = MOCK) => verifyJobAttestation(r as JobReceipt, v.cluster, JOB_KEY, 4, policy);
 
 /** Re-signs the report of `run` with the job key (seed 0x41) over the fields it now has, as the job node would. */
 async function rereport(r: Doc, run: Doc, reason: string | null, seed = 0x41) {
@@ -539,36 +471,36 @@ async function rereport(r: Doc, run: Doc, reason: string | null, seed = 0x41) {
 
 describe('a job-signed receipt', () => {
   it('verifies and names the one job key and its node', async () => {
-    const keys = await verifyJobReports((await verifyReceiptSignature(jobAnswer, keyOf('1'))) as PipelineReceipt);
+    const keys = await verifyJobRuns(goodReceipt() as JobReceipt);
     expect([...keys]).toEqual([[JOB_KEY, 4]]);
   });
 
   it('verifies with a done report with no log, and a failure that carries its message', async () => {
     const r = goodReceipt();
-    loadRun(r).job.log = null;
-    await rereport(r, loadRun(r), null);
-    expect((await check(await signed(r))).run).toBe(RUN);
-    Object.assign(loadRun(r), { outcome: 'failed:app-error', outputs: [] });
-    Object.assign(loadRun(r).job, { message: 'invalid input: row 7', segments: [] });
-    await rereport(r, loadRun(r), 'app-error');
-    expect((await check(await signed(r))).run).toBe(RUN);
+    lastRun(r).job.log = null;
+    await rereport(r, lastRun(r), null);
+    await verifyJobRuns(r as JobReceipt);
+    Object.assign(lastRun(r), { outcome: 'failed:app-error', outputs: [] });
+    Object.assign(lastRun(r).job, { message: 'invalid input: row 7', segments: [] });
+    await rereport(r, lastRun(r), 'app-error');
+    await verifyJobRuns(r as JobReceipt);
   });
 
   it('verifies a cancel the job reported as failed:cancelled and as cancelled', async () => {
     for (const outcome of ['failed:cancelled', 'cancelled']) {
       const r = goodReceipt();
-      Object.assign(loadRun(r), { outcome, outputs: [] });
-      Object.assign(loadRun(r).job, { segments: [], log: null });
-      await rereport(r, loadRun(r), 'cancelled');
-      expect((await check(await signed(r))).run).toBe(RUN);
+      Object.assign(lastRun(r), { outcome, outputs: [] });
+      Object.assign(lastRun(r).job, { segments: [], log: null });
+      await rereport(r, lastRun(r), 'cancelled');
+      await verifyJobRuns(r as JobReceipt);
     }
   });
 
   it('refuses a report that says it was not cancelled when the job reported a cancel', async () => {
     const r = goodReceipt();
-    Object.assign(loadRun(r), { outcome: 'cancelled', outputs: [] });
-    Object.assign(loadRun(r).job, { segments: [], log: null });
-    await rereport(r, loadRun(r), null);
+    Object.assign(lastRun(r), { outcome: 'cancelled', outputs: [] });
+    Object.assign(lastRun(r).job, { segments: [], log: null });
+    await rereport(r, lastRun(r), null);
     await refusedAs(r, 'the report hash is not that of what the proof says');
   });
 });
@@ -582,8 +514,7 @@ describe('anything the job did not sign is refused', () => {
     ['outcome', (r) => (loadRun(r).outcome = 'failed:trap')],
     ['output id', (r) => (loadRun(r).outputs[0].id = '11'.repeat(32))],
     ['output size', (r) => (loadRun(r).outputs[0].size += 1)],
-    ['output hash', (r) => (loadRun(r).outputs[1].sha256 = '99'.repeat(32))],
-    ['output order', (r) => loadRun(r).outputs.reverse()],
+    ['output hash', (r) => (loadRun(r).outputs[0].sha256 = '99'.repeat(32))],
     [
       'dropped output',
       (r) => {
@@ -596,8 +527,6 @@ describe('anything the job did not sign is refused', () => {
     ['segment', (r) => (loadRun(r).job.segments[0][0] = '77'.repeat(32))],
     ['result', (r) => (loadRun(r).job.resultSha256 = '34'.repeat(32))],
     ['message', (r) => (loadRun(r).job.message = 'bang')],
-    ['log', (r) => (loadRun(r).job.log = null)],
-    ['log id', (r) => (loadRun(r).job.log.id = '12'.repeat(32))],
     ['usage', (r) => (loadRun(r).usage.fuel = String(BigInt(loadRun(r).usage.fuel) + 1n))],
     ['report hash', (r) => (loadRun(r).reportSha256 = '00'.repeat(32))],
   ];
@@ -605,7 +534,7 @@ describe('anything the job did not sign is refused', () => {
     it(`the ${what}`, async () => {
       const r = goodReceipt();
       edit(r);
-      await refusedAs(r, /run-1\.load\.0|job evidence|segments/);
+      await refusedAs(r, /j7-3-0:s0\.0|job evidence|segments/);
     });
   }
 
@@ -649,17 +578,17 @@ describe('anything the job did not sign is refused', () => {
       for (const point of SMALL_ORDER) {
         const smallR = goodReceipt();
         loadRun(smallR).signature = point + loadRun(smallR).signature.slice(64);
-        await expect(verifyJobReports(smallR as PipelineReceipt), `R ${point}`).rejects.toThrow('the job key did not sign');
+        await expect(verifyJobRuns(smallR as JobReceipt), `R ${point}`).rejects.toThrow('the job key did not sign');
         const smallKey = goodReceipt();
         loadRun(smallKey).jobKey = point;
-        await expect(verifyJobReports(smallKey as PipelineReceipt), `key ${point}`).rejects.toThrow('the job key did not sign');
+        await expect(verifyJobRuns(smallKey as JobReceipt), `key ${point}`).rejects.toThrow('the job key did not sign');
       }
       const malleated = goodReceipt();
       const sig = loadRun(malleated).signature as string;
       const s = BigInt(`0x${sig.slice(64).match(/../g)!.reverse().join('')}`) + ORDER;
       loadRun(malleated).signature = sig.slice(0, 64) + s.toString(16).padStart(64, '0').match(/../g)!.reverse().join('');
-      await expect(verifyJobReports(malleated as PipelineReceipt)).rejects.toThrow('the job key did not sign');
-      expect([...(await verifyJobReports(goodReceipt() as PipelineReceipt))]).toEqual([[JOB_KEY, 4]]);
+      await expect(verifyJobRuns(malleated as JobReceipt)).rejects.toThrow('the job key did not sign');
+      expect([...(await verifyJobRuns(goodReceipt() as JobReceipt))]).toEqual([[JOB_KEY, 4]]);
     } finally {
       lax.mockRestore();
     }
@@ -671,53 +600,7 @@ describe('anything the job did not sign is refused', () => {
     loadRun(r).jobKey = identity;
     await rereport(r, loadRun(r), null);
     loadRun(r).signature = identity + '00'.repeat(32);
-    r.jobAttestations[identity] = { ...r.jobAttestations[JOB_KEY], jobKey: identity };
-    delete r.jobAttestations[JOB_KEY];
     await refusedAs(r, 'the job key did not sign');
-  });
-});
-
-describe("a proof is bound to its run, step and index, and each step's runs are listed once in order", () => {
-  it('refuses another pipeline run, step or index', async () => {
-    await refusedAs(goodReceipt(), 'is for run run-1, not run-2', 'run-2');
-    const other = goodReceipt();
-    other.run = 'run-2';
-    await refusedAs(other, 'run-1.load.0 is listed as run-2.load.0', 'run-2');
-    const step = goodReceipt();
-    step.steps.other = step.steps.load;
-    delete step.steps.load;
-    await refusedAs(step, 'run-1.load.0 is listed as run-1.other.0');
-    const index = goodReceipt();
-    loadRun(index).index = 1;
-    await refusedAs(index, 'lists run 1 where run 0 belongs');
-  });
-
-  it('refuses a run left out, listed twice, or cached while saying it was not', async () => {
-    const gap = goodReceipt();
-    gap.steps.load.runs[1].index = 2;
-    await refusedAs(gap, 'lists run 2 where run 1 belongs');
-    const twice = goodReceipt();
-    twice.steps.load.runs[1].index = 0;
-    await refusedAs(twice, 'lists run 0 where run 1 belongs');
-    const notCached = goodReceipt();
-    notCached.steps.load.runs[1].cached = false;
-    await refusedAs(notCached, 'run 1 is listed as not cached');
-  });
-
-  it('refuses one job key named on two nodes', async () => {
-    const r = goodReceipt();
-    const second = { ...JSON.parse(JSON.stringify(loadRun(r))), run: 'run-1.load.1', index: 1, node: 5 };
-    r.steps.load.runs[1] = second;
-    await rereport(r, second, null);
-    await refusedAs(r, `job key ${JOB_KEY} is named on two nodes`);
-    second.node = 4;
-    expect((await check(await signed(r))).run).toBe(RUN);
-  });
-
-  it('refuses a version 1 receipt', async () => {
-    const r = goodReceipt();
-    r.version = 1;
-    await refusedAs(r, 'the receipt is version 1');
   });
 });
 
@@ -726,7 +609,7 @@ describe('a run the leader ended names no report, outputs or usage', () => {
     for (const outcome of ['failed:lost', 'failed:refused', 'failed:timeout', 'failed:quota', 'failed:not-granted', 'failed:too-large', 'cancelled']) {
       const r = goodReceipt();
       mergeRun(r).outcome = outcome;
-      expect((await check(await signed(r))).run).toBe(RUN);
+      await verifyJobRuns(r as JobReceipt);
     }
   });
 
@@ -767,7 +650,7 @@ describe('each job key carries its job node attestation', () => {
     it(`refuses an attestation ${what}, naming the job key`, async () => {
       const r = goodReceipt();
       edit(r);
-      await refusedAs(r, new RegExp(`^job key ${JOB_KEY}: .*${String(message)}`));
+      await attestedAs(r, message);
     });
   }
 
@@ -788,11 +671,11 @@ describe('each job key carries its job node attestation', () => {
     for (const over of [{ key: '08'.repeat(32) }, { node: 5 }, { identity: '22'.repeat(32) }]) {
       const r = goodReceipt();
       await rebind(r, over);
-      await refusedAs(r, /^job key .*does not bind/);
+      await attestedAs(r, /does not bind/);
     }
     const ok = goodReceipt();
     await rebind(ok, {});
-    expect((await check(await signed(ok))).run).toBe(RUN);
+    await attested(ok);
   });
 
   it('takes a job node that names its scratch only when the quote binds it, with its KMS record', async () => {
@@ -814,64 +697,57 @@ describe('each job key carries its job node attestation', () => {
     };
     const kms = v.jobScratchBindings.find((b) => b.kms)?.kms ?? undefined;
     for (const [scratch, record] of [['memory', undefined], ['sealed', kms]] as const) {
-      expect((await check(await signed(await quoted(goodReceipt(), scratch, record, true)))).run).toBe(RUN);
-      await refusedAs(await quoted(goodReceipt(), scratch, record, false), /^job key .*does not bind/);
+      await attested(await quoted(goodReceipt(), scratch, record, true));
+      await attestedAs(await quoted(goodReceipt(), scratch, record, false), /does not bind/);
     }
     // A quote bound to one scratch kind or KMS record is not another's.
     const other = await quoted(goodReceipt(), 'sealed', kms, true);
     other.jobAttestations[JOB_KEY].scratch = 'memory';
-    await refusedAs(other, /^job key .*does not bind/);
+    await attestedAs(other, /does not bind/);
     const dropped = await quoted(goodReceipt(), 'sealed', kms, true);
     delete dropped.jobAttestations[JOB_KEY].kms;
-    await refusedAs(dropped, /^job key .*does not bind/);
-  });
-
-  it('refuses a mock job quote under a policy that stops allowing mock after the replicas', async () => {
-    let reads = 0;
-    const policy: NodePolicy = { get allowMock() { return reads++ === 0; } };
-    await refusedAs(goodReceipt(), /^job key .*mock quote refused/, RUN, policy, [{ node: 1 }]);
-    expect(reads).toBe(2);
+    await attestedAs(dropped, /does not bind/);
   });
 
   it('refuses every mock quote under a policy without allowMock', async () => {
-    await refusedAs(goodReceipt(), 'mock quote refused', RUN, {});
+    await attestedAs(goodReceipt(), 'mock quote refused', {});
   });
 
   it('refuses a doc missing a required field, allows an unknown one, refuses attestations that are not a map', async () => {
     const r = goodReceipt();
     delete r.jobAttestations[JOB_KEY].transportKey;
-    await refusedAs(r, /jobAttestations\.[0-9a-f]+\.transportKey is missing/);
+    await refuses(check(await signed(r)), /jobAttestations\.[0-9a-f]+\.transportKey is missing/);
     const extra = goodReceipt();
     extra.jobAttestations[JOB_KEY].future = 1;
-    expect((await check(await signed(extra))).run).toBe(RUN);
+    expect((await check(await signed(extra))).job).toBe(held.job);
     const bad = goodReceipt();
     bad.jobAttestations = null;
-    await refusedAs(bad, /jobAttestations is not an object/);
+    await refuses(check(await signed(bad)), /jobAttestations is not an object/);
   });
 });
 
 describe('the answer and the attestation keep to core schema', () => {
   it('refuses a field the answer does not have', async () => {
-    await refuses(verifyReceiptSignature({ ...jobAnswer, extra: 1 } as ReceiptAnswer, keyOf('1')), 'extra is not a known field');
+    await refuses(check({ ...goodAnswer, extra: 1 }), 'extra is not a known field');
   });
 
   it('refuses a u64 of 2^64, which core does not read', async () => {
     const r = goodReceipt();
-    r.startTsMs = 2 ** 64;
-    await refusedAs(r, 'unsigned integer in range');
+    r.createdTsMs = 2 ** 64;
+    await refuses(check(await signed(r)), 'unsigned integer in range');
   });
 
   it('refuses an attestation whose governance or kms is not an object', async () => {
     for (const field of ['governance', 'kms']) {
       const r = goodReceipt();
       r.jobAttestations[JOB_KEY][field] = 5;
-      await refusedAs(r, `${field} is not an object`);
+      await refuses(check(await signed(r)), `${field} is not an object`);
     }
   });
 });
 
 describe('a job receipt (core receipt_vectors jobRunReceipt)', () => {
-  const { answer, refused, jobNonce, expect: held } = v.jobRunReceipt;
+  const { answer, refused, jobNonce } = v.jobRunReceipt;
 
   it('verifies: its signature, its runs, and each job key attestation', async () => {
     const receipt = await verifyJobReceiptSignature(answer, keyOf('1'), held);
@@ -913,11 +789,6 @@ describe('a job receipt (core receipt_vectors jobRunReceipt)', () => {
     }
   });
 
-  it('is not a pipeline receipt, and a pipeline receipt is not a job receipt', async () => {
-    await expect(verifyJobReceiptSignature(jobAnswer, keyOf('1'), held)).rejects.toThrow('not signed by that key');
-    await expect(verifyReceiptSignature(answer, keyOf('1'))).rejects.toThrow('not signed by that key');
-  });
-
   it('refuses a run id spelled with a leading zero, a sign or another job', async () => {
     const receipt = await verifyJobReceiptSignature(answer, keyOf('1'), held);
     for (const run of ['t00', 't+1', 's0.01', 's0.', 'x0', '']) {
@@ -925,6 +796,20 @@ describe('a job receipt (core receipt_vectors jobRunReceipt)', () => {
       await expect(verifyJobRuns(bad), run).rejects.toThrow('is no run of job');
     }
     await expect(verifyJobRuns({ ...receipt, runs: [{ ...receipt.runs[0], run: 'other:t0' }] })).rejects.toThrow('is no run of job');
+  });
+
+  it('refuses inherited runs without resumedFrom, of its own job, ticks, unreadable ids and out of order', async () => {
+    const receipt = await verifyJobReceiptSignature(answer, keyOf('1'), held);
+    const run = receipt.runs[0];
+    const inherit = (r: string) => ({ ...receipt, resumedFrom: 'j1-1-1', inherited: [{ ...run, run: r }] });
+    await expect(verifyJobRuns({ ...receipt, resumedFrom: undefined, inherited: [run] })).rejects.toThrow('resumed no job');
+    await expect(verifyJobRuns(inherit(`${receipt.job}:s0.0`))).rejects.toThrow('no run of a job');
+    await expect(verifyJobRuns(inherit('j1-1-1:t0'))).rejects.toThrow('is a tick');
+    await expect(verifyJobRuns(inherit('nojob:s0.0'))).rejects.toThrow('is no job id');
+    await expect(verifyJobRuns(inherit('j1-1-1:x'))).rejects.toThrow('is no run of job');
+    const twice = inherit('j1-1-1:s0.0');
+    twice.inherited.push(twice.inherited[0]);
+    await expect(verifyJobRuns(twice)).rejects.toThrow();
   });
 
   it('refuses a run listed twice and a version 1 receipt', async () => {
@@ -985,14 +870,9 @@ describe('a job receipt (core receipt_vectors jobRunReceipt)', () => {
     const inUnknownField = () => ({ ...answer, node: 1, extra: ['\udc00'] }) as unknown as ReceiptAnswer;
     for (const [what, make] of Object.entries({ inReceipt, inNode, inKey, inUnknownField })) {
       it(`is refused before the signature or schema: ${what}`, async () => {
-        await expect(verifyReceiptSignature(make(), keyOf('1'))).rejects.toThrow('lone surrogate');
         await expect(verifyJobReceiptSignature(make(), keyOf('1'), held)).rejects.toThrow('lone surrogate');
         await expect(verifyJobReceipt(make(), keyOf('1'), held)).rejects.toThrow('lone surrogate');
       });
     }
-
-    it('is refused by the one-call pipeline verifier before the node is looked at', async () => {
-      await expect(verifyPipelineReceipt(cluster([{ node: 1 }]), APP, RUN, inNode(), MOCK)).rejects.toThrow('lone surrogate');
-    });
   });
 });

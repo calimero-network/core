@@ -327,14 +327,20 @@ taking their word for it. It hands the person a fresh nonce; their browser,
 signed in with a passkey, asks the node to sign it:
 
 ```text
-POST /auth/account-proof { nonce, audience }          // a passkey session; not an API key
+POST /auth/account-proof { nonce, audience, org? }    // a passkey session; not an API key
 AccountProof { statement, key, signature }
-statement  = { cluster, node, account, nonce, audience, issuedAt, expiresAt }   // expiresAt = issuedAt + 300
+statement  = { cluster, node, account, nonce, audience, issuedAt, expiresAt, org? }   // expiresAt = issuedAt + 300
 signature  = Ed25519(receipt_key, "calimero.account-proof.v1\0" ‖ JCS(statement))
 ```
 
 `account` is the session's own; the body names only the nonce (16 to 128
-characters) and the audience (1 to 128), each in letters, digits and `-_.:/`.
+characters), the audience (1 to 128) and optionally an organization id `org`
+(1 to 128), each in letters, digits and `-_.:/`. The statement carries `org`
+only when the account is that organization's owner or an admin and has just
+approved it with a passkey (`412 CONFIRM_REQUIRED` first, so a standing session
+is not enough); a member is refused `403` and anyone else `404`, and without
+`org` the statement has no such key, so a verifier that checks the exact key
+set tells the two apart.
 A session opened on an app's frontend or a registered origin is refused, so an
 app cannot vouch for its user to someone else. The third party checks the
 signature under that node's attested receipt key: from its own
@@ -342,7 +348,7 @@ signature under that node's attested receipt key: from its own
 `GET /ops/nodes/{node}/receipt-key` (`{ node, key, release, attestedAt }`: the
 key the answering node attested for that peer, or its own), read over its
 attested channel. Then it checks the statement: its cluster, its own nonce
-(once), its own audience, and `expiresAt`.
+(once), its own audience, `expiresAt`, and `org` when it asked for one.
 `calimero_client::attest::AccountProof::verify` checks the signature.
 
 ## Job nodes

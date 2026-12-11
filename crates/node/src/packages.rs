@@ -33,7 +33,6 @@ use crate::system::{
 };
 use crate::types::{now_secs, Components};
 
-pub(crate) mod pipelines;
 pub(crate) mod recipes;
 
 /// The largest `.mpk` a node takes, uploaded or fetched: it is kept as a blob,
@@ -99,8 +98,6 @@ pub struct Verified {
 pub struct Service {
     /// `""` for a single-service bundle.
     pub name: String,
-    /// The service's pipeline files by archive path.
-    pub pipelines: Vec<(String, Vec<u8>)>,
     /// The app component; `None` for a compute-only single-service bundle.
     pub wasm: Option<Vec<u8>>,
     /// Its compute component, when the release ships one.
@@ -167,32 +164,31 @@ fn verify_sync(mpk: &Arc<[u8]>) -> Result<VerifiedPackage, ApiError> {
             name: w.name.unwrap_or_default(),
             wasm: w.bytes.map(|b| b.to_vec()),
             compute: w.compute.map(|c| c.to_vec()),
-            pipelines: w
-                .pipelines
-                .into_iter()
-                .map(|(path, bytes)| (path, bytes.to_vec()))
-                .collect(),
         })
         .collect();
     Ok((bundle, wasm, contents.recipes))
 }
 
-/// A service's compute component must run exactly the compute methods its main ABI declares:
-/// the same names, each with the same kind and caps (fuel, memory, wall time, result method).
 /// The caps of each compute method `abi` declares, as a release records them.
 fn method_caps(abi: &Abi) -> BTreeMap<String, MethodCaps> {
-    (pipelines::compute_caps(abi).into_iter())
-        .map(|(name, c)| {
-            let caps = MethodCaps {
-                fuel: c.fuel,
-                memory_mib: c.memory_mib,
-                wall_secs: c.wall_secs,
-            };
-            (name, caps)
+    abi.methods
+        .iter()
+        .filter_map(|(name, m)| match &m.kind {
+            MethodKind::Compute(c) => Some((
+                name.clone(),
+                MethodCaps {
+                    fuel: c.fuel,
+                    memory_mib: c.memory_mib,
+                    wall_secs: c.wall_secs,
+                },
+            )),
+            _ => None,
         })
         .collect()
 }
 
+/// A service's compute component must run exactly the compute methods its main ABI declares:
+/// the same names, each with the same kind and caps (fuel, memory, wall time, result method).
 fn compute_abi_agrees(main: &Abi, compute: &Abi) -> Result<(), String> {
     let declared = |abi: &Abi| -> BTreeMap<String, MethodKind> {
         abi.methods
@@ -470,34 +466,19 @@ impl Node {
         let mut wasm_by_hash = BTreeMap::new();
         let mut part_sizes = BTreeMap::new();
         let mut only_compute = false;
-        let mut service_pipelines: pipelines::ServicePipelines = (Vec::new(), None);
         for Service {
             name: service,
             wasm: bytes,
             compute: job,
-            pipelines: files,
         } in wasm
         {
-            if !files.is_empty() && !service.is_empty() {
-                return Err(ApiError::new(
-                    422,
-                    "PIPELINES_NEED_ONE_SERVICE",
-                    "pipelines run on a package with one service",
-                ));
-            }
             let Some(bytes) = bytes else {
                 only_compute = true;
                 let Some(job) = job else {
-                    if files.is_empty() {
-                        return Err(ApiError::bad_request(
-                            "BAD_PACKAGE",
-                            "the package ships no WASM",
-                        ));
-                    }
-                    // Only pipelines: the release's one part is its `.mpk`, which holds no WASM.
-                    service_pipelines = (files, None);
-                    let _prev = compute.insert(service, mpk_hash.clone());
-                    continue;
+                    return Err(ApiError::bad_request(
+                        "BAD_PACKAGE",
+                        "the package ships no WASM",
+                    ));
                 };
                 let job_hash = hex::encode(calimero_identity::sha256(&job));
                 let (prepared, job) = self
@@ -517,9 +498,6 @@ impl Node {
                 }
                 if service.is_empty() {
                     compute_methods = method_caps(&prepared.abi);
-                }
-                if !files.is_empty() {
-                    service_pipelines = (files, Some(pipelines::compute_caps(&prepared.abi)));
                 }
                 let _prev = compute.insert(service, job_hash.clone());
                 let _prev = part_sizes.insert(job_hash.clone(), job.len() as u64);
@@ -549,7 +527,6 @@ impl Node {
                     false,
                 ));
             }
-            let mut job_caps = None;
             if let Some(job) = job {
                 let job_hash = hex::encode(calimero_identity::sha256(&job));
                 let (prepared, job) = self
@@ -563,16 +540,12 @@ impl Node {
                         false,
                     )
                 })?;
-                job_caps = Some(pipelines::compute_caps(&prepared.abi));
                 if service.is_empty() {
                     compute_methods = method_caps(&prepared.abi);
                 }
                 let _prev = compute.insert(service.clone(), job_hash.clone());
                 let _prev = part_sizes.insert(job_hash.clone(), job.len() as u64);
                 let _prev = wasm_by_hash.insert(job_hash, job);
-            }
-            if !files.is_empty() {
-                service_pipelines = (files, job_caps);
             }
             let _prev = services.insert(service, hash.clone());
             let _prev = part_sizes.insert(hash.clone(), bytes.len() as u64);
@@ -593,10 +566,9 @@ impl Node {
         if shared {
             return Err(ApiError::conflict(crate::system::SHIPS_IN_OTHER_PACKAGE));
         }
-        let pools = self.pool_ceilings();
         let orgs: BTreeSet<String> = org.into_iter().collect();
-        // Judged on the release as this install leaves it: an install again keeps its pins
-        // and adds its organization, or makes it public.
+        // Judged on the release as this install leaves it: an install again adds its
+        // organization, or makes it public.
         let kept = self.sys(|s| {
             s.packages
                 .records
@@ -605,7 +577,7 @@ impl Node {
                 .get(&manifest.app_version)
                 .cloned()
         });
-        let (after, orgs_after, pinned) = match &kept {
+        let (after, orgs_after) = match &kept {
             Some(v) => (
                 if visibility == Visibility::Public {
                     Some(visibility)
@@ -613,12 +585,8 @@ impl Node {
                     v.visibility
                 },
                 v.orgs.union(&orgs).cloned().collect(),
-                v.pipelines
-                    .values()
-                    .flat_map(|r| r.modules.clone())
-                    .collect(),
             ),
-            None => (Some(visibility), orgs.clone(), BTreeMap::new()),
+            None => (Some(visibility), orgs.clone()),
         };
         // An install again that would leave the release one its installer may not use (an
         // account in no organization, of a release private to some) is refused, as the
@@ -631,21 +599,6 @@ impl Node {
             if !self.sees_release_fresh(&merged, actor) {
                 return Err(not_for_this_account(&package, &manifest.app_version));
             }
-        }
-        let private_for = (after == Some(Visibility::Private)).then_some(&orgs_after);
-        let modules = self
-            .resolve_modules(
-                &service_pipelines.0,
-                actor,
-                &signer_id,
-                private_for,
-                &pinned,
-            )
-            .await;
-        let mut pipeline_refs = BTreeMap::new();
-        for (compiled, record) in pipelines::register(&service_pipelines, &pools, &modules)? {
-            let _prev = wasm_by_hash.insert(compiled.hash, compiled.canonical);
-            let _prev = pipeline_refs.insert(compiled.name, record);
         }
         let _prev = wasm_by_hash.insert(recipes::key(&mpk_hash), recipes::listing(recipe_files)?);
         let metadata = manifest
@@ -664,7 +617,6 @@ impl Node {
                 services,
                 compute,
                 compute_methods,
-                pipelines: pipeline_refs,
                 part_sizes,
                 metadata,
                 outbound: manifest.outbound.clone(),
@@ -711,12 +663,8 @@ impl Node {
     ) -> Result<PackageInstalled, ApiError> {
         self.refuse_stalled_install(&v.release.installed_by, &v.signer_id)?;
         // An older node drops `components` and would apply the release as an app's, and drops
-        // `pipelines` and would hold none.
-        // And drops `secrets`, filling any secret its operator bound to the package.
-        if !v.release.components.is_app()
-            || !v.release.pipelines.is_empty()
-            || !v.release.secrets.is_empty()
-        {
+        // `secrets`, filling any secret its operator bound to the package.
+        if !v.release.components.is_app() || !v.release.secrets.is_empty() {
             self.require_upgraded_nodes().await?;
         }
         for (hash, bytes) in &v.wasm {
@@ -923,7 +871,7 @@ impl Node {
                 .get(package)
                 .and_then(|p| p.versions.get(&version))
                 .filter(|v| via.sees_with(s, v, actor, &extra))
-                .map(|v| (v.app_parts().clone(), v.app_compute()))
+                .map(|v| (v.app_parts().clone(), v.compute.clone()))
         };
         let (services, compute) = match self.sys(seen) {
             Some(s) => s,

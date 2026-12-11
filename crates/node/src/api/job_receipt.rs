@@ -19,10 +19,11 @@ use crate::component::job_receipts::JobReceiptSource;
 use crate::error::ApiError;
 use crate::job_wire::caller_bytes;
 use crate::node::{Node, JOB_RECEIPT_VIEW};
-use crate::packages::pipelines::SELF_MODULE;
 use crate::types::Executor;
 
 const BAD_VERSION: &str = "BAD_VERSION";
+/// The module name a receipt gives the job's own compute component.
+const SELF_MODULE: &str = "self";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -81,6 +82,8 @@ pub fn build_job_receipt(
         modules,
         deliveries: source.deliveries.clone(),
         runs: source.runs.clone(),
+        resumed_from: job.resumed_from.clone(),
+        inherited: source.inherited.clone(),
         usage: JobUsage {
             fuel: job.budget.used.fuel.to_string(),
             wall_ms: job.budget.used.wall_ms.to_string(),

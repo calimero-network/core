@@ -45,6 +45,10 @@ pub fn stream(parts: &[crate::files::StreamPart]) -> Result<(), String> {
     bytes::answer_stream(&parts)
 }
 
+pub fn join(parts: &[String]) -> Result<String, String> {
+    files::join(parts)
+}
+
 pub fn info(id: &str) -> Option<FileInfo> {
     files::info(id).map(|i| FileInfo {
         size: i.size,

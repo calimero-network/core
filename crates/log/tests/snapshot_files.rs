@@ -80,7 +80,13 @@ async fn started(engine: &Engine) -> Arc<Group<Count>> {
     let mut last = 0;
     for _ in 0..5 {
         for _ in 0..100 {
-            match group.propose(|_, _| Proposal::Append(b"+1".to_vec())).await {
+            match group
+                .propose(
+                    |_, _| Proposal::Append(b"+1".to_vec()),
+                    calimero_log::testing::soon(),
+                )
+                .await
+            {
                 Ok(p) => {
                     last = p.index;
                     break;

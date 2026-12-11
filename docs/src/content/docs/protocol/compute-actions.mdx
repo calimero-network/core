@@ -94,7 +94,6 @@ A call, timer or `init` may create a file, any run may ask for its size and hash
   A file is at most 47 MiB (`MAX_FILE_BYTES`); a body is at most 16 MiB.
   Only the app's owner and members of its organization (role `member` or above) may send a body, because the organization pays for the bytes.
 - **Who sees what.** A file's size and plaintext SHA-256 are shown only to the owner and the organization's members.
-  A pipeline run's input and non-final output files are held and are not shown ([Events, receipts and exports](#events-receipts-and-exports)).
 - **No download.** A file is read by the app's own code through the `files` interface (`open`, `info`, and `create` to write) or taken out by an [export](/protocol/blobs/#exports), never through a download route.
 - **No delete.** There is no `files.delete`: dropping the last reference is the delete.
 - **Retention.** Files follow the [retention of blobs](/protocol/blobs/).
@@ -280,15 +279,22 @@ To read a compute method's log lines, run it on your own machine with `meroctl l
 
 ## Jobs
 
-A job is a pipeline a runner drives in sealed job nodes, under a usage budget its caller stated.
+A job is a program a runner drives in sealed job nodes, under a usage budget its caller stated.
 App code submits one with `jobs.submit({ runner, yaml, inputs, maxUsage })` in a logged write (a call, a timer, `init` or an xcall delivery), never in a result method (`NOT_IN_RESULT_METHOD`), and gets its id back.
 The id is `j<term>-<seq>-<n>`, drawn at the submitting entry's own position as `unique_id` draws; apply takes no other, so no two entries name one job and a deleted job's id is never taken again.
 The node records who submitted it from the entry: the caller the call ran as, and the app a person's call came through (`via`); the submission cannot name a submitter.
-`runner` names a compute method as a module reference: `<method>`, of the app's own compute component, or `<package>@<version>:<method>`, of an installed package's compute component at an exact semver version (`BAD_RUNNER` for an empty reference, one past 256 bytes or one that is neither; `NOT_A_COMPUTE_METHOD` for any other method; `NO_COMPUTE_COMPONENT` for `<method>` in an app without one).
+`runner` names a compute method as a module reference: `<method>`, of the app's own compute component, or `<package>@<version>:<method>`, of an installed package's compute component at an exact semver version (`BAD_RUNNER` for an empty reference, one past 256 bytes or one that is neither, a method or package holding `:`, `@` or `/` included, so `pkg@1.0.0:a@1:b` is never read as another module; `NOT_A_COMPUTE_METHOD` for any other method; `NO_COMPUTE_COMPONENT` for `<method>` in an app without one).
 The job pins the app's own component at submit, so an upgrade moves none of its runs; it pins a package's release, its compute component's hash and its methods' caps, the first time a reference names it, and keeps that pin for its life.
-A job may use a package the app may: the app's own release, one the operator installed, a public one, or a private one with the app's release's signer or installed for every organization the app's release is private to (it must name at least one), as seen by the app's owner (`MODULE_NOT_ALLOWED`); one not installed, or installed before releases recorded their methods' caps, is `MODULE_UNAVAILABLE`.
+A job may use a package the app may: the app's own release, one the operator installed, a public one, or a private one with the app's release's signer or installed for every organization the app's release is private to (it must name at least one), as seen by the app's owner (`MODULE_NOT_ALLOWED`), or a release private to organizations when the job's submitter is a member of one of them.
+That last rule reads the submitter's account, the caller the submitting run ran as, so an app that another app's call came through (`via`) submits for that person and the person's organizations count: the person consents by calling that app, and a timer or a call of another app's own submits no job (`JOB_SUBMITTER_UNKNOWN`).
+It is judged again by the leader whenever a tick or a step ends, for each held package of that kind that the tick's starts or the job's runner name.
+A submitter who has left the organization fails the job `MODULE_NOT_ALLOWED` at that tick: a step it starts never starts, and a finishing list's deliveries are dropped with it.
+Steps already running finish, and the runner's next tick is judged before it starts, also when it follows the last step of the one before, so it never runs once more.
+A package pinned under any other rule is not judged again.
+Membership is read from the organization's own group when this node holds it and from root's copy otherwise, as a release's visibility is, so a change another node has not yet synced is not seen here.
+One not installed, or installed before releases recorded their methods' caps, is `MODULE_UNAVAILABLE`.
 The host resolves a package runner at submit, the lookup charged as a state read, and the submit carries the pin.
-`yaml` and each of `inputs` are files the app holds (`JOB_FILE_MISSING`) that go with no pipeline run's scope (`JOB_FILE_SCOPED`, at apply too), at most 1,024 inputs (`TOO_MANY_JOB_INPUTS`), each named once (`JOB_INPUT_TWICE`); every file looked up is charged as a state read, a refused submit's too.
+`yaml` and each of `inputs` are files the app holds (`JOB_FILE_MISSING`), at most 1,024 inputs (`TOO_MANY_JOB_INPUTS`), each named once (`JOB_INPUT_TWICE`); every file looked up is charged as a state read, a refused submit's too.
 At apply the job gets its own copy of each, keyed by a hash of the job id and the file id: held, pinned while the job keeps it, and never an app file, so nothing the job does reaches the app's file with the same bytes.
 Every job has a usage budget, and it comes from the caller, never from app code.
 A call states `maxUsage { fuel, wallMs }` in its JSON body (`POST /apps/{app}/intents` or `/apps/{app}/methods/{method}`), each figure a decimal string above zero and at most 10^18 fuel and 10^11 ms, else `400 BAD_MAX_USAGE`; the call's entry records it.
@@ -313,11 +319,23 @@ A runner that read a file whose origin's egress was closed fails with `RUNNER_FA
 `jobs.cancel(id)`, in a logged write, cancels a running job its caller's account submitted (`NOT_THE_SUBMITTER`, `JOB_ENDED`, `NO_SUCH_JOB`); apply judges it again, the job ends `cancelled`, and its pending deliveries still go out.
 The app's owner, in a passkey session, cancels any running job of the app through `POST /apps/{app}/jobs/{job}/cancel` ([Admin API](/operate/admin-api/)); a member, an API key and a visitor are refused.
 However a job ends, each of its runs still active is told to stop, as a cancelled run is.
+`jobs.resume(id, maxUsage)`, in a logged write, starts a failed or cancelled job again as a new job, under the rules a submit keeps (a stated budget, one job per call, the open-jobs caps, no result method), and answers the new job's id.
+Only the account that submitted the job or the app's owner resumes it (`NOT_THE_SUBMITTER`), only once and only an ended job that did not finish (`JOB_NOT_RESUMABLE`), and only while the job still holds its files, before it is released or 90 days pass (`INPUTS_RELEASED`, `NO_SUCH_JOB` once its record is gone), so a released job is never resumed.
+A job is resumed only while the app runs the release it was submitted under (`RELEASE_CHANGED`): its inherited runs are bound to that release's package pins, so the new job keeps them rather than resolving them again.
+Its runner's package is still judged for the resuming caller, as a submit judges it.
+The app's owner is read from the system directory, which apply cannot read, so apply takes the leader's word that the caller owns the app and judges the rest again.
+The new job belongs to the account that resumed it, runs the same runner, release, compute component and package pins on the same yaml and inputs, and gets the fresh budget its caller stated and a fresh life: its own 24 hours from the resume, paid by the account that resumed it, never bounded by the life of the job it resumed or of any job before that one.
+It inherits the old job's done steps whose outputs the old job still holds, in start order, at most `MAX_INHERITED_STEPS` (256) steps and `MAX_INHERITED_OUTPUTS` (10,000) outputs, stopping at the first step past either: their rows keep their ticks and run ids and count toward the new job's runs and kept outputs, so an `outputsOf` selector names their outputs, and the budget is never charged for them again.
+Its first tick is numbered one past the old job's last, so its `steps` list is empty, and its arguments add `inherited`, the names of the steps it inherited, each once, in start order; the runner skips those and starts the rest.
+Each file (yaml, inputs and inherited outputs) moves to the new job with its charge: the new job's copy keeps the old copy's charge and the old copy gives nothing back once forgotten, so a resume is charged nothing and a file is never paid twice.
+A resumed job's own files are released at once; the new job can be resumed in turn if it fails.
 A job lives at most 24 hours (`MAX_JOB_LIFE_MS`) from its submit: the first sweep at or past that time ends one still running `failed` with reason `EXPIRED`.
 An app handed to another owner ends its running jobs `cancelled` with reason `APP_TRANSFERRED`; the leader reads the app's current owner when it logs the command, so a late command ends nothing the current owner submitted.
-Once a job has ended and each of its deliveries has gone out or been dead-lettered, sweeps release it, `JOB_RELEASE_STEP` (1,000) rows at most each, a sweep falling due a minute after the last (`RELEASE_EVERY_MS`) while any job is left to release: its ended runs, then the files it copied or made, each let go by the job; its record, slimmed to its state, reason, `used` and deliveries, answers `jobs.status` for `JOB_KEEP_MS`, then goes, and `jobs.status` answers `NO_SUCH_JOB`.
-The record is kept `JOB_KEEP_MS` (90 days) from the sweep that slimmed it, which follows the job's end by its last delivery, released or not; the app's result days do not apply to jobs.
+Once a job has ended and each of its deliveries has gone out or been dead-lettered, its files are released: a finished job's at once, a failed or cancelled job's once its submitter releases it (`jobs.release`), it is resumed, or `JOB_KEEP_MS` (90 days) after it ended, so it can be resumed until then.
+Sweeps release them, `JOB_RELEASE_STEP` (1,000) rows at most each, a sweep falling due a minute after the last (`RELEASE_EVERY_MS`) while any job is left to release: its ended runs, then the files it copied or made, each let go by the job, and its step rows; its record, slimmed to its state, reason, `used` and deliveries, answers `jobs.status` until `JOB_KEEP_MS` after the job ended, then goes with its receipt's rows, a page per sweep within the same step, and `jobs.status` answers `NO_SUCH_JOB`.
+A job's receipt, status and reason are kept `JOB_KEEP_MS` from its end whether its files are released early or not: neither `jobs.release` nor a resume shortens it, and the app's result days do not apply to jobs.
 A job's files count against the app's file quota as files of their own: its submit is charged its yaml and inputs once each, even those the app holds, and each run's outputs the job does not hold yet; a submit apply drops gives its charge back, never more than its copies' bytes whatever the leader stated, and only a charged file gives its bytes back once forgotten.
+A failed or cancelled job's files stay charged to the app's file quota while they are kept for a resume, up to 90 days: an app that never releases the jobs it will not resume holds their bytes that long, and its later submits and uploads are refused `QUOTA_EXCEEDED` once the quota is full, so it should call `jobs.release` on each.
 A final carries what its leader charged for its outputs, and gives back what apply keeps no new file for (two finals that made the same bytes), as does an app run's; outputs staged but never committed give back what they were charged, never more.
 
 **Ticks.** The runner drives the job in ticks, each a compute run `<job>:t<n>` of the runner on a job node, started by the node: tick 0 when the submit applies, each next one when the last ended with nothing to wait on or when the last of its steps ended.
@@ -329,7 +347,7 @@ A tick's steps forward at most `MAX_TICK_STEP_OUTPUTS` (512) outputs, counted in
 A step's result reaches no one.
 No result method runs for a job's run, its outputs are the job's own files (keyed like its copies), never the app's, and neither its log nor its failure message is kept; an export leaves out the job's records and runs.
 The run view names no input, output, message or progress of a job's run to anyone, and app code neither lists nor cancels one.
-A job's runs are records of `jobRuns` alone: they are never among the app's active or finished runs and take none of its room for runs or pipeline runs.
+A job's runs are records of `jobRuns` alone: they are never among the app's active or finished runs and take none of its room for runs.
 A job keeps the records of its runs back to its last ended tick, long enough for the leader to settle their charges; older ones are deleted as each tick starts.
 
 A tick's result is its command list, which apply judges from the result, the job's record and its files alone:
@@ -360,22 +378,32 @@ A selector a start repeats is expanded once, and a file named by a selector and 
 Every row a selector reads, and every id it finds or a start writes, counts against `MAX_TICK_START_INPUTS`, overlaps included, so the work a tick's starts make is bounded by it and a read stops at the bound (`TOO_MANY_START_INPUTS`).
 The selector reads the job's own rows alone, so it never names another job's step, and a name no earlier step has, a tick with no steps, the current tick or a later one, a field it does not know or an object that is not a selector fails the job `BAD_COMMANDS`.
 It also names the outputs a step's `tooManyOutputs` kept out of the next tick's arguments.
-A start's inputs, written and expanded, are each kept once and at most `MAX_START_INPUTS` (10,000, the limit of a pipeline run's inputs), and a tick's starts name at most `MAX_TICK_START_INPUTS` (40,000) in all; past either the job fails `TOO_MANY_START_INPUTS` and starts nothing.
+A start's inputs, written and expanded, are each kept once and at most `MAX_START_INPUTS` (10,000), and a tick's starts name at most `MAX_TICK_START_INPUTS` (40,000) in all; past either the job fails `TOO_MANY_START_INPUTS` and starts nothing.
 Expanded ids count toward neither the 64 written ones nor `MAX_TICK_LOOKUPS`.
 `finish` or `fail { reason }` comes last, at most once, and never in a tick that starts a step; a reason is 1 to 128 bytes of printable ASCII.
 A list that breaks a rule fails the job with `BAD_COMMANDS` and starts nothing; a tick that does not end done fails it with `RUNNER_FAILED`.
-The leader pins the packages a tick's starts name for the first time when it builds the tick's final, from its own system state, and the final carries them; apply reads no installed package, so every replica judges the same.
-Apply takes the final's pins only when each is a well-formed release (a refused one carries no component), new to the job and named by a start of the list, and the job then holds at most 16 (`MAX_JOB_MODULES`), each with at most 256 methods; else it takes none of them.
+The leader pins the packages a tick's starts name for the first time when it builds the tick's final (the job's runner and the held packages only an organization allowed are judged again there), from its own system state, and the final carries them; apply reads no installed package, so every replica judges the same.
+Apply takes the final's pins only when each is a well-formed release (a refused one carries no component), named by a start of the list and either new to the job or the refusal of a held pin that only the submitter's organization allowed, and the job then holds at most 16 (`MAX_JOB_MODULES`) pins, each with at most 256 methods; else it takes none of them.
 A start whose package has no pin fails the job with `MODULE_UNAVAILABLE`, and one whose pin is refused with `MODULE_NOT_ALLOWED`.
 A valid list starts its steps as the job's runs (`<job>:s<tick>.<index>`, by place in start order, so no step name reaches a run id; no other run id holds `:`, so no run of the app's takes one), each granted in start order from what the budget has left past the runner's caps, which the job keeps for the next tick until it starts (a step with no grant ends `failed` with reason `budget`, unstarted, and a step's retry never takes that reserve), and queues its deliveries; `finish` ends the job `finished`, `fail` ends it `failed` with the runner's reason, and a list with neither and no step starts the next tick.
 
 **Deliveries.** A queued delivery reaches the app as a call of its `#[app::job_delivery]` method, the one plain call its release marks so, made by the app's leader as the system, oldest first.
-Its arguments are `{ "job", "index", "name", "submitter", "via" }`: which delivery of which job it is, the name the runner gave the file, the account that submitted the job and the app it came through, if any.
+Its arguments are `{ "job", "index", "name", "submitter", "via" }` (a file's): which delivery of which job it is, the name the runner gave the file, the account that submitted the job and the app it came through, if any.
 The file is the call's one ref (`files::received()`): the app's own copy, keyed by its content id, uploaded by `job:<id>`, keeping the job file's sources and charged as a received xcall's bytes are, while the job keeps its own.
 Only a delivery reaches that method: a client's call or view, another app's call, a timer, a call with a body and any call naming it that is not a delivery are refused `WrongKind`, by the leader and again at apply, which rebuilds the delivery's arguments and copy from the job's records and applies nothing of an entry that differs.
 A delivery that cannot run yet (a timeout, no leader, a refusal before the call runs) is retried with backoff for an hour from when it was queued, as an xcall is.
 It ends once: delivered (counted in `jobs.status`), or dead-lettered in the app's dead letters with its job, its index as `seq`, the method and a fixed code, `APP_REFUSED` (the method itself answered an error or trapped), `NO_DELIVERY_METHOD` (the running release marks no method), `QUOTA_EXCEEDED`, `FILE_GONE` or `TIMEOUT`; `onXcallFailed` is not called, and a delivery never fails its job.
 Each attempt names the method the running release marks as it is made, so a delivery pending across an upgrade that renames the method reaches the new one.
+
+**The final delivery.** Every job end (finished, failed, cancelled, expired or any other reason) queues exactly one more delivery to the same method, so the app learns it has all the job's files.
+It is queued once every earlier delivery of the job is delivered or dead-lettered: in the ending entry when none is pending, otherwise by the entry that resolves the last one, at that entry's time.
+Its arguments are the file delivery's with `index` the job's next free index, `name` empty and one more key, `"end": { "state": "finished" | "failed" | "cancelled", "reason": string | null, "delivered", "dropped", "droppedCodes" }`.
+`delivered` and `dropped` count the job's file deliveries delivered and dead-lettered (every one, whatever its name), and `droppedCodes` lists the distinct codes of the dead-lettered ones, sorted; both are counted when the final delivery is queued.
+It carries no file, so `files::received()` is empty, and it counts in none of `jobs.status`'s numbers.
+It is made, retried and dead-lettered as a file delivery is, and the job is released only once it too has ended.
+A release marking no delivery method queues none.
+Apply rebuilds its arguments from the queued row and applies nothing of a call that differs, so no app, client or xcall forges or replays an end.
+A final delivery that is dead-lettered is not retried: the app's own bound of 26 hours on a job covers that case.
 
 ## Job receipts
 
@@ -389,9 +417,9 @@ A version 2 body also names the job's `submitter` (as a run's assignment encodes
 A run's assignment names the owner when it is assigned, and an app's transfer ends each of its running jobs of another owner `cancelled` with reason `APP_TRANSFERRED`, its active runs told to stop, so every run of a job names the owner the job was submitted under (an attempt that names another owner is not assigned and ends its job the same way).
 The job's submitter may resume it as for any cancelled job; the resume is a new job under the new owner.
 A verifier refuses a decimal string with a leading zero, an answer holding a lone surrogate anywhere (which JCS cannot write one way), a `reference` of null, an empty method, a reference with an empty package or method part, and a pinned module named empty; it compares names by code units, so the Kelvin sign is not the letter K, and it builds a run's assignment preimage from the exact integers, so a size of 2^60 bytes does not hash to the digest the job signed.
-Each run's proof is the one a pipeline step has (`StepRunProof`), and a job-signed report in it is checked as a pipeline's is, so a receipt proves what each job node signed, and with the run's `job.assignment` which module and files it ran over.
+Each run's proof is a `StepRunProof`, and a job-signed report in it is checked as the report of a run is, so a receipt proves what each job node signed, and with the run's `job.assignment` which module and files it ran over.
 The delivered-file list, the content ids and a leader-ended run are the signing replica's word: they are sealed at apply into `jobReceiptFiles` and `jobReceiptProofs`, never read from live records, which a job drops as it settles.
-A job's receipt rows and its pins (cut to their hashes when its record is slimmed) go with that record, `JOB_KEEP_MS` after it slimmed, released or not, so its receipt, state and reason are read for as long as `jobs.status` answers and an app stores nothing.
+A job's receipt rows and its pins (cut to their hashes when its record is slimmed) go with that record, `JOB_KEEP_MS` after it ended, released or not, so its receipt, state and reason are read for as long as `jobs.status` answers and an app stores nothing.
 No byte quota counts the kept rows: `MAX_KEPT_JOBS_PER_SUBMITTER` bounds the ended jobs an account keeps, the 90-day age bounds each, and a sweep drops at most `JOB_RELEASE_STEP` rows at a time, a job's rows across sweeps if it has more.
 The jobs row of a slimmed job carries its drop time in the `slim` index, so a sweep reads the due ones first, and each account's count of them is a row of `keptJobs`.
 The ended jobs waiting to be released are rows of `jobReleasing`, read a page at a time, the longest waiting first (a job a sweep cannot finish goes behind the rest): a sweep takes at most `JOB_RELEASE_STEP` rows, deleting a job's steps and pins included, and counts a job it slimmed as `JOB_SLIM_ROWS` more.
@@ -399,6 +427,8 @@ A job node's failure message is kept only in `jobReceiptProofs`, because the rep
 A client checks it with `calimero_client::receipt::verify_signed_job_receipt` and `verify_job_runs`, and every SDK client has the same verifier, checked against the shared `receipt-vectors.json`.
 Each SDK's one-call verifier (`verifyJobReceipt`, `verify_job_receipt`) takes version 2 and checks every run unless the caller opts out by skipping the runs; a version 1 receipt is taken only with `minVersion` 1 and the runs skipped, since only version 2 carries what each job signed.
 The signature check takes the app and job the caller asked for and the lowest version it accepts, and refuses a receipt of another job or app, of a lower version, or of a version other than 1 or 2, so a receipt of one job is never taken for another's.
+A resumed job's receipt adds `resumedFrom`, the job it resumed, and `inherited`, the proofs of the step runs it inherited from that job and the jobs before it, ordered by when their job was drawn (the term, sequence and number of its id `j<term>-<seq>-<n>`, compared as numbers) then start order; neither appears for a job that resumed none, and a client that does not know them refuses the receipt.
+The runs check takes each inherited proof as a step of the job its run id names, never the receipt's own job, never a tick and never a job id it cannot read, listed once in that order, and refuses `inherited` without `resumedFrom`; one job key may not name two nodes across `runs` and `inherited`.
 The runs check refuses a proof whose `index` is not the one its run id names (a tick's is its tick number, a step's its place in its tick's starts) and a tick's whose `step` is not empty.
 A step's `step` name is the runner's and is not checked against its run id.
 The runs check also refuses a run with no `job.assignment`, one that does not hash to the digest its report names, one whose method and module are not what the run was started as (`job.reference`: `<method>` or `<package>@<version>:<method>`, the module `self` for the first form) or whose component hash is not that module's in `modules`, one whose caller or owner is not the receipt's `submitter` and `owner`, and one that reads a file it has no right to (the files a run may read are the yaml, the job's inputs and the outputs of runs listed before it).
@@ -416,211 +446,16 @@ The rest is the signing replica's word, and a verifier trusts it exactly as far 
 The digest leaves out the run token and the wrapped noise seed, which stay with the cluster, and takes each input by its id (the hash of its segment list) and the arguments by hash (`job_assignment_message` in `calimero-client`).
 `answer.node` is unsigned: it names the replica that answered, and only the key a client checks the signature under counts.
 
-## Pipeline runs
-
-A release that registers pipelines (`pipelines` in its manifest, checked at install) can run them in the group of any app made from it, compute-only apps included.
-A pipeline that names `sources`, `sinks`, `publish`, `notify` or an input's `accept`, `maxFileSize`, `format` or `schema` is refused with `NOT_IN_V1`, as are `when`, `runIf`, `uses`, `loops` and `variables`: the engine runs none of them.
-`POST /apps/{app}/pipelines/{name}/runs { inputs, params }` starts one and answers `200 { run }`.
-The node judges the request against the pinned pipeline before logging anything: `NO_SUCH_PIPELINE`, `BAD_INPUTS` (an input unbound, past its `maxItems`, or a file the app does not hold), `BAD_PARAMS` (typed, within `min`, `max` and `enum`, defaults filled), `TOO_MANY_PIPELINE_RUNS` (8 running per app, `429`), `PIPELINES_NEED_ONE_SERVICE` and `409 CLUSTER_NOT_UPGRADED` until every node runs this release.
-The run pins the release's pipeline by hash and its compute component, so an upgrade of the app changes neither a run that started before it.
-A step's work is ordinary compute runs (`RunRecord.pipeline` names the step), so placement, retries, caps, quotas and billing are the run driver's, unchanged.
-Their ids are `<run>.<step>.<index>`, and they have no result method: the step keeps the job's result (at most 64 KiB) and its outputs, which are held as [file retention](#file-retention) says.
-The leader decides each pending step and logs it as a `pipelineStep` entry (start with its first runs, skipped, upstream failed, cancelled, or failed with a code); apply accepts the first decision for a step, so a leader that changes mid-run never runs a step twice.
-A step starts when every step it needs succeeded; one whose need failed is `upstreamFailed`; the run is `succeeded` when every step succeeded or was skipped, `succeededWithFailures` when besides that a fan-out tolerated failed items, `cancelled` when it was cancelled, else `failed`.
-A step that cannot be built fails with `TOO_MANY_ITEMS`, `TOO_MANY_INPUTS` (past 10,000 files), `ARGS_TOO_LARGE`, `RUN_TOO_LARGE` (one run's arguments and inputs past what one decision may carry), `BAD_REF`, `NO_RESULT`, `BAD_RESULT` or `RESULTS_TOO_LARGE`; a pipeline whose definition cannot be found fails its steps with `PIPELINE_UNAVAILABLE`.
-Only those who may handle the app's files (its owner and its organization's members) start, cancel or retry a run, even where an `anyone` grant admits others (`403`); anyone who reaches the app reads it without results or file hashes.
-A linked app of the same organization starts, reads and cancels runs of its own ([Runs an app starts](#runs-an-app-starts)).
-
-**Step rows.** The pipeline run's record (the `pipelines` table of [the app group's tables](/protocol/storage/#an-app-groups-tables)) keeps only counters and flags per step, so completing a step rewrites a record whose size does not grow with its fan-out.
-Each step run's outputs, result and cache key live in a row of their own (the `stepItems` table, keyed `(pipeline run, step, index)`, so a step's rows are one range), written once when that run ends or is answered from the cache; every finished run has one, an empty one for a run that failed.
-The leader keeps each fan-out's runs in memory and reads no row twice.
-A step with fewer readable rows than it finished is flagged, and the leader fails a step that would be built from it with `ITEMS_UNREADABLE` rather than build from part of the data; apply never reads the rows except to drop them with the record.
-A record 1.0.0-rc.19 wrote, with the per-run data inline, is still read.
-
-**Modules.** A step may run a compute method of another package (`module: <package>[@<version>]`), pinned to the release resolved at install, so a newer release of the module changes nothing until the pipeline's own package is released again; uninstalling a pinned release is `409 MODULE_IN_USE`.
-The step runs under the app's owner, payer and file keys; only the compute component and its caps are the module's.
-
-**Pipelines only.** A package may ship pipeline files and no WASM at all: no app component and no compute component.
-It has no `self` module, so every step (or the pipeline) must name a module, and a step that names none is `MISSING_MODULE` at install; a module that is not installed is `UNKNOWN_MODULE`.
-Such a release is recorded as a compute-only one whose single part is its own `.mpk`, so an app of it has nothing to call, view or tick, answers no ABI, and runs its pipelines in the pinned modules.
-A package with an app component and pipelines but no compute component is held to the same rule.
-
-### Fan-out
-
-`forEach: inputs.x` makes one item per file of that input, `forEach: <step>.outputs` one per output file of that step in item order, and `forEach: <step>.results` one per result of that fan-out step (each a JSON value).
-No items skips the step, and more than `maxItems` fails it with `TOO_MANY_ITEMS` before any run starts.
-`batch: b` groups the items in order into runs of at most `b`, so a failed run fails all of its items.
-The runs start in waves: the first decision records how many runs the step will have, and a `more` decision starts the next indices while the step runs, so at most `maxParallel` of its runs are active and never more than the app has room for.
-A wave is also held to what the compute queue would grant now: the free places of the pool its runs go to, and the runs and fuel the payer's quotas leave.
-So a fan-out wider than its pool waits in its step, not in the queue, where a run would end `not-granted` after the queue timeout.
-A step with no run active still starts one, so a step never waits on itself and a pool with no job node still ends that run `not-granted`.
-Run ids are `<run>.<step>.<index>`, so a decision repeated after a change of leader changes nothing.
-The input order of a fan-out run is the step's `inputs` references in the order written, with the run's item files where `item` stands, or first when `item` is not listed.
-A step with no `inputs` gets just its item files.
-In `args`, `item` is the item: a result's JSON value, or a file's id (a list of them when `batch` is above 1).
-`<step>.outputs` and `<step>.results` are always in item order, whatever order the runs ended in.
-`collect: <fan-out step>.outputs` is one run whose inputs are all of that step's outputs in item order, then the step's other `inputs`.
-A step keeps its results only while they total at most 1 MiB (`MAX_STEP_RESULTS_BYTES`); past that it still succeeds, but a step that refers to `<step>.results` fails with `RESULTS_TOO_LARGE`.
-`allowFailures` (a count, or a percentage of the items rounded down) lets the step succeed with `failedItems` recorded and only the successful runs' outputs and results kept; one item over it, the step stops creating runs, cancels its active runs and fails.
-Without it any failed item does that.
-`failFast: true` on the pipeline cancels every other step at the first failed one and ends the run `failed`.
-A step's `pool` places its runs: they take places on that pool's job nodes only, and a run whose pool has no job node waits.
-A step without `pool` is placed by its memory, in the smallest pool that fits.
-A named pool is used only once every node runs this release; until then its runs are placed by memory.
-`GET /apps/{app}/pipeline-runs/{run}` answers the record, `GET /apps/{app}/pipeline-runs` the recent ones, and `POST /apps/{app}/pipeline-runs/{run}/cancel` stops a run.
-Output sizes, hashes and step results are shown only to those who may list the app's files.
-
-### Step cache
-
-A step run whose compute component, method, arguments and input contents equal those of an earlier successful run in the same app reuses that run's outputs and result: it makes no run record, no job and no usage.
-Inputs are compared by the SHA-256 of their plaintext, so the same content under another file id is a hit; those hashes never leave the app.
-The leader makes the key when it builds a run and looks it up before deciding the step; apply checks that the entry and every output are still held and takes the hit as a finished run.
-`cache: false` on a step turns it off for that step.
-Modules are assumed deterministic for equal inputs, so a module whose output varies must be run with `cache: false`.
-Caps are not part of the key: an output that succeeded under some caps is the same under any, which is what lets a retry with raised limits reuse the items that already succeeded.
-The view shows `cached` per step (every run of it was a hit) and `cachedItems`, the items of a fan-out answered from the cache.
-An entry holds its outputs for at most 7 days after it was written or last used and the app keeps at most 4096; the oldest go first, judged by the timestamps of the applied entries, and the outputs then follow normal file retention.
-A start that names a file id the app does not hold answers `410 INPUT_EXPIRED`, which cannot tell a file that expired from one that never existed.
-
-### File retention
-
-A run started once the logged cluster version brings `fileRetention` (and `finalOutputsOnly`, which gives it its final steps) releases its files by these rules, judged on the timestamps of the applied entries, never a node's clock.
-A released file loses the run's reference and is then forgotten by the [blob retention](/protocol/blobs/) once nothing else refers to it, an hour later (`BLOB_IDLE_MS`).
-Its quota is given back when the leader collects it.
-
-| Files | Held until |
-| --- | --- |
-| Inputs | at least 24 hours after the run ended (`INPUT_RETRY_WINDOW_MS`, then the idle hour), so a retry inside that window finds them; a retry holds them again for its own run |
-| Outputs of a step the pipeline's `outputs` names (the final outputs; a pipeline with no `outputs` has none) | the app's `resultDays` after the run ended: 1 to 90, 7 (`DEFAULT_RESULT_DAYS`) until set; see below |
-| Outputs of every other step (intermediates) | the end of the run; the [step cache](#step-cache) holds a cached step's outputs on for its own 7 days and no longer |
-
-An app's owner, or whoever manages its organization's apps, sets `resultDays` for every pipeline of the app (`PUT /apps/{app}/pipeline-settings`, a passkey step-up over `{ resultDays }`, `meroctl cloud compute pipeline settings`).
-It is one `componentResultDays` entry in the app's log, and a sweep reads the value current when it runs: shortening it releases results already older than the new value at the next sweep, lengthening it keeps the results not yet released.
-Inputs keep their 24 hours whatever it says.
-The route answers `409 FEATURE_NOT_ACTIVE` below the cluster version that brings `fileRetention`.
-
-A run started once the cluster version brings `runScopedFiles` keeps its inputs and intermediates [with the run](/protocol/blobs/#run-scoped-files): no backup or recovery file carries them, and they read as lost once the inputs are released.
-The final outputs are the app's own files and are backed up as any other.
-The step cache keeps only runs whose outputs are final: an intermediate output is never reused by another run, so a retry computes the intermediates again.
-
-A record that is dropped before its time (the last 64 finished runs are kept) releases what it still holds, once.
-A run started before the cluster version brings `fileRetention` holds its inputs and outputs until its record is dropped.
-
-The leader checks each app it leads and logs a `componentSweep` entry at most every 15 minutes (`SWEEP_EVERY_MS`), when an idle blob, a cache entry or a finished run's hold is due, so an app that records nothing else still expires its files.
-This holds for a compute-only app too, whose collected files give their quota back the same way.
-
-### Retries
-
-Below the pipeline a step run is already retried by the run driver: a lost job node, or an attempt that is refused or fails attestation, gets up to three attempts, and the lost ones are unbilled.
-A fuel, memory, trap or app-error failure is final for that run and is never retried automatically.
-`POST /apps/{app}/pipeline-runs/{run}/retry { limits?, maxUsage? }` starts a new pipeline run from an ended one: the same pipeline at the same release version, hash and compute component (even if the app upgraded since), the same inputs and params, `retryOf` set, and the given per-step limits replacing the pipeline's own for those fields.
-An override above the method's cap is `400 LIMIT_EXCEEDS_CAP` and a step the pipeline lacks is `400 BAD_LIMITS`; a run that is still running is `409 STILL_RUNNING`.
-Steps and items that succeeded before and made final outputs are step cache hits and cost nothing; a step whose outputs are intermediates runs again, because those files go with the retried run ([run-scoped files](/protocol/blobs/#run-scoped-files)) and no other run reads them.
-The cache key leaves caps out so that raising a limit does not miss a final output that is already cached.
-The inputs are held for at least [24 hours](#file-retention) after the run ended; a retry of a run whose record is gone, or whose input was forgotten, answers `410 INPUT_EXPIRED`.
-
-### Usage budget
-
-`maxUsage { fuel, wallMs }` (each a decimal string above zero, else `400 BAD_MAX_USAGE`) on a start or retry is a budget for the whole run, counted in the resources the jobs use.
-`wallMs` is the total of the jobs' own wall time, a resource like fuel, and not the clock's elapsed time; a job's wall cap is whole seconds, so the budget is spent in whole seconds of it.
-A person may leave it out. A start or retry by an [API key](/protocol/identities/#pipeline-keys) or by [an app](#runs-an-app-starts) must give it (`400 MAX_USAGE_REQUIRED`).
-The budget is the caller's own ceiling on one run: the node sets no limit on it, so it is not a budget over a key's or an app's runs.
-It waits for the cluster version that brings `pipelineUsageBudget` (`409 FEATURE_NOT_ACTIVE`), and the start answers the pipeline's `worstCase { fuel, wallMs }` at its caps.
-The budget stops admission and does not refuse the plan: a run whose `worstCase` is above `maxUsage` still starts.
-
-The budget is enforced inside each job.
-What is left of it is the budget, less what the jobs that ended used, less what the jobs still running were granted.
-A job starts with `fuel = min(its cap, fuel left)` and `wall = min(its cap, wall left)`, so parallel jobs can never jointly exceed the budget.
-Its granted caps are held while it runs and, when it ends, it gives back what it did not use.
-A job charges every attempt it made, each cut to that attempt's grant.
-Only its last attempt, and only when the run's final carries that attempt's signed report (a job's own outcome, or a wall-capped `timeout`), is charged what it used: the fuel its report says, and the time the logged entries put between its start and its end (the first attempt starts at the grant, so it counts the wait for a job node, which errs on the safe side).
-A report has no wall figure, and the CPU time it does carry is not what a waiting job holds.
-Every other attempt is charged its whole grant of fuel and wall time: one that ended in a retry, whose job node may run on to its caps after the leader gave it up, and a last one whose final carries no report (lost, out of time by the deadline, the quota, a final too large, stopped by the leader's cancel).
-A job that ran to its wall cap, or that its cancel stopped, reports its whole granted fuel: the engine cannot know how much less it burned ([What host work costs](/protocol/limits/#what-host-work-costs)).
-A retry holds one more grant while it runs: when the budget has none to hold, the retry is refused and the job ends `timeout`.
-When the run ends, what its jobs still hold is freed, and a job that ends after that still counts what it used.
-A job that would get no fuel or less than a second of wall time is not started.
-While running jobs hold part of the budget a step waits for them to end; when nothing is left and nothing is held, the step is failed with `BUDGET_EXHAUSTED`: the jobs already going finish, no more start, dependents are `upstreamFailed` and the run ends `failed`.
-A job that reaches its wall cap ends `Failed{timeout}`.
-Cached runs cost nothing.
-Apply judges the same sums from the record alone and refuses a decision that grants more than is left.
-The usage a job's report signs is trusted from an attested job node: the budget only checks it from above (never more than the grant) and does not meter a job node that reports less than it used.
-Wall time is charged from the timestamps the leader logs, so a leader whose clock steps back charges less wall time than passed; the grant bounds each attempt's charge, so a run still never holds more than its grant per attempt.
-The budget is per run: a ceiling per API key, account or organization is for the operator's tooling to keep, not for the node.
-The view shows `usage` (`maxUsage`, `worstCase`) and `usageSoFar`.
-A run that started before the cluster brought the feature keeps its `maxCost`, `cost` and `costSoFar` and the rules it started under.
-
-### Runs an app starts
-
-An app uses another app's pipelines as it uses its methods: a [synchronous cross-app call](/protocol/xcall/#synchronous-calls-and-views) naming the pipeline app, which the node answers itself.
-`calimero_sdk::pipeline` makes the three of them.
-
-| Method | Kind | Arguments | Answer |
-| --- | --- | --- | --- |
-| `pipeline.start` | call | `{ pipeline, start: { inputs?, params?, maxUsage?, idempotencyKey? } }` | `{ run, worstCase? }`, as the start route |
-| `pipeline.get` | view | `{ run }` | the run, as `GET /apps/{app}/pipeline-runs/{run}` shows it to those who handle the app's files |
-| `pipeline.cancel` | call | `{ run }` | `null` |
-
-A method name holds no dot in an app's ABI, so these are never a method of the target.
-The node admits the calling app on the latest system state: the pipeline app must be linked under one of its references, created with it or attached by whoever manages both (`403 FORBIDDEN` otherwise), and both must be in one organization.
-It judges the app alone: a person's [delegation](/protocol/xcall/#as-the-person) never applies, and a read-only member's run views a run but starts and cancels none.
-The run's `caller` is `{ "kind": "app", "app": <the calling app> }`.
-The app reads and cancels only the runs it started; any other run is `404`, as an unknown one.
-It sees its run's results and file hashes, since it chose the run's inputs and the owner linked it to do so.
-It may use any file the pipeline app holds whose id it knows, and no file of its own: another id is `410 INPUT_EXPIRED`.
-The pipeline app's payer pays, `maxUsage` is [required](#usage-budget) (a ceiling the calling app chooses, not a budget the node sets), and the app counts against the pipeline app's 8 running runs.
-
-An `idempotencyKey` is the calling app's own: the same string from a person or another app starts another run.
-Without one, the node uses the call's own key, derived from the calling run's, so a re-run of the calling method answers the run it already started.
-A start whose answer outlasts the calling run's wait (3 s) may still be logged, and the retry answers it.
-An answer over 1 MiB is refused like any synchronous call's, so a run with very many outputs is read through the pipeline app's own routes.
-
-A start by an app is in the pipeline app's log only from the cluster version that brings `pipelineAppCaller`: below it the start is refused `409 FEATURE_NOT_ACTIVE`.
-
-### Validate and estimate
-
-Both are reads: nothing is logged and nothing is stored.
-`POST /pipelines/validate { source, package?, version? }` lists every problem of a pipeline source, each with its `path` and stable `code`.
-Alone it judges the structure; with a release the caller sees (`404` otherwise) it also checks against what installing that release would build: its compute methods as `self`, its module pins resolved as install resolves them, and the cluster's pools.
-That check, like install, also refuses an input's `maxItems` above the 1,024 files one start takes (`BAD_MAX_ITEMS`).
-A valid answer carries the canonical pipeline, `worstCaseFuel` and, with a price table, `worstCaseCost`.
-`POST /apps/{app}/pipelines/{name}/estimate` answers the runs, fuel and cost per step for the file counts given (ids are only counted, never checked for being held).
-A `forEach` over `inputs.x` makes `ceil(min(count, maxItems) / batch)` runs, and one over a step's outputs keeps `maxItems`; with no counts it is the worst case.
-
-### Events, receipts and exports
-
-`GET /apps/{app}/pipeline-runs/{run}/events` is a server-sent event stream, open to whoever may read the run: a `snapshot`, then `run` and `step` events as the run moves, then `end`, and the stream closes.
-The events carry metadata only, never results or file ids; the node polls the run's strong view every 500 ms and diffs it, so a follower answers through the leader.
-A node serves at most 64 subscribers per app (`429 TOO_MANY_SUBSCRIBERS`), and a stream lasts at most an hour.
-
-`GET /apps/{app}/pipeline-runs/{run}/receipt` answers, once the run ended (`409 RUN_NOT_ENDED` before), `{ receipt, node, signature }`: the run's pipeline hash, the modules by compute hash, each input's size and hash, and per step run the attempt, the job node, its job key, the assignment digest, the hash of its signed report, its signature, outputs and usage (cached runs name their cache key), signed by the answering node's receipt key over `"calimero.pipeline.receipt.v1\0" ‖ JCS(receipt)`.
-Only those who may handle the app's files read it.
-
-Only a run's final outputs leave the cluster: the files of the steps the pipeline's `outputs` names.
-The API names those steps on the start request, and the app's leader keeps them as `finalSteps` on the logged `pipelineStart` only when its logged cluster version brings `finalOutputsOnly`.
-Apply then sets `FileSeal::held` on the run's input files and on the outputs of every other step (a cache hit's included), and on all outputs when `outputs` is absent.
-A step's outputs it hands out count in `FileSeal::final_refs` while the run's record exists, and a file leaves when it is not held or some run record counts it final, so another run's use of it as an input or an intermediate does not hide it.
-A done final that arrives after its step settled, or after its run record is gone, is held.
-A held file that leaves no more answers `404` to an export as for an id the app does not hold, to every caller, and the app's own code sees it as missing.
-Held files count toward the app's file cap.
-A new run takes a file as an input only if it may leave, or it is a held upload of the caller's own (`FileSeal::named_by`; a pipeline key's uploads are its own, not its person's): the API checks it against the leader's record and `pipelineStart` judges it again in apply, so no pipeline passes another run's intermediate output, or another member's upload a run holds, on as a final output.
-A file is named by its bytes, so a step that writes its input back out makes the very file the caller uploaded, which is then also a held output; it stays the uploader's to name, who has its bytes already, on a `pipelineStart` the leader logged with `ownUploads` (from the cluster version that brings `ownUploadsAsInputs`). An entry without the flag refuses any run's output, as before.
-An app's own `runs.start` takes only files that may leave.
-A run's view shows the `result` and `results` of the steps it hands out only, as it shows their files.
-Steps still read held files as inputs inside the run.
-An output leaves the cluster over its requester's attested sealed channel: `POST /apps/{app}/export/{ref}` streams the file, and the client checks the segment list against the id, every segment against its hash, and the size and SHA-256 at the end before it accepts the file (`meroctl app export --ref` writes `<target>.part` and moves it into place only then).
-An account may export 30 times a minute per node (`429 TOO_MANY_EXPORTS`).
-
 ## Usage and billing
 
 The job node measures CPU seconds, peak memory times wall time (GiB-seconds) and fuel used, and signs them in its report.
 Every attempt that left a signed report that holds up is charged what it signed, however the run ended: done, an app failure, a cancel the payer asked for, an attempt that ran until its wall cap (its job node signs a `timeout` report and the run ends `timeout`), the leader's deadline or a cancel after the report came, outputs over the file quota, a final too large.
 A report that does not hold up (it names a log, cancels unasked, passes the run's caps, or its outputs do not match what it signed or do not fit) is not charged: its attempt is lost and retried, and counts as unaccounted like a silent one, so a job node's failure never costs the payer.
-The leader ends a wall-capped run itself, as `timeout`; from the cluster version that brings `signedTimeouts` its final carries the job node's signed `timeout` report and that report's usage (replicas verify it as they verify a job's outcome), so the run's record, its result method's `usage` and its pipeline receipt state exactly what the counters charge, and a payer can check the job signed it. Below that version the final carries no report, and a leader of an earlier release, which cannot decode the reason, reads the attempt as lost as before.
+The leader ends a wall-capped run itself, as `timeout`; from the cluster version that brings `signedTimeouts` its final carries the job node's signed `timeout` report and that report's usage (replicas verify it as they verify a job's outcome), so the run's record and its result method's `usage` state exactly what the counters charge, and a payer can check the job signed it. Below that version the final carries no report, and a leader of an earlier release, which cannot decode the reason, reads the attempt as lost as before.
 It is added to `calimero_app_compute_cpu_seconds_total`, `calimero_app_compute_gib_seconds_total` and `calimero_app_compute_fuel_total` (labels `app`, `org`, `developer`) by the node that built the entry leaving the attempt behind (the next attempt, by its assignment digest, or the run's final, by its `idTerm`, which only one leader mints), once the run's record shows that entry applied, so exactly one node counts it and an answer lost to a retry or a leader change does not lose it.
 A run whose last attempt left a report that holds up counts one call in `calimero_app_calls_total{kind="compute"}`; an attempt left behind with no such report counts in `calimero_app_compute_unaccounted_attempts_total`.
 The run's final states the usage the counters charge for its last attempt whenever it carries that attempt's report: a job's outcome, or a wall-capped `timeout`.
-The other leader outcomes record none: one by the deadline (no report came), the quota, a final too large, or the leader's cancel is charged the signed report the leader holds, if any, so its receipt does not state it.
+The other leader outcomes record none: one by the deadline (no report came), the quota, a final too large, or the leader's cancel is charged the signed report the leader holds, if any.
 
 Not covered, so neither charged nor counted as unaccounted:
 
@@ -639,9 +474,9 @@ A job node exposes no usage series.
 | Fuel of a run | 10^12 | `MAX_COMPUTE_FUEL` |
 | Arguments of a start | 64 KiB | `MAX_COMPUTE_ARGS_BYTES` |
 | Inputs of a run | 64 files, 2 GiB in all | `MAX_RUN_INPUTS`, `MAX_RUN_INPUT_BYTES` |
-| Inputs of a run a pipeline builds | 10,000 files, 2 GiB in all | `MAX_PIPELINE_RUN_INPUTS`, `MAX_RUN_INPUT_BYTES` |
 | Inputs of a job's step | 10,000 files by selector, 64 written; 40,000 rows and ids in a tick | `MAX_START_INPUTS`, `MAX_TICK_START_INPUTS` |
 | Output ids a job's step rows keep | 50,000 | `MAX_JOB_KEPT_OUTPUTS` |
+| Done steps a resumed job inherits | 256, with 10,000 outputs in all | `MAX_INHERITED_STEPS`, `MAX_INHERITED_OUTPUTS` |
 | One file (input or output) | 2 GiB | `MAX_FILE_BYTES` |
 | All files written by one compute run | 2 GiB | `MAX_COMPUTE_FILE_BYTES` |
 | All files written by one call | 64 MiB | `MAX_RUN_FILE_BYTES` |
@@ -843,7 +678,7 @@ Code: `component/runs.rs`.
 - `runs.start` puts `Outcome::compute_starts` (and `compute_cancels`) in the outcome, and the node fills the app's `owner` (`Outcome::name_owner`).
 - The leader reads the payer from fresh system state when it acquires.
 - A read-only member's call that starts or cancels a run is refused like one that writes keys.
-- `apply` (status `Ok` only) writes a `RunRecord` to the `runs` table ([the app group's tables](/protocol/storage/#an-app-groups-tables), indexed by the pipeline run and step it belongs to) and adds the id to `ComponentHead::active_runs`.
+- `apply` (status `Ok` only) writes a `RunRecord` to the `runs` table ([the app group's tables](/protocol/storage/#an-app-groups-tables)) and adds the id to `ComponentHead::active_runs`.
 - A start past `MAX_ACTIVE_RUNS`, or of a known id, is dropped; `finished_runs` keeps the last `FINISHED_RUNS_KEPT` ids.
 - `RunRecord::compute_bundle` is `ComponentHead::compute_bundle`, set by the app log's `Init` or `Upgrade` entry; apply never reads system state for it.
 - A record with no `compute_bundle` (from before compute components) means no compute component.
@@ -919,12 +754,12 @@ The export answers it `404`.
 **Pools.** `Fleet::pools` is set by `POST /ops/pools` (operator-signed `cluster / __set_pools / { pools }`), each with `runsPerNode` and `maxMemoryMib`.
 A job node's `NodeRecord::pool` places it (empty is `DEFAULT_POOL`, `"standard"`), and a pool's capacity is its nodes times `runsPerNode` (`pool_capacity`).
 A node in a pool the cluster does not define adds no capacity.
-A run goes to the smallest pool that fits its memory (`pool_for`), or to the pool a pipeline step names (`AcquireRun { pool }`) when that pool fits its memory cap.
+A run goes to the smallest pool that fits its memory (`pool_for`),.
 `AcquireRun` refuses a run no pool fits (`RUN_NO_POOL`), and `pick_job` keeps only the slot's pool's nodes.
 `SetPools` refuses to remove a pool with job nodes or runs (`409 POOL_IN_USE`).
 With no pools defined, capacity is the registered job nodes times `RUNS_PER_JOB_NODE`.
 
-**Prices and quotas.** `Fleet::price_table` (`GET`/`POST /ops/prices`, `cluster / __set_price_table / { table }`) holds a `calimero_pipeline::PriceTable`.
+**Prices and quotas.** `Fleet::price_table` (`GET`/`POST /ops/prices`, `cluster / __set_price_table / { table }`) holds a `PriceTable`.
 `SetPriceTable` takes only `version` = current + 1 (`409 PRICE_VERSION`) and a nonzero fuel rate (`400 BAD_PRICES`).
 A payer's limits (`SystemState::payer_quotas`) are its override in `Fleet::org_quotas`, else the cluster's.
 `POST /ops/quotas` with `org` sets an override (`cluster / __set_org_quotas / { payer, quotas }`); a field set to `null` clears it.
@@ -1000,110 +835,3 @@ Every job-channel failure goes through `forget_job`.
 - Progress and the failure text (`final.message`) are shown only to those who may list the app's files.
 - Both run routes are the reserved view `__run` answered by the leader (`Node::run_view`, one `run_json`); the list is `AppMachine::runs_page`.
 - The list's `before` cursor is `startTsMs:run`, bounded by `MAX_RUNS_CURSOR_BYTES`.
-
-### Pipeline runs
-
-Code: `component/pipelines.rs` (apply), `node/component/compute/pipelines.rs` (leader loop), `api/pipelines.rs` (routes).
-
-#### Records
-
-A compute-only app's group gets an `init` entry with no outcome (`init_compute_only`), so it has the component executor that holds files.
-`PipelineRun` (the `pipelines` table) fixes the release `version`, the pipeline `hash`, the compute component and `modules` at start, with the bound `inputs`, `params`, `caller` and `payer`.
-A start with an idempotency key stores the key's hash (over the caller and the key) as `key`, and the `pipelineKeys` table maps it to the run until the run is dropped: another start with that key is refused with `KEY_TAKEN`, which the API answers with the first run. Run ids stay random, so a dropped run's id, whose step runs the app keeps longer, is never reused.
-It also names its `secretParams`, the params the pipeline declares `secret`: `run_json` and `build_receipt` show each as `{ hmacSha256 }` (`shown_params`), and only the node's own retry and idempotency check read `__pipeline_run` with `secrets: true` for the values.
-Per step a `StepState` keeps counters and flags only (`status`, `started`, `fan`, `finished`, `failed_items`, `cost`, `run_cost`, `capped`, `results_bytes`, `results_too_large`, `reason`).
-The head keeps `active_pipelines` (at most `MAX_ACTIVE_PIPELINE_RUNS`) and the last `FINISHED_PIPELINE_RUNS_KEPT` finished ids.
-A run's `retention` (`Retention`: which holds were released) is set by the leader beside the run's `final_steps` (from the pipeline's `outputs`); `settle_pipeline` releases the intermediates at the run's end, and `ComponentCmd::Sweep` (`sweep_pipelines`) the inputs and the final outputs when their time came (the outputs by `ComponentHead::result_days`, set by `ComponentCmd::ResultDays`).
-
-Item rows (the `stepItems` table, key `(pipeline run, step, index)`) hold `ItemRow { cached_key, outputs, result }`.
-A run's id is `run_id(pipeline, step, index)` and `RunRecord::pipeline` carries the index, so a run's end finds its row without a search.
-`StepState::cached_count` and `cached_items` are counters.
-
-- `AppMachine::pipeline_run` fills each step's `runs`, `run_outputs`, `run_results` and `cached_keys` from the rows, stopping after `finished` of them.
-- `pipeline_head` is the record without them; the leader's loop, the list view, the events view and a retry read it, and the loop fills only the steps it needs (`fill_steps`).
-- Apply reads the record alone and never stores those fields.
-- A step with fewer readable rows than `finished` is flagged `items_unreadable`, and `plan` fails a step built from it with `ITEMS_UNREADABLE`.
-- Dropping an ended run's record deletes its item rows and releases their output pins in the same apply.
-- A record from 1.0.0-rc.19 (per-run data inline, no `started`) is read through `StepStateRepr`; its finished runs count as `legacy_items`, which `fill` and `drop_step_items` take as found.
-
-#### Entries
-
-| Entry | Applies |
-| --- | --- |
-| `pipelineStart` | Pins every input (+1) and, with `finalSteps`, holds them; refused for a known id, a full app or an input that is not a held file |
-| `pipelineStep { run, step, decision }` | A `StepVerdict`: `Start`, `More`, `Skipped`, `UpstreamFailed`, `Cancelled` or `Failed { reason }`; a pending step takes its first decision only |
-| `pipelineCancel` | Flags the run and its active step runs |
-
-- `Start` writes one `RunRecord` per run (no result method) and records `fan: { total, items, batch, allowed }`.
-- `More` is accepted only while the step runs, for the next indices below `total`, until failures pass `allowed`.
-- A start the app's `MAX_ACTIVE_RUNS` cannot hold, or after a cancel or a failFast stop, changes nothing; one that can never work fails the step.
-- `Failed` is also accepted for a running fan-out with runs left to create.
-- `apply_compute_final` settles a linked run's step in the same apply: it pins and keeps the outputs and result per index, holds them unless the run's `finalSteps` names the step, and counts failed or cancelled items.
-- A result is kept up to `MAX_STEP_RESULT_BYTES`, and a step's together up to `MAX_STEP_RESULTS_BYTES` (else `results_too_large`).
-- A step is `succeeded` once every run is final and `failed_items` is at most `fan.allowed` (zero while the run is cancelled or stopping).
-- `PipelineRun::fail_fast` makes the first failed step set `stopping`, cancel pending steps and flag running steps' runs.
-
-#### The leader's loop
-
-`Node::drive_pipelines` runs beside `drive_runs` and is stateless: `plan` decides every pending step from the records and a hint read before it, the `QueueRoom` the system state's `queue_room` answers for the app's payer, less the app's runs not queued yet.
-It also decides the next `More` wave of each running fan-out: `maxParallel` less its active runs, bounded by the app's room, by what the queue would grant runs of the step's caps and pool (at least one when the step has none active) and by `MAX_STEP_RUNS`.
-The hint is the leader's local read and only sizes a wave: apply never reads the queue, so a stale read makes a wave smaller, or lets a run wait in the queue, and changes nothing a replica computes.
-A wave is cut so its encoded runs stay within `MAX_DECISION_RUNS_BYTES`; a run that alone cannot fit fails the step with `RUN_TOO_LARGE`.
-A decision is proposed only while it still applies (the step pending, or the fan-out's next index unchanged).
-The leader keeps each fan-out's runs in memory by (group, pipeline run, step), so no item row is read twice.
-A pipeline whose definition is gone (`pipeline_by_hash` answers 404) gets `Failed{PIPELINE_UNAVAILABLE}` for its unstarted or unfinished steps.
-The only caches are of immutable data: `Node::pipeline_by_hash` and `caps_of_component`, read from the ABI with `abi_of` without compiling.
-
-- `build_step` builds a step's runs: in `args`, `params.x` becomes the run's value or the default and `<step>.result` that step's result as JSON; no `args` is no bytes.
-- A step's inputs (`inputs.x`, `<step>.outputs`) are deduplicated and at most `MAX_PIPELINE_RUN_INPUTS`.
-- A module step (`bundle_of`) uses that module's caps and sets `StepRun::compute_bundle`; apply accepts only a bundle the run pinned (`UNKNOWN_MODULE`).
-- A step's `pool` goes `StepRun::pool` → `RunRecord::pool` → `AcquireRun { pool }`; the leader proposes it only while `Node::nodes_behind_release` is empty.
-- A run with no result method ends with an empty result outcome and prepares nothing on the replica engine.
-
-#### Routes
-
-- Start, cancel and retry need `api::may_handle_files` (`403 FORBIDDEN` otherwise).
-- An app's `pipeline.start`, `pipeline.get` and `pipeline.cancel` are routed by `NodeXcall` to `api::pipelines::for_app`, which judges the link (`linked_app`) and shares the start (`start_launch`) with the route.
-- Start and cancel travel to the leader as the host commands `__pipeline_start` and `__pipeline_cancel`; reads use the reserved view `__pipeline_run` (`PIPELINE_VIEW`).
-- **Retry** (`api/pipelines.rs::retry`) refuses a running run (`STILL_RUNNING`), checks `limits` with `check_limits` and starts through the same `start_launch` as a start.
-  `retry_of` and per-step `limits` (`calimero_pipeline::Limits`) are applied in `build_step` with `Limits::overridden_by`, then clamped to the caps; apply refuses limits for a step the run lacks.
-- **Validate** (any signed-in account; `Node::validate_pipeline`) checks against the `Env` install builds (`packages/pipelines.rs::env_for`, `resolve_modules`, `pool_ceilings`).
-  A release the caller does not see (`sees_release`) is `404`, and `package` or `version` alone is `400 BAD_RELEASE`.
-- **Estimate** uses the start's gate (`may_run`) and answers `calimero_pipeline::estimate`; both `inputs` and `counts`, or an undeclared input, is `400 BAD_INPUTS`.
-- **Events** (`api/pipeline_events.rs`) are `calimero_client::pipeline_events` built by `RunProgress::from_view` from `__pipeline_run` with `files: false`.
-  They poll every `PIPELINE_EVENTS_POLL` and cap at `MAX_RUN_SUBSCRIBERS_PER_APP` (`Node::pipeline_subscribers`) and `PIPELINE_EVENTS_MAX_SECS`, with a keep-alive every 15 s.
-  Access is judged when the stream opens; a `503` view is retried on the next poll, and any other error ends the stream.
-
-#### Receipts
-
-- A linked run's final writes a `StepRunProof` (`component/proofs.rs`, the `stepProofs` table by step run id); a leader-ended run's proof has no report fields, except a wall-capped `failed:timeout`, whose proof carries the job's signed `timeout` report and its usage like a job's outcome (`SIGNED_LEADER_REASONS` in `calimero_client::receipt`, which every client's verifier lists).
-- Proofs go with the pipeline run's record (`drop_step_proofs`), so they outlive the `RunRecord`s.
-- A cached run has no proof; its item row keeps its cache key.
-- `PipelineRun::input_files` records each input's size and hash at start.
-- `api/pipeline_receipt.rs` reads both through `__pipeline_run` with `receipt: true` and answers a `calimero_client::receipt::PipelineReceipt` signed by `Node::sign_pipeline_receipt` over `receipt_message`.
-- `?version=2` (`ReceiptQuery`, else `400 BAD_VERSION`) adds each proof's `JobEvidence` (the `jobReports` table, kept apart so the proof row keeps its old shape) and `jobAttestations`.
-- `computeAttempt` carries `AttemptEntry::job_attestation` only for a pipeline's run, only while `Node::replicas_take_logs`, and only while the run keeps none for that job key.
-- A linked final writes that attestation once per pipeline run and job key (the `jobAttestations` table, by `(pipeline run, job key)`).
-- The view adds evidence only when asked (`evidence: true`), so an API node on the previous release still reads the answer.
-- The client checks it with `calimero_client::receipt::verify_job_reports` and `Client::verify_receipt`.
-
-#### Usage budget
-
-`PipelineRun::usage` is a `UsageCap { maxUsage, worstCase }` (each a `Units { fuel, wallMs }`), written by the start route.
-`PipelineRun::usage_so_far` sums what ended jobs charged (`charged_usage`, added in `settle_step_run`; `Final::carries_report` decides whether the last attempt is charged its report or its grant) and `usage_held` what running jobs hold: a grant when apply starts a wave, one more for each retry (`hold_retry`, refused with `BUDGET_EXHAUSTED` when the budget has none), all released in `settle_step_run` and zeroed when the run ends (`settle_pipeline`).
-`plan` cuts each wave with `Budget::afford`, then `Budget::spend` cuts each run's caps to what is left, and `Failed{BUDGET_EXHAUSTED}` is added for the step only when nothing is left and nothing is held.
-Apply refuses a `Start` or `More` whose granted caps pass what is left and takes `Failed{BUDGET_EXHAUSTED}` on a running step as `StepState::capped`.
-A run that started with a `CostCap` (`PipelineRun::cost`) keeps the rules it started under.
-
-#### Step cache
-
-Code: `component/step_cache.rs`.
-
-- The `stepCache` table ([the app group's tables](/protocol/storage/#an-app-groups-tables)) holds `CacheEntry { outputs, result, ts_ms, source_run, seq }` by key; its `age` index orders them by `seq`, which the head's `cache_seq` raises with each write or use, so the oldest is the index's first.
-- `cache_key` is the SHA-256 of the JCS of compute bundle, method, args hash and each input's plaintext SHA-256 in order.
-- `build_step` puts it in `StepRun::cache_key` (none for `cache: false` or an input of unknown content), `RunRecord::cache_key` carries it, and apply never recomputes it.
-- A linked run that ends done writes or refreshes its entry and pins its outputs; a result past `MAX_STEP_RESULT_BYTES` is not cached.
-- `plan` puts hits (`CacheView::hit`) in `Start`/`More` `cached: [{ index, key }]`; hits cost no room, and a wave ends at the first miss past its size.
-- Apply takes hits as finished runs in index order; a hit whose entry or outputs are gone ends the wave there (`CACHE_GONE` if first).
-- `expire_step_cache` drops entries past `MAX_CACHE_ENTRIES` or `CACHE_TTL_MS`, at most `CACHE_EXPIRY_STEP` per entry; a hit moves its entry last.
-- `StepState::is_cached` and `cached_items` feed `cached` and `cachedItems`; a start answers `503 UNAVAILABLE` when the leader does not answer.

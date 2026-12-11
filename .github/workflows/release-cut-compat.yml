@@ -1,0 +1,50 @@
+name: Release cut compatibility
+
+# A pull request titled `chore(release): cut X.Y.Z` publishes a candidate when it merges.
+# This prints what that candidate breaks for the clusters on the release before it (the
+# hard cutovers compat.yaml declares since then, and whether `upgrade_from` lists it), and
+# fails a flag day the PR body does not acknowledge: RELEASING.md, "Cutting a flag day";
+# scripts/release-cut.py check-compat. Any other title passes in seconds, so this can be a
+# required check.
+on:
+  pull_request:
+    # `edited`: adding the acknowledgement to the body runs it again.
+    types:
+      - opened
+      - edited
+      - reopened
+      - synchronize
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  cut-compat:
+    name: Release cut compatibility
+    # The PR run read the body; a queue run has none, and a skipped job passes the check.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The previous release is the highest tag below the cut's name, so every tag is read,
+      # not only those the shallow checkout carries.
+      - name: Check what the cut breaks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$REPO/tags?per_page=100" --jq '.[].name' > "$RUNNER_TEMP/tags"
+          python3 scripts/release-cut.py check-compat --subject "$PR_TITLE" --tags "$RUNNER_TEMP/tags"

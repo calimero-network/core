@@ -98,13 +98,11 @@ def sync_detailed(
     """Export one file of the app
 
      The owner and the organization's members, 30 a minute per account (shared with the whole-app
-    export), held to the files routes' reach rules: an API key made for pipelines reaches only the files
-    of its pipelines (`404` for another), and a key scoped to methods without `__blob` is `403`. One
-    file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does
-    not hold, one held by another app, a run-scoped one and one that may not leave are `404`. The stream
-    stops when the caller stops being a member, or when the file becomes run-scoped. A node streams at
-    most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429
-    RATE_LIMITED`, with `Retry-After`).
+    export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`.
+    One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app
+    does not hold, one held by another app and one that may not leave are `404`. The stream stops when
+    the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file
+    exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`).
 
     **Who:** signed in (a session or an API key).
 
@@ -141,13 +139,11 @@ def sync(
     """Export one file of the app
 
      The owner and the organization's members, 30 a minute per account (shared with the whole-app
-    export), held to the files routes' reach rules: an API key made for pipelines reaches only the files
-    of its pipelines (`404` for another), and a key scoped to methods without `__blob` is `403`. One
-    file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does
-    not hold, one held by another app, a run-scoped one and one that may not leave are `404`. The stream
-    stops when the caller stops being a member, or when the file becomes run-scoped. A node streams at
-    most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429
-    RATE_LIMITED`, with `Retry-After`).
+    export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`.
+    One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app
+    does not hold, one held by another app and one that may not leave are `404`. The stream stops when
+    the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file
+    exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`).
 
     **Who:** signed in (a session or an API key).
 
@@ -179,13 +175,11 @@ async def asyncio_detailed(
     """Export one file of the app
 
      The owner and the organization's members, 30 a minute per account (shared with the whole-app
-    export), held to the files routes' reach rules: an API key made for pipelines reaches only the files
-    of its pipelines (`404` for another), and a key scoped to methods without `__blob` is `403`. One
-    file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does
-    not hold, one held by another app, a run-scoped one and one that may not leave are `404`. The stream
-    stops when the caller stops being a member, or when the file becomes run-scoped. A node streams at
-    most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429
-    RATE_LIMITED`, with `Retry-After`).
+    export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`.
+    One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app
+    does not hold, one held by another app and one that may not leave are `404`. The stream stops when
+    the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file
+    exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`).
 
     **Who:** signed in (a session or an API key).
 
@@ -220,13 +214,11 @@ async def asyncio(
     """Export one file of the app
 
      The owner and the organization's members, 30 a minute per account (shared with the whole-app
-    export), held to the files routes' reach rules: an API key made for pipelines reaches only the files
-    of its pipelines (`404` for another), and a key scoped to methods without `__blob` is `403`. One
-    file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does
-    not hold, one held by another app, a run-scoped one and one that may not leave are `404`. The stream
-    stops when the caller stops being a member, or when the file becomes run-scoped. A node streams at
-    most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429
-    RATE_LIMITED`, with `Retry-After`).
+    export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`.
+    One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app
+    does not hold, one held by another app and one that may not leave are `404`. The stream stops when
+    the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file
+    exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`).
 
     **Who:** signed in (a session or an API key).
 

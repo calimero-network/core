@@ -78,7 +78,7 @@ public struct CloudEvent: Sendable, Equatable {
     }
 
     /// The log index of an app's event (its `id` is `<index>:<seq>`), or
-    /// `nil` for an event with no such id (presence, a pipeline's events).
+    /// `nil` for an event with no such id (presence).
     public var index: Int? { Self.position(id)?.index }
 
     /// The event's place among the events of its log entry: one call may

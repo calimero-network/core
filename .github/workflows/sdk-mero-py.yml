@@ -35,6 +35,11 @@ on:
         type: boolean
         required: false
         default: true
+      candidate:
+        description: "A promotion: the candidate X.Y.Z-rc.N this rebuild of the final must match, the version aside (scripts/release-diff.py); empty: a cut"
+        type: string
+        required: false
+        default: ""
 
 defaults:
   run:
@@ -367,7 +372,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: VERSION
+          sparse-checkout: |
+            VERSION
+            scripts/release-diff.py
           sparse-checkout-cone-mode: false
           path: core
 
@@ -385,6 +392,8 @@ jobs:
           merge-multiple: true
 
       - name: Verify what is about to be published
+        env:
+          RELEASE: ${{ inputs.version }}
         run: |
           echo "Artifacts staged for PyPI:"
           ls -la dist/
@@ -405,8 +414,10 @@ jobs:
               missing=1
             fi
           done
-          # Every file is mero-py at core's VERSION (PEP 440: 1.0.0-rc.30 is 1.0.0rc30).
-          version=$(tr -d '[:space:]' < core/VERSION)
+          # Every file is mero-py at the release this run publishes (PEP 440:
+          # 1.0.0-rc.30 is 1.0.0rc30): the name release.yml gave it, stamped
+          # into the builds, else the VERSION the tree states.
+          version="${RELEASE:-$(tr -d '[:space:]' < core/VERSION)}"
           pep440=$(echo "$version" | sed -E 's/-rc\./rc/; s/-beta\./b/; s/-alpha\./a/')
           for file in dist/*; do
             case "$(basename "$file")" in
@@ -416,11 +427,30 @@ jobs:
           done
           exit $missing
 
+      # A promotion's rebuild of the final against the candidate PyPI serves:
+      # every file has its twin, and each matches it with the version, the
+      # .dist-info name, METADATA, RECORD, the sdist's PKG-INFO and the wheel
+      # SBOM's serialNumber and timestamp aside (scripts/release-diff.py). The
+      # extension module is not compared: it compiles VERSION in
+      # (src/lib.rs, `m.add("VERSION", ...)`), so its bytes move with the
+      # version's length; the sdist it is built from is compared in full.
+      - name: The rebuild is the candidate, the version aside
+        if: inputs.candidate != ''
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
+          RELEASE: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          python3 core/scripts/release-diff.py pypi --candidate "$CANDIDATE" --final "$RELEASE" \
+            --skip '*.so' --skip '*.pyd' dist/*
+
       - name: Publish to PyPI
         if: ${{ !inputs.dry-run }}
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: dist/
+          # A re-run, or a promotion dispatched again, resumes: PyPI refuses a file twice.
+          skip-existing: true
           # PyPI matches the publisher on this called workflow (job_workflow_ref)
           # but checks an attestation's signer against the caller, release.yml,
           # so a release's attestations are always refused (400). Off until PyPI

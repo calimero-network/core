@@ -388,7 +388,10 @@ async fn a_policy_change_needs_the_operators_signature() {
     let (_i, out) = leader
         .node
         .system
-        .write(calimero_node::stored::entry(&forged).unwrap())
+        .write(
+            calimero_node::stored::entry(&forged).unwrap(),
+            calimero_log::testing::soon(),
+        )
         .await
         .unwrap();
     assert!(calimero_node::system::output(&out).is_err());

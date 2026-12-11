@@ -62,18 +62,23 @@ It also keeps the [upgrade path](docs/src/content/docs/contribute/testing.mdx#up
 pointed at the latest published release:
 
 - **The pin.** `.github/upgrade-from` names the release every PR is rolled
-  forward from. Once a release's GitHub assets are published (`merod`,
-  `meroctl` tarballs, `SHA256SUMS`, `kv-store-test-fixture.mpk`),
-  set the pin to its tag in a follow-up PR (`chore(release): upgrade path from X`),
-  and at the latest in the next release PR, so cutting X+1 pins X if nothing did.
+  forward from. Once a cut's GitHub assets are published (`merod`,
+  `meroctl` tarballs, `SHA256SUMS`, `kv-store-test-fixture.mpk`), `release.yml`
+  opens `chore(release): upgrade path from X`, which sets the pin to its tag and
+  lists it in compat.yaml's `upgrade_from`; merge it before the next release PR,
+  so cutting X+1 is tested from X ([RELEASING.md, "The upgrade path pin"](RELEASING.md#the-upgrade-path-pin)).
   The `Upgrade path` job warns while a newer version is tagged.
 - **Hard cutovers.** A change the upgrade path cannot pass without wiping
   clusters is a breaking PR (`!` in its title, so the release notes list it as
   one) whose body says so ("no interop with earlier nodes ...; existing clusters
   are recreated"), and
   mdma's `release_compat` CUTOVERS gets the release. Its PR set the pin to
-  `hard-cutover: ...`; the release PR after it sets the pin back to a version
-  once the cutover release is published.
+  `hard-cutover: ...`; once the cut that carries it is published, its upgrade
+  path pull request sets the pin back to a version.
+- **Flag days.** A cut the release before cannot roll onto (a hard cutover since
+  it, or `upgrade_from` not listing it) fails `Release cut compatibility` until
+  its body says `Flag day accepted: <why>` and `Data: none carried` or
+  `Data: <the migration>` ([RELEASING.md, "Cutting a flag day"](RELEASING.md#cutting-a-flag-day)).
 
 ## Git hooks
 
@@ -189,6 +194,11 @@ Commit subjects and PR titles follow Conventional Commits; see
   merging your PR. This ensures clarity and smooth interaction.
 
 - As you update your PR, resolve each conversation.
+
+- A test that fails on your PR but has nothing to do with it is flaky: open an
+  issue for it that day, with the run's link, rather than re-running until it
+  passes. It is fixed or marked `#[ignore]` with the issue's URL within 48 hours
+  ([A flaky test](docs/src/content/docs/contribute/testing.mdx#in-ci)).
 
 - Once approved, we will "squash-and-merge" to keep the commit history clean.
 

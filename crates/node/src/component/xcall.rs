@@ -358,8 +358,7 @@ pub fn undeliverable(ids: &[String], blobs: &BlobTable, source: &str) -> Option<
 }
 
 /// The record of `id` when it is a file the app may send, and naming `source` too keeps it
-/// within [`MAX_REF_SOURCES`] origins: not a run's log, nor held in a pipeline run, nor
-/// run-scoped.
+/// within [`MAX_REF_SOURCES`] origins: not a run's log, nor held by a run.
 fn sendable<'a>(
     id: &str,
     blobs: &'a BlobTable,
@@ -367,7 +366,7 @@ fn sendable<'a>(
 ) -> Result<([u8; 32], &'a BlobRecord), &'static str> {
     let raw = parse_hex32(id).ok_or(UNRESOLVED_REF)?;
     let record = (blobs.records.get(&raw))
-        .filter(|r| !r.file.log && r.file.leaves() && r.file.scope.is_none())
+        .filter(|r| !r.file.log && r.file.leaves())
         .ok_or(UNRESOLVED_REF)?;
     if sources_overflow(&blobs.records, &raw, &[source.to_owned()]) {
         return Err(TOO_MANY_ORIGINS);

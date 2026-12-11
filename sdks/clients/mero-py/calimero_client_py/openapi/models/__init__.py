@@ -72,7 +72,6 @@ from .app_open_api import AppOpenApi
 from .app_origin_add_body import AppOriginAddBody
 from .app_origin_list import AppOriginList
 from .app_origin_remove_body import AppOriginRemoveBody
-from .app_pipeline_settings_set_body import AppPipelineSettingsSetBody
 from .app_restore import AppRestore
 from .app_restore_source import AppRestoreSource
 from .app_restored import AppRestored
@@ -216,6 +215,9 @@ from .consent_page_create_body_type_22_subject import ConsentPageCreateBodyType2
 from .consent_page_create_body_type_23 import ConsentPageCreateBodyType23
 from .consent_page_create_body_type_23_kind import ConsentPageCreateBodyType23Kind
 from .consent_page_create_body_type_23_subject import ConsentPageCreateBodyType23Subject
+from .consent_page_create_body_type_24 import ConsentPageCreateBodyType24
+from .consent_page_create_body_type_24_kind import ConsentPageCreateBodyType24Kind
+from .consent_page_create_body_type_24_subject import ConsentPageCreateBodyType24Subject
 from .consent_page_create_body_type_2_kind import ConsentPageCreateBodyType2Kind
 from .consent_page_create_body_type_2_subject import ConsentPageCreateBodyType2Subject
 from .consent_page_create_body_type_3 import ConsentPageCreateBodyType3
@@ -539,61 +541,6 @@ from .pending_approval_targets import PendingApprovalTargets
 from .pending_approval_targets_additional_property import (
     PendingApprovalTargetsAdditionalProperty,
 )
-from .pipeline_caller_type_0 import PipelineCallerType0
-from .pipeline_caller_type_0_kind import PipelineCallerType0Kind
-from .pipeline_caller_type_1 import PipelineCallerType1
-from .pipeline_caller_type_1_kind import PipelineCallerType1Kind
-from .pipeline_caller_type_2 import PipelineCallerType2
-from .pipeline_caller_type_2_kind import PipelineCallerType2Kind
-from .pipeline_caller_type_3 import PipelineCallerType3
-from .pipeline_caller_type_3_kind import PipelineCallerType3Kind
-from .pipeline_caller_type_4 import PipelineCallerType4
-from .pipeline_caller_type_4_kind import PipelineCallerType4Kind
-from .pipeline_caller_type_5 import PipelineCallerType5
-from .pipeline_caller_type_5_kind import PipelineCallerType5Kind
-from .pipeline_cancelled import PipelineCancelled
-from .pipeline_error import PipelineError
-from .pipeline_input import PipelineInput
-from .pipeline_run_budget import PipelineRunBudget
-from .pipeline_run_cost import PipelineRunCost
-from .pipeline_run_cost_table import PipelineRunCostTable
-from .pipeline_run_list import PipelineRunList
-from .pipeline_run_output import PipelineRunOutput
-from .pipeline_run_step import PipelineRunStep
-from .pipeline_run_step_cached_keys import PipelineRunStepCachedKeys
-from .pipeline_run_step_fan import PipelineRunStepFan
-from .pipeline_run_step_status import PipelineRunStepStatus
-from .pipeline_run_view import PipelineRunView
-from .pipeline_run_view_input_files import PipelineRunViewInputFiles
-from .pipeline_run_view_inputs import PipelineRunViewInputs
-from .pipeline_run_view_limits import PipelineRunViewLimits
-from .pipeline_run_view_limits_additional_property import (
-    PipelineRunViewLimitsAdditionalProperty,
-)
-from .pipeline_run_view_modules import PipelineRunViewModules
-from .pipeline_run_view_params import PipelineRunViewParams
-from .pipeline_run_view_state import PipelineRunViewState
-from .pipeline_run_view_steps import PipelineRunViewSteps
-from .pipeline_settings import PipelineSettings
-from .pipeline_settings_set import PipelineSettingsSet
-from .pipeline_started import PipelineStarted
-from .pipeline_usage import PipelineUsage
-from .pipeline_validation import PipelineValidation
-from .pipelines_estimate_run_body import PipelinesEstimateRunBody
-from .pipelines_estimate_run_body_counts import PipelinesEstimateRunBodyCounts
-from .pipelines_estimate_run_body_inputs import PipelinesEstimateRunBodyInputs
-from .pipelines_estimate_run_body_params import PipelinesEstimateRunBodyParams
-from .pipelines_retry_body import PipelinesRetryBody
-from .pipelines_retry_body_limits import PipelinesRetryBodyLimits
-from .pipelines_retry_body_limits_additional_property import (
-    PipelinesRetryBodyLimitsAdditionalProperty,
-)
-from .pipelines_retry_body_max_usage import PipelinesRetryBodyMaxUsage
-from .pipelines_start_body import PipelinesStartBody
-from .pipelines_start_body_inputs import PipelinesStartBodyInputs
-from .pipelines_start_body_max_usage import PipelinesStartBodyMaxUsage
-from .pipelines_start_body_params import PipelinesStartBodyParams
-from .pipelines_validate_body import PipelinesValidateBody
 from .placed_app import PlacedApp
 from .placed_node import PlacedNode
 from .placement import Placement
@@ -645,12 +592,6 @@ from .register_finish_body import RegisterFinishBody
 from .registration import Registration
 from .release import Release
 from .release_deadline import ReleaseDeadline
-from .release_pipeline import ReleasePipeline
-from .release_pipeline_modules import ReleasePipelineModules
-from .release_pipeline_modules_additional_property import (
-    ReleasePipelineModulesAdditionalProperty,
-)
-from .release_pipelines import ReleasePipelines
 from .release_recipe import ReleaseRecipe
 from .release_recipes import ReleaseRecipes
 from .rename_org_body import RenameOrgBody
@@ -684,8 +625,6 @@ from .rollback_status import RollbackStatus
 from .run import Run
 from .run_attempts_item import RunAttemptsItem
 from .run_caps import RunCaps
-from .run_estimate import RunEstimate
-from .run_estimate_steps import RunEstimateSteps
 from .run_file import RunFile
 from .run_final_type_0 import RunFinalType0
 from .run_final_type_0_outcome_type_0 import RunFinalType0OutcomeType0
@@ -739,8 +678,6 @@ from .sign_up_set import SignUpSet
 from .sign_up_set_body import SignUpSetBody
 from .sign_up_state import SignUpState
 from .signed_job_receipt import SignedJobReceipt
-from .signed_pipeline_receipt import SignedPipelineReceipt
-from .step_estimate import StepEstimate
 from .system_recovered import SystemRecovered
 from .team import Team
 from .team_body import TeamBody
@@ -912,7 +849,6 @@ __all__ = (
     "AppOriginAddBody",
     "AppOriginList",
     "AppOriginRemoveBody",
-    "AppPipelineSettingsSetBody",
     "AppRestore",
     "AppRestored",
     "AppRestoredBackup",
@@ -1036,6 +972,9 @@ __all__ = (
     "ConsentPageCreateBodyType23",
     "ConsentPageCreateBodyType23Kind",
     "ConsentPageCreateBodyType23Subject",
+    "ConsentPageCreateBodyType24",
+    "ConsentPageCreateBodyType24Kind",
+    "ConsentPageCreateBodyType24Subject",
     "ConsentPageCreateBodyType2Kind",
     "ConsentPageCreateBodyType2Subject",
     "ConsentPageCreateBodyType3",
@@ -1331,57 +1270,6 @@ __all__ = (
     "PendingApprovalClass",
     "PendingApprovalTargets",
     "PendingApprovalTargetsAdditionalProperty",
-    "PipelineCallerType0",
-    "PipelineCallerType0Kind",
-    "PipelineCallerType1",
-    "PipelineCallerType1Kind",
-    "PipelineCallerType2",
-    "PipelineCallerType2Kind",
-    "PipelineCallerType3",
-    "PipelineCallerType3Kind",
-    "PipelineCallerType4",
-    "PipelineCallerType4Kind",
-    "PipelineCallerType5",
-    "PipelineCallerType5Kind",
-    "PipelineCancelled",
-    "PipelineError",
-    "PipelineInput",
-    "PipelineRunBudget",
-    "PipelineRunCost",
-    "PipelineRunCostTable",
-    "PipelineRunList",
-    "PipelineRunOutput",
-    "PipelineRunStep",
-    "PipelineRunStepCachedKeys",
-    "PipelineRunStepFan",
-    "PipelineRunStepStatus",
-    "PipelineRunView",
-    "PipelineRunViewInputFiles",
-    "PipelineRunViewInputs",
-    "PipelineRunViewLimits",
-    "PipelineRunViewLimitsAdditionalProperty",
-    "PipelineRunViewModules",
-    "PipelineRunViewParams",
-    "PipelineRunViewState",
-    "PipelineRunViewSteps",
-    "PipelinesEstimateRunBody",
-    "PipelinesEstimateRunBodyCounts",
-    "PipelinesEstimateRunBodyInputs",
-    "PipelinesEstimateRunBodyParams",
-    "PipelineSettings",
-    "PipelineSettingsSet",
-    "PipelinesRetryBody",
-    "PipelinesRetryBodyLimits",
-    "PipelinesRetryBodyLimitsAdditionalProperty",
-    "PipelinesRetryBodyMaxUsage",
-    "PipelinesStartBody",
-    "PipelinesStartBodyInputs",
-    "PipelinesStartBodyMaxUsage",
-    "PipelinesStartBodyParams",
-    "PipelineStarted",
-    "PipelinesValidateBody",
-    "PipelineUsage",
-    "PipelineValidation",
     "PlacedApp",
     "PlacedNode",
     "Placement",
@@ -1433,10 +1321,6 @@ __all__ = (
     "Registration",
     "Release",
     "ReleaseDeadline",
-    "ReleasePipeline",
-    "ReleasePipelineModules",
-    "ReleasePipelineModulesAdditionalProperty",
-    "ReleasePipelines",
     "ReleaseRecipe",
     "ReleaseRecipes",
     "RenameOrgBody",
@@ -1468,8 +1352,6 @@ __all__ = (
     "Run",
     "RunAttemptsItem",
     "RunCaps",
-    "RunEstimate",
-    "RunEstimateSteps",
     "RunFile",
     "RunFinalType0",
     "RunFinalType0OutcomeType0",
@@ -1511,7 +1393,6 @@ __all__ = (
     "SessionThenItem",
     "SessionView",
     "SignedJobReceipt",
-    "SignedPipelineReceipt",
     "SignUp",
     "SignUpInvite",
     "SignUpInviteCreateBody",
@@ -1522,7 +1403,6 @@ __all__ = (
     "SignUpSet",
     "SignUpSetBody",
     "SignUpState",
-    "StepEstimate",
     "SystemRecovered",
     "Team",
     "TeamBody",

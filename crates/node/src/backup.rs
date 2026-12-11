@@ -14,7 +14,6 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use calimero_log::store::Sealer;
-use calimero_log::PortableRow;
 use ring::hmac;
 use serde::{Deserialize, Serialize};
 
@@ -623,9 +622,8 @@ pub fn stored_id(app: &str, id: &str) -> String {
     }
 }
 
-/// Copy the snapshot file `snapshot` of `manifest.app` into `dir` as a backup, without the run
-/// scopes an app's state holds ([`crate::component::run_scope`]), so a restored run-scoped file
-/// reads as lost, with its manifest beside it.
+/// Copy the snapshot file `snapshot` of `manifest.app` into `dir` as a backup, with its manifest
+/// beside it.
 /// Answers whether it wrote one (`false`: that backup is there already).
 pub fn write(
     dir: &Path,
@@ -658,7 +656,7 @@ pub fn write(
             snapshot,
             &manifest.snapshot_id,
             &tmp,
-            |row| matches!(row, PortableRow::Hidden { tag, .. } if *tag == crate::app::rows::CRUNSCOPE),
+            |_| false,
         )?;
     }
     // Held here, once the copy is written: two backups of one snapshot meet
@@ -780,46 +778,6 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(e.code(), "BACKUP_NOT_FOUND", "{e}");
-    }
-
-    #[test]
-    fn a_backup_of_an_app_keeps_every_row_but_its_run_scopes() {
-        use crate::app::rows;
-        let key = [7; 32];
-        let name = file_name(9, 3, "9-1-abc");
-        let hidden = |tag, id: &[u8], v: &[u8]| calimero_log::hidden_state_row(&key, 3, tag, id, v);
-        let kept = vec![
-            (b"h".to_vec(), b"head".to_vec()),
-            hidden(rows::CBLOB, &[1; 32], b"{\"record\":1}"),
-            hidden(rows::TABLES, b"run-1", b"{\"pipeline\":1}"),
-        ];
-        let mut all = kept.clone();
-        all.push(hidden(
-            rows::CRUNSCOPE,
-            b"run-1",
-            b"{\"holders\":[\"run-1\"]}",
-        ));
-        let dir = backed_up_rows(&key, "app", &name, &all);
-        let found = find(dir.path(), &key, "app", None).unwrap();
-        let mut seen = Vec::new();
-        calimero_log::read_snapshot_rows(&key, 3, &found.snapshot_id, &found.path, |r| {
-            seen.push(r);
-            Ok(())
-        })
-        .unwrap();
-        let tags: Vec<u8> = seen
-            .iter()
-            .filter_map(|r| match r {
-                calimero_log::PortableRow::Hidden { tag, .. } => Some(*tag),
-                calimero_log::PortableRow::Plain { .. } => None,
-            })
-            .collect();
-        assert!(
-            !tags.contains(&rows::CRUNSCOPE),
-            "a run scope is in the backup"
-        );
-        assert_eq!(seen.len(), kept.len(), "{seen:?}");
-        assert!(tags.contains(&rows::CBLOB) && tags.contains(&rows::TABLES));
     }
 
     #[test]

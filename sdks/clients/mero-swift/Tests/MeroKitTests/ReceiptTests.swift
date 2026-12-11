@@ -5,14 +5,13 @@ import XCTest
 
 @testable import MeroKit
 
-/// Pipeline receipts as core's `calimero-client` checks them, over core's own
+/// Job receipts as core's `calimero-client` checks them, over core's own
 /// vectors (core's `crates/client/tests/fixtures/receipt-vectors.json`, read in
 /// place). Port of mero-js `client/receipts.test.ts`.
 final class ReceiptTests: XCTestCase {
     private var v: JSONValue = .null
     private let mock = CloudPolicy(allowMock: true)
     private let app = "app-1"
-    private let run = "run-1"
 
     override func setUpWithError() throws {
         let vectors = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
@@ -28,7 +27,7 @@ final class ReceiptTests: XCTestCase {
     private var cluster: String { v["cluster"]?.stringValue ?? "" }
     private var governance: JSONValue { v["governance"] ?? .null }
     private var nonce: Data { hexBytes(v["nonce"]?.stringValue ?? "") }
-    private var jobAnswer: JSONValue { v["jobReceipt"]?["answer"] ?? .null }
+    private var jobAnswer: JSONValue { v["jobRunReceipt"]?["answer"] ?? .null }
     private var goodReceipt: JSONValue { jobAnswer["receipt"] ?? .null }
     private var jobKey: String { v["jobKeyBindings"]?.arrayValue?.first?["jobKey"]?.stringValue ?? "" }
     private func keyOf(_ node: Int) -> Data { hexBytes(v["nodes"]?["\(node)"]?.stringValue ?? "") }
@@ -101,19 +100,13 @@ final class ReceiptTests: XCTestCase {
         }
     }
 
-    private func check(
-        _ answer: JSONValue, app: String? = nil, run: String? = nil, policy: CloudPolicy? = nil,
-        replicas: [Replica] = [Replica(node: 1), Replica(node: 2)]
-    ) async throws -> PipelineReceipt {
-        let attested = try await attest(replicas, policy: policy, app: app)
-        return try await checkPipelineReceipt(
-            attested, app: app ?? self.app, run: run ?? self.run, answer: answer, policy: policy ?? mock,
-            session: .shared)
+    private func check(_ answer: JSONValue) async throws -> JobReceipt {
+        try verifyJobReceiptSignature(answer, key: keyOf(1), expect: expectOf(jobRun))
     }
 
-    /// An answer for `receipt`, signed by node 1's key (seed 0x0b), as the node would.
+    /// An answer for the job receipt `receipt`, signed by node 1's key (seed 0x0b), as the node would.
     private func signed(_ receipt: JSONValue, node: JSONValue = 1) throws -> JSONValue {
-        let sig = try Ed25519.sign(seed: Data(repeating: 11, count: 32), message: receiptMessage(receipt))
+        let sig = try Ed25519.sign(seed: Data(repeating: 11, count: 32), message: jobReceiptMessage(receipt))
         return ["receipt": receipt, "node": node, "signature": .string(Hex.encode(sig))]
     }
 
@@ -142,22 +135,38 @@ final class ReceiptTests: XCTestCase {
         XCTAssertTrue(message.contains(needle), "\(message) does not contain \(needle)", file: file, line: line)
     }
 
-    /// Refuses the receipt `r`, signed again by node 1.
+    private func jobReceipt(_ r: JSONValue) throws -> JobReceipt { try MeroJSON.convert(r, to: JobReceipt.self) }
+
+    /// Refuses the job receipt `r` at its runs.
     private func refusedAs(
-        _ r: JSONValue, _ needle: String, run: String? = nil, policy: CloudPolicy? = nil,
-        file: StaticString = #filePath, line: UInt = #line
+        _ r: JSONValue, _ needle: String, file: StaticString = #filePath, line: UInt = #line
     ) async throws {
-        let answer = try signed(r)
-        await refuses({ try await self.check(answer, run: run, policy: policy) }, needle, file: file, line: line)
+        let receipt = try jobReceipt(r)
+        await refuses({ try verifyJobRuns(receipt) }, needle, file: file, line: line)
+    }
+
+    /// Refuses the attestation `r` carries for the job key, as the client's policy checks it.
+    private func attestedAs(
+        _ r: JSONValue, _ needle: String, policy: CloudPolicy? = nil, file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws {
+        let receipt = try jobReceipt(r)
+        await refuses(
+            {
+                try await verifyJobRunAttestation(
+                    receipt, cluster: self.cluster, key: self.jobKey, node: 4, policy: policy ?? self.mock,
+                    session: .shared)
+            }, needle, file: file, line: line)
     }
 
     private func accepts(_ r: JSONValue, file: StaticString = #filePath, line: UInt = #line) async throws {
-        let receipt = try await check(try signed(r))
-        XCTAssertEqual(receipt.run, run, file: file, line: line)
+        XCTAssertEqual(try verifyJobRuns(try jobReceipt(r)), [jobKey: 4], file: file, line: line)
     }
 
-    private static let load: [JSONPathItem] = ["steps", "load", "runs", 0]
-    private static let merge: [JSONPathItem] = ["steps", "merge", "runs", 0]
+    private static let load: [JSONPathItem] = ["runs", 1]
+    private static let merge: [JSONPathItem] = ["runs", 2]
+    // The last run: no later run reads its outputs, so a test may empty them.
+    private static let last: [JSONPathItem] = ["runs", 3]
 
     /// Re-signs the report of the run at `path` with the job key (seed 0x41) over the fields it now has.
     private func rereport(_ r: inout JSONValue, _ path: [JSONPathItem], reason: String?, seed: UInt8 = 0x41) throws {
@@ -311,7 +320,7 @@ final class ReceiptTests: XCTestCase {
             "not an object")
     }
 
-    // MARK: - verifyPipelineReceipt
+    // MARK: - verifyJobReceiptSignature
 
     func testAcceptsTheAnswerCoreSignedAndAnswersTheReceipt() async throws {
         let receipt = try await check(jobAnswer)
@@ -322,44 +331,13 @@ final class ReceiptTests: XCTestCase {
             try MeroJSON.decode(JSONValue.self, from: Data(ReceiptJCS.string(goodReceipt).utf8)))
     }
 
-    func testRefusesTheVersion1ReceiptCoreAlsoSignsThoughItsSignatureHolds() async throws {
-        let v1 = v["receiptAnswer"] ?? .null
-        await refuses({ try await self.check(v1) }, "the receipt is version 1")
-        XCTAssertEqual(try verifyReceiptSignature(v1, key: keyOf(1)).version, 1)
-    }
-
-    func testRefusesWhatTheAttestedNodeDidNotSign() async throws {
-        var other = jobAnswer
-        other[["node"]] = 2
-        await refuses({ try await self.check(other) }, "not signed by that key")
-        await refuses({ try await self.check(self.jobAnswer, replicas: [Replica(node: 2)]) }, "not an attested replica")
+    func testRefusesWhatTheAnsweringNodeDidNotSign() async throws {
         var changed = jobAnswer
         changed[["receipt", "state"]] = "succeedeD"
         await refuses({ try await self.check(changed) }, "not signed by that key")
         var short = jobAnswer
         short[["signature"]] = "abcd"
         await refuses({ try await self.check(short) }, "signature")
-        await refuses(
-            { try await self.check(self.jobAnswer, app: "app-2", replicas: [Replica(node: 1)]) },
-            "is for app app-1, not app-2")
-        await refuses({ try await self.check(self.jobAnswer, run: "run-2") }, "is for run run-1, not run-2")
-        await refuses(
-            { try await self.check(self.jobAnswer, replicas: [Replica(node: 1, unbound: true)]) }, "replica 1")
-    }
-
-    func testAcceptsParamsHoldingFloatsAndIntegersPast2To53AsCoreCanonicalizesThem() throws {
-        let floats = try MeroJSON.decode(JSONValue.self, from: Data((v["floatAnswerText"]?.stringValue ?? "").utf8))
-        let f = try verifyReceiptSignature(floats, key: keyOf(1))
-        XCTAssertEqual(f.params["a"], 0.1)
-        XCTAssertEqual(f.params["b"], 1e21)
-        XCTAssertEqual(f.params["d"], .number(5e-324))
-        XCTAssertEqual(f.params["e"], 1.5)
-        let big = try MeroJSON.decode(JSONValue.self, from: Data((v["bigNumberAnswerText"]?.stringValue ?? "").utf8))
-        let b = try verifyReceiptSignature(big, key: keyOf(1))
-        XCTAssertEqual(b.params["a"], .number(9_007_199_254_740_992))
-        XCTAssertEqual(b.params["b"], .number(5e18))
-        XCTAssertEqual(b.params["c"], .number(-9_223_372_036_854_775_808))
-        XCTAssertEqual(b.params["d"], .number(1e19))
     }
 
     func testWritesNumbersAsECMAScriptDoes() {
@@ -376,22 +354,17 @@ final class ReceiptTests: XCTestCase {
     // MARK: - Schema, node ids, hex
 
     func testKeepsToCoresSchemaEvenUnderAValidSignature() async throws {
-        var nullCost = goodReceipt
-        nullCost[["costSoFar"]] = .null
-        try await accepts(nullCost)
+        var nullReason = goodReceipt
+        nullReason[["reason"]] = .null
+        _ = try await check(try signed(nullReason))
         let mutations: [Edit] = [
             Edit("unknown field", { $0[["extra"]] = 1 }, "receipt.extra is not a known field"),
-            Edit("missing field", { $0[["pipeline"]] = nil }, "receipt.pipeline is missing"),
+            Edit("missing field", { $0[["runner"]] = nil }, "receipt.runner is missing"),
             Edit("wrong type", { $0[["state"]] = 5 }, "receipt.state is not a string"),
-            Edit(
-                "negative size", { $0[["inputs", "data", 0, "size"]] = -1 },
-                "inputs.data[0].size is not an unsigned integer"
-            ),
-            Edit("unknown nested", { $0[["steps", "load", "extra"]] = 1 }, "steps.load.extra is not a known field"),
-            Edit("wrong nested type", { $0[["steps", "load", "runs", 0, "index"]] = "0" }, "steps.load.runs[0]"),
-            Edit("neither run", { $0[["steps", "load", "runs", 1]] = ["index": 1] }, "steps.load.runs[1]"),
-            Edit("params not an object", { $0[["params"]] = [] }, "receipt.params is not an object"),
-            Edit("u64 of 2^64", { $0[["startTsMs"]] = .number(pow(2, 64)) }, "unsigned integer in range"),
+            Edit("negative size", { $0[["inputs", 0, "size"]] = -1 }, "inputs[0].size is not an unsigned integer"),
+            Edit("unknown nested", { $0[["usage", "extra"]] = 1 }, "usage.extra is not a known field"),
+            Edit("wrong nested type", { $0[["runs", 0, "index"]] = "0" }, "runs[0]"),
+            Edit("u64 of 2^64", { $0[["createdTsMs"]] = .number(pow(2, 64)) }, "unsigned integer in range"),
         ]
         for item in mutations {
             let (name, mutate, needle) = (item.name, item.apply, item.needle)
@@ -402,22 +375,11 @@ final class ReceiptTests: XCTestCase {
         }
     }
 
-    func testRefusesAnAnsweringNodeThatIsNotANodeId() async throws {
-        for node: JSONValue in ["1", true, [1], -1, .number(pow(2, 53)), 1.5, .null] {
-            var answer = jobAnswer
-            answer[["node"]] = node
-            await refuses({ try await self.check(answer) }, "not a node id")
-        }
-        var missing = jobAnswer
-        missing[["node"]] = nil
-        await refuses({ try await self.check(missing) }, "not a node id")
-    }
-
     func testReadsHexAsCoreDoes() async throws {
         var upper = jobAnswer
         upper[["signature"]] = .string((jobAnswer["signature"]?.stringValue ?? "").uppercased())
-        let upperRun = try await check(upper).run
-        XCTAssertEqual(upperRun, run)
+        let upperJob = try await check(upper).job
+        XCTAssertEqual(upperJob, expectOf(jobRun).job)
         var padded = jobAnswer
         padded[["signature"]] = .string(" \(jobAnswer["signature"]?.stringValue ?? "")\n")
         await refuses({ try await self.check(padded) }, "signature")
@@ -426,7 +388,7 @@ final class ReceiptTests: XCTestCase {
     func testMalformedInputIsAReceiptError() async throws {
         var extra = jobAnswer
         extra[["extra"]] = 1
-        await refuses({ try verifyReceiptSignature(extra, key: self.keyOf(1)) }, "extra is not a known field")
+        await refuses({ try await self.check(extra) }, "extra is not a known field")
         var badSignature = jobAnswer
         badSignature[["signature"]] = 5
         var noReceipt = jobAnswer
@@ -508,31 +470,31 @@ final class ReceiptTests: XCTestCase {
     }
 
     func testAJobSignedReceiptNamesItsOneJobKeyAndNode() throws {
-        let receipt = try verifyReceiptSignature(jobAnswer, key: keyOf(1))
-        XCTAssertEqual(try verifyJobReports(receipt), [jobKey: 4])
+        let receipt = try goodJobReceipt()
+        XCTAssertEqual(try verifyJobRuns(receipt), [jobKey: 4])
     }
 
     func testVerifiesReportsWithoutALogFailuresWithAMessageAndCancels() async throws {
         var r = goodReceipt
-        r[Self.load + ["job", "log"]] = .null
-        try rereport(&r, Self.load, reason: nil)
+        r[Self.last + ["job", "log"]] = .null
+        try rereport(&r, Self.last, reason: nil)
         try await accepts(r)
-        r[Self.load + ["outcome"]] = "failed:app-error"
-        r[Self.load + ["outputs"]] = []
-        r[Self.load + ["job", "message"]] = "invalid input: row 7"
-        r[Self.load + ["job", "segments"]] = []
-        try rereport(&r, Self.load, reason: "app-error")
+        r[Self.last + ["outcome"]] = "failed:app-error"
+        r[Self.last + ["outputs"]] = []
+        r[Self.last + ["job", "message"]] = "invalid input: row 7"
+        r[Self.last + ["job", "segments"]] = []
+        try rereport(&r, Self.last, reason: "app-error")
         try await accepts(r)
         for outcome: JSONValue in ["failed:cancelled", "cancelled"] {
             var c = goodReceipt
-            c[Self.load + ["outcome"]] = outcome
-            c[Self.load + ["outputs"]] = []
-            c[Self.load + ["job", "segments"]] = []
-            c[Self.load + ["job", "log"]] = .null
-            try rereport(&c, Self.load, reason: "cancelled")
+            c[Self.last + ["outcome"]] = outcome
+            c[Self.last + ["outputs"]] = []
+            c[Self.last + ["job", "segments"]] = []
+            c[Self.last + ["job", "log"]] = .null
+            try rereport(&c, Self.last, reason: "cancelled")
             try await accepts(c)
             if outcome == "cancelled" {
-                try rereport(&c, Self.load, reason: nil)
+                try rereport(&c, Self.last, reason: nil)
                 try await refusedAs(c, "the report hash is not that of what the proof says")
             }
         }
@@ -549,11 +511,7 @@ final class ReceiptTests: XCTestCase {
             ("output size", { $0[Self.load + ["outputs", 0, "size"]] = 2049 }),
             (
                 "output hash",
-                { $0[Self.load + ["outputs", 1, "sha256"]] = .string(String(repeating: "99", count: 32)) }
-            ),
-            (
-                "output order",
-                { $0[Self.load + ["outputs"]] = .array(($0[Self.load + ["outputs"]]?.arrayValue ?? []).reversed()) }
+                { $0[Self.load + ["outputs", 0, "sha256"]] = .string(String(repeating: "99", count: 32)) }
             ),
             (
                 "dropped output",
@@ -580,17 +538,16 @@ final class ReceiptTests: XCTestCase {
             ("segment", { $0[Self.load + ["job", "segments", 0, 0]] = .string(String(repeating: "77", count: 32)) }),
             ("result", { $0[Self.load + ["job", "resultSha256"]] = .string(String(repeating: "34", count: 32)) }),
             ("message", { $0[Self.load + ["job", "message"]] = "bang" }),
-            ("log", { $0[Self.load + ["job", "log"]] = .null }),
-            ("log id", { $0[Self.load + ["job", "log", "id"]] = .string(String(repeating: "12", count: 32)) }),
             ("usage", { $0[Self.load + ["usage", "fuel"]] = "3501" }),
             ("report hash", { $0[Self.load + ["reportSha256"]] = .string(String(repeating: "00", count: 32)) }),
         ]
         for (name, edit) in edits {
             var r = goodReceipt
             edit(&r)
-            let message = await refusal({ try await self.check(try self.signed(r)) })
+            let receipt = try jobReceipt(r)
+            let message = await refusal({ try verifyJobRuns(receipt) })
             XCTAssertTrue(
-                message.contains("run-1.load.0") || message.contains("job evidence") || message.contains("segments"),
+                message.contains("j7-3-0:s0.0") || message.contains("job evidence") || message.contains("segments"),
                 "\(name): \(message)")
         }
         var noJob = goodReceipt
@@ -648,50 +605,7 @@ final class ReceiptTests: XCTestCase {
         r[Self.load + ["jobKey"]] = .string(identity)
         try rereport(&r, Self.load, reason: nil)
         r[Self.load + ["signature"]] = .string(identity + String(repeating: "00", count: 32))
-        r[["jobAttestations", .key(identity)]] = r[["jobAttestations", .key(jobKey)]]
-        r[["jobAttestations", .key(identity), "jobKey"]] = .string(identity)
-        r[["jobAttestations", .key(jobKey)]] = nil
         try await refusedAs(r, "the job key did not sign")
-    }
-
-    func testBindsAProofToItsRunStepAndIndexListedOnceInOrder() async throws {
-        await refuses(
-            { try await self.check(try self.signed(self.goodReceipt), run: "run-2") }, "is for run run-1, not run-2")
-        var other = goodReceipt
-        other[["run"]] = "run-2"
-        try await refusedAs(other, "run-1.load.0 is listed as run-2.load.0", run: "run-2")
-        var step = goodReceipt
-        step[["steps", "other"]] = step[["steps", "load"]]
-        step[["steps", "load"]] = nil
-        try await refusedAs(step, "run-1.load.0 is listed as run-1.other.0")
-        var index = goodReceipt
-        index[Self.load + ["index"]] = 1
-        try await refusedAs(index, "lists run 1 where run 0 belongs")
-        var gap = goodReceipt
-        gap[["steps", "load", "runs", 1, "index"]] = 2
-        try await refusedAs(gap, "lists run 2 where run 1 belongs")
-        var twice = goodReceipt
-        twice[["steps", "load", "runs", 1, "index"]] = 0
-        try await refusedAs(twice, "lists run 0 where run 1 belongs")
-        var notCached = goodReceipt
-        notCached[["steps", "load", "runs", 1, "cached"]] = false
-        try await refusedAs(notCached, "run 1 is listed as not cached")
-        var v1 = goodReceipt
-        v1[["version"]] = 1
-        try await refusedAs(v1, "the receipt is version 1")
-    }
-
-    func testRefusesOneJobKeyNamedOnTwoNodes() async throws {
-        var r = goodReceipt
-        var second = r[Self.load] ?? .null
-        second[["run"]] = "run-1.load.1"
-        second[["index"]] = 1
-        second[["node"]] = 5
-        r[["steps", "load", "runs", 1]] = second
-        try rereport(&r, ["steps", "load", "runs", 1], reason: nil)
-        try await refusedAs(r, "job key \(jobKey) is named on two nodes")
-        r[["steps", "load", "runs", 1, "node"]] = 4
-        try await accepts(r)
     }
 
     func testARunTheLeaderEndedNamesNoReportOutputsOrUsage() async throws {
@@ -749,7 +663,8 @@ final class ReceiptTests: XCTestCase {
             let (name, edit, needle) = (item.name, item.apply, item.needle)
             var r = goodReceipt
             edit(&r)
-            let message = await refusal({ try await self.check(try self.signed(r)) })
+            let receipt = try jobReceipt(r)
+            let message = await refusal({ try verifyJobRuns(receipt) })
             XCTAssertTrue(message.contains(needle), "\(name): \(message)")
         }
     }
@@ -782,8 +697,12 @@ final class ReceiptTests: XCTestCase {
             let (name, edit, needle) = (item.name, item.apply, item.needle)
             var r = goodReceipt
             edit(&r)
-            let message = await refusal({ try await self.check(try self.signed(r)) })
-            XCTAssertTrue(message.hasPrefix("job key \(jobKey): ") && message.contains(needle), "\(name): \(message)")
+            let receipt = try jobReceipt(r)
+            let message = await refusal({
+                try await verifyJobRunAttestation(
+                    receipt, cluster: self.cluster, key: self.jobKey, node: 4, policy: self.mock, session: .shared)
+            })
+            XCTAssertTrue(message.contains(needle), "\(name): \(message)")
         }
     }
 
@@ -806,36 +725,31 @@ final class ReceiptTests: XCTestCase {
             case 1: rebind(&r, node: 5)
             default: rebind(&r, identity: String(repeating: "22", count: 32))
             }
-            let message = await refusal({ try await self.check(try self.signed(r)) })
-            XCTAssertTrue(message.hasPrefix("job key ") && message.contains("does not bind"), message)
+            try await attestedAs(r, "does not bind")
         }
         var ok = goodReceipt
         rebind(&ok)
-        try await accepts(ok)
-        await refuses(
-            {
-                let attested = try await self.attest([Replica(node: 1)])
-                return try await checkPipelineReceipt(
-                    attested, app: self.app, run: self.run, answer: self.jobAnswer, policy: CloudPolicy(),
-                    session: .shared)
-            }, "mock quote refused")
+        let okReceipt = try jobReceipt(ok)
+        try await verifyJobRunAttestation(
+            okReceipt, cluster: cluster, key: jobKey, node: 4, policy: mock, session: .shared)
+        try await attestedAs(goodReceipt, "mock quote refused", policy: CloudPolicy())
     }
 
     func testTheAttestationKeepsToCoresSchema() async throws {
         let k = JSONPathItem.key(jobKey)
         var noTransport = goodReceipt
         noTransport[["jobAttestations", k, "transportKey"]] = nil
-        try await refusedAs(noTransport, "transportKey is missing")
+        await refuses({ try await self.check(try self.signed(noTransport)) }, "transportKey is missing")
         var extra = goodReceipt
         extra[["jobAttestations", k, "future"]] = 1
-        try await accepts(extra)
+        _ = try await check(try signed(extra))
         var bad = goodReceipt
         bad[["jobAttestations"]] = .null
-        try await refusedAs(bad, "jobAttestations is not an object")
+        await refuses({ try await self.check(try self.signed(bad)) }, "jobAttestations is not an object")
         for field in ["governance", "kms"] {
             var r = goodReceipt
             r[["jobAttestations", k, .key(field)]] = 5
-            try await refusedAs(r, "\(field) is not an object")
+            await refuses({ try await self.check(try self.signed(r)) }, "\(field) is not an object")
         }
     }
 
@@ -886,6 +800,13 @@ final class ReceiptTests: XCTestCase {
         try verifyJobReceiptSignature(jobRun["answer"] ?? .null, key: keyOf(1), expect: expectOf(jobRun))
     }
 
+    func testAResumedReceiptVerifiesItsInheritedRunsOfEarlierJobs() throws {
+        let receipt = try goodJobReceipt()
+        XCTAssertEqual(receipt.resumedFrom, "j7-10-0")
+        XCTAssertEqual((receipt.inherited ?? []).map(\.run), ["j7-9-0:s0.0", "j7-10-0:s3.1"])
+        XCTAssertFalse(try verifyJobRuns(receipt).isEmpty)
+    }
+
     func testAJobReceiptVerifiesItsSignatureRunsAndAttestation() async throws {
         let receipt = try goodJobReceipt()
         let jobKey = receipt.runs[0].jobKey ?? ""
@@ -897,17 +818,6 @@ final class ReceiptTests: XCTestCase {
                 try await verifyJobRunAttestation(
                     receipt, cluster: self.cluster, key: jobKey, node: 5, policy: self.mock, session: .shared)
             }, "not node 5 of eu-shared-1")
-    }
-
-    func testAJobReceiptIsSignedUnderItsOwnDomain() throws {
-        let answer = jobRun["answer"] ?? .null
-        XCTAssertThrowsError(try verifyReceiptSignature(answer, key: keyOf(1))) {
-            XCTAssertTrue("\($0)".contains("not signed by that key"))
-        }
-        let pipeline = v["receiptAnswer"] ?? .null
-        XCTAssertThrowsError(try verifyJobReceiptSignature(pipeline, key: keyOf(1), expect: expectOf(jobRun))) {
-            XCTAssertTrue("\($0)".contains("not signed by that key"))
-        }
     }
 
     func testEveryRefusedJobReceiptFailsAtItsStageAndNotBefore() throws {
@@ -1050,13 +960,11 @@ final class ReceiptTests: XCTestCase {
     func testTheClientVerifiesAgainstTheAttestationRouteUnderItsOwnPolicy() async throws {
         let replicas = [Replica(node: 1), Replica(node: 2)]
         let make = UnsafeSendable { [self] (asked: String) in try attestation(replicas, nonce: asked) }
-        let answer = jobAnswer
         let node = FakeCloudNode { request in
             if request.path.hasPrefix("/apps/app-1/attestation?nonce=") {
                 let asked = String(request.path.split(separator: "=").last ?? "")
                 return (try? make.value(asked)).map { .json($0) } ?? .error(500, "BAD")
             }
-            if request.path == "/apps/app-1/pipeline-runs/run-1/receipt?version=2" { return .json(answer) }
             return .error(404, "NOT_FOUND")
         }
         node.install()
@@ -1069,10 +977,6 @@ final class ReceiptTests: XCTestCase {
         let cloud = client(mock)
         let attested = try await cloud.verifyAppCluster(app)
         XCTAssertEqual(Set(attested.keys.keys), [1, 2])
-        let fetched = try await cloud.pipelineReceipt(app, run)
-        XCTAssertEqual(fetched, answer)
-        let verified = try await cloud.verifyPipelineReceipt(app, run, fetched)
-        XCTAssertEqual(verified.run, run)
         // The channel itself refuses a mock node to a client that does not allow one.
         do {
             _ = try await client(CloudPolicy()).verifyAppCluster(app)

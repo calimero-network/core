@@ -99,6 +99,14 @@ pub(crate) enum Answered {
 /// ([An organization a node holds no copy of](https://calimero-network.github.io/core/protocol/reads/#an-organization-a-node-holds-no-copy-of)).
 #[cfg(test)]
 pub(crate) const NOT_SEEN_BY_THE_LAYER: &[(&str, &str, &str, Answered)] = &[
+    (
+        "post",
+        "/auth/account-proof",
+        "body.org",
+        Answered::Here(
+            "the caller's role is read from the organization's leader when this node holds no copy",
+        ),
+    ),
     ("post", "/apps", "body.org", Answered::Relayed),
     (
         "post",

@@ -20,7 +20,8 @@ T = TypeVar("T", bound="ApiKey")
 @_attrs_define
 class ApiKey:
     """An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one;
-    `upgrades` makes it an upgrade key.
+    `upgrades` makes it an upgrade key; `pipelines`, only on a key made on 1.0.0-rc.45 or earlier, holds it to its
+    `methods` (none when `null`).
 
         Attributes:
             key_id (str):
@@ -31,8 +32,8 @@ class ApiKey:
             read_only (bool):
             allow_confirm (bool):
             expires_at (int):
-            pipelines (Union[Unset, list[str]]):
             upgrades (Union[Unset, ApiKeyUpgrades]):
+            pipelines (Union[Unset, list[str]]):
     """
 
     key_id: str
@@ -43,8 +44,8 @@ class ApiKey:
     read_only: bool
     allow_confirm: bool
     expires_at: int
-    pipelines: Union[Unset, list[str]] = UNSET
     upgrades: Union[Unset, "ApiKeyUpgrades"] = UNSET
+    pipelines: Union[Unset, list[str]] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -76,13 +77,13 @@ class ApiKey:
 
         expires_at = self.expires_at
 
-        pipelines: Union[Unset, list[str]] = UNSET
-        if not isinstance(self.pipelines, Unset):
-            pipelines = self.pipelines
-
         upgrades: Union[Unset, dict[str, Any]] = UNSET
         if not isinstance(self.upgrades, Unset):
             upgrades = self.upgrades.to_dict()
+
+        pipelines: Union[Unset, list[str]] = UNSET
+        if not isinstance(self.pipelines, Unset):
+            pipelines = self.pipelines
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -98,10 +99,10 @@ class ApiKey:
                 "expiresAt": expires_at,
             }
         )
-        if pipelines is not UNSET:
-            field_dict["pipelines"] = pipelines
         if upgrades is not UNSET:
             field_dict["upgrades"] = upgrades
+        if pipelines is not UNSET:
+            field_dict["pipelines"] = pipelines
 
         return field_dict
 
@@ -152,14 +153,14 @@ class ApiKey:
 
         expires_at = d.pop("expiresAt")
 
-        pipelines = cast(list[str], d.pop("pipelines", UNSET))
-
         _upgrades = d.pop("upgrades", UNSET)
         upgrades: Union[Unset, ApiKeyUpgrades]
         if isinstance(_upgrades, Unset):
             upgrades = UNSET
         else:
             upgrades = ApiKeyUpgrades.from_dict(_upgrades)
+
+        pipelines = cast(list[str], d.pop("pipelines", UNSET))
 
         api_key = cls(
             key_id=key_id,
@@ -170,8 +171,8 @@ class ApiKey:
             read_only=read_only,
             allow_confirm=allow_confirm,
             expires_at=expires_at,
-            pipelines=pipelines,
             upgrades=upgrades,
+            pipelines=pipelines,
         )
 
         api_key.additional_properties = d

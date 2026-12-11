@@ -552,9 +552,6 @@ final class ClusterE2ETests: XCTestCase {
         XCTAssertFalse(attested.cluster.isEmpty)
         XCTAssertNotNil(attested.governance["releases"])
         for key in attested.keys.values { XCTAssertEqual(key.count, 32) }
-        // No run of this app: the receipt route refuses.
-        let none = await refusal { _ = try await alice.pipelineReceipt(app, "no-such-run") }
-        XCTAssertNotNil(none as? CalimeroError, "\(String(describing: none))")
     }
 
     func testTheNodesAttestationIsAMockOnADevelopmentCluster() async throws {

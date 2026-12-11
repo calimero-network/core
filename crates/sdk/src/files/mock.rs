@@ -44,6 +44,27 @@ pub fn open(id: &str) -> Result<Reader, String> {
         .ok_or_else(|| NO_SUCH_FILE.to_owned())
 }
 
+/// Concatenates the parts into one file and drops them, as a committed join does.
+pub fn join(parts: &[String]) -> Result<String, String> {
+    let distinct: std::collections::BTreeSet<_> = parts.iter().collect();
+    if parts.is_empty() || distinct.len() != parts.len() {
+        return Err("a join needs distinct parts".to_owned());
+    }
+    FILES.with(|f| {
+        let mut files = f.borrow_mut();
+        let mut all = Vec::new();
+        for id in parts {
+            all.extend_from_slice(files.get(id).ok_or_else(|| NO_SUCH_FILE.to_owned())?);
+        }
+        let id = hex::encode(Sha256::digest(&all));
+        for part in parts {
+            let _gone = files.remove(part);
+        }
+        let _made = files.insert(id.clone(), all);
+        Ok(id)
+    })
+}
+
 pub fn stream(_parts: &[crate::files::StreamPart]) -> Result<(), String> {
     Ok(())
 }

@@ -49,7 +49,6 @@ fn mpk(package: &str, version: &str, wasm: &[u8], key: &ed25519_dalek::SigningKe
         secrets: None,
         uses: None,
         services: None,
-        pipelines: Vec::new(),
         files: None,
         bytes: None,
         recipes: Vec::new(),

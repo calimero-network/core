@@ -18,6 +18,7 @@ use calimero_log::{Bytes, StateTx};
 use serde::{Deserialize, Serialize};
 
 use super::blobs::{add_sources, BlobRecord, Blobs};
+use super::budget::BUDGET_EXHAUSTED;
 use super::job_receipts::{receipt_source, JobReceiptSource, Unready};
 use super::jobs::kept_by;
 use super::tables::AppTables;
@@ -54,7 +55,6 @@ const OUTPUTS_MISMATCH: &str = "outputs differ from the report";
 const LOG_MISMATCH: &str = "the log differs from the report";
 const USAGE_MISMATCH: &str = "usage differs from the report";
 const OUTPUT_TAKEN: &str = "output is already a file";
-const BAD_OUTPUT_SCOPE: &str = "output goes with another scope than its step's";
 const BAD_OUTPUT_ID: &str = "output id is not a blob id";
 const LEADER_OUTPUTS: &str = "a leader outcome has no outputs";
 const NOT_CANCELLED: &str = "cancel was not requested";
@@ -221,32 +221,15 @@ pub struct RunRecord {
     pub attempts: Vec<Attempt>,
     #[serde(rename = "final")]
     pub final_: Option<Final>,
-    /// The pipeline step this run belongs to, if a pipeline started it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pipeline: Option<PipelineLink>,
     /// The job this run is a tick of: the node started it, and no app code reaches it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<String>,
-    /// The step cache key of a pipeline step run; a done run writes its entry under it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_key: Option<String>,
-    /// The pool a pipeline step named; its runs go there instead of by memory.
+    /// The pool the run was started on; its runs go there instead of by memory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pool: Option<String>,
     /// The sealed module log of the final attempt, if it kept one; held while the record is.
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "log")]
     pub log: Option<RunInputRef>,
-}
-
-/// The step of a pipeline run that a compute run was started for.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PipelineLink {
-    pub run: String,
-    pub step: String,
-    /// The run's place among the step's runs, which is its items' place in item order.
-    #[serde(default)]
-    pub index: u32,
 }
 
 impl RunRecord {
@@ -403,8 +386,8 @@ pub struct AttemptEntry {
     pub job_key: String,
     pub assignment_digest: String,
     pub ts_ms: u64,
-    /// The job node's attestation the leader admitted it on, kept for a pipeline receipt; proposed
-    /// only for a pipeline's run and while every replica runs this release, which keeps it.
+    /// The job node's attestation the leader admitted it on, kept for a receipt; proposed
+    /// only for a job's run and while every replica runs this release, which keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_attestation: Option<AttestationDoc>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -532,8 +515,22 @@ impl host::Runs for NodeRuns {
             },
             delivered: job.delivered,
             submitter: job.principal.account().map(str::to_owned),
+            released: job.released || !super::jobs::copies_listed(&self.tables, &job),
+            resumed: job.resumed_by.is_some(),
+            inherits: job.runs.saturating_add(job.kept_outputs),
+            release: job.release,
+            runner: job.runner,
             reason: job.reason,
         }))
+    }
+
+    fn job_pins(&self, id: &str) -> Result<Vec<(String, String)>, String> {
+        let pins = self.tables.job_pins().under(&[KeyPart::Str(id.to_owned())]);
+        self.tables.take_fault().map_or(Ok(()), Err)?;
+        Ok((pins.into_iter())
+            .filter(|(_, p)| !p.refused)
+            .map(|(_, p)| (p.package, p.version))
+            .collect())
     }
 
     fn job_receipt(&self, id: &str, evidence: bool) -> Result<Result<String, String>, String> {
@@ -558,6 +555,11 @@ impl Outcome {
         }
         for change in &mut self.job_changes {
             if let super::jobs::JobChange::Submit {
+                release: named,
+                owner: named_owner,
+                ..
+            }
+            | super::jobs::JobChange::Resume {
                 release: named,
                 owner: named_owner,
                 ..
@@ -780,9 +782,7 @@ impl AppMachine {
             cancel_requested: false,
             attempts: Vec::new(),
             final_: None,
-            pipeline: None,
             job: job.map(str::to_owned),
-            cache_key: None,
             pool: None,
             log: None,
         };
@@ -811,7 +811,9 @@ impl AppMachine {
         if record.cancel_requested {
             return no_op(CANCEL_REQUESTED);
         }
-        if (record.job.as_deref()).is_some_and(|job| !self.job_keeps_owner(job, &entry.owner)) {
+        if (record.job.as_deref())
+            .is_some_and(|job| !self.job_keeps_owner(job, &entry.owner, entry.ts_ms))
+        {
             return no_op(OWNER_CHANGED);
         }
         if entry.attempt > MAX_ATTEMPTS {
@@ -823,13 +825,8 @@ impl AppMachine {
         if hash_bytes(&entry.job_key).is_err() || hash_bytes(&entry.assignment_digest).is_err() {
             return no_op(BAD_ATTEMPT_KEYS);
         }
-        if entry.attempt > 1 {
-            if let Err(why) = self.hold_retry(&record) {
-                return no_op(why);
-            }
-            if !self.hold_job_retry(&record) {
-                return no_op(super::pipelines::BUDGET_EXHAUSTED);
-            }
+        if entry.attempt > 1 && !self.hold_job_retry(&record) {
+            return no_op(BUDGET_EXHAUSTED);
         }
         record.state = RunState::Running;
         record.attempts.push(Attempt {
@@ -914,11 +911,7 @@ impl AppMachine {
             blobs.add_log(tx, log, entry.ts_ms, taint);
             self.pin_inputs(tx, std::slice::from_ref(held), 1, entry.ts_ms);
         }
-        let result = entry.report.as_ref().map_or(&[][..], |r| &r.result[..]);
-        let result = if entry.origins.closed { &[] } else { result };
         self.write_step_proof(&record, entry);
-        let tainted = !taint.is_empty();
-        self.settle_step_run(tx, &record, &entry.outputs, (result, tainted), entry.ts_ms);
         self.end_job_run(tx, &record, entry);
         self.apply_component_outcome(
             tx,
@@ -1016,9 +1009,6 @@ impl AppMachine {
             // named twice refuses the final.
             if !seen.insert(id) {
                 return Err(OUTPUT_TAKEN);
-            }
-            if output.scope != self.output_scope(record) {
-                return Err(BAD_OUTPUT_SCOPE);
             }
         }
         if entry.outcome.is_cancel() && !record.cancel_requested {
@@ -1172,7 +1162,6 @@ impl AppMachine {
 mod receipt_reasons {
     use calimero_client::receipt::{JOB_FAIL_REASONS, LEADER_FAIL_REASONS};
 
-    use super::super::pipelines::reason_code;
     use super::FailedReason;
 
     /// A receipt's verifier refuses an outcome it does not list, so a new reason must be listed.
@@ -1208,7 +1197,11 @@ mod receipt_reasons {
                 | FailedReason::NotGranted
                 | FailedReason::TooLarge => {}
             }
-            let name = reason_code(reason);
+            let name = serde_json::to_value(reason)
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .to_owned();
             let job = reason.job().is_some();
             assert_eq!(JOB_FAIL_REASONS.contains(&name.as_str()), job, "{name}");
             assert_eq!(LEADER_FAIL_REASONS.contains(&name.as_str()), !job, "{name}");

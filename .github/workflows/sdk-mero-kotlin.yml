@@ -267,6 +267,20 @@ jobs:
             echo "::warning::MAVEN_CENTRAL_USERNAME / SIGNING_KEY are not set; skipping Maven Central."
           fi
 
+      # Maven Central keeps every version forever and refuses a second upload: a
+      # re-run, or a promotion dispatched again, skips a version it already serves.
+      - name: Is this version already on Maven Central
+        id: served
+        if: steps.central.outputs.enabled == 'true' && inputs.version != ''
+        working-directory: .
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if curl -sfI -o /dev/null "https://repo1.maven.org/maven2/network/calimero/mero-kotlin/$VERSION/mero-kotlin-$VERSION.pom"; then
+            echo "already=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::network.calimero:mero-kotlin:$VERSION is already on Maven Central; nothing to publish"
+          fi
+
       - name: Checkout code
         if: steps.central.outputs.enabled == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -300,7 +314,7 @@ jobs:
       # gradle/verification-metadata.xml. The version is VERSION_NAME, which
       # version-check has just tied to the root VERSION (= the tag).
       - name: Publish to Maven Central
-        if: steps.central.outputs.enabled == 'true'
+        if: steps.central.outputs.enabled == 'true' && steps.served.outputs.already != 'true'
         env:
           ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}

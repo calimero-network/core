@@ -169,12 +169,3 @@ refuses with `403 VISITOR_ONLY` (a visitor has no session), and throws that afte
 
 A file reaches an app as the byte body of a call and leaves it only through an export or a streamed or public view under bytes egress.
 The client has no upload or download helper of its own; `apps.exportRef(app:reference:)` and `apps.exportApp(app:)` take bytes out.
-
-## Pipeline receipts
-
-`pipelineReceipt(app, run)` reads an ended pipeline run's signed receipt, and
-`verifyPipelineReceipt(app, run, answer)` checks it as core's client does,
-under the client's policy: every replica of the app attests its receipt key
-(`verifyAppCluster(app)`), the answering replica signed the receipt, it is for
-that app and run, every job report is signed by its job key, and each job key
-is attested by a job node of the cluster. A failed check is a `ReceiptError`.

@@ -305,7 +305,6 @@ fn mpk_full(
         secrets: None,
         uses: None,
         services: None,
-        pipelines: Vec::new(),
         recipes: Vec::new(),
         signature: None,
     };

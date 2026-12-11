@@ -25,7 +25,6 @@ class ApikeyCreateBody:
         label (Union[Unset, str]):
         apps (Union[Unset, list[str]]):
         methods (Union[Unset, list[str]]):
-        pipelines (Union[Unset, list[str]]):
         read_only (Union[Unset, bool]):
         allow_confirm (Union[Unset, bool]):
         ttl_secs (Union[Unset, int]):
@@ -38,14 +37,12 @@ class ApikeyCreateBody:
     label: Union[Unset, str] = UNSET
     apps: Union[Unset, list[str]] = UNSET
     methods: Union[Unset, list[str]] = UNSET
-    pipelines: Union[Unset, list[str]] = UNSET
     read_only: Union[Unset, bool] = UNSET
     allow_confirm: Union[Unset, bool] = UNSET
     ttl_secs: Union[Unset, int] = UNSET
     upgrades: Union[Unset, "ApikeyCreateBodyUpgrades"] = UNSET
     then: Union[Unset, list["ApikeyCreateBodyThenItem"]] = UNSET
     confirm: Union[Unset, "Confirm"] = UNSET
-    additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.apikey_create_body_upgrades import ApikeyCreateBodyUpgrades
@@ -61,10 +58,6 @@ class ApikeyCreateBody:
         methods: Union[Unset, list[str]] = UNSET
         if not isinstance(self.methods, Unset):
             methods = self.methods
-
-        pipelines: Union[Unset, list[str]] = UNSET
-        if not isinstance(self.pipelines, Unset):
-            pipelines = self.pipelines
 
         read_only = self.read_only
 
@@ -88,7 +81,7 @@ class ApikeyCreateBody:
             confirm = self.confirm.to_dict()
 
         field_dict: dict[str, Any] = {}
-        field_dict.update(self.additional_properties)
+
         field_dict.update({})
         if label is not UNSET:
             field_dict["label"] = label
@@ -96,8 +89,6 @@ class ApikeyCreateBody:
             field_dict["apps"] = apps
         if methods is not UNSET:
             field_dict["methods"] = methods
-        if pipelines is not UNSET:
-            field_dict["pipelines"] = pipelines
         if read_only is not UNSET:
             field_dict["readOnly"] = read_only
         if allow_confirm is not UNSET:
@@ -125,8 +116,6 @@ class ApikeyCreateBody:
         apps = cast(list[str], d.pop("apps", UNSET))
 
         methods = cast(list[str], d.pop("methods", UNSET))
-
-        pipelines = cast(list[str], d.pop("pipelines", UNSET))
 
         read_only = d.pop("readOnly", UNSET)
 
@@ -159,7 +148,6 @@ class ApikeyCreateBody:
             label=label,
             apps=apps,
             methods=methods,
-            pipelines=pipelines,
             read_only=read_only,
             allow_confirm=allow_confirm,
             ttl_secs=ttl_secs,
@@ -168,21 +156,4 @@ class ApikeyCreateBody:
             confirm=confirm,
         )
 
-        apikey_create_body.additional_properties = d
         return apikey_create_body
-
-    @property
-    def additional_keys(self) -> list[str]:
-        return list(self.additional_properties.keys())
-
-    def __getitem__(self, key: str) -> Any:
-        return self.additional_properties[key]
-
-    def __setitem__(self, key: str, value: Any) -> None:
-        self.additional_properties[key] = value
-
-    def __delitem__(self, key: str) -> None:
-        del self.additional_properties[key]
-
-    def __contains__(self, key: str) -> bool:
-        return key in self.additional_properties

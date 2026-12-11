@@ -1,0 +1,40 @@
+name: Release records
+
+# compat.yaml (and, with the pin job, releases/*.yaml) against the tree: see RELEASING.md,
+# "compat.yaml". Seconds of Python, so it runs on every PR with no `paths:` filter and can
+# be a required check.
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: ["master"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  compat:
+    name: compat.yaml
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test compat.py
+        run: python3 scripts/tests/compat-test.py
+
+      # What the pull request a published cut opens writes (upgrade-from-pin.yml).
+      - name: Test upgrade-from-pin.py
+        run: python3 scripts/tests/upgrade-from-pin-test.py
+
+      # version is the workspace's, .github/upgrade-from is in the range, and a break
+      # after the baseline moves the major exactly once.
+      - name: Check compat.yaml
+        run: python3 scripts/release/compat.py check

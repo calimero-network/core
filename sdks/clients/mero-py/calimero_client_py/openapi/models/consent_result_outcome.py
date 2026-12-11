@@ -30,6 +30,7 @@ class ConsentResultOutcome:
         links (Union[Unset, ConsentResultOutcomeLinks]):
         app (Union[Unset, str]):
         link (Union[Unset, str]):
+        on (Union[Unset, bool]):
     """
 
     org_id: Union[Unset, str] = UNSET
@@ -42,6 +43,7 @@ class ConsentResultOutcome:
     links: Union[Unset, "ConsentResultOutcomeLinks"] = UNSET
     app: Union[Unset, str] = UNSET
     link: Union[Unset, str] = UNSET
+    on: Union[Unset, bool] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -71,6 +73,8 @@ class ConsentResultOutcome:
 
         link = self.link
 
+        on = self.on
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update({})
@@ -94,6 +98,8 @@ class ConsentResultOutcome:
             field_dict["app"] = app
         if link is not UNSET:
             field_dict["link"] = link
+        if on is not UNSET:
+            field_dict["on"] = on
 
         return field_dict
 
@@ -127,6 +133,8 @@ class ConsentResultOutcome:
 
         link = d.pop("link", UNSET)
 
+        on = d.pop("on", UNSET)
+
         consent_result_outcome = cls(
             org_id=org_id,
             team_id=team_id,
@@ -138,6 +146,7 @@ class ConsentResultOutcome:
             links=links,
             app=app,
             link=link,
+            on=on,
         )
 
         consent_result_outcome.additional_properties = d

@@ -13,7 +13,7 @@
 //! - `api`: answers on the app's routes, `/apps/{app}` and below ([`via_of`]),
 //!   that are not one of the others: calls, views, runs, settings.
 //! - `events`: the app's event streams (`/apps/{app}/events`, its presence stream,
-//!   a pipeline run's events), counted as each event goes out.
+//!   action streams), counted as each event goes out.
 //! - `frontend`: the pages the node serves on an app host (`app_host`), under the
 //!   instance, deployment or package [`frontend_payer`] finds in the request. What
 //!   that amounts to, as browsers load the pages (`/d/{id}/` redirects to the
@@ -242,7 +242,7 @@ pub fn via_of(route: &str) -> Option<Via> {
         return None;
     }
     Some(match tail {
-        "/events" | "/presence/stream" | "/pipeline-runs/{run}/events" => Via::Events,
+        "/events" | "/presence/stream" => Via::Events,
         _ => Via::Api,
     })
 }
@@ -434,10 +434,6 @@ mod tests {
         assert_eq!(via_of("/apps/{app}"), Some(Via::Api));
         assert_eq!(via_of("/apps/{app}/events"), Some(Via::Events));
         assert_eq!(via_of("/apps/{app}/presence/stream"), Some(Via::Events));
-        assert_eq!(
-            via_of("/apps/{app}/pipeline-runs/{run}/events"),
-            Some(Via::Events)
-        );
         // The routes that carry file bytes out keep the label they had before the files were removed.
         for route in [
             "/apps/{app}/export",

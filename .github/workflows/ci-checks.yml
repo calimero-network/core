@@ -288,6 +288,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/tests/generate-openapi-retry.test.sh
 
+      # The upgrade path's job saves the release cache on master; a run that built
+      # nothing must not stamp that cache with its commit.
+      - name: Test the upgrade path's cache commit
+        if: ${{ !cancelled() }}
+        run: bash scripts/tests/upgrade-path-cache-marker.test.sh
+
       # ci-scope.py scopes jobs by this closure; one it misses is a source change
       # whose gate never runs.
       - name: Test path-dep-closure against cargo's resolve
@@ -312,6 +318,22 @@ jobs:
       - name: Test release-cut
         if: ${{ !cancelled() }}
         run: python3 scripts/tests/release-cut-test.py
+
+      # A promotion uploads a package only when its rebuild matches the candidate.
+      - name: Test release-diff
+        if: ${{ !cancelled() }}
+        run: python3 scripts/tests/release-diff-test.py
+
+      # fleet-bump.yml closes a cut's superseded pin pull requests in other repositories.
+      - name: Test close-superseded-pins
+        if: ${{ !cancelled() }}
+        run: python3 scripts/tests/close-superseded-pins-test.py
+
+      # fleet-bump.yml and upgrade-from-pin.yml refresh only an open pin pull request,
+      # else open one, and fail when the branch they pushed has none open.
+      - name: Test pin-pull-request
+        if: ${{ !cancelled() }}
+        run: python3 scripts/tests/pin-pull-request-test.py
 
   # Clippy builds in check mode, which the test build's cache does not hold, so lint
   # keeps a group of its own, saved by a push to master (the one push job that lints).

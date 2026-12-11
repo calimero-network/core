@@ -52,8 +52,7 @@ pub use html::check_frontend_html;
 pub use manifest::{
     BundleArtifact, BundleBuildInfo, BundleHandlers, BundleInterfaces, BundleLinks, BundleManifest,
     BundleMetadata, BundleService, BundleSignature, RemovedError, WasmArtifact, MAX_MANIFEST_BYTES,
-    MAX_PIPELINES_PER_PACKAGE, MAX_PIPELINE_BYTES, MAX_RECIPES_PER_PACKAGE, MAX_RECIPE_BYTES,
-    RECIPES_DIR, RECIPE_EXTENSION,
+    MAX_RECIPES_PER_PACKAGE, MAX_RECIPE_BYTES, RECIPES_DIR, RECIPE_EXTENSION,
 };
 pub use policy::{BundleBytes, GuestPolicy, InstanceOrg, Lineage, UpgradeAuthority};
 pub use secrets::{

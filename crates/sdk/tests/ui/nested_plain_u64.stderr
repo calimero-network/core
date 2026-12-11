@@ -19,6 +19,6 @@ help: the trait `calimero_sdk::AbiType` is not implemented for `Totals`
              ComputeStatus
              ComputeUsage
              JobDelivery
+             JobEnd
              Mark
-             Report
            and $N others

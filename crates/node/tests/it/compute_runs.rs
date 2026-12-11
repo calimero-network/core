@@ -589,7 +589,10 @@ async fn a_final_not_signed_by_the_assigned_job_node_changes_nothing() {
         charged: 0,
     }));
     let (_index, answer) = g
-        .write(calimero_node::component::encode_entry(&forged))
+        .write(
+            calimero_node::component::encode_entry(&forged),
+            calimero_log::testing::soon(),
+        )
         .await
         .unwrap();
     let answer: Value = serde_json::from_slice(&answer).unwrap();
@@ -1034,7 +1037,10 @@ async fn a_cancel_ends_the_run_even_when_the_job_node_never_stops() {
     let late = rig.signed_final(&run, 0, ReportStatus::Done);
     let g = rig.leader().hosted(&rig.app).unwrap();
     let _answer = g
-        .write(calimero_node::component::encode_entry(&late))
+        .write(
+            calimero_node::component::encode_entry(&late),
+            calimero_log::testing::soon(),
+        )
         .await
         .unwrap();
     assert_eq!(rig.record(&run).final_, record.final_);
@@ -1627,7 +1633,10 @@ async fn a_run_whose_compute_component_is_missing_is_refused_promptly_without_a_
             base_index: base,
         };
         let _answer = g
-            .write(calimero_node::component::encode_entry(&upgrade))
+            .write(
+                calimero_node::component::encode_entry(&upgrade),
+                calimero_log::testing::soon(),
+            )
             .await
             .unwrap();
         let mut outcome = Outcome::default();
@@ -1669,7 +1678,10 @@ async fn a_run_whose_compute_component_is_missing_is_refused_promptly_without_a_
             delivery: None,
         }));
         let _answer = g
-            .write(calimero_node::component::encode_entry(&entry))
+            .write(
+                calimero_node::component::encode_entry(&entry),
+                calimero_log::testing::soon(),
+            )
             .await
             .unwrap();
         let rec = until_ended(&rig, "old", 30).await;

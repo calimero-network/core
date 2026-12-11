@@ -15,10 +15,10 @@ use serde_json::{json, Value};
 
 use super::blobs::BlobRecord;
 use super::budget::Units;
+use super::budget::BUDGET_EXHAUSTED;
 use super::jobs::{
     job_file_id, Delivery, Job, JobPin, JobState, JobStep, StepEnd, StepRow, StepStatus,
 };
-use super::pipelines::BUDGET_EXHAUSTED;
 use super::runs::{
     ComputeStart, FailedReason, FinalOutcome, RunCaps, RunInputRef, RunRecord, RunState,
 };
@@ -27,9 +27,10 @@ use super::{parse_hex32, FileMark, FinalEntry};
 use crate::app::AppMachine;
 
 pub use calimero_app_wit::jobs::{
-    MAX_DELIVER_NAME_BYTES, MAX_FAIL_REASON_BYTES, MAX_JOB_DELIVERIES, MAX_JOB_KEPT_OUTPUTS,
-    MAX_JOB_RUNS, MAX_START_INPUTS, MAX_STEP_NAME_BYTES, MAX_TICK_DELIVERS, MAX_TICK_LOOKUPS,
-    MAX_TICK_STARTS, MAX_TICK_START_INPUTS, MAX_TICK_STEP_OUTPUTS,
+    MAX_DELIVER_NAME_BYTES, MAX_FAIL_REASON_BYTES, MAX_INHERITED_OUTPUTS, MAX_INHERITED_STEPS,
+    MAX_JOB_DELIVERIES, MAX_JOB_KEPT_OUTPUTS, MAX_JOB_RUNS, MAX_START_INPUTS, MAX_STEP_NAME_BYTES,
+    MAX_TICK_DELIVERS, MAX_TICK_LOOKUPS, MAX_TICK_STARTS, MAX_TICK_START_INPUTS,
+    MAX_TICK_STEP_OUTPUTS,
 };
 
 pub const JOB_RUN_MARK: char = ':'; // only a job's run ids hold it, so no other run takes one
@@ -160,14 +161,20 @@ pub struct Tick {
     pub pins: Vec<JobPin>,
 }
 
-/// The packages `result`'s starts name, as `(package, version)`, each once and in order: what the
-/// leader pins for a tick before its final, read with apply's own parser.
+/// The packages `result`'s starts and the job's `runner` name, as `(package, version)`, each once
+/// and in order: what the leader pins for a tick before its final, read with apply's own parser.
 #[must_use]
-pub fn named_packages(result: &[u8]) -> Vec<(String, String)> {
-    let Ok(list) = serde_json::from_slice::<CommandList>(result) else {
-        return Vec::new();
-    };
+pub fn named_packages(result: &[u8], runner: &str) -> Vec<(String, String)> {
     let mut named = Vec::new();
+    if let Some(host::ModuleRef::Package {
+        package, version, ..
+    }) = host::module_ref(runner)
+    {
+        named.push((package.to_owned(), version.to_owned()));
+    }
+    let Ok(list) = serde_json::from_slice::<CommandList>(result) else {
+        return named;
+    };
     for command in &list.commands {
         if let Command::Start(s) = command {
             if let Some(host::ModuleRef::Package {
@@ -184,13 +191,21 @@ pub fn named_packages(result: &[u8]) -> Vec<(String, String)> {
     named
 }
 
-/// The leader's new `pins` for a tick, if apply takes them: each fits, is new to `held` and named
-/// by one of `named`, within `MAX_JOB_MODULES` in all. Apply takes none of a list that breaks one.
+/// The leader's `pins` for a tick, if apply takes them: each fits, is named by one of `named` and
+/// is either new to `held` or a refusal of a held pin only an organization allowed, within
+/// `MAX_JOB_MODULES` in all. Apply takes none of a list that breaks one.
 fn new_pins(held: &[JobPin], pins: &[JobPin], named: &[(String, String)]) -> Vec<JobPin> {
     let mut seen: Vec<&JobPin> = held.iter().collect();
-    let fits = held.len() + pins.len() <= host::MAX_JOB_MODULES
+    let revokes = |pin: &JobPin| {
+        pin.refused
+            && held
+                .iter()
+                .any(|h| h.by_org && h.names(&pin.package, &pin.version))
+    };
+    let added = pins.iter().filter(|p| !revokes(p)).count();
+    let fits = held.len() + added <= host::MAX_JOB_MODULES
         && pins.iter().all(|pin| {
-            let new = !seen.iter().any(|p| p.names(&pin.package, &pin.version));
+            let new = revokes(pin) || !seen.iter().any(|p| p.names(&pin.package, &pin.version));
             seen.push(pin);
             new && pin.fits() && named.iter().any(|(p, v)| pin.names(p, v))
         });
@@ -377,8 +392,14 @@ pub fn judge_commands(
     if list.v != 1 {
         return Err(BAD_COMMANDS);
     }
-    let pins = new_pins(held, pins, &named_packages(result));
-    let known: Vec<JobPin> = held.iter().chain(&pins).cloned().collect();
+    let pins = new_pins(held, pins, &named_packages(result, &job.runner));
+    if pins
+        .iter()
+        .any(|p| p.refused && job.runs_module(&p.package, &p.version))
+    {
+        return Err(host::MODULE_NOT_ALLOWED);
+    }
+    let known: Vec<JobPin> = pins.iter().chain(held).cloned().collect();
     let mut lookups = 0;
     let mut look = |cid: &str| {
         lookups += 1;
@@ -441,9 +462,10 @@ pub fn judge_commands(
                 }
                 let file = look(&d.file).ok_or(BAD_COMMANDS)?;
                 tick_out.delivers.push(Delivery {
-                    file,
+                    file: Some(file),
                     name: d.name,
                     queued_ms: 0,
+                    end: None,
                 });
             }
             Command::Finish(FinishCommand {}) => tick_out.end = Some(Ok(())),
@@ -577,10 +599,14 @@ impl AppMachine {
             None
         };
         let (Some(runner), Some(grant), None) = (runner, grant, refused) else {
-            return self.end_job(job, JobState::Failed, refused);
+            return self.end_job(job, JobState::Failed, refused, ts_ms);
         };
         let n = job.ticks;
         let steps = self.last_steps(&job.id, n);
+        let mut args = json!({ "tick": n, "state": job.state_file.is_some(), "steps": steps });
+        if job.resumed_from.is_some() && n == job.resume_tick {
+            args["inherited"] = json!(self.inherited_steps(&job.id));
+        }
         // The runner reads the document and its state only; steps' outputs stay off its node.
         let inputs = std::iter::once(&job.yaml)
             .chain(&job.state_file)
@@ -589,11 +615,7 @@ impl AppMachine {
         let start = ComputeStart {
             run: format!("{}{JOB_RUN_MARK}t{n}", job.id),
             method: runner.method,
-            args: Bytes(
-                json!({ "tick": n, "state": job.state_file.is_some(), "steps": steps })
-                    .to_string()
-                    .into_bytes(),
-            ),
+            args: Bytes(args.to_string().into_bytes()),
             inputs,
             caps: grant,
             result_method: String::new(),
@@ -602,7 +624,7 @@ impl AppMachine {
         let pin = (Some(job.id.as_str()), runner.bundle);
         let principal = job.principal.clone();
         if !self.start_run(tx, ts_ms, &principal, &start, pin) {
-            return self.end_job(job, JobState::Failed, Some(TICK_NOT_STARTED));
+            return self.end_job(job, JobState::Failed, Some(TICK_NOT_STARTED), ts_ms);
         }
         self.drop_settled_runs(&job.id, n);
         job.budget.hold(grant);
@@ -643,7 +665,7 @@ impl AppMachine {
             return;
         }
         if record.state != RunState::Done {
-            return self.end_job(job, JobState::Failed, Some(RUNNER_FAILED));
+            return self.end_job(job, JobState::Failed, Some(RUNNER_FAILED), entry.ts_ms);
         }
         let result = entry.report.as_ref().map_or(&[][..], |r| &r.result[..]);
         let tick = job.ticks.saturating_sub(1);
@@ -666,11 +688,13 @@ impl AppMachine {
         );
         let commands = match judged {
             Ok(commands) => commands,
-            Err(code) => return self.end_job(job, JobState::Failed, Some(code)),
+            Err(code) => return self.end_job(job, JobState::Failed, Some(code), entry.ts_ms),
         };
         job.state_file = commands.state;
         for delivery in commands.delivers {
-            self.seal_delivery(&job.id, job.delivery_count, &delivery.name, &delivery.file);
+            if let Some(file) = &delivery.file {
+                self.seal_delivery(&job.id, job.delivery_count, &delivery.name, file);
+            }
             let key = (job.id.clone(), job.delivery_count);
             let queued = Delivery {
                 queued_ms: entry.ts_ms,
@@ -681,7 +705,7 @@ impl AppMachine {
         }
         self.add_job_pins(&mut job, commands.pins);
         match commands.end {
-            Some(Ok(())) => self.end_job(job, JobState::Finished, None),
+            Some(Ok(())) => self.end_job(job, JobState::Finished, None, entry.ts_ms),
             Some(Err(reason)) => {
                 // A run whose origins were closed leaks no text of its own, only the node's code.
                 let closed = entry.origins.closed;
@@ -690,17 +714,22 @@ impl AppMachine {
                 } else {
                     reason
                 });
-                self.end_job(job, JobState::Failed, None);
+                self.end_job(job, JobState::Failed, None, entry.ts_ms);
             }
             None if commands.starts.is_empty() => self.start_tick(tx, entry.ts_ms, job),
             None => {
                 let runs = u32::try_from(commands.starts.len()).unwrap_or(u32::MAX);
                 if job.runs.saturating_add(runs) > MAX_JOB_RUNS {
-                    return self.end_job(job, JobState::Failed, Some(TOO_MANY_RUNS));
+                    return self.end_job(job, JobState::Failed, Some(TOO_MANY_RUNS), entry.ts_ms);
                 }
                 job.runs += runs;
                 if !self.start_steps(tx, entry.ts_ms, &mut job, tick, commands.starts) {
-                    return self.end_job(job, JobState::Failed, Some(STEP_NOT_STARTED));
+                    return self.end_job(
+                        job,
+                        JobState::Failed,
+                        Some(STEP_NOT_STARTED),
+                        entry.ts_ms,
+                    );
                 }
                 if job.open_steps == 0 {
                     return self.start_tick(tx, entry.ts_ms, job);
@@ -799,9 +828,30 @@ impl AppMachine {
             job.open_steps = job.open_steps.saturating_sub(1);
         }
         if job.state == JobState::Running && job.open_steps == 0 {
+            if self.runner_revoked(&job, &entry.pins) {
+                return self.end_job(
+                    job,
+                    JobState::Failed,
+                    Some(host::MODULE_NOT_ALLOWED),
+                    entry.ts_ms,
+                );
+            }
             return self.start_tick(tx, entry.ts_ms, job);
         }
         let _new = (self.state.component.tables.jobs()).insert(job.id.clone(), job);
+    }
+
+    /// Whether the leader's `pins` refuse `job`'s runner, a package only the submitter's
+    /// organization allowed: its next tick must not start.
+    fn runner_revoked(&self, job: &Job, pins: &[JobPin]) -> bool {
+        let held = self.job_pins(&job.id);
+        pins.iter().any(|p| {
+            p.refused
+                && job.runs_module(&p.package, &p.version)
+                && held
+                    .iter()
+                    .any(|h| h.by_org && h.names(&p.package, &p.version))
+        })
     }
 
     /// Flags for the leader to cancel each step of `job`'s tick `tick` in fail-fast `group` that has
@@ -818,6 +868,19 @@ impl AppMachine {
                 let _new = runs.insert(row.run, record);
             }
         }
+    }
+
+    /// The names of the steps resumed `job` inherited, each once, in start order.
+    fn inherited_steps(&self, job: &str) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for (_, row) in
+            (self.state.component.tables.job_steps()).under(&[KeyPart::Str(job.to_owned())])
+        {
+            if !names.contains(&row.step) {
+                names.push(row.step);
+            }
+        }
+        names
     }
 
     /// How tick `tick - 1`'s steps of `job` ended, in start order, as tick `tick`'s args name
@@ -865,14 +928,28 @@ impl AppMachine {
 
     /// Ends `job` in `state`, with `code` as its reason when given; it no longer counts as open,
     /// and each of its active runs is told to stop.
-    pub(super) fn end_job(&mut self, mut job: Job, state: JobState, code: Option<&str>) {
+    pub(super) fn end_job(
+        &mut self,
+        mut job: Job,
+        state: JobState,
+        code: Option<&str>,
+        ts_ms: u64,
+    ) {
+        let was_running = job.state == JobState::Running;
         job.state = state;
+        job.ended_ms = ts_ms;
+        let head = &mut self.state.component.head;
+        head.last_ts_ms = head.last_ts_ms.max(ts_ms);
         if let Some(code) = code {
             job.reason = Some(code.to_owned());
         }
         self.stop_job_runs(&job.id);
         let _was = self.state.component.head.open_jobs.remove(&job.id);
+        self.queue_final(&mut job, ts_ms);
         self.release_when_done(&job);
+        if was_running {
+            self.count_kept(&job, true);
+        }
         let _new = (self.state.component.tables.jobs()).insert(job.id.clone(), job);
     }
 
@@ -914,7 +991,7 @@ impl AppMachine {
     }
 
     /// The job's own file of content `cid`: held, and no log.
-    fn job_file(&self, job: &str, cid: &str) -> Option<RunInputRef> {
+    pub(super) fn job_file(&self, job: &str, cid: &str) -> Option<RunInputRef> {
         let id = job_file_id(job, cid);
         let record = self.state.component.blobs.records.get(&parse_hex32(&id)?)?;
         (record.file.held && !record.file.log).then(|| RunInputRef {

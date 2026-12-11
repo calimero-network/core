@@ -1,0 +1,188 @@
+name: Upgrade path pin
+
+# Once a cut's candidate X is published (release.yml calls this after its binaries and kv
+# fixture are uploaded), opens or refreshes ONE pull request in this repository,
+# `chore(release): upgrade path from X`, on the branch `chore/upgrade-from-X`:
+# `.github/upgrade-from` names X and compat.yaml's `upgrade_from` lists it, so every PR's
+# `Upgrade path` job rolls a cluster on X onto its merod, and the next cut is tested and
+# offered as an in-place upgrade from X; and crates/node/tests/fixtures/upgrade/X holds X's
+# replay fixture, recorded here with X's own binaries (crates/node/tests/fault/upgrade_fixture.py),
+# which `upgrade_replay` replays and ci-checks.yml's Scope job requires of the pin. scripts/release/upgrade-from-pin.py decides and
+# writes; it opens nothing when the pin already names X or a later release, or when
+# compat.yaml declares a hard cutover newer than X (X cannot roll in place onto master,
+# so it is not listed and the `hard-cutover:` pin stays). Then the pull requests an
+# earlier cut's run left open are closed (scripts/close-superseded-pins.py
+# --kind upgrade-from). RELEASING.md, "The upgrade path pin".
+#
+# Pushed and opened with the organization's GitHub App (vars.ACTIONS_APP_ID /
+# secrets.ACTIONS_APP_PRIVATE_KEY), not GITHUB_TOKEN: a pull request GITHUB_TOKEN opens
+# runs no workflows, so it would arrive without its required checks.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "The candidate just published, e.g. 1.0.0-rc.47"
+        required: true
+        type: string
+      dry_run:
+        description: "Write the pin and the body to the summary, upload the fixture as an artifact, push nothing"
+        required: false
+        default: false
+        type: boolean
+    secrets:
+      ACTIONS_APP_PRIVATE_KEY:
+        description: "GitHub App private key, used to mint a token for this repository"
+        required: true
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "A published candidate to point the upgrade path at, e.g. 1.0.0-rc.47"
+        required: true
+        type: string
+      dry_run:
+        description: "Write the pin and the body to the summary, upload the fixture as an artifact, push nothing"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+# Never cancel: a cancelled run can leave the branch pushed with no pull request on it.
+concurrency:
+  group: upgrade-from-pin
+  cancel-in-progress: false
+
+jobs:
+  pin:
+    name: Point the upgrade path at the cut
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      # Master as it is now, not the cut's commit: the pull request goes onto master.
+      - name: Checkout master
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          persist-credentials: false
+
+      # The release lists every asset the upgrade path downloads, and fetching them the
+      # way the `Upgrade path` job does (checked against SHA256SUMS, merod --version
+      # naming the cut) works.
+      - name: Check that the cut is published
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
+            echo "::error::$VERSION is not a version like 1.0.0-rc.47"
+            exit 1
+          fi
+          gh release view "$VERSION" --repo "$REPO" --json tagName,isDraft,assets > "$RUNNER_TEMP/release.json"
+          scripts/fetch-release.sh "$VERSION" "$RUNNER_TEMP/upgrade-from"
+
+      - name: Write the pin
+        id: plan
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          python3 -I scripts/release/upgrade-from-pin.py "$VERSION" --release "$RUNNER_TEMP/release.json" \
+            --write --body "$RUNNER_TEMP/pr-body.md" --github-output "$GITHUB_OUTPUT"
+          {
+            echo "## Upgrade path pin: $VERSION"
+            echo
+            if [ -f "$RUNNER_TEMP/pr-body.md" ]; then
+              cat "$RUNNER_TEMP/pr-body.md"
+              echo
+              echo '```diff'
+              git --no-pager diff -- .github/upgrade-from compat.yaml
+              echo '```'
+            else
+              sed -n 's/^reason=//p' "$GITHUB_OUTPUT" | tail -n 1
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # The pin's replay fixture, recorded with the binaries the step above fetched (the
+      # cut's own linux x86_64 merod and meroctl, and its kv fixture): the pull request
+      # carries it, or its Scope job fails (scripts/check-replay-fixture.py).
+      - name: Record the replay fixture
+        if: steps.plan.outputs.action == 'open'
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          out="crates/node/tests/fixtures/upgrade/$VERSION"
+          python3 -I crates/node/tests/fault/upgrade_fixture.py --from-dir "$RUNNER_TEMP/upgrade-from" --out "$out"
+          python3 -I scripts/check-replay-fixture.py
+          {
+            echo
+            echo "Replay fixture \`$out\`:"
+            echo '```'
+            ls -l "$out"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the replay fixture
+        if: steps.plan.outputs.action == 'open' && inputs.dry_run == true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: replay-fixture-${{ inputs.version }}
+          path: crates/node/tests/fixtures/upgrade/${{ inputs.version }}
+          if-no-files-found: error
+
+      - name: Mint a token for this repository
+        if: steps.plan.outputs.action == 'open' && inputs.dry_run != true
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.ACTIONS_APP_ID }}
+          private-key: ${{ secrets.ACTIONS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Open or refresh the pull request
+        if: steps.plan.outputs.action == 'open' && inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPO: ${{ github.repository }}
+          SLUG: ${{ steps.token.outputs.app-slug }}
+          VERSION: ${{ inputs.version }}
+          TITLE: ${{ steps.plan.outputs.title }}
+          BRANCH: ${{ steps.plan.outputs.branch }}
+        run: |
+          set -euo pipefail
+          uid=$(gh api "/users/${SLUG}[bot]" --jq .id)
+          git config user.name "${SLUG}[bot]"
+          git config user.email "${uid}+${SLUG}[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add -- .github/upgrade-from compat.yaml "crates/node/tests/fixtures/upgrade/$VERSION"
+          git commit -q -m "$TITLE"
+          # The branch is the workflow's: a re-run rebuilds it from master.
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" "HEAD:refs/heads/$BRANCH"
+          # Only an OPEN pull request is refreshed; a closed or merged one stays closed
+          # (GitHub does not reopen it once its branch is force-pushed), so a new one is
+          # opened, naming it (scripts/pin-pull-request.py).
+          python3 -I scripts/pin-pull-request.py plan --repo "$REPO" --branch "$BRANCH" > "$RUNNER_TEMP/pr-plan.txt"
+          number=$(sed -n 's/^number=//p' "$RUNNER_TEMP/pr-plan.txt")
+          note=$(sed -n 's/^note=//p' "$RUNNER_TEMP/pr-plan.txt")
+          if [ -n "$number" ]; then
+            gh pr edit "$number" --repo "$REPO" --title "$TITLE" --body-file "$RUNNER_TEMP/pr-body.md"
+          else
+            if [ -n "$note" ]; then
+              echo "::notice::$note"
+              { printf '%s\n\n' "$note"; cat "$RUNNER_TEMP/pr-body.md"; } > "$RUNNER_TEMP/pr-body.replaces.md"
+              mv "$RUNNER_TEMP/pr-body.replaces.md" "$RUNNER_TEMP/pr-body.md"
+            fi
+            gh pr create --repo "$REPO" --base master --head "$BRANCH" --title "$TITLE" --body-file "$RUNNER_TEMP/pr-body.md"
+          fi
+          # The branch was pushed: without an open pull request on it, the run fails.
+          number=$(python3 -I scripts/pin-pull-request.py require-open --repo "$REPO" --branch "$BRANCH")
+          gh pr view "$number" --repo "$REPO" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
+          python3 -I scripts/close-superseded-pins.py \
+            --repo "$REPO" --kind upgrade-from --version "$VERSION" --keep "$number" --bot "${SLUG}[bot]"

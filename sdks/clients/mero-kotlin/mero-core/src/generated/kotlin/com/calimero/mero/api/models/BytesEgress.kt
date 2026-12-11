@@ -30,11 +30,12 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress` and whether \"Allow public file links\" is on: whether callers outside the instance's grants may receive the app's bytes (declared and switched on; callers its grants admit stream regardless), and the switch as last set (absent while it never was: off, and for a member).
+ * `GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress` and whether \"Allow public file links\" is on: whether callers outside the instance's grants may receive the app's bytes (declared and switched on; callers its grants admit stream regardless), and the switch as last set (absent while it never was: off, and for a member), and `canChange`: whether the caller may change it (the owner or an admin), which `switch` cannot say while it never was set.
  *
  * @param declared 
  * @param switch 
  * @param on 
+ * @param canChange 
  */
 @Serializable
 
@@ -47,7 +48,10 @@ data class BytesEgress (
     val switch: BytesEgressSwitch?,
 
     @SerialName(value = "on")
-    val on: kotlin.Boolean? = null
+    val on: kotlin.Boolean? = null,
+
+    @SerialName(value = "canChange")
+    val canChange: kotlin.Boolean? = null
 
 ) {
 

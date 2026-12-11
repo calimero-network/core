@@ -18,11 +18,11 @@ import java.math.BigDecimal
 import java.math.BigInteger
 
 /*
- * Checking a pipeline run's receipt as core's `calimero-client` does (`Client::verify_app_cluster`,
- * `attest::verify_receipt_key`, `Client::verify_receipt`; mero-js `client/receipts.ts`): the
- * receipt is signed by the answering node's receipt key, and that key is one every replica's quote
- * attests, bound to the cluster and node the entry node names. A quote of the unbound
- * `receipt-key.v2` form is never accepted. A version 2 receipt also proves each job's report: its
+ * Checking a job's receipt as core's `calimero-client` does (`Client::verify_app_cluster`,
+ * `attest::verify_receipt_key`, `receipt::verify_signed_job_receipt`; mero-js `client/receipts.ts`):
+ * the receipt is signed by the answering node's receipt key, and that key is one every replica's
+ * quote attests, bound to the cluster and node the entry node names. A quote of the unbound
+ * `receipt-key.v2` form is never accepted. A version 2 receipt also proves each run's report: its
  * job key signed what the proof says, and a job node's quote under the client's policy binds that
  * key, node, cluster and cluster identity.
  */
@@ -35,7 +35,6 @@ class ReceiptVerificationException(
 
 private fun refuse(message: String): Nothing = throw ReceiptVerificationException(message)
 
-private const val PIPELINE_RECEIPT_DOMAIN = "calimero.pipeline.receipt.v1\u0000"
 private const val JOB_RECEIPT_DOMAIN = "calimero.job.receipt.v1\u0000"
 private const val JOB_REPORT_DOMAIN = "calimero.compute.report.v1\u0000"
 private const val JOB_REPORT_LOG_DOMAIN = "calimero.compute.report.log.v1\u0000"
@@ -107,23 +106,11 @@ data class RunUsage(
     val fuel: String,
 )
 
-/** One run of a step: a [CachedRun] or a [StepRunProof] (core's untagged `RunEntry`). */
-sealed interface RunEntry {
-    val index: Long
-}
-
-/** A run answered from the step cache: it ran nothing, so it has no proof. */
-data class CachedRun(
-    override val index: Long,
-    val cached: Boolean,
-    val cacheKey: String,
-) : RunEntry
-
 /** What one step run's proof records: which job node ran which assignment, and what came out. */
 data class StepRunProof(
     val run: String,
     val step: String,
-    override val index: Long,
+    val index: Long,
     val outcome: String,
     val attempt: Long,
     val node: Long? = null,
@@ -135,12 +122,6 @@ data class StepRunProof(
     val usage: RunUsage,
     /** What the job's report signs that the fields above do not (version 2 only). */
     val job: JobEvidence? = null,
-) : RunEntry
-
-data class StepReceipt(
-    val status: String,
-    val reason: String? = null,
-    val runs: List<RunEntry>,
 )
 
 /** A file a job's runner delivered to its app: the delivery's index, the name the runner gave it and the file. */
@@ -171,32 +152,6 @@ data class JobAttestation(
 )
 
 /**
- * What the node states about a finished pipeline run (core's `PipelineReceipt`), read from the
- * canonical bytes its signature covers. [cluster] is the cluster identity key, hex; [raw] the
- * receipt as JSON.
- */
-data class PipelineReceipt(
-    val version: Long,
-    val cluster: String,
-    val app: String,
-    val run: String,
-    val pipeline: String,
-    val release: String,
-    val pipelineHash: String,
-    val modules: Map<String, String>,
-    val inputs: Map<String, List<FileRef>>,
-    val params: JsonObject,
-    val state: String,
-    val startTsMs: Long,
-    val endTsMs: Long,
-    val steps: Map<String, StepReceipt>,
-    val costSoFar: String? = null,
-    /** Each job key a proof names, its job node's attestation (version 2 only). */
-    val jobAttestations: Map<String, JobAttestation>? = null,
-    val raw: JsonObject,
-)
-
-/**
  * What the node states about an ended job (core's `JobReceipt`), read from the canonical bytes its
  * signature covers. [cluster] is the cluster identity key, hex; [runs] lists every run the job
  * started that ran or was assigned, in start order.
@@ -223,6 +178,10 @@ data class JobReceipt(
     val usage: JobUsage,
     /** Each job key a proof names, its job node's attestation (version 2 only). */
     val jobAttestations: Map<String, JobAttestation>? = null,
+    /** The job this one resumed. */
+    val resumedFrom: String? = null,
+    /** Proofs of the step runs inherited from the jobs it resumed, by (job id, start position). */
+    val inherited: List<StepRunProof> = emptyList(),
 )
 
 /** Every replica of an app, attested: its receipt key by node id, the governance they all attest, and the cluster name every quote bound. */
@@ -261,7 +220,6 @@ private fun JsonElement.integer(): BigInteger? {
 
 private val str: Check = { v, p -> if (!v.isText()) fail(p, "is not a string") }
 private val bool: Check = { v, p -> if (!v.isBool()) fail(p, "is not a boolean") }
-private val any: Check = { _, _ -> }
 private val obj: Check = { v, p -> if (v !is JsonObject) fail(p, "is not an object") }
 
 private fun uint(max: BigInteger): Check =
@@ -359,38 +317,6 @@ private val stepRun =
         ),
         mapOf("node" to u64, "jobKey" to str, "assignmentDigest" to str, "reportSha256" to str, "signature" to str, "job" to jobEvidence),
     )
-private val cachedRun = struct(mapOf("index" to u32, "cached" to bool, "cacheKey" to str))
-
-// Core's `RunEntry` is untagged: a cached run first, else a step run proof.
-private val runEntry: Check = { v, p ->
-    try {
-        cachedRun(v, p)
-    } catch (_: ReceiptVerificationException) {
-        stepRun(v, p)
-    }
-}
-private val pipelineReceiptSchema =
-    struct(
-        mapOf(
-            "version" to u32,
-            "cluster" to str,
-            "app" to str,
-            "run" to str,
-            "pipeline" to str,
-            "release" to str,
-            "pipelineHash" to str,
-            "modules" to map(str),
-            "inputs" to map(list(fileRef)),
-            "params" to map(any),
-            "state" to str,
-            "startTsMs" to u64,
-            "endTsMs" to u64,
-            "steps" to map(struct(mapOf("status" to str, "runs" to list(runEntry)), mapOf("reason" to str))),
-        ),
-        mapOf("costSoFar" to str),
-        mapOf("jobAttestations" to map(attestationDoc)),
-    )
-
 private val jobReceiptSchema =
     struct(
         mapOf(
@@ -409,7 +335,7 @@ private val jobReceiptSchema =
             "runs" to list(stepRun),
             "usage" to struct(mapOf("fuel" to str, "wallMs" to str)),
         ),
-        mapOf("reason" to str),
+        mapOf("reason" to str, "resumedFrom" to str, "inherited" to list(stepRun)),
         mapOf("jobAttestations" to map(attestationDoc), "submitter" to str, "owner" to str),
     )
 
@@ -472,13 +398,6 @@ private fun stepRunOf(o: JsonObject): StepRunProof {
     )
 }
 
-private fun runOf(o: JsonObject): RunEntry =
-    if (o.containsKey("cached") && o.containsKey("cacheKey") && o.size == 3) {
-        CachedRun(o.long("index"), o.text("cached") == "true", o.text("cacheKey"))
-    } else {
-        stepRunOf(o)
-    }
-
 private fun jobAttestationOf(o: JsonObject): JobAttestation {
     val release = o.getValue("release") as JsonObject
     return JobAttestation(
@@ -492,35 +411,6 @@ private fun jobAttestationOf(o: JsonObject): JobAttestation {
         mock = o.text("mock") == "true",
         jobKey = o.textOrNull("jobKey"),
         clusterIdentity = o.textOrNull("clusterIdentity"),
-    )
-}
-
-/** [value] checked against core's receipt schema, as a [PipelineReceipt]. */
-internal fun pipelineReceiptOf(value: JsonElement): PipelineReceipt {
-    pipelineReceiptSchema(value, "receipt")
-    val r = value as JsonObject
-    return PipelineReceipt(
-        version = r.long("version"),
-        cluster = r.text("cluster"),
-        app = r.text("app"),
-        run = r.text("run"),
-        pipeline = r.text("pipeline"),
-        release = r.text("release"),
-        pipelineHash = r.text("pipelineHash"),
-        modules = (r.getValue("modules") as JsonObject).mapValues { (it.value as JsonPrimitive).content },
-        inputs = (r.getValue("inputs") as JsonObject).mapValues { e -> (e.value as JsonArray).map { fileRefOf(it as JsonObject) } },
-        params = r.getValue("params") as JsonObject,
-        state = r.text("state"),
-        startTsMs = r.long("startTsMs"),
-        endTsMs = r.long("endTsMs"),
-        steps =
-            (r.getValue("steps") as JsonObject).mapValues { e ->
-                val s = e.value as JsonObject
-                StepReceipt(s.text("status"), s.textOrNull("reason"), (s.getValue("runs") as JsonArray).map { runOf(it as JsonObject) })
-            },
-        costSoFar = r.textOrNull("costSoFar"),
-        jobAttestations = (r["jobAttestations"] as? JsonObject)?.mapValues { jobAttestationOf(it.value as JsonObject) },
-        raw = r,
     )
 }
 
@@ -551,6 +441,8 @@ internal fun jobReceiptOf(value: JsonElement): JobReceipt {
         runs = (r.getValue("runs") as JsonArray).map { stepRunOf(it as JsonObject) },
         usage = (r.getValue("usage") as JsonObject).let { JobUsage(it.text("fuel"), it.text("wallMs")) },
         jobAttestations = (r["jobAttestations"] as? JsonObject)?.mapValues { jobAttestationOf(it.value as JsonObject) },
+        resumedFrom = r.textOrNull("resumedFrom"),
+        inherited = (r["inherited"] as? JsonArray)?.map { stepRunOf(it as JsonObject) } ?: emptyList(),
     )
 }
 
@@ -761,9 +653,6 @@ private fun canonicalReceipt(receipt: JsonElement): String =
         throw ReceiptVerificationException("the receipt cannot be canonicalized: ${e.message}", e)
     }
 
-/** The bytes a receipt's signature covers (core's `receipt_message`): the domain, then the canonical JSON. */
-fun receiptMessage(receipt: JsonElement): ByteArray = concat(utf8(PIPELINE_RECEIPT_DOMAIN), utf8(canonicalReceipt(receipt)))
-
 /** The bytes a job receipt's signature covers (core's `job_receipt_message`): its own domain, then the canonical JSON. */
 fun jobReceiptMessage(receipt: JsonElement): ByteArray = concat(utf8(JOB_RECEIPT_DOMAIN), utf8(canonicalReceipt(receipt)))
 
@@ -809,16 +698,6 @@ private fun signedReceipt(
     return Json.parseToJsonElement(canonical)
 }
 
-/**
- * Whether [answer] (`{ receipt, node, signature }`) is signed by [key] (core's
- * `verify_pipeline_receipt`). Answers the receipt as parsed from the canonical bytes that were
- * verified, checked against core's receipt schema.
- */
-fun verifyReceiptSignature(
-    answer: JsonElement,
-    key: ByteArray,
-): PipelineReceipt = pipelineReceiptOf(signedReceipt(answer, key, PIPELINE_RECEIPT_DOMAIN))
-
 /** What a caller holds a job receipt to besides its signature: the app and job it is of, and the lowest version. */
 data class JobExpect(
     val app: String,
@@ -827,8 +706,9 @@ data class JobExpect(
 )
 
 /**
- * [verifyReceiptSignature] for a job receipt, under its own domain (core's `verify_signed_job_receipt`):
- * a known version (1 or 2), at least [JobExpect.minVersion], of [JobExpect.app] and [JobExpect.job].
+ * Whether [answer] (`{ receipt, node, signature }`) is signed by [key] under the job receipt domain
+ * (core's `verify_signed_job_receipt`). Answers the receipt as parsed from the canonical bytes that
+ * were verified, checked against core's schema, of a known version (1 or 2), at least [JobExpect.minVersion], of [JobExpect.app] and [JobExpect.job].
  */
 fun verifySignedJobReceipt(
     answer: JsonElement,
@@ -1064,19 +944,8 @@ private fun proofFailure(
     e: ReceiptVerificationException,
 ): Nothing = throw ReceiptVerificationException("$run: ${e.message}", e)
 
-/** Checks one step run's proof is the run the receipt's run, step and index name (core's `check_proof`), then [checkReport]. */
-private fun checkProof(
-    receipt: PipelineReceipt,
-    step: String,
-    p: StepRunProof,
-): Pair<String, Long>? {
-    val expected = "${receipt.run}.$step.${p.index}"
-    if (p.run != expected || p.step != step) refuse("the proof of ${p.run} is listed as $expected")
-    return checkReport(receipt.app, p)
-}
-
 /**
- * Checks a proof known to be the run's own (core's `check_report`): either the leader ended it (no
+ * Checks one run's proof (core's `check_report`): either the leader ended it (no
  * report, outputs or usage) or its job node signed a report of [app] that says exactly what the
  * proof says (a wall-capped `failed:timeout` may carry its job's signed `timeout` report). Answers
  * the job key and node of a signed one.
@@ -1138,34 +1007,6 @@ private fun checkReport(
 }
 
 /**
- * Checks every step run's proof of a version 2 receipt (core's `verify_job_reports`), each step's
- * runs listed once in index order, and answers each job key that signed a report with the node it
- * ran on; a key named on two nodes is refused. Whose key each is (its attestation) is for the
- * caller to verify. What a job signed is proven; the rest (step and run states, cached runs, and
- * the node and key a leader-ended run names) is the signing replica's word.
- */
-fun verifyJobReports(receipt: PipelineReceipt): Map<String, Long> {
-    if (receipt.version != RECEIPT_VERSION_JOBS) {
-        refuse("the receipt is version ${receipt.version}; only version $RECEIPT_VERSION_JOBS carries what each job signed")
-    }
-    val keys = LinkedHashMap<String, Long>()
-    for ((step, s) in receipt.steps) {
-        s.runs.forEachIndexed { i, entry ->
-            if (entry.index != i.toLong()) refuse("step $step lists run ${entry.index} where run $i belongs")
-            when (entry) {
-                is CachedRun -> if (!entry.cached) refuse("step $step run $i is listed as not cached")
-                is StepRunProof ->
-                    checkProof(receipt, step, entry)?.let { (key, node) ->
-                        if ((keys[key] ?: node) != node) refuse("job key $key is named on two nodes")
-                        keys[key] = node
-                    }
-            }
-        }
-    }
-    return keys
-}
-
-/**
  * What a run's job-signed report binds, held to the job (core's `check_assignment`): its assignment
  * evidence hashes to the digest the report names, runs the method and module it was started as for the
  * job's submitter and owner, and reads only files the receipt names as an input, the yaml or an output of an earlier run ([known]).
@@ -1215,32 +1056,81 @@ fun verifyJobRuns(receipt: JobReceipt): Map<String, Long> {
     if (receipt.version != RECEIPT_VERSION_JOBS) {
         refuse("the receipt is version ${receipt.version}; only version $RECEIPT_VERSION_JOBS carries what each job signed")
     }
+    if (receipt.resumedFrom == null && receipt.inherited.isNotEmpty()) {
+        refuse("job ${receipt.job} resumed no job, yet lists inherited runs")
+    }
     val keys = LinkedHashMap<String, Long>()
-    var last: Pair<Long, Long>? = null
     val known =
         HashSet<FileRef>().apply {
             add(receipt.yaml)
             addAll(receipt.inputs)
         }
-    for (p in receipt.runs) {
-        val at = jobRunPosition(receipt.job, p.run) ?: refuse("${p.run} is no run of job ${receipt.job}")
-        if (last != null && compareValuesBy(last, at, { it.first }, { it.second }) >= 0) refuse("${p.run} is listed out of start order or twice")
-        last = at
-        // A tick has no step and its tick number for index; a step's index is its own.
-        val isTick = at.second == 0L
-        if (p.index != (if (isTick) at.first else at.second - 1) || (isTick && p.step.isNotEmpty())) {
-            refuse("the proof of ${p.run} names the wrong step or index")
-        }
-        checkReport(receipt.app, p)?.let { (key, node) ->
-            checkAssignment(receipt, known, p)
-            if ((keys[key] ?: node) != node) refuse("job key $key is named on two nodes")
-            keys[key] = node
-        }
-        known.addAll(p.outputs)
+    // Inherited runs ran first: their outputs are files the job's own runs may read.
+    var last: Seen? = null
+    for (p in receipt.inherited) {
+        val job =
+            p.run.substringBefore(':', "").takeIf { ':' in p.run && it != receipt.job }
+                ?: refuse("${p.run} is no run of a job ${receipt.job} resumed")
+        if (jobRunPosition(job, p.run)?.second == 0L) refuse("${p.run} is a tick; only steps are inherited")
+        val order = drawn(job) ?: refuse("$job is no job id")
+        last = checkRun(receipt, job to order, p, last, known, keys)
     }
+    last = null
+    val own = receipt.job to (drawn(receipt.job) ?: Triple(BigInteger.ZERO, BigInteger.ZERO, BigInteger.ZERO))
+    for (p in receipt.runs) last = checkRun(receipt, own, p, last, known, keys)
     // After the runs, so a run's own refusal is the one reported.
     if ("" in receipt.modules) refuse("the receipt pins a module named empty")
     return keys
+}
+
+/**
+ * Checks [p] is a run of [jobOrder]'s job listed after [last], its report signed for the receipt's
+ * app and its assignment held to the job; adds its outputs to [known] and its job key to [keys].
+ */
+private fun checkRun(
+    receipt: JobReceipt,
+    jobOrder: Pair<String, Triple<BigInteger, BigInteger, BigInteger>>,
+    p: StepRunProof,
+    last: Seen?,
+    known: MutableSet<FileRef>,
+    keys: MutableMap<String, Long>,
+): Seen {
+    val (job, order) = jobOrder
+    val at = jobRunPosition(job, p.run) ?: refuse("${p.run} is no run of job $job")
+    // A tick has no step and its tick number for index; a step's index is its own.
+    val isTick = at.second == 0L
+    if (p.index != (if (isTick) at.first else at.second - 1) || (isTick && p.step.isNotEmpty())) {
+        refuse("the proof of ${p.run} names the wrong step or index")
+    }
+    val here = Seen(order, at)
+    if (last != null && last >= here) refuse("${p.run} is listed out of start order or twice")
+    checkReport(receipt.app, p)?.let { (key, node) ->
+        checkAssignment(receipt, known, p)
+        if ((keys[key] ?: node) != node) refuse("job key $key is named on two nodes")
+        keys[key] = node
+    }
+    known.addAll(p.outputs)
+    return here
+}
+
+/** A run's place in a receipt's order: the job it ran in, by draw, then its start position. */
+private data class Seen(
+    val order: Triple<BigInteger, BigInteger, BigInteger>,
+    val at: Pair<Long, Long>,
+) : Comparable<Seen> {
+    override fun compareTo(other: Seen) =
+        compareValuesBy(
+            this, other, { it.order.first }, { it.order.second }, { it.order.third }, { it.at.first }, { it.at.second },
+        )
+}
+
+/** The (term, seq, n) job id `j<term>-<seq>-<n>` was drawn at, which orders a resume chain's jobs; null if it is not one. */
+private fun drawn(job: String): Triple<BigInteger, BigInteger, BigInteger>? {
+    val parts = job.removePrefix("j").takeIf { job.startsWith("j") }?.split('-') ?: return null
+    if (parts.size < 3) return null
+    val n = parts.take(3).map { part -> part.takeIf { Regex("\\+?[0-9]+").matches(it) }?.let { BigInteger(it) } ?: return null }
+    if (n[0] > U64_MAX || n[1] > U64_MAX || n[2] > BigInteger.valueOf(U32_MAX)) return null
+    return Triple(n[0], n[1], n[2])
 }
 
 /**
@@ -1281,14 +1171,6 @@ private fun attestationOf(
 }
 
 /** The attestation [receipt] carries for job key [key] on node [node] of [cluster] (see [attestationOf]). */
-fun jobAttestation(
-    receipt: PipelineReceipt,
-    cluster: String,
-    key: String,
-    node: Long,
-): JobAttestation = attestationOf(receipt.jobAttestations, receipt.cluster, cluster, key, node)
-
-/** [jobAttestation] for a job receipt. */
 fun jobRunAttestation(
     receipt: JobReceipt,
     cluster: String,
@@ -1322,39 +1204,4 @@ internal suspend fun verifyJobQuote(
             strictHex(doc.clusterIdentity, "the cluster identity", 32),
         )
     verifyQuoteBinding(AttestationDoc(quote = doc.quote, transportKey = doc.transportKey, release = doc.release), nonce, Hex.decode(binding, "binding", 32), policy, "job key", httpClient)
-}
-
-/**
- * Checks that the node that answered holds a receipt key attested under [policy]
- * ([verifyAppCluster]) and signed [answer] with it, that the receipt is for [app] and [run], that
- * every job report it names is signed by its job key ([verifyJobReports]), and that each such key
- * is a job node's of the attested cluster and the receipt's cluster identity, under [policy]. A
- * version 1 receipt is refused. Answers the receipt.
- */
-internal suspend fun verifyPipelineReceipt(
-    attestation: suspend (app: String, nonce: String) -> JsonElement,
-    app: String,
-    run: String,
-    answer: JsonElement,
-    policy: CloudPolicy,
-    httpClient: OkHttpClient,
-): PipelineReceipt {
-    answer.refuseLoneSurrogates()
-    val attested = verifyAppCluster(attestation, app, policy, httpClient)
-    if (answer !is JsonObject) refuse("the receipt answer is not an object")
-    val node = nodeId(answer["node"], "the receipt answer")
-    val key = attested.keys[node] ?: refuse("node $node is not an attested replica of $app")
-    val receipt = verifyReceiptSignature(answer, key)
-    if (receipt.app != app) refuse("the receipt is for app ${receipt.app}, not $app")
-    if (receipt.run != run) refuse("the receipt is for run ${receipt.run}, not $run")
-    for ((jobKey, jobNode) in verifyJobReports(receipt)) {
-        try {
-            verifyJobQuote(jobAttestation(receipt, attested.cluster, jobKey, jobNode), jobKey, policy, httpClient)
-        } catch (e: ReceiptVerificationException) {
-            throw ReceiptVerificationException("job key $jobKey: ${e.message}", e)
-        } catch (e: com.calimero.mero.tee.TeeTrustException) {
-            throw ReceiptVerificationException("job key $jobKey: ${e.message}", e)
-        }
-    }
-    return receipt
 }

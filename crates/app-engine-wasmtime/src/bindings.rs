@@ -436,6 +436,10 @@ impl files::Host for StoreData {
             .map_err(denied)?;
         Ok(writer.map(|id| Resource::new_own(id.0)))
     }
+
+    fn join(&mut self, parts: Vec<String>) -> Result<std::result::Result<String, String>> {
+        self.host.files_join(&parts).map_err(denied)
+    }
 }
 
 impl files::HostWriter for StoreData {
@@ -544,6 +548,18 @@ impl jobs::Host for StoreData {
         evidence: bool,
     ) -> Result<std::result::Result<String, String>> {
         self.host.job_receipt(&id, evidence).map_err(denied)
+    }
+
+    fn resume(
+        &mut self,
+        id: String,
+        max_usage: Option<jobs::Units>,
+    ) -> Result<std::result::Result<String, String>> {
+        let units = |u: jobs::Units| host::Units {
+            fuel: u.fuel,
+            wall_ms: u.wall_ms,
+        };
+        (self.host.job_resume(&id, max_usage.map(units))).map_err(denied)
     }
 
     fn reason(&mut self, id: String) -> Result<std::result::Result<Option<String>, String>> {
@@ -841,6 +857,9 @@ pub(crate) fn charge_files(linker: &mut Linker<StoreData>) -> Result<()> {
     charged!(i, "create", |d| files::Host::create(d));
     charged!(i, "open", |d, id: String| files::Host::open(d, id));
     charged!(i, "info", |d, id: String| files::Host::info(d, id));
+    charged!(i, "join", |d, parts: Vec<String>| files::Host::join(
+        d, parts
+    ));
     charged!(
         i,
         "[method]writer.write",

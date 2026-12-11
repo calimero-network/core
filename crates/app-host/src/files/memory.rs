@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use sha2::{Digest, Sha256};
 
 use super::{
-    FileError, FileInfo, FileRead, FileWrite, Files, NewFile, NewSegment, ReadError, NO_SUCH_FILE,
-    XCALL_BYTES_REFUSED,
+    FileError, FileInfo, FileRead, FileWrite, Files, Joined, NewFile, NewSegment, ReadError,
+    NO_SUCH_FILE, XCALL_BYTES_REFUSED,
 };
 
 /// Shared by every clone, so a test keeps a handle while the host core holds another.
@@ -108,6 +108,15 @@ impl MemoryFiles {
         }
     }
 
+    /// What the node does with an applied join: the parts are consumed.
+    pub fn consume(&self, joined: &[Joined]) {
+        for join in joined {
+            for part in join.parts.iter().filter(|p| **p != join.id) {
+                self.remove(part);
+            }
+        }
+    }
+
     fn store(&self) -> MutexGuard<'_, Store> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -133,6 +142,29 @@ impl Files for MemoryFiles {
 
     fn create(&self) -> Result<Box<dyn FileWrite>, FileError> {
         Ok(Box::new(Writer(Vec::new())))
+    }
+
+    fn join(&self, parts: &[String]) -> Result<NewFile, FileError> {
+        let bytes: Vec<u8> = {
+            let store = self.store();
+            let mut all = Vec::new();
+            for id in parts {
+                let part = store
+                    .files
+                    .get(id)
+                    .ok_or_else(|| FileError::Failed(NO_SUCH_FILE.to_owned()))?;
+                all.extend_from_slice(part);
+            }
+            all
+        };
+        let hash: [u8; 32] = Sha256::digest(&bytes).into();
+        Ok(NewFile {
+            id: hex::encode(hash),
+            size: bytes.len() as u64,
+            sha256: hash.to_vec(),
+            segments: vec![NewSegment { hash, bytes }],
+            content_type: None,
+        })
     }
 
     fn bytes_readable(&self, _id: &str) -> Result<bool, FileError> {

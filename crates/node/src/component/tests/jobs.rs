@@ -90,7 +90,7 @@ pub(super) fn call_with(w: &mut World, caller: Caller, via: Option<&str>, change
 }
 
 /// As [`call_with`], with the budget the caller stated recorded as `max_usage`.
-fn call_stating(
+pub(super) fn call_stating(
     w: &mut World,
     caller: Caller,
     via: Option<&str>,
@@ -106,7 +106,7 @@ fn call_stating(
     c.via = via.map(str::to_owned);
     c.max_usage = max_usage;
     // The entry draws its ids where the job id it submits says, as the host's would.
-    if let Some(JobChange::Submit { job, .. }) = changes.first() {
+    if let Some(JobChange::Submit { job, .. } | JobChange::Resume { job, .. }) = changes.first() {
         (c.id_term, c.id_seq) = drawn_at(job).unwrap_or((c.id_term, c.id_seq));
     }
     c.outcome.job_changes = changes;
@@ -608,38 +608,6 @@ fn a_submit_whose_files_break_a_rule_is_dropped_at_apply() {
     }
     let open: Vec<&String> = w.r.machine.state.component.head.open_jobs.iter().collect();
     assert_eq!(open, ["j0-0-0"]);
-}
-
-#[test]
-fn a_file_that_goes_with_a_pipeline_runs_scope_is_neither_a_jobs_yaml_nor_an_input_at_apply() {
-    let mut w = world();
-    let with = |yaml, inputs| Submission {
-        yaml,
-        inputs,
-        ..submission()
-    };
-    call_with(
-        &mut w,
-        person(),
-        None,
-        vec![submit_of("j7-16-0", with(fid(INPUT), vec![fid(2)]))],
-    );
-    assert!(w.r.machine.job("j7-16-0").is_some());
-    let raw = FileMark::fixture_id(2);
-    let blobs = std::sync::Arc::make_mut(&mut w.r.machine.state.component.blobs.records);
-    blobs.get_mut(&raw).unwrap().file.scope = Some("run-1".into());
-    for (j, yaml, inputs) in [
-        ("j7-11-0", fid(2), vec![]),
-        ("j7-12-0", fid(INPUT), vec![fid(2)]),
-    ] {
-        call_with(
-            &mut w,
-            person(),
-            None,
-            vec![submit_of(j, with(yaml, inputs))],
-        );
-        assert!(w.r.machine.job(j).is_none(), "{j}");
-    }
 }
 
 #[test]

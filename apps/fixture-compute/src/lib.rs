@@ -162,10 +162,7 @@ impl Compute {
         let mut writer = calimero_sdk::files::create()?;
         let mut total = 0u64;
         for id in compute::inputs() {
-            let mut bytes = Vec::new();
-            calimero_sdk::files::open(&id)?.read_to_end(&mut bytes)?;
-            writer.write_all(&bytes)?;
-            total += bytes.len() as u64;
+            total += std::io::copy(&mut calimero_sdk::files::open(&id)?, &mut writer)?;
         }
         writer.write_all(b"!")?;
         writer.finish()?;
@@ -219,6 +216,37 @@ impl Compute {
                 Command::Deliver {
                     file: made,
                     name: "out.txt".into(),
+                },
+                Command::Finish {},
+            ],
+            _ => app::bail!(Error::Failed),
+        };
+        let _ = state;
+        Ok(Commands {
+            v: 1,
+            state: None,
+            commands,
+        })
+    }
+
+    /// A job's runner over one step: `append` the file whose id the yaml holds, deliver what it made.
+    #[app::compute(fuel = 20_000_000_000, memory_mib = 64, wall_secs = 30, result = "on_done")]
+    pub fn through(tick: u32, state: bool, steps: Vec<StepEnd>) -> app::Result<Commands> {
+        let commands = match (tick, done_output(&steps)) {
+            (0, None) if steps.is_empty() => {
+                let mut yaml = String::new();
+                calimero_sdk::files::open(&compute::inputs()[0])?.read_to_string(&mut yaml)?;
+                vec![Command::Start {
+                    step: "a".into(),
+                    method: "append".into(),
+                    args: None,
+                    inputs: vec![yaml.trim().to_owned()],
+                }]
+            }
+            (1, Some(made)) => vec![
+                Command::Deliver {
+                    file: made,
+                    name: "out.bin".into(),
                 },
                 Command::Finish {},
             ],
@@ -295,7 +323,7 @@ impl Compute {
         }
     }
 
-    /// Returns its argument, so a pipeline test sees what a step was given.
+    /// Returns its argument.
     #[app::compute(fuel = 20_000_000_000, memory_mib = 64, wall_secs = 30, result = "on_done")]
     pub fn echo(value: Vec<String>) -> app::Result<Vec<String>> {
         Ok(value)
@@ -397,6 +425,13 @@ impl Compute {
         compute::start("append", &(), &inputs)
     }
 
+    /// Makes one file of the files `ids` the app holds, in this order, and keeps it.
+    pub fn join_files(&mut self, ids: Vec<BlobRef>) -> app::Result<String> {
+        let joined = calimero_sdk::files::join(&ids)?;
+        self.kept.insert(&joined.to_string(), &joined)?;
+        Ok(joined.to_string())
+    }
+
     /// Keeps the byte body of the call and answers its id; none when the call carried no body.
     #[app::accepts_body]
     pub fn put_body(&mut self) -> app::Result<Option<String>> {
@@ -477,6 +512,11 @@ impl Compute {
         Ok(compute::release_job(&job).map_or_else(|code| code, |()| "ok".to_owned()))
     }
 
+    /// Resumes job `job` as its submitter or the app's owner: the new job's id, or the refusal's code.
+    pub fn resume_job(&mut self, job: String) -> app::Result<String> {
+        Ok(compute::resume_job(&job, None).unwrap_or_else(|code| code))
+    }
+
     /// Job `job`'s signed receipt JSON, or `refused:<code>`.
     #[app::view]
     pub fn job_receipt(&self, job: String, evidence: bool) -> app::Result<String> {
@@ -493,9 +533,22 @@ impl Compute {
         compute::cancel(&run)
     }
 
-    /// Keeps a job's delivered file and records what its delivery said.
+    /// Keeps a job's delivered file and records what its delivery said; a job's end is recorded
+    /// under `<job>:end`.
     #[app::job_delivery]
     pub fn on_delivered(&mut self, delivery: compute::JobDelivery) -> app::Result<()> {
+        if let Some(end) = &delivery.end {
+            let text = serde_json::json!({
+                "state": end.state,
+                "reason": end.reason,
+                "delivered": end.delivered,
+                "dropped": end.dropped,
+                "droppedCodes": end.dropped_codes,
+            });
+            self.deliveries
+                .insert(&format!("{}:end", delivery.job), &text.to_string())?;
+            return Ok(());
+        }
         let files = calimero_sdk::files::received();
         for id in &files {
             self.kept.insert(&id.to_string(), id)?;
@@ -515,6 +568,12 @@ impl Compute {
     #[app::view]
     pub fn delivery(&self, job: String, index: u32) -> app::Result<Option<String>> {
         Ok(self.deliveries.get(&format!("{job}:{index}"))?)
+    }
+
+    /// What job `job`'s final delivery said, once it reached the app.
+    #[app::view]
+    pub fn job_end(&self, job: String) -> app::Result<Option<String>> {
+        Ok(self.deliveries.get(&format!("{job}:end"))?)
     }
 
     /// Receives the outcome of a run, keeps its outputs and records what it said; an output a

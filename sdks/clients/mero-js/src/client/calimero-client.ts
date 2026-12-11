@@ -40,7 +40,7 @@ import { viewStream, type StreamedView, type ViewStreamOptions } from './view-st
 import { signRecovery } from './recovery-key.js';
 import { Updates } from './updates.js';
 import { ViewWatches, type WatchHandle, type WatchHost, type WatchViewOptions } from './watches.js';
-import { verifyAppCluster, verifyPipelineReceipt, type AttestedCluster, type PipelineReceipt, type ReceiptAnswer } from './receipts.js';
+import { verifyAppCluster, type AttestedCluster } from './receipts.js';
 import {
   CONSENT_STORAGE_KEY,
   confirmationCode,
@@ -873,23 +873,6 @@ export class CalimeroClient {
    */
   async verifyAppCluster(app: string): Promise<AttestedCluster> {
     return verifyAppCluster(this, app, this.attestationPolicy);
-  }
-
-  /**
-   * The signed receipt of an ended pipeline run, version 2 (`client.apps.pipelineReceiptReceipt`):
-   * with each job's report evidence and job node attestation. A version 1 answer does not verify.
-   */
-  async pipelineReceipt(app: string, run: string): Promise<ReceiptAnswer> {
-    return (await this.apps.pipelineReceiptReceipt({ app, run, version: 2 })) as unknown as ReceiptAnswer;
-  }
-
-  /**
-   * Verify the receipt of a pipeline run ({@link pipelineReceipt}): signed by the key an attested replica
-   * holds, for `app` and `run`, with every job's report signed by a job key a job node attests. Throws
-   * when it is not; answers the receipt.
-   */
-  async verifyPipelineReceipt(app: string, run: string, answer: ReceiptAnswer): Promise<PipelineReceipt> {
-    return verifyPipelineReceipt(this, app, run, answer, this.attestationPolicy);
   }
 
   // ---------------------------------------------------------------- packages

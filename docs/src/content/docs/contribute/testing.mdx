@@ -484,10 +484,9 @@ the latest published one, against this tree:
    (`scripts/build-release-fixtures.sh`), with files of its own and a compute
    run finished on the job node, whose output has three segments. Files are
    read back as exports (`POST /apps/{app}/export/{ref}`).
-   This tree's `merod` and `meroctl` build in the background meanwhile
+   This tree's `merod`, `meroctl`, kv and compute fixture build in the background meanwhile
    (`scripts/upgrade-path.sh`), since the seed needs only the release; the
-   roll waits for that build (and the pipeline case, which seeds from this
-   tree's package, in its own seed), and a failed build fails the job with its
+   roll waits for that build, and a failed build fails the job with its
    cargo output.
 3. **Roll forward**, as mdma's rollout does it (`rollout.py`): the operator
    approves the new release (`POST /ops/releases`), three nodes on this tree's
@@ -530,7 +529,7 @@ scripts/build-release-fixtures.sh 1.0.0 target/upgrade-from
 python3 -I crates/node/tests/fault/upgrade_path.py --from-dir target/upgrade-from \
   --to-merod target/release/merod --to-meroctl target/release/meroctl \
   --kv-next target/upgrade-path-fixtures/kv-next.mpk \
-  --pipelines-mpk target/upgrade-path-fixtures/pipelines.mpk --only kv-package,blobs
+  --compute-next target/upgrade-path-fixtures/compute-next.mpk --only kv-package,blobs
 ```
 
 **The rule.** A change that turns the upgrade path red has broken every
@@ -620,7 +619,9 @@ upgrades with a state migration and organization upgrade runs; app instances
 (history, access kinds, public links, xcall and batched xcalls, presence,
 transfer and move, usage); units and the apps an instance uses (created, attached,
 acting as a person, upgraded and deleted whole); declared secrets and a
-deployment's; governance and the operator's
+deployment's; compute runs and jobs (steps, pins, deliveries and receipts, one
+running across the roll) and API keys held to a compute app's methods;
+governance and the operator's
 state. Each is a
 `DeepCase` (`crates/node/tests/fault/upgrade_deep.py`), whose steps the
 harness runs:
@@ -651,7 +652,10 @@ functionality adds a `DeepCase` for it, with `since` set to the release it will
 ship in. Rolled from an older release, such a case is seeded on the rolled
 cluster instead (in `extend`) and checked from then on, so it runs from the PR
 that adds it, and becomes a full upgrade case once the pinned release has the
-functionality. To add one:
+functionality; it deploys this tree's kv (`kv_wasm(w, since)`) or compute fixture
+(`compute_app(p, w, since, name)`, built as `compute-next.mpk`) there. A case whose
+data a release no longer makes names it in `until`, and runs only when rolled from
+a release before it. To add one:
 
 <Steps>
 
@@ -672,7 +676,7 @@ functionality. To add one:
    python3 -I crates/node/tests/fault/upgrade_path.py --from-dir target/upgrade-from \
      --to-merod target/release/merod --to-meroctl target/release/meroctl \
      --kv-next target/upgrade-path-fixtures/kv-next.mpk \
-     --pipelines-mpk target/upgrade-path-fixtures/pipelines.mpk --only <name>
+     --compute-next target/upgrade-path-fixtures/compute-next.mpk --only <name>
    ```
 
 </Steps>
@@ -706,13 +710,14 @@ The test opens each directory, sends every read again (the same status, a body
 holding every field of the old one), then writes.
 
 A release's fixture is written once, with that release's binaries, and kept:
-the PR that moves `.github/upgrade-from` to a release adds its fixture too. A
+the PR that moves `.github/upgrade-from` to a release adds its fixture too
+(`upgrade-from-pin.yml` records it with the release's linux x86_64 binaries
+when it opens that PR). A
 hard cutover drops the fixtures of the releases before it, since the tree no
 longer reads their data, and the test passes with none until the first release
 after the cutover records one (`fixtures/upgrade/README.md`); 1.0.0-rc.20's
 cutover dropped 1.0.0-rc.15's, and 1.0.0-rc.33's dropped every one before it. The
-fixtures held now are 1.0.0-rc.33's (the cutover release, whose data this tree
-reads), 1.0.0-rc.34's and 1.0.0-rc.35's.
+fixtures held now are the release directories beside that README.
 
 ```bash
 scripts/fetch-release.sh 1.0.0-rc.35 target/upgrade-from
@@ -754,7 +759,9 @@ the commit that build was made from (`$RUNNER_TEMP/ci-cache-commit/commit`,
 saved through rust-cache's `cache-directories`: rust-cache deletes the files at
 `target/`'s root before it saves, so a marker kept there was never cached), so
 cargo rebuilds only the crates a change reaches; with no such commit, every file
-counts as changed. rust-cache saves only when its key (the dependencies) changes,
+counts as changed. A saving job that stops before its build has finished (the
+upgrade path on a `hard-cutover:` pin) removes that commit, so its cache never
+claims a checkout it did not build. rust-cache saves only when its key (the dependencies) changes,
 so the cached build is as old as the last dependency change on master. The test apps the tests build from source on first use (every
 guest and fixture in `target/app-components`, built once through
 `calimero_app_build::build_in_repo_cache` into one cargo target dir;
@@ -825,6 +832,24 @@ does not happen within a window), a smaller file where size is not the point, a 
 tests. A request a test expects to answer `503` is sent once through
 `client.transport()`: the client's `call` and `view` send it again while the node
 answers `503` (D70), about seven times. A new slow test is made fast, not listed.
+
+**A flaky test is a bug, and it gets an owner the day it shows.** A test that
+fails on a change it has nothing to do with (a pull request, a merge-queue entry,
+a push to master) gets an issue that day, from whoever saw it: the `technical_issue`
+template, titled `Flaky test: <module>::<test>`, with the failing run's link and
+the failure's output. Within 48 hours the test is fixed, or quarantined by a pull
+request that marks it `#[ignore = "flaky: <the issue's URL>"]`; the fix that
+closes the issue takes the `#[ignore]` off. CI retries no test (no nextest
+`retries`), and a red job is not re-run to get a pull request past a flaky test
+that has no issue yet. A fix shows the failure reproduced under load (several
+copies of the test binary at once, `--exact <test>`, round after round until one
+fails), its root cause, and the same loop passing; a sleep, or a longer timeout
+where the bound was right, is not a fix:
+
+```bash
+cargo test -p calimero-node --test it --no-run   # names the test binary
+for i in $(seq 8); do target/debug/deps/it-<hash> --exact <module>::<test> & done; wait
+```
 
 `.github/workflows/e2e.yml` runs on every push to master whose change reaches code
 (after the merge), and nightly on master with the long soak; a PR runs it first

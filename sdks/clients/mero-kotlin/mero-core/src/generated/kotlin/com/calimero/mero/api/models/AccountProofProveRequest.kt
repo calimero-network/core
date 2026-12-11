@@ -23,6 +23,7 @@
 
 package com.calimero.mero.api.models
 
+import com.calimero.mero.api.models.Confirm
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -33,6 +34,8 @@ import kotlinx.serialization.Contextual
  *
  * @param nonce 
  * @param audience 
+ * @param org 
+ * @param confirm 
  */
 @Serializable
 
@@ -42,7 +45,13 @@ data class AccountProofProveRequest (
     val nonce: kotlin.String,
 
     @SerialName(value = "audience")
-    val audience: kotlin.String
+    val audience: kotlin.String,
+
+    @SerialName(value = "org")
+    val org: kotlin.String? = null,
+
+    @SerialName(value = "confirm")
+    val confirm: Confirm? = null
 
 ) {
 

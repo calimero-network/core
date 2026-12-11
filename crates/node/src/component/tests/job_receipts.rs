@@ -183,6 +183,7 @@ fn a_receipt_names_the_component_hash_of_the_app_and_of_each_package_the_job_pin
         package: package.into(),
         version: "2.0.0".into(),
         refused,
+        by_org: false,
         compute: compute.into(),
         methods: BTreeMap::new(),
     };
@@ -451,4 +452,13 @@ fn a_receipt_lists_the_steps_a_fail_fast_failure_cancelled() {
     };
     assert_eq!(outcome("b"), "cancelled");
     assert!(outcome("a").starts_with("failed"));
+}
+
+#[test]
+fn inherited_runs_are_listed_by_when_their_job_was_drawn_not_by_its_id_spelled() {
+    let at = crate::component::job_receipts::inherited_position;
+    assert!(at("j0-9-0:s5.0") < at("j0-10-0:s0.0"));
+    assert!(at("j1-0-0:s0.0") > at("j0-10-0:s9.9"));
+    assert!(at("j0-9-0:s0.0") < at("j0-9-0:s0.1"));
+    assert_eq!(at("jx-9-0:s0.0"), None);
 }

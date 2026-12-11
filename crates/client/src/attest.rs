@@ -461,6 +461,10 @@ pub struct AccountStatement {
     pub audience: String,
     pub issued_at: u64,
     pub expires_at: u64,
+    /// An organization `account` is an owner or admin of, when the caller asked
+    /// for one; absent otherwise, so the signed bytes are as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org: Option<String>,
 }
 
 impl AccountStatement {
@@ -1628,6 +1632,7 @@ mod tests {
             audience: "mdma".into(),
             issued_at: 1_700_000_000,
             expires_at: 1_700_000_300,
+            org: None,
         };
         let message = statement.message();
         assert_eq!(
@@ -1657,6 +1662,43 @@ mod tests {
             ..proof
         };
         assert!(!other.verify(&key));
+    }
+
+    #[test]
+    fn an_org_is_signed_in_its_canonical_place() {
+        use ed25519_dalek::Signer;
+        let sk = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);
+        let key = sk.verifying_key().to_bytes();
+        let statement = AccountStatement {
+            cluster: "eu-shared-1".into(),
+            node: 2,
+            account: "acct-A".into(),
+            nonce: "n0nce-0123456789abcdef".into(),
+            audience: "mdma".into(),
+            issued_at: 1_700_000_000,
+            expires_at: 1_700_000_300,
+            org: Some("org-A".into()),
+        };
+        assert_eq!(
+            statement.message(),
+            b"calimero.account-proof.v1\0{\"account\":\"acct-A\",\"audience\":\"mdma\",\"cluster\":\"eu-shared-1\",\"expiresAt\":1700000300,\"issuedAt\":1700000000,\"node\":2,\"nonce\":\"n0nce-0123456789abcdef\",\"org\":\"org-A\"}"
+        );
+        let proof = AccountProof {
+            signature: hex::encode(sk.sign(&statement.message()).to_bytes()),
+            statement: statement.clone(),
+            key: hex::encode(key),
+        };
+        assert!(proof.verify(&key));
+        for org in [Some("org-B".to_owned()), None] {
+            let moved = AccountProof {
+                statement: AccountStatement {
+                    org,
+                    ..statement.clone()
+                },
+                ..proof.clone()
+            };
+            assert!(!moved.verify(&key), "the org is part of what is signed");
+        }
     }
 
     /// A node's configured peer floor may raise the built-in one, never lower it.

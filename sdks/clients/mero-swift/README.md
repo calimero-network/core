@@ -129,9 +129,8 @@ sign-in ceremonies, the event streams and the escape hatches (`post`,
 - **Sign-up policy.** `signUpPolicy()` says whether the cluster is `open`,
   `invite` or `closed` before any prompt; `signUp(_:name:invite:)` takes an
   organization or sign-up invite.
-- **Receipts.** `verifyPipelineReceipt` checks a pipeline run's receipt as
-  core's client does: attested receipt keys, the signature, each job report
-  and its job node's attestation.
+- **Receipts.** `verifyAppCluster` attests every replica's receipt key as
+  core's client does.
   `verifyJobReceipt` checks a job receipt in one call (signature, app and job,
   every run); it requires version 2 unless `JobExpect(minVersion: 1)` and skips
   the run checks only with `skipRuns: true`.

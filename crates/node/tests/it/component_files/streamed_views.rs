@@ -16,7 +16,7 @@ const SMALL_FILE: usize = 100_000; // bytes of a file whose one segment is that 
 
 /// What a stream of `parts` of the view `streamParts` delivered to a client, and what reached
 /// its writer on the way.
-async fn streamed(
+pub(super) async fn streamed(
     client: &Client,
     app: &str,
     parts: Value,
@@ -35,17 +35,17 @@ async fn streamed(
     (got, out)
 }
 
-fn whole(id: &str) -> Value {
+pub(super) fn whole(id: &str) -> Value {
     json!({ "id": id })
 }
 
-fn ranged(id: &str, start: u64, end: u64) -> Value {
+pub(super) fn ranged(id: &str, start: u64, end: u64) -> Value {
     json!({ "id": id, "start": start.to_string(), "end": end.to_string() })
 }
 
 impl Fixture {
     /// Keeps `len` bytes of `seed`'s stream as a file, sent as a call's byte body.
-    async fn kept_body(&self, len: usize, seed: u64) -> (String, u64) {
+    pub(super) async fn kept_body(&self, len: usize, seed: u64) -> (String, u64) {
         let r = self
             .body_call(0, "putBody", None, stream(len, seed))
             .await
@@ -53,7 +53,7 @@ impl Fixture {
         (r.result.as_str().unwrap().to_owned(), r.index)
     }
 
-    async fn node_applied(&self, i: usize, index: u64) {
+    pub(super) async fn node_applied(&self, i: usize, index: u64) {
         applied_on(self, i, index).await;
     }
 }
@@ -794,20 +794,4 @@ async fn callers_without_an_account_share_two_streams_per_app_whatever_their_key
     got.unwrap();
     assert_eq!(out.len(), BODY_MAX, "an account still gets a stream");
     drop(held);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_stream_of_a_scoped_file_is_cut_at_the_piece_after_its_scope_is_lost() {
-    let f = start().await;
-    let (a, _) = f.kept_body(5000, 98).await;
-    let (b, index) = f.kept_body(5000, 99).await;
-    f.node_applied(1, index).await;
-    let same_segment = json!([ranged(&a, 0, 1), ranged(&a, 1, 2), ranged(&a, 2, 3)]);
-    let two_files = json!([whole(&a), whole(&b)]);
-    for (parts, most) in [(same_segment, 1), (two_files, 5000)] {
-        calimero_node::testing::view_stream_scope_lost_after(&f.node(1).config.data_dir, 1);
-        let (got, out) = streamed(&f.clients[1], &f.app, parts.clone(), None).await;
-        got.unwrap_err();
-        assert!(out.len() <= most, "{parts}: {} bytes", out.len());
-    }
 }

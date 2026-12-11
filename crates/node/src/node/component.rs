@@ -26,14 +26,12 @@ pub use self::compute::ComputeLimits;
 pub(super) use self::compute::ComputeLimits;
 pub(super) use self::compute::ComputeState;
 pub use self::compute::JOB_POLL;
-pub(crate) use self::compute::{
-    secret_params_key, shown_params, JOB_RECEIPT_VIEW, PIPELINE_VIEW, RUN_VIEW,
-};
 #[cfg(test)]
 pub(crate) use self::compute::{RunFileView, RunList, RunView};
+pub(crate) use self::compute::{JOB_RECEIPT_VIEW, RUN_VIEW};
+pub(crate) use self::files::valid_uploader;
 #[cfg(feature = "testing")]
 pub(super) use self::files::Probes;
-pub(crate) use self::files::{key_uploader, valid_uploader};
 pub(super) use self::files::{MAX_OPEN_FILE_BYTES, MAX_PENDING_FILE_BYTES, MAX_PUSH_BYTES};
 pub use self::uploads::BodyHold;
 pub(crate) use self::uploads::{bytes_unavailable, UploadOp, Uploads};
@@ -55,8 +53,7 @@ use serde_json::{json, Value};
 use tracing::debug;
 
 use self::files::{blobs_of, stored_of_blobs, Blob, NodeFiles, PendingBytes, Stored};
-use super::{status_of, CallRequest, Node, ViewAnswer, ViewRequest};
-use crate::api::pipelines::{self, AppMethod};
+use super::{status_of, CallRequest, Node, ViewAnswer, ViewRequest, APP_WRITE_TIMEOUT};
 use crate::api::{Reach, FEATURE_NOT_ACTIVE};
 use crate::app::{AppMachine, Status};
 use crate::component::action::Admit;
@@ -291,7 +288,8 @@ fn delivery_refusal(m: &AppMachine, req: &CallRequest) -> Option<ApiError> {
     let Some((args, copy)) = m.delivery_call(from) else {
         return Some(ApiError::conflict("the delivery is not pending"));
     };
-    let exact = req.args == args && req.refs == [copy] && req.xcall.is_none() && req.body.is_none();
+    let refs: Vec<CallBody> = copy.into_iter().collect();
+    let exact = req.args == args && req.refs == refs && req.xcall.is_none() && req.body.is_none();
     (!exact).then(|| ApiError::bad_request("BAD_BODY", "not the delivery's call"))
 }
 
@@ -468,12 +466,8 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
         ComponentCmd::ComputeFinal(entry) => entry.result = entry.result.denied(DENIED),
         ComponentCmd::Upgrade { .. }
         | ComponentCmd::ComputeAttempt(_)
-        | ComponentCmd::PipelineStart(_)
-        | ComponentCmd::PipelineStep(_)
-        | ComponentCmd::PipelineCancel(_)
         | ComponentCmd::SecretSet { .. }
         | ComponentCmd::SecretClear { .. }
-        | ComponentCmd::ResultDays { .. }
         | ComponentCmd::BlobsCollected { .. }
         | ComponentCmd::Sweep { .. }
         | ComponentCmd::File { .. }
@@ -559,11 +553,14 @@ fn new_file_bytes(cmd: &ComponentCmd) -> Option<u64> {
     let held = entry_held(cmd).into_iter().map(|m| m.size);
     let copies = (outcome.job_changes.iter()).map(|c| match c {
         JobChange::Submit { charged, .. } => *charged,
-        JobChange::Cancel { .. } | JobChange::Release { .. } => 0,
+        JobChange::Resume { .. } | JobChange::Cancel { .. } | JobChange::Release { .. } => 0,
     });
+    // A joined file's bytes were charged as its parts.
+    let joined = |f: &FileMark| outcome.joins.iter().any(|j| j.id == f.id);
     (outcome
         .files
         .iter()
+        .filter(|f| !joined(f))
         .map(|f| f.size)
         .chain(held)
         .chain(copies))
@@ -870,6 +867,25 @@ impl Node {
     }
 
     /// How long creating an app here waits for its `init` to commit.
+    /// Make a replica move wait `wait` for its voter change to commit instead of
+    /// `APP_WRITE_TIMEOUT`. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn set_move_voters_wait(&self, wait: Duration) {
+        *(self.probes.move_voters_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
+            wait;
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn move_voters_wait(&self) -> Duration {
+        *(self.probes.move_voters_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(not(feature = "testing"))]
+    #[allow(clippy::unused_self)]
+    pub(crate) fn move_voters_wait(&self) -> Duration {
+        crate::node::APP_WRITE_TIMEOUT
+    }
+
     #[cfg(feature = "testing")]
     pub(crate) fn app_start_wait(&self) -> Duration {
         *(self.probes.app_start_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1223,12 +1239,12 @@ impl Node {
             return;
         };
         let app = app.clone();
-        drop(tokio::spawn(async move {
+        self.spawn_until_stopped(async move {
             let bundle = me.running_bundle(&app);
             if let Err(e) = me.prepared_for(&bundle).await {
                 debug!(app = %app.app_id, error = %e.message, "named target not prepared ahead");
             }
-        }));
+        });
     }
 
     /// Run the engine's `prepare` on `component` (validation, ABI, compilation),
@@ -1379,7 +1395,8 @@ impl Node {
                 let host = match extras.runs {
                     Some(runs) => host
                         .with_compute(prepared.abi.clone(), runs)
-                        .with_compute_component(extras.compute_component),
+                        .with_compute_component(extras.compute_component)
+                        .with_release(release.clone()),
                     None => host,
                 };
                 let host = match xcalls {
@@ -1399,7 +1416,12 @@ impl Node {
                 let read_set = out.read_set.take();
                 let (opened, from) = (files.opened(), files.opened_from());
                 print_app_logs(app_id, kind, &method, &out.logs);
-                let blobs: Vec<Blob> = out.new_files.iter_mut().flat_map(blobs_of).collect();
+                // A joined file lists segments the app holds already: nothing to store.
+                let joined: Vec<&str> = out.joined.iter().map(|j| j.id.as_str()).collect();
+                let blobs: Vec<Blob> = (out.new_files.iter_mut())
+                    .filter(|f| !joined.contains(&f.id.as_str()))
+                    .flat_map(blobs_of)
+                    .collect();
                 files.forget_made(&blobs);
                 let mut outcome = Outcome::from_host(out);
                 outcome.name_app(&owner, &release);
@@ -1536,12 +1558,30 @@ impl Node {
 
     /// [`Node::discard`] after a failed proposal, unless the entry may still commit
     /// (a new leader can append it): only `NotLeader` and `TooLarge` mean it never will.
+    /// A proposal past its deadline (`TimedOut`) is discarded once its entry's late answer
+    /// says it never will ([`calimero_log::Late`]: never handed to Raft, or a newer leader
+    /// took over first, the late form of `NotLeader`), so a write cut short under a lost
+    /// quorum does not keep its file bytes charged and its staged segments stored. A stop
+    /// before that answer leaves them, as a crash would (the charge is a delta, not
+    /// recomputed from state).
     fn discard_failed(&self, app_id: &str, stored: Stored, error: &WriteError) {
-        if matches!(
-            error,
-            WriteError::NotLeader { .. } | WriteError::TooLarge { .. }
-        ) {
-            self.discard(app_id, stored);
+        match error {
+            WriteError::NotLeader { .. } | WriteError::TooLarge { .. } => {
+                self.discard(app_id, stored);
+            }
+            WriteError::TimedOut { late, .. } => {
+                let Some(node) = self.shared() else {
+                    return;
+                };
+                let settled = late.settled();
+                let app_id = app_id.to_owned();
+                self.spawn_until_stopped(async move {
+                    if settled.await == Some(false) {
+                        node.discard(&app_id, stored);
+                    }
+                });
+            }
+            WriteError::Unavailable(_) => {}
         }
     }
 
@@ -1588,6 +1628,10 @@ impl Node {
     }
 
     /// `init` of a component app, on this node, the app group's leader.
+    ///
+    /// Run from the reconcile pass, so its write waits [`crate::node::SYSTEM_WRITE_TIMEOUT`] from
+    /// when it is proposed (after the bundle is prepared), then answers `503` and the pass goes
+    /// on; the init run itself keeps its own wall clock.
     pub(super) async fn init_component(
         &self,
         g: &Group<AppMachine>,
@@ -1626,110 +1670,113 @@ impl Node {
         let mut persisted = Stored::default();
         let meter = self.meter(&app.app_id, &bundle);
         let p = g
-            .propose_led_staged(|stage, leadership| {
-                let (m, applied) = match stage {
-                    Stage::Read(m, applied) => (m, applied),
-                    Stage::Run(run) => {
-                        let LoggedRun {
-                            state,
-                            applied,
-                            base_index,
-                            ts_ms,
-                            id_term,
-                            id_seq,
-                            runs,
-                            ..
-                        } = run;
-                        let ran = match &prepared {
-                            Ok(prepared) => self.run_logged(
-                                &meter,
-                                prepared,
-                                &app.app_id,
+            .propose_led_staged(
+                |stage, leadership| {
+                    let (m, applied) = match stage {
+                        Stage::Read(m, applied) => (m, applied),
+                        Stage::Run(run) => {
+                            let LoggedRun {
                                 state,
                                 applied,
-                                Invocation {
-                                    kind: InvocationKind::Init,
-                                    method: "init".into(),
-                                    args: args.clone(),
-                                    caller: crate::types::host_caller(&owner),
-                                    entry_ts_ms: ts_ms,
-                                    id_term,
-                                    id_seq,
-                                    seed: calimero_identity::random::<32>(),
-                                    timer: None,
-                                    compute: None,
+                                base_index,
+                                ts_ms,
+                                id_term,
+                                id_seq,
+                                runs,
+                                ..
+                            } = run;
+                            let ran = match &prepared {
+                                Ok(prepared) => self.run_logged(
+                                    &meter,
+                                    prepared,
+                                    &app.app_id,
+                                    state,
+                                    applied,
+                                    Invocation {
+                                        kind: InvocationKind::Init,
+                                        method: "init".into(),
+                                        args: args.clone(),
+                                        caller: crate::types::host_caller(&owner),
+                                        entry_ts_ms: ts_ms,
+                                        id_term,
+                                        id_seq,
+                                        seed: calimero_identity::random::<32>(),
+                                        timer: None,
+                                        compute: None,
+                                    },
+                                    RunExtras {
+                                        ahead: None,
+                                        runs: Some(runs),
+                                        compute_component: compute_bundle.is_some(),
+                                        ..RunExtras::default()
+                                    },
+                                ),
+                                Err(why) => Ran {
+                                    outcome: Outcome::trap(TrapKind::Fault, why),
+                                    blobs: Vec::new(),
+                                    _pending: None,
+                                    read_set: None,
+                                    opened: Vec::new(),
+                                    from: Vec::new(),
                                 },
-                                RunExtras {
-                                    ahead: None,
-                                    runs: Some(runs),
-                                    compute_component: compute_bundle.is_some(),
-                                    ..RunExtras::default()
+                            };
+                            let outcome = ran.outcome;
+                            if outcome.is_retryable() {
+                                // A retryable run is not logged: reconcile runs init again.
+                                timed_out = true;
+                                return Staged::Done(Proposal::Reply(Vec::new()));
+                            }
+                            timed_out = false;
+                            let cmd = ComponentCmd::Init {
+                                bundle: bundle.clone(),
+                                compute_bundle: compute_bundle.clone(),
+                                job_delivery: prepared
+                                    .as_ref()
+                                    .ok()
+                                    .and_then(|p| p.abi.job_delivery_method().map(str::to_owned)),
+                                base_index,
+                                ts_ms,
+                                id_term,
+                                id_seq,
+                                outcome: Box::new(outcome),
+                            };
+                            return Staged::Done(
+                                match self.logged_entry(&app.app_id, cmd, &ran.blobs) {
+                                    Ok((entry, stored)) => {
+                                        persisted = stored;
+                                        Proposal::Append(entry)
+                                    }
+                                    Err(e) => {
+                                        not_stored = Some(e);
+                                        Proposal::Reply(Vec::new())
+                                    }
                                 },
-                            ),
-                            Err(why) => Ran {
-                                outcome: Outcome::trap(TrapKind::Fault, why),
-                                blobs: Vec::new(),
-                                _pending: None,
-                                read_set: None,
-                                opened: Vec::new(),
-                                from: Vec::new(),
-                            },
-                        };
-                        let outcome = ran.outcome;
-                        if outcome.is_retryable() {
-                            // A retryable run is not logged: reconcile runs init again.
-                            timed_out = true;
-                            return Staged::Done(Proposal::Reply(Vec::new()));
+                            );
                         }
-                        timed_out = false;
-                        let cmd = ComponentCmd::Init {
-                            bundle: bundle.clone(),
-                            compute_bundle: compute_bundle.clone(),
-                            job_delivery: prepared
-                                .as_ref()
-                                .ok()
-                                .and_then(|p| p.abi.job_delivery_method().map(str::to_owned)),
-                            base_index,
-                            ts_ms,
-                            id_term,
-                            id_seq,
-                            outcome: Box::new(outcome),
-                        };
-                        return Staged::Done(
-                            match self.logged_entry(&app.app_id, cmd, &ran.blobs) {
-                                Ok((entry, stored)) => {
-                                    persisted = stored;
-                                    Proposal::Append(entry)
-                                }
-                                Err(e) => {
-                                    not_stored = Some(e);
-                                    Proposal::Reply(Vec::new())
-                                }
-                            },
-                        );
+                    };
+                    not_stored = None;
+                    if m.state.initialized || m.state.init_error.is_some() {
+                        return Staged::Done(Proposal::Reply(Vec::new()));
                     }
-                };
-                not_stored = None;
-                if m.state.initialized || m.state.init_error.is_some() {
-                    return Staged::Done(Proposal::Reply(Vec::new()));
-                }
-                let ts_ms = self.stamp(m);
-                let (id_term, id_seq) =
-                    self.next_id(g.id(), leadership.term, &m.state.component.head);
-                Staged::Run(LoggedRun {
-                    state: (m.view(), m.blob_view()),
-                    applied,
-                    base_index: m.state.last_index,
-                    ts_ms,
-                    id_term,
-                    id_seq,
-                    runs: m.runs_provider(None),
-                    compute_component: m.state.component.head.compute_bundle.is_some(),
-                    secrets: m.instance_secrets(),
-                    egress_epoch: m.state.component.blobs.egress_epoch(),
-                    unreferenced: 0,
-                })
-            })
+                    let ts_ms = self.stamp(m);
+                    let (id_term, id_seq) =
+                        self.next_id(g.id(), leadership.term, &m.state.component.head);
+                    Staged::Run(LoggedRun {
+                        state: (m.view(), m.blob_view()),
+                        applied,
+                        base_index: m.state.last_index,
+                        ts_ms,
+                        id_term,
+                        id_seq,
+                        runs: m.runs_provider(None),
+                        compute_component: m.state.component.head.compute_bundle.is_some(),
+                        secrets: m.instance_secrets(),
+                        egress_epoch: m.state.component.blobs.egress_epoch(),
+                        unreferenced: 0,
+                    })
+                },
+                crate::node::system_write_deadline(),
+            )
             .await
             .map_err(|e| {
                 self.discard_failed(&app.app_id, std::mem::take(&mut persisted), &e);
@@ -1758,31 +1805,34 @@ impl Node {
     }
 
     /// The first entry of a compute-only app's group: it names no app component, so nothing runs;
-    /// the entry only gives the group its executor, which holds files and pipeline runs.
+    /// the entry only gives the group its executor, which holds files and runs.
     async fn init_compute_only(
         &self,
         g: &Group<AppMachine>,
         app: &AppRecord,
     ) -> Result<crate::app::Applied, ApiError> {
         let p = g
-            .propose_led(|m, _, leadership| {
-                if m.state.initialized || m.state.init_error.is_some() {
-                    return Proposal::Reply(Vec::new());
-                }
-                let (id_term, id_seq) =
-                    self.next_id(g.id(), leadership.term, &m.state.component.head);
-                let mut cmd = ComponentCmd::Init {
-                    bundle: app.bundle.clone(),
-                    compute_bundle: app.compute_bundle.clone(),
-                    job_delivery: None,
-                    base_index: m.state.last_index,
-                    ts_ms: self.stamp(m),
-                    id_term,
-                    id_seq,
-                    outcome: Box::default(),
-                };
-                Proposal::Append(entry_bytes(&mut cmd).0)
-            })
+            .propose_led(
+                |m, _, leadership| {
+                    if m.state.initialized || m.state.init_error.is_some() {
+                        return Proposal::Reply(Vec::new());
+                    }
+                    let (id_term, id_seq) =
+                        self.next_id(g.id(), leadership.term, &m.state.component.head);
+                    let mut cmd = ComponentCmd::Init {
+                        bundle: app.bundle.clone(),
+                        compute_bundle: app.compute_bundle.clone(),
+                        job_delivery: None,
+                        base_index: m.state.last_index,
+                        ts_ms: self.stamp(m),
+                        id_term,
+                        id_seq,
+                        outcome: Box::default(),
+                    };
+                    Proposal::Append(entry_bytes(&mut cmd).0)
+                },
+                crate::node::system_write_deadline(),
+            )
             .await
             .map_err(|e| status_of(&e))?;
         if !p.appended {
@@ -1807,12 +1857,12 @@ impl Node {
             }
             drop(ticking);
             let node = Arc::clone(self);
-            drop(tokio::spawn(async move {
+            self.spawn_until_stopped(async move {
                 node.tick_app(&g).await;
                 if let Ok(mut t) = node.ticking.lock() {
                     let _was = t.remove(&group);
                 }
-            }));
+            });
         }
     }
 
@@ -1908,17 +1958,20 @@ impl Node {
             return;
         }
         let logged = g
-            .propose_led(|m, _, _| {
-                let ts_ms = self.stamp(m);
-                #[cfg(feature = "testing")]
-                let _scan = self.probes.sweep_scans.fetch_add(1, Ordering::Relaxed);
-                if !m.state.initialized || !m.sweep_due(ts_ms) {
-                    return Proposal::Reply(Vec::new());
-                }
-                Proposal::Append(crate::component::encode_entry(&ComponentCmd::Sweep {
-                    ts_ms,
-                }))
-            })
+            .propose_led(
+                |m, _, _| {
+                    let ts_ms = self.stamp(m);
+                    #[cfg(feature = "testing")]
+                    let _scan = self.probes.sweep_scans.fetch_add(1, Ordering::Relaxed);
+                    if !m.state.initialized || !m.sweep_due(ts_ms) {
+                        return Proposal::Reply(Vec::new());
+                    }
+                    Proposal::Append(crate::component::encode_entry(&ComponentCmd::Sweep {
+                        ts_ms,
+                    }))
+                },
+                crate::node::app_write_deadline(),
+            )
             .await;
         if let Err(e) = logged {
             debug!(error = %e, "sweep not logged; tried again next round");
@@ -2053,7 +2106,7 @@ impl Node {
                     egress_epoch: m.state.component.blobs.egress_epoch(),
                     unreferenced: 0,
                 }, previous_ms))
-            })
+            }, crate::node::app_write_deadline())
             .await;
         // A tick that was retryable (wall clock or node unavailable) was not logged and runs
         // again; what each run that timed out used is logged on its own, whatever the proposal
@@ -2610,7 +2663,9 @@ impl Node {
         };
         // Built before the calls ahead of it commit; every replica refuses such a call on a
         // state it did not run on (`CallEntry::base_digest`).
-        let proposed = g.propose_pipelined(&mut build).await;
+        let proposed = g
+            .propose_pipelined(&mut build, crate::node::app_write_deadline())
+            .await;
         for usage in timed_out {
             self.log_unlogged_run(g, &req.app_id, usage).await;
         }
@@ -3029,7 +3084,14 @@ impl Node {
         }
         let body = serde_json::to_value(req).map_err(|e| ApiError::internal(&e.to_string()))?;
         let charged = AtomicBool::new(false);
+        // Every try is bounded, but 30 of them that each wait on a peer that does not answer
+        // (a forward's `FORWARD_TIMEOUT`) held the request for minutes: the tries stop at
+        // `APP_WRITE_TIMEOUT`.
+        let until = tokio::time::Instant::now() + APP_WRITE_TIMEOUT;
         for _attempt in 0..30 {
+            if tokio::time::Instant::now() >= until {
+                break;
+            }
             // A conflict (the diff was built on state a leader change replaced)
             // applied nothing and recorded no idempotency key: run it again.
             let target = if let Some(g) = self.replica_group(&app) {
@@ -3039,6 +3101,14 @@ impl Node {
                     Err(LocalError::Refused(e)) => return Err(e),
                     Err(LocalError::Write(e @ WriteError::TooLarge { .. })) => {
                         return Err(entry_refused(&e))
+                    }
+                    // The group did not commit within `APP_WRITE_TIMEOUT` (its leader lost its
+                    // quorum, say): `503` now, not another try that waits as long. The entry
+                    // may still commit: a caller that sent a key replays it by retrying with
+                    // that key; one that sent none was given a node key it never sees, so its
+                    // retry is a new call (send a key for a call that must not run twice).
+                    Err(LocalError::Write(e @ WriteError::TimedOut { .. })) => {
+                        return Err(status_of(&e))
                     }
                     Err(LocalError::Write(WriteError::NotLeader {
                         leader: Some((id, addr)),
@@ -3136,19 +3206,7 @@ impl Node {
             .map_err(|_| bytes_unavailable())?;
         let uploader = match caller {
             Caller::Account { account } => Some(account.clone()),
-            Caller::ApiKey { key, account } => self
-                .sys(|s| {
-                    (s.accounts.api_keys.values())
-                        .find(|r| r.key_id == *key && r.account == *account)
-                        .map(|r| r.pipelines.is_some())
-                })
-                .map(|pipeline| {
-                    if pipeline {
-                        key_uploader(account, key)
-                    } else {
-                        account.clone()
-                    }
-                }),
+            Caller::ApiKey { account, .. } => Some(account.clone()),
             _ => None,
         };
         let sound = mark.size == bytes.len() as u64
@@ -3208,23 +3266,8 @@ impl Node {
         if req.method == RUN_VIEW {
             return self.run_view(g, req);
         }
-        if req.method == PIPELINE_VIEW {
-            return self.pipeline_view(g, req);
-        }
         if req.method == JOB_RECEIPT_VIEW {
             return self.job_receipt_view(g, req);
-        }
-        if req.method == crate::node::PIPELINE_SETTINGS_VIEW {
-            let (days, applied) = g.read_local(|m, applied| (m.result_days(), applied));
-            return Ok(ViewAnswer {
-                index: applied,
-                status: Status::Ok,
-                result: json!({ "resultDays": days }),
-                error: Value::Null,
-                timeout: false,
-                stream: Vec::new(),
-                opened: Vec::new(),
-            });
         }
         if req.method == crate::node::SECRETS_VIEW {
             let (all, applied) = g.read_local(|m, applied| (m.instance_secrets(), applied));
@@ -3418,31 +3461,36 @@ impl Node {
         req: &CallRequest,
     ) -> Result<crate::app::Applied, WriteError> {
         let p = g
-            .propose_led(|m, _, _| {
-                let cmd = match req.method.as_str() {
-                    "__bytes_egress" => ComponentCmd::BytesEgress {
-                        on: req.args["on"].as_bool().unwrap_or(false),
-                        by: req.args["by"].as_str().unwrap_or_default().to_owned(),
-                        epoch: req.args["epoch"].as_u64().unwrap_or_default(),
-                        ts_ms: self.stamp(m),
-                    },
-                    "__egressed" => ComponentCmd::Egressed {
-                        refs: serde_json::from_value(req.args["refs"].clone()).unwrap_or_default(),
-                        by: req.args["by"].as_str().unwrap_or_default().to_owned(),
-                        bytes: req.args["bytes"].as_u64().unwrap_or_default(),
-                        ts_ms: self.stamp(m),
-                    },
-                    _ => ComponentCmd::Exported {
-                        refs: serde_json::from_value(req.args["refs"].clone()).unwrap_or_default(),
-                        ref_count: req.args["refCount"].as_u64().unwrap_or_default(),
-                        whole: req.args["whole"].as_bool().unwrap_or_default(),
-                        by: req.args["by"].as_str().unwrap_or_default().to_owned(),
-                        bytes: req.args["bytes"].as_u64().unwrap_or_default(),
-                        ts_ms: self.stamp(m),
-                    },
-                };
-                Proposal::Append(crate::component::encode_entry(&cmd))
-            })
+            .propose_led(
+                |m, _, _| {
+                    let cmd = match req.method.as_str() {
+                        "__bytes_egress" => ComponentCmd::BytesEgress {
+                            on: req.args["on"].as_bool().unwrap_or(false),
+                            by: req.args["by"].as_str().unwrap_or_default().to_owned(),
+                            epoch: req.args["epoch"].as_u64().unwrap_or_default(),
+                            ts_ms: self.stamp(m),
+                        },
+                        "__egressed" => ComponentCmd::Egressed {
+                            refs: serde_json::from_value(req.args["refs"].clone())
+                                .unwrap_or_default(),
+                            by: req.args["by"].as_str().unwrap_or_default().to_owned(),
+                            bytes: req.args["bytes"].as_u64().unwrap_or_default(),
+                            ts_ms: self.stamp(m),
+                        },
+                        _ => ComponentCmd::Exported {
+                            refs: serde_json::from_value(req.args["refs"].clone())
+                                .unwrap_or_default(),
+                            ref_count: req.args["refCount"].as_u64().unwrap_or_default(),
+                            whole: req.args["whole"].as_bool().unwrap_or_default(),
+                            by: req.args["by"].as_str().unwrap_or_default().to_owned(),
+                            bytes: req.args["bytes"].as_u64().unwrap_or_default(),
+                            ts_ms: self.stamp(m),
+                        },
+                    };
+                    Proposal::Append(crate::component::encode_entry(&cmd))
+                },
+                crate::node::app_write_deadline(),
+            )
             .await?;
         let a: Applied = serde_json::from_slice(&p.output)
             .map_err(|e| WriteError::Unavailable(e.to_string()))?;
@@ -3477,27 +3525,10 @@ impl Node {
             ComponentCmd::SecretClear { name }
         };
         let p = g
-            .propose_led(|_, _, _| Proposal::Append(crate::component::encode_entry(&cmd)))
-            .await?;
-        let a: Applied = serde_json::from_slice(&p.output)
-            .map_err(|e| WriteError::Unavailable(e.to_string()))?;
-        Ok(to_host_applied(a))
-    }
-
-    /// `__pipeline_settings { resultDays }`: how long the app's pipeline final outputs are held,
-    /// built by the API after judging who may and that the days are in range.
-    pub(super) async fn component_pipeline_settings_cmd(
-        &self,
-        g: &Group<AppMachine>,
-        req: &CallRequest,
-    ) -> Result<crate::app::Applied, WriteError> {
-        let days = req.args["resultDays"]
-            .as_u64()
-            .and_then(|d| u32::try_from(d).ok())
-            .unwrap_or_default();
-        let cmd = ComponentCmd::ResultDays { days };
-        let p = g
-            .propose_led(|_, _, _| Proposal::Append(crate::component::encode_entry(&cmd)))
+            .propose_led(
+                |_, _, _| Proposal::Append(crate::component::encode_entry(&cmd)),
+                crate::node::app_write_deadline(),
+            )
             .await?;
         let a: Applied = serde_json::from_slice(&p.output)
             .map_err(|e| WriteError::Unavailable(e.to_string()))?;
@@ -3546,7 +3577,7 @@ impl Node {
                 },
             };
             let (node, g, prepared) = (Arc::clone(&node), Arc::clone(g), prepared.clone());
-            drop(tokio::spawn(async move {
+            self.spawn_until_stopped(async move {
                 let started = node.clock.now_ms();
                 node.run_action(&g, &prepared, record, wall_secs, refused)
                     .await;
@@ -3555,7 +3586,7 @@ impl Node {
                 if let Ok(mut r) = node.actions_running.lock() {
                     r.done(&key, ended, ended.saturating_sub(started));
                 }
-            }));
+            });
         }
     }
 
@@ -3590,20 +3621,23 @@ impl Node {
         // The end names its attempt and carries its usage.
         let id = record.id.clone();
         let ended = g
-            .propose_led(|m, _, _| {
-                // Ended already (another leader logged it): nothing to add.
-                if m.action_record(&id).is_none() {
-                    return Proposal::Reply(Vec::new());
-                }
-                Proposal::Append(crate::component::encode_entry(&ComponentCmd::ActionEnd {
-                    id: id.clone(),
-                    failed: failed.clone(),
-                    retry,
-                    ts_ms: self.stamp(m),
-                    attempt: Some(record.attempts),
-                    usage: used,
-                }))
-            })
+            .propose_led(
+                |m, _, _| {
+                    // Ended already (another leader logged it): nothing to add.
+                    if m.action_record(&id).is_none() {
+                        return Proposal::Reply(Vec::new());
+                    }
+                    Proposal::Append(crate::component::encode_entry(&ComponentCmd::ActionEnd {
+                        id: id.clone(),
+                        failed: failed.clone(),
+                        retry,
+                        ts_ms: self.stamp(m),
+                        attempt: Some(record.attempts),
+                        usage: used,
+                    }))
+                },
+                crate::node::app_write_deadline(),
+            )
             .await;
         // The end stood: the entry applied and was this attempt's (not one another leader
         // ended first). Then an attempt that ran counts as an action call on this node.
@@ -3841,13 +3875,16 @@ impl Node {
             let seq = msg.seq;
             let reason = dead.clone();
             let done = g
-                .propose_led(|m, _, _| {
-                    Proposal::Append(crate::component::encode_entry(&ComponentCmd::XcallDone {
-                        seq,
-                        dead: reason.clone(),
-                        ts_ms: self.stamp(m),
-                    }))
-                })
+                .propose_led(
+                    |m, _, _| {
+                        Proposal::Append(crate::component::encode_entry(&ComponentCmd::XcallDone {
+                            seq,
+                            dead: reason.clone(),
+                            ts_ms: self.stamp(m),
+                        }))
+                    },
+                    crate::node::app_write_deadline(),
+                )
                 .await;
             if let Ok(mut r) = self.xcall_retry.lock() {
                 let _was = r.remove(&key);
@@ -3888,6 +3925,7 @@ impl Node {
                 (None, _) => Settled::Dead(NO_DELIVERY_METHOD),
                 (_, None) => Settled::Dead(FILE_GONE),
                 (Some(method), Some((args, copy))) => {
+                    let refs = copy.into_iter().collect();
                     let req = CallRequest {
                         idempotency_key: Some(format!(
                             "{}job-deliver-{}-{}",
@@ -3896,7 +3934,7 @@ impl Node {
                             from.index
                         )),
                         delivery: Some(from.clone()),
-                        refs: vec![copy],
+                        refs,
                         ..CallRequest::new(app_id.to_owned(), method, args, Caller::System)
                     };
                     let ran = self.call_component(&req).await.map(|a| a.timeout);
@@ -3920,19 +3958,22 @@ impl Node {
             }
             if let Settled::Dead(code) = settled {
                 let done = g
-                    .propose_led(|m, _, _| {
-                        if !m.may_end_delivery(&from, code) {
-                            return Proposal::Reply(Vec::new());
-                        }
-                        Proposal::Append(crate::component::encode_entry(
-                            &ComponentCmd::JobDeliveryDone {
-                                job: from.job.clone(),
-                                index: from.index,
-                                code: code.to_owned(),
-                                ts_ms: self.stamp(m),
-                            },
-                        ))
-                    })
+                    .propose_led(
+                        |m, _, _| {
+                            if !m.may_end_delivery(&from, code) {
+                                return Proposal::Reply(Vec::new());
+                            }
+                            Proposal::Append(crate::component::encode_entry(
+                                &ComponentCmd::JobDeliveryDone {
+                                    job: from.job.clone(),
+                                    index: from.index,
+                                    code: code.to_owned(),
+                                    ts_ms: self.stamp(m),
+                                },
+                            ))
+                        },
+                        crate::node::app_write_deadline(),
+                    )
                     .await;
                 // An ending apply did not take means the head moved since the read: the next
                 // round reads it again.
@@ -4100,7 +4141,10 @@ impl Node {
         }
         let cmd = ComponentCmd::BlobsCollected { ids };
         let logged = g
-            .propose_led(|_, _, _| Proposal::Append(crate::component::encode_entry(&cmd)))
+            .propose_led(
+                |_, _, _| Proposal::Append(crate::component::encode_entry(&cmd)),
+                crate::node::app_write_deadline(),
+            )
             .await;
         match logged {
             // Released by the entry that really took the files off the queue, so a repeat frees nothing.
@@ -4198,7 +4242,7 @@ impl Node {
                 };
                 let (entry, _replaced) = entry_bytes(&mut cmd);
                 Proposal::Append(entry)
-            })
+            }, crate::node::app_write_deadline())
             .await?;
         let a: Applied = serde_json::from_slice(&p.output)
             .map_err(|e| WriteError::Unavailable(e.to_string()))?;
@@ -4402,12 +4446,15 @@ impl Node {
             return;
         }
         let logged = g
-            .propose_led(|m, _, _| {
-                Proposal::Append(crate::component::encode_entry(&ComponentCmd::UnloggedRun {
-                    ts_ms: self.stamp(m),
-                    usage,
-                }))
-            })
+            .propose_led(
+                |m, _, _| {
+                    Proposal::Append(crate::component::encode_entry(&ComponentCmd::UnloggedRun {
+                        ts_ms: self.stamp(m),
+                        usage,
+                    }))
+                },
+                crate::node::app_write_deadline(),
+            )
             .await;
         if let Err(e) = logged {
             debug!(app = %app_id, error = %e, "a timed-out run's usage was not logged");
@@ -4690,9 +4737,6 @@ impl NodeXcall {
         }
         let target = self.target(app)?;
         let args = parse_args(args).map_err(|e| xcall_failure(&e))?;
-        if let Some(method) = AppMethod::named(method) {
-            return Ok(self.prepare_pipeline(target, method, args, Some(key)));
-        }
         let (caller, via) =
             self.node
                 .caller_for(&self.source, &target, method, self.person.as_ref(), true);
@@ -4717,9 +4761,6 @@ impl NodeXcall {
     fn prepare_view(&self, app: &str, method: &str, args: &[u8]) -> Result<XcallFuture, String> {
         let target = self.target(app)?;
         let args = parse_args(args).map_err(|e| xcall_failure(&e))?;
-        if let Some(method) = AppMethod::named(method) {
-            return Ok(self.prepare_pipeline(target, method, args, None));
-        }
         let (caller, via) =
             self.node
                 .caller_for(&self.source, &target, method, self.person.as_ref(), false);
@@ -4735,27 +4776,6 @@ impl NodeXcall {
                 Err(e) => Err(refusal_text(&e)),
             }
         }))
-    }
-
-    /// A start, read or cancel of a pipeline run of `target`, which the node answers itself,
-    /// always as the source app: a person's grant names methods, and these are none.
-    fn prepare_pipeline(
-        &self,
-        target: String,
-        method: AppMethod,
-        args: Value,
-        key: Option<&str>,
-    ) -> XcallFuture {
-        let (node, source) = (Arc::clone(&self.node), self.source.clone());
-        let key = key.map(str::to_owned);
-        Box::pin(async move {
-            let answer =
-                pipelines::for_app(&node, &source, &target, method, args, key.as_deref()).await;
-            match answer {
-                Ok(v) => Ok(v.to_string().into_bytes()),
-                Err(e) => Err(refusal_text(&e)),
-            }
-        })
     }
 
     /// Run every one of `work` on the runtime at once and wait for them on this (blocking)

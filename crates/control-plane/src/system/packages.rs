@@ -93,11 +93,6 @@ pub struct Uninstalled {
 // This area's refusals. Each is `400 REJECTED`, the kind the bare message it
 // names was answered with; the message is what a client reads.
 
-/// A release whose pipelines pin a module release that is gone.
-const MODULE_GONE: Rejection = Rejection::new(
-    RejectionKind::Rejected,
-    "a module the pipelines use is no longer installed",
-);
 /// A release of a package signed by another key than the one pinned first.
 const OTHER_PUBLISHER_KEY: Rejection = Rejection::new(
     RejectionKind::Rejected,
@@ -359,7 +354,7 @@ fn bundle_bytes_of(state: &SystemState, account: &str) -> u64 {
 }
 
 /// Install a package release: a known account or the operator, a deployer,
-/// every pinned module still there, the package's pinned key. A release
+/// the package's pinned key. A release
 /// installed again changes only who installed it and what the record lacked.
 fn install_package(
     state: &mut SystemState,
@@ -377,16 +372,8 @@ fn install_package(
     if !state.may_deploy(&actor, release.installed_at) {
         return Err(NOT_A_DEPLOYER);
     }
-    if !state.modules_installed(&release) {
-        return Err(MODULE_GONE);
-    }
     if release.orgs.iter().any(|org| !state.member_of(org, &actor)) {
         return Err(NOT_AN_ORG_MEMBER.into());
-    }
-    // A pinned module never reaches more than may run it, judged on the release as this
-    // install leaves it.
-    if !pins_reach_no_further(state, &package, &signer_id, &release, &actor) {
-        return Err(MODULE_GONE);
     }
     if let Some(record) = state.packages.records.get(&package) {
         if record.signer_id != signer_id {
@@ -506,39 +493,8 @@ fn reinstall(
     Ok(json!({ "package": package, "version": release.version }))
 }
 
-/// Whether the modules the release's pipelines pin may run wherever the release may, judged
-/// on the release as this install leaves it: the one recorded under its version (made
-/// public by a public install, its organizations joined by this one's), else this one.
-fn pins_reach_no_further(
-    state: &SystemState,
-    package: &str,
-    signer_id: &str,
-    release: &PackageVersion,
-    actor: &str,
-) -> bool {
-    let kept = state
-        .packages
-        .records
-        .get(package)
-        .and_then(|record| record.versions.get(&release.version));
-    let (pins, visibility, orgs) = match kept {
-        Some(recorded) => (
-            recorded,
-            if release.visibility == Some(Visibility::Public) {
-                release.visibility
-            } else {
-                recorded.visibility
-            },
-            recorded.orgs.union(&release.orgs).cloned().collect(),
-        ),
-        None => (release, release.visibility, release.orgs.clone()),
-    };
-    let private_for = (visibility == Some(Visibility::Private)).then_some(&orgs);
-    state.may_pin_all(pins, actor, signer_id, private_for)
-}
-
 /// Uninstall a package's version, or every version: whoever installed it,
-/// never a release a deployment offers, a pipeline pins or an app runs. A
+/// never a release a deployment offers or an app runs. A
 /// part another release still ships stays, recorded under that release.
 fn uninstall_package(
     state: &mut SystemState,
@@ -571,12 +527,6 @@ fn uninstall_package(
     // first does not take it from them.
     if gone.iter().any(|version| state.offered(package, version)) {
         return Err(OFFERED_RELEASE);
-    }
-    if gone
-        .iter()
-        .any(|version| state.module_pinned(package, version))
-    {
-        return Err(MODULE_IN_USE);
     }
     let hashes: BTreeSet<String> = gone
         .iter()
@@ -713,57 +663,6 @@ impl SystemState {
                         .any(|v| v.parts(name).any(|(h, _)| h == hash))
                 })
         })
-    }
-
-    /// Whether every module `release` pins passes [`Self::may_pin`].
-    #[must_use]
-    pub fn may_pin_all(
-        &self,
-        release: &PackageVersion,
-        actor: &str,
-        signer: &str,
-        private_for: Option<&BTreeSet<OrgId>>,
-    ) -> bool {
-        release
-            .pipelines
-            .values()
-            .flat_map(|r| r.modules.values())
-            .all(|pin| {
-                self.packages.records.get(&pin.package).is_some_and(|p| {
-                    p.versions
-                        .get(&pin.version)
-                        .is_some_and(|m| self.may_pin(p, m, actor, signer, private_for))
-                })
-            })
-    }
-
-    /// Whether a release other than `package`'s own pins `package@version` as a pipeline module.
-    #[must_use]
-    pub fn module_pinned(&self, package: &str, version: &str) -> bool {
-        self.packages
-            .records
-            .iter()
-            .filter(|(name, _)| name.as_str() != package)
-            .flat_map(|(_, p)| p.versions.values())
-            .flat_map(|v| v.pipelines.values())
-            .flat_map(|r| r.modules.values())
-            .any(|m| m.package == package && m.version == version)
-    }
-
-    /// Whether every module `release` pins is an installed release with that compute component.
-    #[must_use]
-    pub fn modules_installed(&self, release: &PackageVersion) -> bool {
-        release
-            .pipelines
-            .values()
-            .flat_map(|r| r.modules.values())
-            .all(|m| {
-                self.packages
-                    .records
-                    .get(&m.package)
-                    .and_then(|p| p.versions.get(&m.version))
-                    .is_some_and(|v| v.compute.get("") == Some(&m.compute))
-            })
     }
 
     /// Whether some deployment offers `package@version`.

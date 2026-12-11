@@ -710,7 +710,7 @@ class JobNodeAttestation(DeepCase):
                 "release's nodes judging the old job node, then every new node judging that old job node once it "
                 "serves again after the roll (and a compute run started then is placed on it and ends), then the new nodes "
                 "judging the new one; while the cluster is mixed the "
-                "old job node, which the pipelines case stopped, may be `unreachable`; a replica's id is refused `404`")
+                "old job node, which an earlier case stopped, may be `unreachable`; a replica's id is refused `404`")
 
     def populate(self, w):
         _attested(w)
@@ -723,7 +723,7 @@ class JobNodeAttestation(DeepCase):
                 "the attestation of a replica node")
 
     def during_mix(self, w, s):
-        # The pipelines case stops the old job node before the roll, so it is still registered and unreachable.
+        # An earlier case stops the old job node before the roll, so it is still registered and unreachable.
         self.check(w, s, ("admitted", "unreachable"))
 
     def with_old_job(self, w, s):
