@@ -161,7 +161,7 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
     let (cluster_key, listener) = cluster_key::resolve(&config, listener).await?;
     let addr = listener.local_addr()?;
     let node = Node::start(config, cluster_key).await?;
-    let shutdown = CancellationToken::new();
+    let shutdown = node.stopping.clone();
 
     // The sealed envelope wraps the router from outside, so an opened request
     // is routed afresh and meets the same handlers as a direct one.
@@ -329,7 +329,12 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
                 () = tokio::time::sleep(node::USAGE_REFRESH) => {}
             }
             let Some(node) = weak.upgrade() else { return };
-            node.refresh_usage().await;
+            // Each body below is cut short by the stop as well, not only the wait before it, so
+            // no pass holds the node past `Running::stop`.
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = node.refresh_usage() => {}
+            }
         }
     }));
 
@@ -343,7 +348,10 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
                 () = tokio::time::sleep(node::digests::DIGEST_COMPARE_EVERY) => {}
             }
             let Some(node) = weak.upgrade() else { return };
-            let _compared = node.compare_digests().await;
+            tokio::select! {
+                () = stop.cancelled() => return,
+                _compared = node.compare_digests() => {}
+            }
         }
     }));
 
@@ -371,7 +379,10 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
                 () = tokio::time::sleep(secret_use::FLUSH_EVERY) => {}
             }
             let Some(node) = weak.upgrade() else { return };
-            node.flush_secret_use().await;
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = node.flush_secret_use() => {}
+            }
         }
     }));
 
@@ -459,7 +470,13 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
                     () = tokio::time::sleep(Duration::from_secs(60)) => {}
                 }
                 let Some(node) = weak.upgrade() else { return };
-                if let Err(e) = node.backup().await {
+                // Each file is written to a temporary name and renamed: a pass cut by the stop
+                // leaves no half-written backup.
+                let backed_up = tokio::select! {
+                    () = stop.cancelled() => return,
+                    r = node.backup() => r,
+                };
+                if let Err(e) = backed_up {
                     warn!(error = %e, "backup failed");
                 }
             }
@@ -477,7 +494,12 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
                     () = tokio::time::sleep(crate::node::recovery_disk::RECOVERY_EVERY) => {}
                 }
                 let Some(node) = weak.upgrade() else { return };
-                match node.write_recovery().await {
+                // As the backup: each file is renamed into place once written.
+                let written = tokio::select! {
+                    () = stop.cancelled() => return,
+                    r = node.write_recovery() => r,
+                };
+                match written {
                     Ok(pass) if pass.without_key > 0 => warn!(
                         apps = pass.without_key,
                         "apps whose holder set no backup key are not on the recovery disk"

@@ -308,6 +308,12 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
     on every node.
 12. **An app's log pins what it runs.** The bundle and compute component a run uses are the ones
     its group's own log names (`ComponentHead`), never the system record, which another log moves.
+13. **Every wait in a loop or a pass names its bound.** Each `.await` in a background loop, a
+    reconcile/tend/sweep step or a per-item pass has a deadline (a `calimero_log::Deadline`, a
+    `timeout`, or a `select!` on the stop token), and one item that fails or times out is logged
+    and the pass goes on to the next (#5889, #6071). A group write past its deadline answers
+    `WriteError::TimedOut`: its entry may still commit, so it is retried idempotently, never
+    taken as failed.
 
 ## Commands
 

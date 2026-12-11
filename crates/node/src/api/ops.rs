@@ -500,11 +500,22 @@ async fn ops_remove_node(
             status: node.system.status(),
         })));
     }
+    // Only a learner that has caught up takes the removed voter's place, as `promote_learners`
+    // asks: one far behind would hold the joint change until it caught up.
+    let metrics = node.system.metrics();
+    let last = metrics.last_log_index.unwrap_or(0);
+    let caught_up = |l: &u64| {
+        metrics.replication.iter().flatten().any(|(peer, log)| {
+            peer == l
+                && last.saturating_sub(log.map_or(0, |log| log.index))
+                    <= crate::membership::PROMOTE_MAX_LAG
+        })
+    };
     let learners: Vec<u64> = node.sys(|s| {
         st.learners
             .iter()
             .copied()
-            .filter(|l| *l != id && s.replica_node(l).is_some())
+            .filter(|l| *l != id && s.replica_node(l).is_some() && caught_up(l))
             .collect()
     });
     for l in learners {
@@ -513,10 +524,16 @@ async fn ops_remove_node(
         }
         let _new = voters.insert(l);
     }
+    // Bounded: a joint change needs a majority of the old voters and of the new, so one
+    // that cannot commit (a voter down or partitioned) answers `503` naming the voters behind
+    // instead of holding the request, and the change goes on in the background.
     node.system
-        .change_voters(voters)
+        .change_voters(voters, crate::node::system_write_deadline())
         .await
-        .map_err(|e| membership_err(&e))?;
+        .map_err(|e| match e {
+            calimero_log::WriteError::TimedOut(_) => voters_behind(&node, &e),
+            e => membership_err(&e),
+        })?;
     Ok(Json(json!(NodeRemoved {
         status: node.system.status(),
     })))
@@ -527,6 +544,25 @@ pub(super) struct ReplicaBody {
     replicas: Vec<u64>,
     #[serde(default, rename = "operatorProof")]
     operator_proof: Option<OperatorProofBody>,
+}
+
+/// The `503` of a system voter change that did not commit in time, naming the voters whose
+/// log is behind the leader's.
+fn voters_behind(node: &Node, e: &calimero_log::WriteError) -> ApiError {
+    let metrics = node.system.metrics();
+    let last = metrics.last_log_index.unwrap_or(0);
+    let behind: Vec<String> = metrics
+        .replication
+        .iter()
+        .flatten()
+        .filter(|(_, log)| log.map_or(0, |l| l.index) < last)
+        .map(|(peer, _)| peer.to_string())
+        .collect();
+    ApiError::unavailable(&format!(
+        "the system group's voter change did not commit in {} s ({e}); members behind: [{}]; retry once they answer",
+        crate::node::SYSTEM_WRITE_TIMEOUT.as_secs(),
+        behind.join(", ")
+    ))
 }
 
 /// A membership change failed; a follower names the leader to retry at.
@@ -721,14 +757,18 @@ async fn move_replicas(
     let handed = node
         .hand_over_bytes(&app, &g, &joining, &std::collections::HashSet::new())
         .await?;
+    // Bounded (#6071): a joining node that is down, or still catching up past `JOIN_WAIT`,
+    // answers `503` and leaves it a learner, so a retry finds it further along; the voter
+    // change is made only once every new voter has caught up.
+    let joined_by = tokio::time::Instant::now() + crate::node::restore::JOIN_WAIT;
     for (id, addr) in addrs {
         if !g.status().voters.contains(&id) {
-            g.add_learner(id, addr)
+            g.add_learner(id, addr, joined_by)
                 .await
                 .map_err(|e| membership_err(&e))?;
         }
     }
-    g.change_voters(target.clone())
+    g.change_voters(target.clone(), crate::node::app_write_deadline())
         .await
         .map_err(|e| membership_err(&e))?;
     // Files made while the move ran may have reached a majority that left the joining nodes

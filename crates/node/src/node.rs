@@ -859,6 +859,10 @@ pub struct Node {
     auto_updates: auto_updates::AutoUpdates,
     /// Serializes starting app groups (reconcile and the RPC factory race otherwise).
     starting: tokio::sync::Mutex<()>,
+    /// Cancelled when the node stops ([`crate::Running::stop`]): the background loops and the
+    /// tasks the node spawns for one item ([`Node::spawn_until_stopped`]) end on it, so none
+    /// holds the node, and with it the store and its lock, past the stop.
+    pub(crate) stopping: tokio_util::sync::CancellationToken,
     /// This node, for what a run is handed (its blob host).
     this: Mutex<Weak<Node>>,
     /// The rollback counter's checkpoints (`rollback`), when this node has one.
@@ -1140,6 +1144,26 @@ pub const CLOCK_ASK_EVERY: Duration = Duration::from_secs(60);
 /// connection at 30 s, so the caller saw a dropped request and not the reason.
 pub const SYSTEM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long a write to an app group (a client's call, a host command, a timer's tick, a sweep, a
+/// run's step) waits for the group's proposal lock, its pipeline and its commit before it
+/// answers `503 UNAVAILABLE` ([`calimero_log::Deadline`]). A group whose leader lost its quorum
+/// keeps that leader on openraft 0.10, so its writes otherwise waited for as long as the fault
+/// lasted, and so did every proposal queued behind them. Twice [`SYSTEM_WRITE_TIMEOUT`]: an app
+/// call's run holds the proposal lock while it runs, so a call may queue behind a few others
+/// before its own commit. A write past it may still commit: the caller retries with the same
+/// idempotency key, or a later pass redoes the step from state.
+pub const APP_WRITE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The deadline of a system-family write made now ([`SYSTEM_WRITE_TIMEOUT`]).
+pub(crate) fn system_write_deadline() -> calimero_log::Deadline {
+    tokio::time::Instant::now() + SYSTEM_WRITE_TIMEOUT
+}
+
+/// The deadline of an app-group write made now ([`APP_WRITE_TIMEOUT`]).
+pub(crate) fn app_write_deadline() -> calimero_log::Deadline {
+    tokio::time::Instant::now() + APP_WRITE_TIMEOUT
+}
+
 /// How long root's leader leaves a recorded sign-up to its own request before it drives the
 /// invite's unbind itself (`Node::settle_sign_ups`).
 pub const SIGN_UP_SETTLE_GRACE: Duration = Duration::from_secs(5);
@@ -1184,8 +1208,14 @@ const _: () = {
     assert!(limits::MAX_BLOB_BYTES == MAX_BLOB_BYTES);
 };
 
+/// Run one step of a reconcile pass for at most [`SYSTEM_WRITE_TIMEOUT`]; `None` if cut short.
+/// Only for steps that stay safe dropped and are redone from state on the next pass.
+async fn within_step<F: Future>(fut: F) -> Option<F::Output> {
+    tokio::time::timeout(SYSTEM_WRITE_TIMEOUT, fut).await.ok()
+}
+
 /// Whether an entry is in `g`'s log, uncommitted: a write of this leader's still in flight.
-fn write_in_flight(g: &Group<SystemMachine>) -> bool {
+fn write_in_flight<M: calimero_log::Machine>(g: &Group<M>) -> bool {
     let st = g.status();
     st.last_log.is_some_and(|last| last > st.applied)
 }
@@ -1293,6 +1323,8 @@ fn status_of(e: &WriteError) -> ApiError {
     match e {
         WriteError::NotLeader { .. } => ApiError::unavailable("no leader yet; retry"),
         WriteError::Unavailable(m) => ApiError::unavailable(m),
+        // The group did not commit in time (it may yet): retried with the same key.
+        WriteError::TimedOut(_) => ApiError::unavailable(&e.to_string()),
         WriteError::TooLarge { .. } => ApiError::new(413, "TOO_LARGE", &e.to_string()),
     }
 }
@@ -1476,6 +1508,7 @@ impl Node {
             outbound_audit: Arc::default(),
             secret_ceilings,
             starting: tokio::sync::Mutex::new(()),
+            stopping: tokio_util::sync::CancellationToken::new(),
             this: Mutex::new(Weak::new()),
             checkpoints,
         });
@@ -2139,7 +2172,7 @@ impl Node {
             "a session revocation did not reach every session group; retrying"
         );
         if let Some(me) = self.this.lock().ok().and_then(|w| w.upgrade()) {
-            drop(tokio::spawn(async move {
+            self.spawn_until_stopped(async move {
                 let until = tokio::time::Instant::now() + REVOKE_RETRY_FOR;
                 while !left.is_empty() && tokio::time::Instant::now() < until {
                     tokio::time::sleep(SYS_FRESH_RETRY).await;
@@ -2157,7 +2190,7 @@ impl Node {
                         "a session revocation gave up on some session groups"
                     );
                 }
-            }));
+            });
         }
         Err(ApiError::unavailable(&format!(
             "{groups} of {} session groups did not revoke the sessions yet; they are retried, and asking again finishes it",
@@ -2296,7 +2329,9 @@ impl Node {
         let g = self
             .hosted_session(k)
             .ok_or_else(|| eyre::eyre!("session group {k} is not hosted here"))?;
-        g.remove_learners(ids).await.map_err(|e| eyre::eyre!("{e}"))
+        g.remove_learners(ids, system_write_deadline())
+            .await
+            .map_err(|e| eyre::eyre!("{e}"))
     }
 
     /// Record each system-family group's state size for `/metrics`
@@ -2482,7 +2517,7 @@ impl Node {
             }
             return Ok(g);
         }
-        let _starting = self.starting.lock().await;
+        let starting = self.starting.lock().await;
         if let Some(g) = self.hosted_session(k) {
             return Ok(g);
         }
@@ -2497,6 +2532,11 @@ impl Node {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(k, Arc::clone(&g));
+        // Not under `starting`: founding the group writes to root (up to two system writes),
+        // and every other group's start (a peer's Raft batch naming an app group placed here, a
+        // sign-in hosting its session group) waited behind it. Hosted now, a concurrent caller
+        // finds it and founds it as well, which `initialize_on_system_voters` makes harmless.
+        drop(starting);
         self.initialize_on_system_voters(&g).await;
         info!(shard = k, group, "hosting session group");
         Ok(g)
@@ -2633,12 +2673,21 @@ impl Node {
                 })
             })
             .map(|cmd| with_session(cmd, k));
-        if let Some(cmd) = lag {
-            self.write_tenant(g, &format!("session:{k}"), &cmd).await;
+        // Each step bounded on its own, as `lead_tenant`'s are: the reconcile pass joins every
+        // session group's tending, so one whose leader cannot commit (it lost its quorum and,
+        // on openraft 0.10, keeps leading) held the whole pass, app hosting and tenant tending
+        // included, for as long as the fault lasted. A write of ours still in the log commits
+        // before any later entry of the group, so none is proposed behind it.
+        if let Some(cmd) = lag.filter(|_| !write_in_flight(g)) {
+            let _cut = within_step(self.write_tenant(g, &format!("session:{k}"), &cmd)).await;
         }
-        self.tend_placed_voters(g).await;
-        self.record_group_voters(g).await;
-        self.add_system_learners(g).await;
+        if !write_in_flight(g) {
+            let _cut = within_step(self.tend_placed_voters(g)).await;
+        }
+        let _cut = within_step(self.record_group_voters(g)).await;
+        if !write_in_flight(g) {
+            let _cut = within_step(self.add_system_learners(g)).await;
+        }
         // Spread leadership only over a membership that has settled on the
         // system voters: handing a group to a voter on its way out (removed, or
         // stopped) would leave it leaderless.
@@ -2779,7 +2828,9 @@ impl Node {
             let deadline = tokio::time::Instant::now() + SYSTEM_WRITE_TIMEOUT;
             let _through = self.sync_tenant(org, deadline, &named, true).await;
         }
-        self.system_shard(&shard).write(bytes).await
+        self.system_shard(&shard)
+            .write(bytes, system_write_deadline())
+            .await
     }
 
     /// Test hook: the tenant group's own view of its seeding — `None` when this
@@ -3095,9 +3146,11 @@ impl Node {
             }
         }
         for attempt in 0_u32.. {
-            let Ok(written) =
-                tokio::time::timeout_at(deadline, self.system_shard(&shard).write(bytes.clone()))
-                    .await
+            let Ok(written) = tokio::time::timeout_at(
+                deadline,
+                self.system_shard(&shard).write(bytes.clone(), deadline),
+            )
+            .await
             else {
                 return Err(self.system_stalled(&shard));
             };
@@ -3732,7 +3785,7 @@ impl Node {
             }
             return Ok(g);
         }
-        let _starting = self.starting.lock().await;
+        let starting = self.starting.lock().await;
         if let Some(g) = self
             .tenants
             .read()
@@ -3752,6 +3805,8 @@ impl Node {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(org.clone(), Arc::clone(&g));
+        // Not under `starting` (see `ensure_session_group`).
+        drop(starting);
         self.initialize_on_system_voters(&g).await;
         info!(org = %org, group, "hosting tenant group");
         Ok(g)
@@ -3825,7 +3880,7 @@ impl Node {
                 continue;
             }
             let node = Arc::clone(&me);
-            drop(tokio::spawn(async move {
+            self.spawn_until_stopped(async move {
                 if !node.attests_as_replica(id, &addr).await
                     || !node.joins_at_cluster_version(id, &addr).await
                 {
@@ -3834,14 +3889,18 @@ impl Node {
                     }
                     return;
                 }
-                match node.system.add_learner(id, addr).await {
+                // Up to `JOIN_WAIT` for it to catch up (a big state comes by snapshot); past it
+                // the node stays a learner and catches up whenever it answers. Promotion checks
+                // its lag on its own (`promote_learners`).
+                let deadline = tokio::time::Instant::now() + restore::JOIN_WAIT;
+                match node.system.add_learner(id, addr, deadline).await {
                     Ok(()) => info!(node = id, "a registered node joined the system group"),
                     Err(e) => warn!(node = id, error = %e, "a registered node could not join yet"),
                 }
                 if let Ok(mut j) = node.joining.lock() {
                     let _was = j.remove(&id);
                 }
-            }));
+            });
         }
     }
 
@@ -3931,14 +3990,20 @@ impl Node {
         {
             return;
         }
-        drop(tokio::spawn(async move {
-            match me.system.change_voters(voters.clone()).await {
+        self.spawn_until_stopped(async move {
+            // Bounded, so a change that cannot commit (a voter down) clears `promoting` and is
+            // tried again on a later pass rather than latching it until the voter is back.
+            match me
+                .system
+                .change_voters(voters.clone(), system_write_deadline())
+                .await
+            {
                 Ok(()) => info!(?voters, "learners became system voters"),
                 Err(e) => warn!(error = %e, "could not promote learners to system voters yet"),
             }
             me.promoting
                 .store(false, std::sync::atomic::Ordering::SeqCst);
-        }));
+        });
     }
 
     /// The operator key this node was configured with, as the state records it.
@@ -4128,7 +4193,13 @@ impl Node {
                             || (m.state.executor() == Some(Kind::Component)
                                 && m.state.init_error.is_none()))
                 });
-            if needs_init && g.status().is_leader {
+            // Its write is bounded (`init_component`), so an app group that cannot commit (a
+            // leader that lost its quorum keeps leading) holds this pass no longer than
+            // `SYSTEM_WRITE_TIMEOUT`, and the apps after it, the session groups and the tenants
+            // are still tended. While an entry of ours is still uncommitted in its log (a cut
+            // init, or a call's), none is proposed behind it: it would wait out its bound for
+            // nothing, every pass.
+            if needs_init && g.status().is_leader && !write_in_flight(&g) {
                 if let Err(e) = self.init_component(&g, &app).await {
                     debug!(app = %app.app_id, error = %e.message, "init not yet possible");
                 }
@@ -4438,7 +4509,10 @@ impl Node {
                     apps,
                 };
                 match crate::system::encode_cmd(&cmd) {
-                    Ok(bytes) => match self.while_org_lives(&org, g.write(bytes)).await {
+                    Ok(bytes) => match self
+                        .while_org_lives(&org, g.write(bytes, system_write_deadline()))
+                        .await
+                    {
                         Some(Err(e)) => {
                             debug!(org = %org, group, error = %e, "tenant seed not yet written");
                         }
@@ -4633,9 +4707,9 @@ impl Node {
         };
         for (key, org) in due {
             let node = Arc::clone(&me);
-            drop(tokio::spawn(async move {
+            self.spawn_until_stopped(async move {
                 node.unbind_if_spent(&key, &org).await;
-            }));
+            });
         }
     }
 
@@ -5119,16 +5193,29 @@ impl Node {
                 }
             }
         }
+        // Bounded (#6071): a new voter that is down, or slow to catch up, holds this pass no
+        // longer than the deadline, and is made a voter on a later pass once it has caught up,
+        // never before (a learner added on an earlier pass is checked as well).
+        let deadline = system_write_deadline();
         let joined = futures_util::future::join_all(
             joining
                 .into_iter()
-                .map(|(id, addr)| g.add_learner(id, addr)),
+                .map(|(id, addr)| g.add_learner_unwaited(id, addr, deadline)),
         )
         .await;
-        if joined.iter().any(Result::is_err) {
+        if let Some(Err(e)) = joined.into_iter().find(Result::is_err) {
+            debug!(error = %e, "placed group voters not yet added as learners");
             return;
         }
-        if let Err(e) = g.change_voters(want).await {
+        let caught_up = futures_util::future::join_all(
+            added.iter().map(|id| g.wait_caught_up(*id, None, deadline)),
+        )
+        .await;
+        if let Some(Err(e)) = caught_up.into_iter().find(Result::is_err) {
+            debug!(error = %e, "placed group voters not caught up yet");
+            return;
+        }
+        if let Err(e) = g.change_voters(want, deadline).await {
             debug!(error = %e, "placed group voters not yet changed");
         }
     }
@@ -5151,7 +5238,10 @@ impl Node {
             .collect();
         // Not waiting for each to catch up, as `add_system_learners` does not.
         for (id, addr) in joining {
-            if let Err(e) = g.add_learner_unwaited(id, addr).await {
+            if let Err(e) = g
+                .add_learner_unwaited(id, addr, system_write_deadline())
+                .await
+            {
                 debug!(error = %e, "tenant group learner not yet added");
             }
         }
@@ -5161,7 +5251,7 @@ impl Node {
             .copied()
             .filter(|id| !want.contains(id))
             .collect();
-        if let Err(e) = g.remove_learners(leaving).await {
+        if let Err(e) = g.remove_learners(leaving, system_write_deadline()).await {
             debug!(error = %e, "tenant group learners not yet removed");
         }
     }
@@ -5185,7 +5275,10 @@ impl Node {
         // Not waiting for each to catch up: one that is down would hold this pass, and every
         // group the node tends after it, until it came back.
         for (id, addr) in joining {
-            if let Err(e) = g.add_learner_unwaited(id, addr).await {
+            if let Err(e) = g
+                .add_learner_unwaited(id, addr, system_write_deadline())
+                .await
+            {
                 debug!(error = %e, "session group learner not yet added");
             }
         }
@@ -5285,7 +5378,7 @@ impl Node {
     async fn write_tenant(&self, g: &Group<SystemMachine>, org: &str, cmd: &SystemCmd) {
         match crate::system::encode_cmd(cmd) {
             Ok(bytes) => {
-                if let Err(e) = g.write(bytes).await {
+                if let Err(e) = g.write(bytes, system_write_deadline()).await {
                     debug!(org = %org, error = %e, "tenant write not yet made");
                 }
             }
@@ -5586,6 +5679,21 @@ impl Node {
     /// This node as the `Arc` it lives in, for work that outlives a borrowed request.
     pub(crate) fn shared(&self) -> Option<Arc<Self>> {
         self.this.lock().ok().and_then(|w| w.upgrade())
+    }
+
+    /// Run `work` in a task of its own that ends when it does or when the node stops, whichever
+    /// comes first: a task that holds an `Arc<Node>` (an admission, a timer round, a restore's
+    /// try) and waits on a peer or a group that does not answer otherwise held the node, and
+    /// with it the store and its lock, past `Running::stop` (`STOP_WAIT`). Cut at a stop, the
+    /// work is cut as a crash would cut it, and redone from state after a restart.
+    pub(crate) fn spawn_until_stopped(&self, work: impl Future<Output = ()> + Send + 'static) {
+        let stopping = self.stopping.clone();
+        drop(tokio::spawn(async move {
+            tokio::select! {
+                () = stopping.cancelled() => {}
+                () = work => {}
+            }
+        }));
     }
 
     pub async fn store_blob(&self, bytes: &[u8], app: Option<&str>) -> Result<String, ApiError> {
@@ -6231,7 +6339,7 @@ impl Node {
         let node = Arc::clone(self);
         let body = serde_json::to_value(&u).unwrap_or_default();
         let group = self.sys(|s| s.apps.records.get(&u.app).map(|a| a.group));
-        drop(tokio::spawn(async move {
+        self.spawn_until_stopped(async move {
             // Only to nodes whose release may hold the app's data.
             let mut eligible = Vec::with_capacity(peers.len());
             for addr in peers {
@@ -6247,7 +6355,7 @@ impl Node {
                     .map(|addr| node.peer_post(addr, "internal/presence", &body)),
             )
             .await;
-        }));
+        });
     }
 
     /// Run a call on this node, which must be the app group's leader.
@@ -6418,7 +6526,14 @@ impl Node {
             }));
         }
         let body = serde_json::to_value(req).map_err(|e| ApiError::internal(&e.to_string()))?;
+        // Every try is bounded, but 30 of them that each wait on a peer that does not answer
+        // (a forward's `FORWARD_TIMEOUT`) held the request for minutes: the tries stop at
+        // `APP_WRITE_TIMEOUT`.
+        let until = tokio::time::Instant::now() + APP_WRITE_TIMEOUT;
         for _attempt in 0..30 {
+            if tokio::time::Instant::now() >= until {
+                break;
+            }
             // A conflict (the diff was built on state a leader change replaced)
             // applied nothing and recorded no idempotency key: run it again.
             let target = if let Some(g) = self.replica_group(&app) {
@@ -6430,6 +6545,10 @@ impl Node {
                     }) if id != self.config.node_id && !addr.is_empty() => Some(addr),
                     // No leader will take it either: answer now, as a forward does.
                     Err(e @ WriteError::TooLarge { .. }) => return Err(status_of(&e)),
+                    // The group did not commit within `APP_WRITE_TIMEOUT`: `503` now, not 30
+                    // tries that each wait as long. The entry may still commit; the call's key
+                    // replays it on a retry.
+                    Err(e @ WriteError::TimedOut(_)) => return Err(status_of(&e)),
                     Err(e) => {
                         debug!(error = %e, "call not yet possible here");
                         None
@@ -6833,7 +6952,9 @@ impl Node {
     /// stopped holding meanwhile (an organization's tenant group it is no longer
     /// meant to hold, an app deleted or moved off) fails its snapshot with the
     /// group stopped: that group is skipped and named, and the rest are backed
-    /// up. Any other group's failure fails the backup
+    /// up. Any other group's failure fails the backup, once the rest have been tried: a group
+    /// that fails every time (its Raft core stopped on an entry this release cannot decode) did
+    /// not keep every group listed after it from being backed up
     /// ([operator](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/operator.mdx#backups)).
     ///
     /// A backup is the group's snapshot file as the log wrote it: streamed
@@ -6859,13 +6980,16 @@ impl Node {
         let listed = self.backup_groups(everything);
         #[cfg(feature = "testing")]
         crate::testing::backup_listed(&dir).await;
+        let mut failed: Vec<(String, eyre::Report)> = Vec::new();
         for item in listed {
             let subject = item.subject();
             let done = match &item {
                 Listed::Root => {
                     let done = self.back_up_group(&dir, &subject, &self.system).await;
                     if done.is_ok() {
-                        off_workers(|| self.keep_code(&dir))?;
+                        if let Err(e) = off_workers(|| self.keep_code(&dir)) {
+                            failed.push(("code".to_owned(), e));
+                        }
                     }
                     done
                 }
@@ -6913,10 +7037,27 @@ impl Node {
                     );
                     report.skipped.push(subject);
                 }
-                Err(e) => return Err(e.wrap_err(format!("backing up {subject}"))),
+                Err(e) => {
+                    let error_kind = crate::log_safe::kind(e.as_ref());
+                    warn!(group = item.group(), error_kind = %error_kind, "a group was not backed up; the backup goes on");
+                    failed.push((subject, e));
+                }
             }
         }
-        Ok(report)
+        let mut failures = failed.into_iter();
+        let Some((first, e)) = failures.next() else {
+            return Ok(report);
+        };
+        let others: Vec<String> = failures.map(|(subject, _)| subject).collect();
+        let also = if others.is_empty() {
+            String::new()
+        } else {
+            format!(" (and {}: {})", others.len(), others.join(", "))
+        };
+        Err(e.wrap_err(format!(
+            "backing up {first}{also}; {} other groups were backed up",
+            report.backed_up.len()
+        )))
     }
 
     /// The groups a backup takes, in the order it takes them: with `everything`

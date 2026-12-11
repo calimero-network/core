@@ -53,7 +53,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use calimero_log::{Group, GroupId, NodeId};
+use calimero_log::{Group, GroupId, NodeId, WriteError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::{info, warn};
@@ -687,8 +687,10 @@ impl Node {
         from_index: u64,
     ) -> Result<u64, ApiError> {
         let marker = crate::component::encode_entry(&ComponentCmd::Restored { from_index });
+        // Bounded: on a resumed restore whose group already has more voters, the mark waits on
+        // them, and a try that hung kept the restore marked as trying, never taken up again.
         let (index, _out) = g
-            .write(marker)
+            .write(marker, tokio::time::Instant::now() + SEED_WAIT)
             .await
             .map_err(|e| ApiError::unavailable(&e.to_string()))?;
         let unavailable = |e: eyre::Report| ApiError::unavailable(&format!("{e:#}"));
@@ -727,7 +729,7 @@ impl Node {
             return;
         };
         let (app, g) = (app.clone(), Arc::clone(g));
-        drop(tokio::spawn(async move {
+        self.spawn_until_stopped(async move {
             match me.resume_restore_here(&app, &g).await {
                 Ok(()) => {
                     info!(app = %app.app_id, group = app.group, "ended a restore that had stopped")
@@ -740,7 +742,7 @@ impl Node {
                     "a restore that had stopped did not end; it is taken up again later"
                 ),
             }
-        }));
+        });
     }
 
     async fn resume_restore_here(
@@ -849,23 +851,31 @@ impl Node {
             .hand_over_bytes(app, g, &others, &std::collections::HashSet::new())
             .await?;
         for (id, addr) in others {
-            match tokio::time::timeout(JOIN_WAIT, g.add_learner(id, addr)).await {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => {
-                    return Err(ApiError::unavailable(&format!(
-                        "replica {id} could not join the restored group: {e}"
-                    )))
-                }
-                Err(_) => {
+            match g
+                .add_learner(id, addr, tokio::time::Instant::now() + JOIN_WAIT)
+                .await
+            {
+                Ok(()) => {}
+                Err(WriteError::TimedOut(_)) => {
                     return Err(ApiError::unavailable(&format!(
                         "replica {id} did not catch up with the restored group within {JOIN_WAIT:?}"
                     )))
                 }
+                Err(e) => {
+                    return Err(ApiError::unavailable(&format!(
+                        "replica {id} could not join the restored group: {e}"
+                    )))
+                }
             }
         }
-        g.change_voters(app.replicas.iter().copied().collect())
-            .await
-            .map_err(|e| ApiError::unavailable(&e.to_string()))
+        // Bounded: a replica that died between its catch-up and this change left the joint
+        // config unable to commit, and the try (and its `trying` mark) waited for good.
+        g.change_voters(
+            app.replicas.iter().copied().collect(),
+            tokio::time::Instant::now() + SEED_WAIT,
+        )
+        .await
+        .map_err(|e| ApiError::unavailable(&e.to_string()))
     }
 }
 

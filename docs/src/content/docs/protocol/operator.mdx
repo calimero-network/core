@@ -279,11 +279,14 @@ while a backup runs when an app is deleted or moves off it, and, on more than
 three nodes, when the node is no longer meant to hold an organization's tenant
 group and drops it: that group's snapshot fails, the group is skipped and
 named, and the rest are still backed up. Any other group's failure fails the
-backup. A group named in `behind` misses what the node applied since its
+backup once the rest have been tried: one group that fails every time (a Raft
+core stopped on an entry it cannot decode) does not keep the groups after it
+from being backed up. A group named in `behind` misses what the node applied since its
 snapshot; asked again, the backup takes the fresh one once it is there. A node
 runs one backup at a time: one the operator asks for while the 60-second one
 runs waits for it, rather than both copying a snapshot into the same file. A
-backup that fails answers `500` naming the group and why.
+backup that fails answers `500` naming the groups that failed and the first
+failure.
 
 ### Restore
 

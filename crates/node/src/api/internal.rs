@@ -426,7 +426,10 @@ async fn internal_system(
     let bytes = crate::system::encode_cmd(&cmd).map_err(|e| ApiError::internal(&e.to_string()))?;
     // Only the leader answers; a follower refuses rather than forwarding again.
     let group = node.system_shard(&shard);
-    match group.write(bytes).await {
+    match group
+        .write(bytes, crate::node::system_write_deadline())
+        .await
+    {
         Ok((index, out)) => {
             // This node leads the tenant group: mirror what the command changed
             // to root before answering, as the local propose path does.

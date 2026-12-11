@@ -272,7 +272,7 @@ async fn a_timed_out_call_built_again_is_metered_for_every_run() {
         });
     let (spun, written) = tokio::join!(call_once(&alice, &app, "spin", "spin-again"), async {
         tokio::time::sleep(calimero_app_host::CALL_WALL_CLOCK / 3).await;
-        g.write(sweep).await
+        g.write(sweep, calimero_log::testing::soon()).await
     });
     let e = spun.unwrap_err();
     assert_eq!(e.code(), Some("TIMEOUT"), "{e}");

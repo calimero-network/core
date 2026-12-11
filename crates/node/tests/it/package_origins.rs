@@ -255,7 +255,10 @@ async fn a_registered_origin_signs_people_in_to_its_package_only() {
     let (_index, out) = leader
         .node
         .system
-        .write(calimero_node::stored::entry(&forged).unwrap())
+        .write(
+            calimero_node::stored::entry(&forged).unwrap(),
+            calimero_log::testing::soon(),
+        )
         .await
         .unwrap();
     let refused = calimero_node::system::output(&out).unwrap_err();

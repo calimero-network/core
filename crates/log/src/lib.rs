@@ -1502,14 +1502,24 @@ impl<M: Machine> Group<M> {
         deadline: Deadline,
     ) -> Result<(), WriteError> {
         let index = self.add_learner_unwaited(id, addr, deadline).await?;
+        self.wait_caught_up(id, Some(index), deadline).await
+    }
+
+    /// Wait until learner `id` has caught up (its log through `through`, when given, and within
+    /// openraft's `replication_lag_threshold` of this leader's), until `deadline`
+    /// ([`Deadline`]; [`WriteError::TimedOut`] past it). Asked of the group's leader: a voter
+    /// change makes only a caught-up learner a voter, so a learner added on an earlier pass that
+    /// has not caught up yet is not promoted on this one.
+    pub async fn wait_caught_up(
+        &self,
+        id: NodeId,
+        through: Option<u64>,
+        deadline: Deadline,
+    ) -> Result<(), WriteError> {
         let raft = self.raft();
         let lag = raft.config().replication_lag_threshold;
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-        match raft
-            .wait(Some(left))
-            .replication(id, Some(index), lag)
-            .await
-        {
+        match raft.wait(Some(left)).replication(id, through, lag).await {
             Ok(_) => Ok(()),
             Err(openraft::metrics::ReplicationWaitError::Wait(
                 openraft::metrics::WaitError::Timeout(..),

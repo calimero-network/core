@@ -190,13 +190,13 @@ impl Node {
             self.auto_updates.stop();
             return;
         };
-        drop(tokio::spawn(async move {
+        self.spawn_until_stopped(async move {
             let applied = me.auto_update_once().await;
             if applied > 0 {
                 info!(applied, "updates applied on their own");
             }
             me.auto_updates.stop();
-        }));
+        });
     }
 
     /// One pass: apply each green update whose hold allows it. Answers how many applied. Nothing before the logged cluster version

@@ -1139,9 +1139,9 @@ impl Node {
             return;
         };
         let app_id = app_id.to_owned();
-        drop(tokio::spawn(async move {
+        self.spawn_until_stopped(async move {
             node.delete_unmarked_outputs(&app_id, stored.segments).await;
-        }));
+        });
     }
 
     /// Deletes compute-output segments no file of the app lists, judged after a leader barrier and
@@ -1151,7 +1151,10 @@ impl Node {
             return;
         };
         let barrier = crate::component::encode_entry(&ComponentCmd::Barrier);
-        if g.write(barrier).await.is_err() {
+        if g.write(barrier, crate::node::app_write_deadline())
+            .await
+            .is_err()
+        {
             return;
         }
         let unmarked = g
@@ -1188,12 +1191,12 @@ impl Node {
             return;
         };
         let app_id = app_id.to_owned();
-        drop(tokio::spawn(async move {
+        self.spawn_until_stopped(async move {
             let removal = node.delete_files(&stored);
             if tokio::time::timeout(DELETE_WAIT, removal).await.is_err() {
                 warn!(app = %app_id, "file bytes not deleted everywhere in time");
             }
-        }));
+        });
     }
 
     async fn delete_files(&self, stored: &Stored) {
@@ -1238,9 +1241,9 @@ impl Node {
             return;
         };
         let app_id = app_id.to_owned();
-        drop(tokio::spawn(async move {
+        self.spawn_until_stopped(async move {
             node.refund_files(&app_id, bytes).await;
-        }));
+        });
     }
 
     /// Counts the new files of an entry about to be proposed, from a run's blocking thread, within
