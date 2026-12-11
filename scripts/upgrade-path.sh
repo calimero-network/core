@@ -27,6 +27,24 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 cd "$ROOT"
 TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
 FROM_DIR="$TARGET/upgrade-from"
+BUILD_LOG="$TARGET/upgrade-path-build.log"
+BUILD_STATUS="$TARGET/upgrade-path-build.status"
+rm -f "$BUILD_STATUS"
+BUILD_PID=""
+
+# setup-rust-ci records HEAD in $RUNNER_TEMP/ci-cache-commit/commit as the commit the
+# cached target dir was built from, and on master this job saves that cache. That holds
+# only once this tree's build has finished: a run that stops before (a `hard-cutover:` or
+# untagged pin, a failed or stopped build) forgets the commit, so the next restore counts
+# every file as changed instead of trusting an older tree's crates as this one's.
+# shellcheck disable=SC2329 # the EXIT trap below runs it
+on_exit() {
+  if [ -n "$BUILD_PID" ]; then kill "$BUILD_PID" 2>/dev/null || true; fi
+  if [ -n "${RUNNER_TEMP:-}" ] && [ "$(cat "$BUILD_STATUS" 2>/dev/null || echo 1)" != 0 ]; then
+    rm -f "$RUNNER_TEMP/ci-cache-commit/commit"
+  fi
+}
+trap on_exit EXIT
 SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
 
 # Every case loads and describes itself for the coverage matrix (which the docs site writes
@@ -70,10 +88,6 @@ fi
 # This tree's binaries and fixtures build in the background, from here on beside the release's
 # fixtures and then the old cluster's boot and seed (which need only the fetched release); the
 # test waits for them before the roll.
-BUILD_LOG="$TARGET/upgrade-path-build.log"
-BUILD_STATUS="$TARGET/upgrade-path-build.status"
-rm -f "$BUILD_STATUS"
-
 build_this_tree() {
   cargo build --release -p merod -p meroctl
   MEROCTL="$TARGET/release/meroctl"
@@ -92,8 +106,7 @@ build_this_tree() {
 # The exit trap leaves the build's exit status where the test looks for it.
 ( trap 'echo $? >"$BUILD_STATUS"' EXIT; build_this_tree ) >"$BUILD_LOG" 2>&1 &
 BUILD_PID=$!
-# A failure below ends the script: stop the build.
-trap 'kill "$BUILD_PID" 2>/dev/null || true' EXIT
+# A failure below ends the script: on_exit stops the build.
 
 scripts/build-release-fixtures.sh "$FROM" "$FROM_DIR"
 # The deep cases' components and packages, from the same tag and tools.

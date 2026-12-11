@@ -91,6 +91,7 @@ WORKFLOWS = {
             "scripts/check-scenario-discovery.py",
             "scripts/tests/check-like-ci.test.sh",
             "scripts/tests/generate-openapi-retry.test.sh",
+            "scripts/tests/upgrade-path-cache-marker.test.sh",
             "sdks/clients/mero-swift/scripts/generate-openapi.sh",
             "scripts/tests/ci-scope-test.py",
             "scripts/tests/ci-paths-test.py",
