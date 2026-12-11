@@ -710,7 +710,9 @@ The test opens each directory, sends every read again (the same status, a body
 holding every field of the old one), then writes.
 
 A release's fixture is written once, with that release's binaries, and kept:
-the PR that moves `.github/upgrade-from` to a release adds its fixture too. A
+the PR that moves `.github/upgrade-from` to a release adds its fixture too
+(`upgrade-from-pin.yml` records it with the release's linux x86_64 binaries
+when it opens that PR). A
 hard cutover drops the fixtures of the releases before it, since the tree no
 longer reads their data, and the test passes with none until the first release
 after the cutover records one (`fixtures/upgrade/README.md`); 1.0.0-rc.20's

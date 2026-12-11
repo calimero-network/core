@@ -216,7 +216,12 @@ On master's tree it checks that `X` is published (the release is no draft and li
 `SHA256SUMS`, `kv-store-test-fixture.mpk` and `merod` and `meroctl` for both Linux triples;
 `scripts/fetch-release.sh X` fetches them as the job does, checked against `SHA256SUMS`),
 then [`scripts/release/upgrade-from-pin.py`](scripts/release/upgrade-from-pin.py) writes the
-pin and `upgrade_from` and requires `compat.py check` to pass. As the organization's
+pin and `upgrade_from` and requires `compat.py check` to pass. With the binaries it
+fetched, it records `X`'s replay fixture
+([`upgrade_fixture.py`](crates/node/tests/fault/upgrade_fixture.py) into
+`crates/node/tests/fixtures/upgrade/X`, which `upgrade_replay` replays) and requires
+`scripts/check-replay-fixture.py`, the `Scope` job's check that the pin has one, to pass:
+a pin without its fixture fails every check of its pull request. As the organization's
 GitHub App, it pushes the branch `chore/upgrade-from-X` (rebuilt from master on a re-run)
 and opens, or refreshes, the pull request `chore(release): upgrade path from X`; its own
 `Upgrade path` run is the first from `X`. Then it closes the pull requests an earlier
@@ -242,7 +247,8 @@ consumers are bumped"). Merging it is a human's call, like every pull request.
   acknowledges ("Cutting a flag day", below). That cut's own run then pins it.
 - To run it by hand (a cut published before this workflow, or a run that failed):
   `gh workflow run upgrade-from-pin.yml -f version=X` writes the pin and the body to the
-  run's summary and pushes nothing; add `-f dry_run=false` to open the pull request.
+  run's summary, uploads the recorded fixture as the artifact `replay-fixture-X` and
+  pushes nothing; add `-f dry_run=false` to open the pull request.
   Locally, with `gh release view X --json tagName,isDraft,assets > release.json`:
   `python3 scripts/release/upgrade-from-pin.py X --release release.json` prints what it
   would do (`--write` writes the two files).
