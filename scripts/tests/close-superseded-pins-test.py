@@ -204,6 +204,25 @@ def a_failed_close_is_reported_and_the_rest_still_run():
     return code == 1 and ("PATCH", f"/repos/{REPO}/pulls/2", {"state": "closed"}) in writes
 
 
+def closes_an_earlier_upgrade_path_pin_and_only_that():
+    up = "chore(release): upgrade path from {}"
+    pulls = [
+        pr(1, up.format("1.0.0-rc.46"), "chore/upgrade-from-1.0.0-rc.46", repo="calimero-network/core"),
+        pr(2, up.format("1.0.0-rc.47"), "chore/upgrade-from-1.0.0-rc.47", repo="calimero-network/core"),
+        # A person's pin pull request, as every one before the workflow was.
+        pr(3, up.format("1.0.0-rc.41"), "chore/upgrade-path-from-rc41", user={"login": "someone", "type": "User"}),
+        # A release cut is never an upgrade path pin.
+        pr(4, "chore(release): cut 1.0.0", "release/cut"),
+    ]
+    script = (SCRIPT.parent / "release" / "upgrade-from-pin.py").read_text()
+    written = re.search(r'^TITLE = "([^"]+)"', script, re.M).group(1).replace("{v}", "1.0.0-rc.1")
+    return (
+        numbers(pulls, "upgrade-from", "1.0.0-rc.47", keep=2) == [1]
+        and numbers(pulls, "cargo", "1.0.0-rc.47") == []
+        and c.title_version("upgrade-from", written) == "1.0.0-rc.1"
+    )
+
+
 def every_title_fleet_bump_writes_has_a_kind():
     """The titles in fleet-bump.yml, each matched by exactly one kind."""
     workflow = (SCRIPT.parent.parent / ".github" / "workflows" / "fleet-bump.yml").read_text()
@@ -228,6 +247,7 @@ CASES = [
     refuses_without_keep_unless_dry_run,
     refuses_a_bad_version,
     a_failed_close_is_reported_and_the_rest_still_run,
+    closes_an_earlier_upgrade_path_pin_and_only_that,
     every_title_fleet_bump_writes_has_a_kind,
 ]
 

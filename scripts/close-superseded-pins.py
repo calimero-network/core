@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Close the pin pull requests an earlier core cut left open, once a later one is open.
 
+Also core's own upgrade path pin (`--kind upgrade-from`, upgrade-from-pin.yml), the same way.
+
 `fleet-bump.yml` opens one pull request per consumer and surface for every core version
 (`chore(pins): stage the Calimero SDK 1.0.0-rc.46 as the candidate pins`). Nothing closed
 the previous version's when the next arrived, so they piled up. After the workflow opens
@@ -84,6 +86,12 @@ KINDS: dict[str, tuple[list[re.Pattern], list[str]]] = {
     "mobile-promotion": (
         [title("chore(pins)", rf"promote core {VERSION}: the mobile apps take the staged SDK pins")],
         ["chore/core-mobile-{v}"],
+    ),
+    # Not a consumer's pin: core's own `.github/upgrade-from`, which upgrade-from-pin.yml
+    # points at each published cut (scripts/release/upgrade-from-pin.py writes the title).
+    "upgrade-from": (
+        [title("chore(release)", rf"upgrade path from {VERSION}")],
+        ["chore/upgrade-from-{v}"],
     ),
 }
 

@@ -5,7 +5,9 @@
         Fails unless compat.yaml is well formed and agrees with the tree: `version` is
         the workspace's X.Y.Z, .github/upgrade-from names a build in `upgrade_from` (or
         declares a cutover, and then `upgrade_from` is empty and the newest break is a
-        hard cutover), and a break after `baseline` moves the major exactly once.
+        hard cutover), no build in `upgrade_from` is older than a declared hard cutover
+        (it cannot roll in place across it), and a break after `baseline` moves the major
+        exactly once.
 
     compat.py upgrade-from [--json]
         The builds CI runs the upgrade path from, one per line (or a JSON list).
@@ -145,9 +147,16 @@ def check(data: dict, upgrade_from: str, workspace: str) -> list[str]:
             problems.append(".github/upgrade-from declares a hard cutover that compat.yaml's breaks do not end with")
     elif not any(key(upgrade_from) == key(v) for v in data["upgrade_from"]):
         problems.append(f".github/upgrade-from pins {upgrade_from}, which compat.yaml's upgrade_from does not list")
+    cutovers = [b["since"] for b in data["breaks"] if b["kind"] == "hard-cutover"]
     for v in data["upgrade_from"]:
         if key(v) >= key(data["version"]):
             problems.append(f"upgrade_from lists {v}, which is not before {data['version']}")
+        newer = [since for since in cutovers if key(since) > key(v)]
+        if newer:
+            problems.append(
+                f"upgrade_from lists {v}, but the hard cutover since {newer[-1]} is newer: "
+                f"{v} cannot roll in place onto this release"
+            )
     base = data["baseline"]
     if base is not None:
         major, base_major = key(data["version"])[0], key(base)[0]

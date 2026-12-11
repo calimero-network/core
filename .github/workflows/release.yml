@@ -11,8 +11,9 @@ name: Release
 # the SDKs under sdks/ (npm `next`, PyPI and Maven Central pre-releases; Swift
 # installs from this repository's tag) and the downstream bump PRs (cargo and tee;
 # npm and mobile once those SDKs are published; the apps repository takes them in
-# its staging pins), and the merod image (amd64 and arm64) under the cut's name and
-# `prerelease`, once that image passed its smoke e2e. Homebrew is production's: only
+# its staging pins), the pull request in this repository that points the upgrade path
+# at the cut (upgrade-from-pin.yml), and the merod image (amd64 and arm64) under the
+# cut's name and `prerelease`, once that image passed its smoke e2e. Homebrew is production's: only
 # a promotion moves it.
 # Cuts run from master only. Any other push builds nothing: `prepare` decides in seconds. PRs and the merge
 # queue build no release: ci-checks tests every crate, and e2e.yml runs a release
@@ -869,6 +870,22 @@ jobs:
     if: github.ref == 'refs/heads/master' && needs.prepare.outputs.binary_release == 'true'
     needs: [prepare, release-binaries]
     uses: ./.github/workflows/fleet-bump.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+    secrets:
+      ACTIONS_APP_PRIVATE_KEY: ${{ secrets.ACTIONS_APP_PRIVATE_KEY }}
+
+  # Once the cut's binaries and kv fixture are up (what the `Upgrade path` job
+  # downloads), the pull request that points .github/upgrade-from and compat.yaml's
+  # upgrade_from at it, so the next cut is tested as an upgrade from this one
+  # (RELEASING.md, "The upgrade path pin").
+  upgrade-from-pin:
+    name: Open the upgrade path PR
+    if: github.ref == 'refs/heads/master' && needs.prepare.outputs.binary_release == 'true'
+    needs: [prepare, release-binaries, release-app-bundle]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/upgrade-from-pin.yml
     with:
       version: ${{ needs.prepare.outputs.version }}
     secrets:
