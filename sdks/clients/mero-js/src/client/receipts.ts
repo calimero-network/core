@@ -98,7 +98,7 @@ export interface JobEvidence {
  * A job node's attestation. `scratch` names where it keeps its runs' files (`kms-disk`, `memory` or
  * `sealed`); when present the quote binds it with `kms` ({@link jobScratchBinding}).
  */
-export type JobAttestationDoc = AttestationDoc & { jobKey?: string; clusterIdentity?: string; scratch?: string; kms?: Json };
+export type JobAttestationDoc = AttestationDoc & { jobKey?: string; clusterIdentity?: string; slots?: number; scratch?: string; kms?: Json };
 
 /** A file a job's runner delivered to its app: the delivery's index, the name the runner gave it and the file. */
 export interface Delivered {
@@ -227,7 +227,7 @@ const attestationDoc = struct(
     node: u64,
     mock: bool,
   },
-  { receiptKey: str, governance: obj, kms: obj, jobKey: str, clusterIdentity: str },
+  { receiptKey: str, governance: obj, kms: obj, jobKey: str, clusterIdentity: str, slots: u64 },
   {},
   true,
 );
@@ -425,7 +425,7 @@ export async function verifyJobReceipt(
 const JOB_REPORT_DOMAIN = 'calimero.compute.report.v1\0';
 const JOB_REPORT_LOG_DOMAIN = 'calimero.compute.report.log.v1\0';
 const JOB_ASSIGNMENT_DOMAIN = 'calimero.compute.assignment.digest.v1\0';
-const JOB_KEY_DOMAIN = 'calimero.tee-attest.job-key.v1';
+const JOB_KEY_DOMAIN = 'calimero.tee-attest.job-key.v2';
 const JOB_SCRATCH_DOMAIN = 'calimero.tee-attest.job-scratch.v1';
 const RECEIPT_VERSION_SIGNED = 1;
 const RECEIPT_VERSION_JOBS = 2;
@@ -548,7 +548,8 @@ export function jobAssignmentMessage(app: string, run: string, attempt: number, 
 
 /**
  * What a job-node attestation's quote binds after the nonce (core's `job_key_binding`): both keys, the
- * release and cluster (length-prefixed), the node id, and the cluster identity when there is one. Hex.
+ * release and cluster (length-prefixed), the node id, the cluster identity when there is one, and the runs
+ * the node takes at once (`slots`, u32). Hex.
  */
 export async function jobKeyBinding(
   transportKey: Uint8Array,
@@ -556,11 +557,12 @@ export async function jobKeyBinding(
   release: string,
   cluster: string,
   node: number,
-  clusterIdentity?: Uint8Array,
+  clusterIdentity: Uint8Array | undefined,
+  slots: number,
 ): Promise<string> {
   return hex(
     await sha256(
-      concat(utf8(JOB_KEY_DOMAIN), transportKey, jobKey, prefixed(release), prefixed(cluster), u64be(node), clusterIdentity ?? new Uint8Array(0)),
+      concat(utf8(JOB_KEY_DOMAIN), transportKey, jobKey, prefixed(release), prefixed(cluster), u64be(node), clusterIdentity ?? new Uint8Array(0), u32be(slots)),
     ),
   );
 }
@@ -792,6 +794,14 @@ function attestationOf(docs: Record<string, JobAttestationDoc> | undefined, iden
   return doc;
 }
 
+/** The runs a job node's attestation says it takes at once: a count a u32 holds. */
+function jobSlots(slots: unknown): number {
+  if (typeof slots !== 'number' || !Number.isInteger(slots) || slots < 0 || slots > 0xffffffff) {
+    throw new Error("its attestation's slots are not a count");
+  }
+  return slots;
+}
+
 /** {@link attestationOf} for a job receipt (core's `job_run_attestation`). */
 export const jobRunAttestation = (receipt: JobReceipt, cluster: string, key: string, node: number) =>
   attestationOf(receipt.jobAttestations, receipt.cluster, cluster, key, node);
@@ -821,6 +831,7 @@ export async function verifyJobAttestation(
     doc.cluster,
     doc.node,
     strictHex(doc.clusterIdentity, 'the cluster identity', 32),
+    jobSlots(doc.slots),
   );
   if (doc.scratch != null && typeof doc.scratch !== 'string') throw new Error("its attestation's scratch is not a string");
   const bound = doc.scratch == null ? binding : await jobScratchBinding(binding, doc.scratch, doc.kms ?? undefined);

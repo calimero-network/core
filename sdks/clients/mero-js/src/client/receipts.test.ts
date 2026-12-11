@@ -44,7 +44,7 @@ interface Vectors {
   loneSurrogateNodeAnswerText: string;
   reportMessages: (ReportFields & { messageHex: string; sha256: string })[];
   assignmentMessages: { app: string; run: string; attempt: number; assignment: JobAssignment; messageHex: string; sha256: string }[];
-  jobKeyBindings: { transportKey: string; jobKey: string; release: string; cluster: string; node: number; clusterIdentity: string | null; binding: string }[];
+  jobKeyBindings: { transportKey: string; jobKey: string; release: string; cluster: string; node: number; clusterIdentity: string | null; slots: number; binding: string }[];
   jobScratchBindings: { inner: string; scratch: string; kms: Record<string, unknown> | null; binding: string }[];
   jobRunReceipt: { clusterIdentity: string; jobNonce: string; answer: ReceiptAnswer; handedOnAnswer: ReceiptAnswer; largeFileAnswer: ReceiptAnswer; expect: JobExpect; refused: { what: string; stage: 'signature' | 'runs'; error?: string; expect?: JobExpect; ops: [string, unknown?][] }[] };
 }
@@ -414,7 +414,7 @@ describe("each job's report (core receipt_vectors)", () => {
   it('rebuilds every job key binding core computes', async () => {
     for (const b of v.jobKeyBindings) {
       const identity = b.clusterIdentity === null ? undefined : fromHex(b.clusterIdentity, 'identity', 32);
-      const got = await jobKeyBinding(fromHex(b.transportKey, 'key', 32), fromHex(b.jobKey, 'key', 32), b.release, b.cluster, b.node, identity);
+      const got = await jobKeyBinding(fromHex(b.transportKey, 'key', 32), fromHex(b.jobKey, 'key', 32), b.release, b.cluster, b.node, identity, b.slots);
       expect(got).toBe(b.binding);
     }
   });
@@ -643,6 +643,7 @@ describe('each job key carries its job node attestation', () => {
     ['for another cluster', (r) => (r.jobAttestations[JOB_KEY].cluster = 'eu-other'), 'not node 4 of eu-shared-1'],
     ['for another cluster identity', (r) => (r.jobAttestations[JOB_KEY].clusterIdentity = '22'.repeat(32)), 'another cluster identity'],
     ['without a cluster identity', (r) => delete r.jobAttestations[JOB_KEY].clusterIdentity, 'another cluster identity'],
+    ['without slots', (r) => delete r.jobAttestations[JOB_KEY].slots, 'slots are not a count'],
     ['under a receipt of another cluster identity', (r) => (r.cluster = '22'.repeat(32)), 'another cluster identity'],
     ['with a nonce that is not 32 bytes of hex', (r) => (r.jobAttestations[JOB_KEY].nonce = 'zz'), 'nonce is not 32 bytes of hex'],
   ];
@@ -656,7 +657,7 @@ describe('each job key carries its job node attestation', () => {
 
   it('refuses a quote that binds another job key, node or cluster identity', async () => {
     const doc = (r: Doc) => r.jobAttestations[JOB_KEY];
-    const rebind = async (r: Doc, over: { key?: string; node?: number; identity?: string }) => {
+    const rebind = async (r: Doc, over: { key?: string; node?: number; identity?: string; slots?: number }) => {
       const d = doc(r);
       const suffix = await jobKeyBinding(
         fromHex(d.transportKey, 'key', 32),
@@ -665,10 +666,11 @@ describe('each job key carries its job node attestation', () => {
         d.cluster,
         over.node ?? d.node,
         fromHex(over.identity ?? d.clusterIdentity, 'identity', 32),
+        over.slots ?? d.slots,
       );
       d.quote = mockQuote(fromHex(d.nonce, 'nonce', 32), suffix);
     };
-    for (const over of [{ key: '08'.repeat(32) }, { node: 5 }, { identity: '22'.repeat(32) }]) {
+    for (const over of [{ key: '08'.repeat(32) }, { node: 5 }, { identity: '22'.repeat(32) }, { slots: 64 }]) {
       const r = goodReceipt();
       await rebind(r, over);
       await attestedAs(r, /does not bind/);
@@ -690,6 +692,7 @@ describe('each job key carries its job node attestation', () => {
         d.cluster,
         d.node,
         fromHex(d.clusterIdentity, 'identity', 32),
+        d.slots,
       );
       const suffix = bindScratch ? await jobScratchBinding(inner, scratch, kms as Parameters<typeof jobScratchBinding>[2]) : inner;
       d.quote = mockQuote(fromHex(d.nonce, 'nonce', 32), suffix);
