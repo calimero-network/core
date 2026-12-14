@@ -1188,6 +1188,24 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -2162,6 +2180,24 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -2635,6 +2671,24 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
             }
           }
         ],
@@ -3977,6 +4031,24 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -5252,6 +5324,24 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -5764,6 +5854,24 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
             }
           }
         ],
@@ -9707,6 +9815,24 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
             }
           }
         ],
@@ -15372,6 +15498,26 @@
         ],
         "x-calimero-who": "an account holder (a passkey session not bound to an app's frontend)",
         "x-calimero-sealed": true,
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -15382,6 +15528,20 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "`BAD_CURSOR`; `BAD_REQUEST`: the request is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_CURSOR",
+              "BAD_REQUEST"
+            ]
           },
           "401": {
             "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
@@ -16434,6 +16594,24 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
             }
           }
         ],
@@ -19697,16 +19875,50 @@
         ],
         "x-calimero-who": "the ops token",
         "x-calimero-sealed": true,
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ManagedPackages"
+                  "$ref": "#/components/schemas/ManagedPackageList"
                 }
               }
             }
+          },
+          "400": {
+            "description": "`BAD_CURSOR`; `BAD_REQUEST`: the request is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_CURSOR",
+              "BAD_REQUEST"
+            ]
           },
           "401": {
             "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
@@ -22755,6 +22967,26 @@
         ],
         "x-calimero-who": "the ops token",
         "x-calimero-sealed": true,
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -22765,6 +22997,20 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "`BAD_CURSOR`; `BAD_REQUEST`: the request is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_CURSOR",
+              "BAD_REQUEST"
+            ]
           },
           "401": {
             "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
@@ -23272,6 +23518,24 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -23286,7 +23550,7 @@
             }
           },
           "400": {
-            "description": "`BAD_REQUEST`: the request is malformed",
+            "description": "`BAD_CURSOR`; `BAD_REQUEST`: the request is malformed",
             "content": {
               "application/json": {
                 "schema": {
@@ -23295,6 +23559,7 @@
               }
             },
             "x-calimero-codes": [
+              "BAD_CURSOR",
               "BAD_REQUEST"
             ]
           },
@@ -23703,6 +23968,24 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -23717,7 +24000,7 @@
             }
           },
           "400": {
-            "description": "`BAD_REQUEST`: the request is malformed",
+            "description": "`BAD_CURSOR`; `BAD_REQUEST`: the request is malformed",
             "content": {
               "application/json": {
                 "schema": {
@@ -23726,6 +24009,7 @@
               }
             },
             "x-calimero-codes": [
+              "BAD_CURSOR",
               "BAD_REQUEST"
             ]
           },
@@ -23787,6 +24071,26 @@
         ],
         "x-calimero-who": "the ops token",
         "x-calimero-sealed": true,
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -23797,6 +24101,20 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "`BAD_CURSOR`; `BAD_REQUEST`: the request is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_CURSOR",
+              "BAD_REQUEST"
+            ]
           },
           "401": {
             "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
@@ -24127,6 +24445,26 @@
         ],
         "x-calimero-who": "the ops token",
         "x-calimero-sealed": true,
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -24137,6 +24475,20 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "`BAD_CURSOR`; `BAD_REQUEST`: the request is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_CURSOR",
+              "BAD_REQUEST"
+            ]
           },
           "401": {
             "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
@@ -24627,7 +24979,7 @@
         ],
         "x-calimero-group": "orgs",
         "summary": "One organization",
-        "description": "As the directory records it, with only the teams the caller reaches or manages and the people they see; and its `mode` (from its app teams), the accounts that may approve its releases (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. Teams and members come in pages of `limit` (1 to 1000, default 1000), by id after `teamsAfter` and by account after `membersAfter`; `nextTeamsAfter` and `nextMembersAfter` are the cursors of the next pages, `null` on the last.\n\n**Who:** signed in (a session or an API key).",
+        "description": "As the directory records it, with only the teams the caller reaches or manages and the people they see; and its `mode` (from its app teams), the accounts that may approve its releases (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. All its teams (at most `MAX_TEAMS_PER_ORG`) are in every page; its people (`members`, `capabilities`, `memberMetadata`, `allApps`) come `limit` at a time, by account, and `next` is the `cursor` of the next page, `null` on the last.\n\n**Who:** signed in (a session or an API key).",
         "security": [
           {
             "session": []
@@ -24648,6 +25000,14 @@
             }
           },
           {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "limit",
             "in": "query",
             "required": false,
@@ -24655,22 +25015,6 @@
               "type": "integer",
               "format": "int64",
               "minimum": 0
-            }
-          },
-          {
-            "name": "teamsAfter",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "membersAfter",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
             }
           }
         ],
@@ -25100,6 +25444,24 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
             }
           }
         ],
@@ -26557,6 +26919,24 @@
               "enum": [
                 "security"
               ]
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
             }
           }
         ],
@@ -31185,6 +31565,24 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -33332,6 +33730,26 @@
         ],
         "x-calimero-who": "an account holder (a passkey session not bound to an app's frontend)",
         "x-calimero-sealed": true,
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -33342,6 +33760,20 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "`BAD_CURSOR`; `BAD_REQUEST`: the request is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_CURSOR",
+              "BAD_REQUEST"
+            ]
           },
           "401": {
             "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
@@ -34384,16 +34816,23 @@
           "app": {
             "type": "string"
           },
-          "links": {
+          "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/LinkRow"
             }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
           "app",
-          "links"
+          "items",
+          "next"
         ],
         "description": "`GET /apps/{app}/links`: each reference of the release the instance runs and what is linked."
       },
@@ -34959,19 +35398,38 @@
           "source": {
             "type": "string"
           },
-          "delegations": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "target": {
+                  "type": "string"
+                },
+                "methods": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "target",
+                "methods"
+              ]
             }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
           "source",
-          "delegations"
+          "items",
+          "next"
         ],
         "description": "`GET /apps/{app}/delegations`: what the caller lets `source` do as them, by target."
       },
@@ -35545,17 +36003,24 @@
       "OperatorSecretList": {
         "type": "object",
         "properties": {
-          "secrets": {
-            "type": "object",
-            "additionalProperties": {
+          "items": {
+            "type": "array",
+            "items": {
               "$ref": "#/components/schemas/OperatorSecretView"
             }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
-          "secrets"
+          "items",
+          "next"
         ],
-        "description": "`GET /ops/secrets`: the operator's secrets by name, never a value."
+        "description": "`GET /ops/secrets`: a page of the operator's secrets by name, never a value."
       },
       "OperatorSecretView": {
         "type": "object",
@@ -35680,11 +36145,14 @@
               "units"
             ]
           },
-          "grantees": {
-            "type": "object",
-            "additionalProperties": {
+          "items": {
+            "type": "array",
+            "items": {
               "type": "object",
               "properties": {
+                "grantee": {
+                  "type": "string"
+                },
                 "requests": {
                   "type": "integer",
                   "format": "int64",
@@ -35700,34 +36168,49 @@
                 }
               },
               "required": [
+                "grantee",
                 "requests",
                 "units"
               ]
             }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
           "month",
           "limits",
           "total",
-          "grantees"
+          "items",
+          "next"
         ],
-        "description": "`GET /ops/secrets/{name}/usage`: the UTC month (`yyyymm`), the secret's limits, what every run that carried it spent that month (`total`) and what each grantee spent, as the system log holds them."
+        "description": "`GET /ops/secrets/{name}/usage`: the UTC month (`yyyymm`), the secret's limits, what every run that carried it spent that month (`total`) and a page of what each grantee spent, as the system log holds them."
       },
       "OperatorSecretGrants": {
         "type": "object",
         "properties": {
-          "grants": {
+          "items": {
             "type": "array",
             "items": {
               "type": "string"
             }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
-          "grants"
+          "items",
+          "next"
         ],
-        "description": "`GET /ops/secrets/{name}/grants`: the instances, organizations and deployments it is granted to (`app:<id>`, `org:<id>`, `deployment:<id>`)."
+        "description": "`GET /ops/secrets/{name}/grants`: a page of the instances, organizations and deployments it is granted to (`app:<id>`, `org:<id>`, `deployment:<id>`)."
       },
       "OperatorSecretCleared": {
         "type": "object",
@@ -36284,7 +36767,7 @@
           "fresh": {
             "type": "boolean"
           },
-          "origins": {
+          "items": {
             "type": "array",
             "items": {
               "type": "object",
@@ -36309,13 +36792,20 @@
                 "addedAt"
               ]
             }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
           "fresh",
-          "origins"
+          "items",
+          "next"
         ],
-        "description": "`GET /ops/served-origins`: the origins the operator serves frontends on, each with its host, its package's label and when it was added (RFC 3339)."
+        "description": "`GET /ops/served-origins`: a page of the origins the operator serves frontends on, each with its host, its package's label and when it was added (RFC 3339)."
       },
       "SignedJobReceipt": {
         "type": "object",
@@ -36751,18 +37241,25 @@
             "format": "int64",
             "minimum": 0
           },
-          "deadLetters": {
+          "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/DeadLetter"
             }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
           "pending",
-          "deadLetters"
+          "items",
+          "next"
         ],
-        "description": "`GET /apps/{app}/xcalls`: messages waiting, and those never delivered."
+        "description": "`GET /apps/{app}/xcalls`: messages waiting, and a page of those never delivered, oldest first."
       },
       "BytesEgress": {
         "type": "object",
@@ -36816,7 +37313,7 @@
       "BytesEgressLog": {
         "type": "object",
         "properties": {
-          "rows": {
+          "items": {
             "type": "array",
             "items": {
               "type": "object",
@@ -36870,6 +37367,12 @@
               ]
             }
           },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "totals": {
             "type": "object",
             "properties": {
@@ -36891,10 +37394,11 @@
           }
         },
         "required": [
-          "rows",
+          "items",
+          "next",
           "totals"
         ],
-        "description": "`GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the instance (neither the owner, a member, nor a caller its grants admit), oldest first (`GET /apps/{app}/export/log` answers the same shape for the exports of the owner and members, each row one export, with `whole` set on a whole-app export's): `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower."
+        "description": "`GET /apps/{app}/egress/bytes/log`: a page of the last 1,000 rows of streams to callers outside the instance (neither the owner, a member, nor a caller its grants admit), oldest first (`GET /apps/{app}/export/log` answers the same shape for the exports of the owner and members, each row one export, with `whole` set on a whole-app export's): `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of the rows does not lower."
       },
       "Logged": {
         "type": "object",
@@ -37162,16 +37666,23 @@
           "package": {
             "type": "string"
           },
-          "origins": {
+          "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/PackageOrigin"
             }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
           "package",
-          "origins"
+          "items",
+          "next"
         ],
         "description": "`GET /package-origins/{package}`: the origins registered for a package."
       },
@@ -37181,16 +37692,23 @@
           "app": {
             "type": "string"
           },
-          "origins": {
+          "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/PackageOrigin"
             }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
           "app",
-          "origins"
+          "items",
+          "next"
         ],
         "description": "`GET /apps/{app}/origins`: the origins registered for an instance."
       },
@@ -37302,17 +37820,24 @@
               "operator"
             ]
           },
-          "invites": {
+          "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/SignUpInvite"
             }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
           "signUp",
           "runBy",
-          "invites"
+          "items",
+          "next"
         ],
         "description": "The cluster's sign-up policy and live invites (keys and terms, never a token), and who runs sign-up (`owner` or `operator`)."
       },
@@ -37999,16 +38524,23 @@
               "shared"
             ]
           },
-          "appTeams": {
+          "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/AppTeamRow"
             }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
           "mode",
-          "appTeams"
+          "items",
+          "next"
         ],
         "description": "`GET /orgs/{org}/app-teams`: the organization's mode and its app teams."
       },
@@ -38099,20 +38631,27 @@
               }
             ]
           },
-          "grants": {
+          "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/DeployerGrantView"
             }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
           "deployments",
           "deployers",
           "owner",
-          "grants"
+          "items",
+          "next"
         ],
-        "description": "`GET /deployers`: the cluster's deployment rules, its owner and every grant."
+        "description": "`GET /deployers`: the cluster's deployment rules, its owner and a page of its grants."
       },
       "DeployerRevoked": {
         "type": "object",
@@ -38331,11 +38870,17 @@
           "deployment": {
             "type": "string"
           },
-          "orgs": {
+          "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/DeploymentCustomer"
             }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "outsideOrgs": {
             "type": "integer",
@@ -38345,7 +38890,8 @@
         },
         "required": [
           "deployment",
-          "orgs",
+          "items",
+          "next",
           "outsideOrgs"
         ],
         "description": "`GET /deployments/{id}/orgs`: the customer organizations, by counts only."
@@ -38508,16 +39054,23 @@
           "orgId": {
             "type": "string"
           },
-          "members": {
+          "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/MemberSecurity"
             }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
           "orgId",
-          "members"
+          "items",
+          "next"
         ],
         "description": "`GET /orgs/{org}/members?detail=security`: each member the caller sees, with what tells whether their account is safe."
       },
@@ -41584,21 +42137,28 @@
       "OutboundLog": {
         "type": "object",
         "properties": {
-          "entries": {
+          "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/OutboundAuditEntry"
             }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "partial": {
             "type": "boolean"
           }
         },
         "required": [
-          "entries",
+          "items",
+          "next",
           "partial"
         ],
-        "description": "An instance's outbound requests, newest first (`entries`), merged from every replica; `partial`: a replica did not answer, so its runs' requests may be missing."
+        "description": "An instance's outbound requests, newest first (`items`), merged from every replica; `partial`: a replica did not answer, so its runs' requests may be missing."
       },
       "UsageDay": {
         "type": "object",
@@ -42128,7 +42688,41 @@
         "required": [
           "managedPackages"
         ],
-        "description": "The packages the operator manages, by name, with the signer (`did:key`) it manages each as."
+        "description": "What `POST /ops/managed-packages` answers: the packages the operator manages, by name, with the signer (`did:key`) it manages each as."
+      },
+      "ManagedPackageList": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "package": {
+                  "type": "string"
+                },
+                "signer": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "package",
+                "signer"
+              ]
+            }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next"
+        ],
+        "description": "`GET /ops/managed-packages`: a page of the packages the operator manages, by name, with the signer (`did:key`) it manages each as."
       },
       "Uninstalled": {
         "type": "object",
@@ -43017,13 +43611,7 @@
               "after"
             ]
           },
-          "nextTeamsAfter": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "nextMembersAfter": {
+          "next": {
             "type": [
               "string",
               "null"

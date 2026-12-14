@@ -121,7 +121,7 @@ package per organization). The organization's mode follows from them:
 and each app lists who is in it).
 
 ```ts
-const { mode, appTeams } = await client.orgs.appTeamList({ org }); // any member; a guest sees only its own
+const { mode, items: appTeams } = await client.orgs.appTeamList({ org }); // any member; a guest sees only its own
 // The owner or an admin, with the passkey: find or make each package's team,
 // add everyone who reaches its instances now, move them onto it.
 const { teams } = await client.orgs.appTeamsScope({ org, apps: [{ package: 'com.example.chat', name: 'Chat' }], // absent: every package with an org-access instance
