@@ -782,6 +782,7 @@ async fn open_and_dispatch(
     {
         let refused = plain_error(
             StatusCode::NOT_IMPLEMENTED,
+            "websocket_unsupported",
             "a WebSocket cannot be sealed; subscribe over server-sent events instead",
         );
         return Ok(seal_response(frames, refused, expires));
@@ -1035,7 +1036,7 @@ impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
         let mut response = (
             self.status,
-            Json(json!({ "error": { "code": self.code, "message": self.message } })),
+            Json(json!({ "status": self.status.as_u16(), "error": self.code, "message": self.message })),
         )
             .into_response();
         if self.status == StatusCode::SERVICE_UNAVAILABLE {
@@ -1184,6 +1185,7 @@ fn seal_response(mut frames: FrameSealer, response: Response, expires: Instant) 
     if head.len() > MAX_FRAME_DATA {
         let (parts, error) = plain_error(
             StatusCode::BAD_GATEWAY,
+            "headers_too_large",
             "the response headers are too large to seal",
         )
         .into_parts();
@@ -1315,8 +1317,12 @@ fn inner_request(head: RequestHead, body: Bytes, mount: &str) -> Result<Request,
     Ok(request)
 }
 
-fn plain_error(status: StatusCode, message: &str) -> Response {
-    (status, Json(json!({ "error": { "message": message } }))).into_response()
+fn plain_error(status: StatusCode, code: &str, message: &str) -> Response {
+    (
+        status,
+        Json(json!({ "status": status.as_u16(), "error": code, "message": message })),
+    )
+        .into_response()
 }
 
 fn header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
@@ -1334,10 +1340,32 @@ mod tests {
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
-    use axum::body::Body;
+    use axum::body::{to_bytes, Body};
     use axum::extract::Request;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
 
-    use super::{handshake, unix_secs, Admission, PeerProofKey, SealedOptions, SealedTransport};
+    use super::{
+        handshake, unix_secs, Admission, PeerProofKey, Refusal, SealedOptions, SealedTransport,
+    };
+
+    /// A refusal in the clear is the node's common error shape, so one decoder reads it.
+    #[tokio::test]
+    async fn a_busy_refusal_is_the_common_error_shape() {
+        let response = Refusal {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "busy",
+            message: "retry shortly",
+        }
+        .into_response();
+        assert_eq!(response.headers()["retry-after"], "1");
+        let body = to_bytes(response.into_body(), 1024).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({ "status": 503, "error": "busy", "message": "retry shortly" })
+        );
+    }
 
     /// A peer proof counts once, under this cluster's key, while it is fresh:
     /// one a relay saw and sends again, one under another cluster's key and

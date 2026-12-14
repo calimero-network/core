@@ -207,11 +207,11 @@ async fn ops_apps(
     Query(q): Query<PageQuery>,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    let limit = q.limit()?;
+    let (limit, after) = (q.limit()?, q.after()?);
     let fresh = node.sys_fresh().await;
     let releases = attested_releases(&node).await;
     let (mut apps, next, governance) = node.sys(|s| {
-        let (page, next) = report::page(s, q.after.as_deref(), limit, |_| true);
+        let (page, next) = report::page(s, after.as_deref(), limit, |_| true);
         let apps: Vec<Value> = page
             .into_iter()
             .map(|a| report::app_json(s, a, &releases, &BTreeMap::new(), Reader::Operator))
@@ -222,7 +222,7 @@ async fn ops_apps(
     Ok(Json(json!(OpsApps {
         fresh,
         governance,
-        apps,
+        items: apps,
         next,
     })))
 }
@@ -235,21 +235,9 @@ async fn ops_orgs(
     Query(q): Query<PageQuery>,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    let limit = q.limit()?;
     let fresh = node.sys_fresh().await;
     let (orgs, next, governance) = node.sys(|s| {
-        let start = q.after.clone().map_or(Bound::Unbounded, Bound::Excluded);
-        let mut ids: Vec<&String> = s
-            .orgs
-            .records
-            .range((start, Bound::Unbounded))
-            .map(|(id, _)| id)
-            .take(limit.saturating_add(1))
-            .collect();
-        let next = (ids.len() > limit).then(|| {
-            ids.truncate(limit);
-            ids.last().map(|id| (*id).clone())
-        });
+        let (ids, next) = q.page(s.orgs.records.keys(), |id| (*id).clone())?;
         let orgs: Vec<OrgApprovals> = ids
             .into_iter()
             .map(|id| OrgApprovals {
@@ -257,12 +245,12 @@ async fn ops_orgs(
                 approved_releases: report::approved_releases(s.approved_for(id)),
             })
             .collect();
-        (orgs, next.flatten(), s.governance())
-    });
+        Ok::<_, ApiError>((orgs, next, s.governance()))
+    })?;
     Ok(Json(json!(OpsOrgs {
         fresh,
         governance,
-        orgs,
+        items: orgs,
         next,
     })))
 }
@@ -279,11 +267,11 @@ async fn ops_groups(
 ) -> ApiResult<Json<OpsGroups>> {
     operator(&node, &headers)?;
     let limit = q.limit()?;
-    let after = match q.after.as_deref() {
+    let after = match q.after()? {
         None => None,
         Some(a) => Some(
             a.parse::<u64>()
-                .map_err(|_| ApiError::bad_request("BAD_REQUEST", "`after` is a group id"))?,
+                .map_err(|_| ApiError::bad_request("BAD_CURSOR", "not a cursor of this list"))?,
         ),
     };
     let me = node.config.node_id;
@@ -319,8 +307,8 @@ async fn ops_groups(
         .collect();
     Ok(Json(OpsGroups {
         node: me,
-        groups,
-        next: next.map(|g| g.to_string()),
+        items: groups,
+        next: next.map(|g| report::cursor_of(&g.to_string())),
     }))
 }
 
@@ -1477,7 +1465,7 @@ pub(super) struct PlacedNode {
 pub(super) struct OpsApps {
     fresh: bool,
     governance: crate::system::Governance,
-    apps: Vec<Value>,
+    items: Vec<Value>,
     next: Option<String>,
 }
 
@@ -1486,7 +1474,7 @@ pub(super) struct OpsApps {
 pub(super) struct OpsOrgs {
     fresh: bool,
     governance: crate::system::Governance,
-    orgs: Vec<OrgApprovals>,
+    items: Vec<OrgApprovals>,
     next: Option<String>,
 }
 
@@ -1495,8 +1483,7 @@ pub(super) struct OpsOrgs {
 #[serde(rename_all = "camelCase")]
 pub(super) struct OpsGroups {
     node: u64,
-    groups: Vec<ControlGroup>,
-    /// The `after` of the next page; `None` on the last.
+    items: Vec<ControlGroup>,
     next: Option<String>,
 }
 

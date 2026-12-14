@@ -36,6 +36,7 @@ use crate::component::{
 use crate::error::ApiError;
 use crate::job_wire::{assignment_digest, FailReason, Report, ReportStatus, ReportUsage};
 use crate::node::{ViewAnswer, ViewRequest};
+use crate::report::{cursor_of, key_of, MAX_REPORT_PAGE};
 use crate::system::{RunSlot, SystemCmd};
 use crate::types::AppRecord;
 
@@ -78,12 +79,6 @@ pub(crate) fn unready_error(why: Unready) -> ApiError {
 
 /// The reserved view that answers an ended job's receipt source.
 pub const JOB_RECEIPT_VIEW: &str = "__job_receipt";
-/// How many runs a list answers when the caller names no limit.
-const DEFAULT_RUNS_PAGE: usize = 20;
-/// The most runs a list page holds.
-const MAX_RUNS_PAGE: usize = 100;
-/// The longest `before` cursor a list accepts.
-const MAX_RUNS_CURSOR_BYTES: usize = 256; // a real cursor is a timestamp and a run id
 
 /// The waits that end a run the leader cannot get an answer for; tests shorten them.
 #[derive(Clone, Copy, Debug)]
@@ -639,7 +634,7 @@ fn run_json(
 /// the next page (`null`: none).
 #[derive(Debug, Serialize, Deserialize)]
 pub struct RunList {
-    runs: Vec<RunView>,
+    items: Vec<RunView>,
     next: Option<String>,
 }
 
@@ -975,22 +970,18 @@ impl Node {
         req: &ViewRequest,
         files: bool,
     ) -> Result<ViewAnswer, ApiError> {
-        let limit = match req.args.get("limit").filter(|l| !l.is_null()) {
-            None => DEFAULT_RUNS_PAGE,
-            Some(l) => l
-                .as_u64()
-                .and_then(|n| usize::try_from(n).ok())
-                .filter(|n| (1..=MAX_RUNS_PAGE).contains(n))
-                .ok_or_else(|| {
-                    ApiError::bad_request("BAD_LIMIT", &format!("limit is 1 to {MAX_RUNS_PAGE}"))
-                })?,
-        };
-        let before = match req.args["before"].as_str() {
+        let limit = req.args["limit"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| (1..=MAX_REPORT_PAGE).contains(n))
+            .ok_or_else(|| {
+                ApiError::bad_request("BAD_LIMIT", &format!("limit is 1 to {MAX_REPORT_PAGE}"))
+            })?;
+        let before = match req.args["cursor"].as_str() {
             None => None,
             Some(c) => Some(
-                Some(c)
-                    .filter(|c| c.len() <= MAX_RUNS_CURSOR_BYTES)
-                    .and_then(|c| c.split_once(':'))
+                key_of(c)?
+                    .split_once(':')
                     .and_then(|(ts, run)| Some((ts.parse().ok()?, run.to_owned())))
                     .ok_or_else(|| {
                         ApiError::bad_request("BAD_CURSOR", "not a cursor of this list")
@@ -1016,8 +1007,8 @@ impl Node {
             index: applied,
             status: Status::Ok,
             result: json!(RunList {
-                runs,
-                next: next.map(|(ts, run)| format!("{ts}:{run}")),
+                items: runs,
+                next: next.map(|(ts, run)| cursor_of(&format!("{ts}:{run}"))),
             }),
             error: Value::Null,
             timeout: false,

@@ -216,7 +216,9 @@ pub(super) struct ReleaseOrg {
 async fn package_list(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<PackageList>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     let principal = signed_in(&node, &headers).await?;
     let account = principal.account()?;
     node.sys_fresh_from(principal.sys_index).await;
@@ -234,7 +236,8 @@ async fn package_list(
             })
             .collect()
     });
-    Ok(Json(PackageList { packages }))
+    let (items, next) = report::page_of(packages, after.as_deref(), limit, |p| p.package.clone());
+    Ok(Json(PackageList { items, next }))
 }
 
 async fn package_get(
@@ -490,7 +493,9 @@ async fn ops_package_install(
 async fn ops_package_list(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<PackageList>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     operator(&node, &headers)?;
     // An install committed through another node is listed (read index).
     node.sys_fresh().await;
@@ -501,7 +506,8 @@ async fn ops_package_list(
             .filter_map(|p| package_json(s, p, crate::system::OPERATOR, false))
             .collect()
     });
-    Ok(Json(PackageList { packages }))
+    let (items, next) = report::page_of(packages, after.as_deref(), limit, |p| p.package.clone());
+    Ok(Json(PackageList { items, next }))
 }
 
 /// The operator uninstalls a package it installed.
@@ -690,7 +696,8 @@ pub(super) struct BundleStored {
 /// The packages the caller may see.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct PackageList {
-    packages: Vec<PackageAnswer>,
+    items: Vec<PackageAnswer>,
+    next: Option<String>,
 }
 
 /// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release,

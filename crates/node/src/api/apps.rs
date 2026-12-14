@@ -999,6 +999,7 @@ pub async fn app_ready(node: &Node, app_id: &str) -> Option<Result<(), Value>> {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct AppListQuery {
     /// Only instances of this package (any version).
     #[serde(default)]
@@ -1006,6 +1007,10 @@ pub(super) struct AppListQuery {
     /// Only instances running this bundle.
     #[serde(default)]
     bundle: Option<String>,
+    #[serde(default)]
+    cursor: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
 }
 
 async fn app_list(
@@ -1013,6 +1018,11 @@ async fn app_list(
     headers: HeaderMap,
     Query(q): Query<AppListQuery>,
 ) -> ApiResult<Json<AppList>> {
+    let page = PageQuery {
+        cursor: q.cursor.clone(),
+        limit: q.limit,
+    };
+    let (limit, after) = (page.limit()?, page.after()?);
     let p = principal(&node, &headers).await?;
     let account = p
         .as_ref()
@@ -1065,7 +1075,8 @@ async fn app_list(
             })
             .collect()
     });
-    Ok(Json(AppList { apps }))
+    let (items, next) = crate::report::page_of(apps, after.as_deref(), limit, |a| a.app_id.clone());
+    Ok(Json(AppList { items, next }))
 }
 
 /// Delete an app instance: its owner, or an admin of its organization. An instance whose
@@ -1316,7 +1327,9 @@ async fn app_invite_list(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(app_id): Path<String>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult {
+    let (limit, after) = (q.limit()?, q.after()?);
     let app_id = node.canonical_app_id(&app_id);
     let p = signed_in(&node, &headers).await?;
     let actor = p.account()?;
@@ -1347,7 +1360,9 @@ async fn app_invite_list(
                 scope: i.scope.clone(),
             })
             .collect();
-        Ok(Json(json!(AppInviteList { invites })))
+        let (items, next) =
+            crate::report::page_of(invites, after.as_deref(), limit, |i| i.invite_key.clone());
+        Ok(Json(json!(AppInviteList { items, next })))
     })
 }
 
@@ -2789,7 +2804,8 @@ pub(crate) struct AppCreated {
 /// `GET /apps`: the instances the caller reaches.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct AppList {
-    apps: Vec<AppEntry>,
+    items: Vec<AppEntry>,
+    next: Option<String>,
 }
 
 /// An instance as `GET /apps` lists it: the release it runs (`null` for none known) and the
@@ -2825,7 +2841,8 @@ pub(super) struct AppInviteMade {
 /// `GET /apps/{app}/invites`: the instance's invites.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct AppInviteList {
-    invites: Vec<AppInviteView>,
+    items: Vec<AppInviteView>,
+    next: Option<String>,
 }
 
 /// An instance invite: its key, uses left, expiry, maker and the grant scope it carries.

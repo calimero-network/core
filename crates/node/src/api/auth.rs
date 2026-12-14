@@ -1357,7 +1357,9 @@ fn account_sessions(
 async fn sessions_list(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<SessionList>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     let current = p.session.as_ref().map(|c| c.session.clone());
@@ -1371,12 +1373,18 @@ async fn sessions_list(
             g.read_local(|m, _| account_sessions(&m.state, &account, current.as_deref(), now)),
         );
     }
-    sessions.sort_by_key(|v| std::cmp::Reverse(v.last_active_at));
+    sessions.sort_by_key(session_key);
     // A session root opened is in its group too (`PutSession`): listed once.
     let mut seen = std::collections::BTreeSet::new();
     sessions.retain(|v| seen.insert(v.session.clone()));
     sessions.truncate(MAX_SESSIONS_LISTED);
-    Ok(Json(SessionList { sessions }))
+    let (items, next) = report::page_of(sessions, after.as_deref(), limit, session_key);
+    Ok(Json(SessionList { items, next }))
+}
+
+/// A session's place in the list: latest active first, then by id.
+fn session_key(v: &SessionView) -> String {
+    format!("{:020}:{}", u64::MAX - v.last_active_at, v.session)
 }
 
 /// `DELETE /auth/sessions/{session}`: end one of the caller's own sessions,
@@ -1417,13 +1425,6 @@ async fn session_revoke(
     Ok(Json(json!({})))
 }
 
-#[derive(Deserialize)]
-pub(super) struct ActivityQuery {
-    /// Only entries after this time (Unix seconds).
-    #[serde(default)]
-    after: u64,
-}
-
 /// `GET /auth/activity`: what the caller's passkeys did, newest first
 /// (`Accounts::activity`): each sign-in, with the package and origin
 /// its session is bound to, and each change a passkey approved, with the
@@ -1435,23 +1436,21 @@ pub(super) struct ActivityQuery {
 async fn activity_list(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
-    Query(q): Query<ActivityQuery>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<ActivityList>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
-    let activity = node.sys(|s| {
-        s.accounts
-            .activity
-            .get(&account)
-            .map_or_else(Vec::new, |a| {
-                a.iter()
-                    .rev()
-                    .filter(|e| e.at > q.after)
-                    .map(activity_entry)
-                    .collect::<Vec<_>>()
-            })
+    let (items, next) = node.sys(|s| {
+        let entries = s.accounts.activity.get(&account).unwrap_or_default();
+        let newest_first = entries.iter().enumerate().rev();
+        let (page, next) = report::page_of(newest_first, after.as_deref(), limit, |(i, e)| {
+            format!("{:020}:{:020}", u64::MAX - e.at, u64::MAX - *i as u64)
+        });
+        let page: Vec<ActivityView> = page.into_iter().map(|(_, e)| activity_entry(e)).collect();
+        (page, next)
     });
-    Ok(Json(ActivityList { activity }))
+    Ok(Json(ActivityList { items, next }))
 }
 
 /// One activity entry as `GET /auth/activity` lists it: every key present,
@@ -2134,9 +2133,11 @@ async fn apikey_create_here(node: &Arc<Node>, headers: &HeaderMap, body: ApiKeyB
 async fn apikey_list(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<ApiKeyList>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     let account = holder(&node, &headers).await?.account()?;
-    let keys: Vec<ApiKeyRecord> = node.sys(|s| {
+    let mut keys: Vec<ApiKeyRecord> = node.sys(|s| {
         s.accounts
             .api_keys
             .values()
@@ -2144,7 +2145,9 @@ async fn apikey_list(
             .cloned()
             .collect()
     });
-    Ok(Json(ApiKeyList { keys }))
+    keys.sort_by(|a, b| a.key_id.cmp(&b.key_id));
+    let (items, next) = report::page_of(keys, after.as_deref(), limit, |k| k.key_id.clone());
+    Ok(Json(ApiKeyList { items, next }))
 }
 
 /// Revoke an API key: the account's, approved with a passkey (412 first;
@@ -2261,7 +2264,9 @@ async fn alias_get(
 async fn alias_list(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<AliasList>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     let p = signed_in(&node, &headers).await?;
     p.beyond_instance(&node)?;
     let account = p.account()?;
@@ -2272,7 +2277,13 @@ async fn alias_list(
             .map(|a| a.aliases.clone())
             .unwrap_or_default()
     });
-    Ok(Json(AliasList { aliases }))
+    let (items, next) =
+        report::page_of(aliases, after.as_deref(), limit, |(alias, _)| alias.clone());
+    let items = items
+        .into_iter()
+        .map(|(alias, app_id)| AliasView { alias, app_id })
+        .collect();
+    Ok(Json(AliasList { items, next }))
 }
 
 #[derive(Deserialize)]
@@ -2366,9 +2377,9 @@ async fn account_apps(
 ) -> ApiResult {
     let p = signed_in(&node, &headers).await?;
     let account = p.account()?;
-    let limit = q.limit()?;
+    let (limit, after) = (q.limit()?, q.after()?);
     Ok(Json(json!(
-        scope_report(&node, &p, &account, None, &q, limit).await
+        scope_report(&node, &p, &account, None, after.as_deref(), limit).await
     )))
 }
 
@@ -2581,7 +2592,8 @@ pub(super) struct PasskeyAdded {
 /// `GET /auth/sessions`: the account's live sessions, latest active first.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct SessionList {
-    sessions: Vec<SessionView>,
+    items: Vec<SessionView>,
+    next: Option<String>,
 }
 
 /// One live session: its passkey, the package and origin it is bound to, when it opened
@@ -2601,7 +2613,8 @@ pub(super) struct SessionView {
 /// `GET /auth/activity`: what the account's passkeys did, newest first.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct ActivityList {
-    activity: Vec<ActivityView>,
+    items: Vec<ActivityView>,
+    next: Option<String>,
 }
 
 /// One activity entry: a sign-in (its package and origin) or an approval (its method and
@@ -2675,7 +2688,8 @@ pub(super) struct AccountUsage {
 /// `GET /auth/aliases`: the account's names for apps.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct AliasList {
-    aliases: BTreeMap<String, String>,
+    items: Vec<AliasView>,
+    next: Option<String>,
 }
 
 /// `GET /auth/aliases/{alias}`.
@@ -2698,5 +2712,6 @@ pub(super) struct ApiKeyMade {
 /// `GET /auth/apikeys`: the account's keys, never a key itself.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct ApiKeyList {
-    keys: Vec<ApiKeyRecord>,
+    items: Vec<ApiKeyRecord>,
+    next: Option<String>,
 }

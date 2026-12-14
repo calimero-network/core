@@ -489,7 +489,7 @@ async fn a_request_past_the_cap_is_answered_after_it_is_sent() {
             .unwrap_or_else(|e| panic!("{len} bytes declared: no answer: {e}"));
         assert!(answer.starts_with("HTTP/1.1 413"), "{answer}");
         assert!(
-            answer.contains(r#""code":"too_large""#) && answer.contains("64 MiB"),
+            answer.contains(r#""error":"too_large""#) && answer.contains("64 MiB"),
             "{answer}"
         );
     }
@@ -958,7 +958,7 @@ async fn forging_relay(node: Url) -> (Url, tokio::task::JoinHandle<()>) {
             let answer = response.bytes().await.unwrap();
             if uri.path() == "/sealed" && !forged.swap(true, std::sync::atomic::Ordering::SeqCst) {
                 let forged = serde_json::json!({
-                    "error": { "code": "unknown_session", "message": "forged" }
+                    "status": 409, "error": "unknown_session", "message": "forged"
                 });
                 return (StatusCode::CONFLICT, axum::Json(forged)).into_response();
             }

@@ -655,11 +655,14 @@ takes a session may answer `421 WRONG_NODE` (no `details`): try another node. \
 `x-calimero-details` on an error response maps each of its codes that carries `details` to \
 that value's schema, and `x-calimero-error-details` at the root maps every such code: one \
 code, one schema, so a client reads `details` by `error`.\n\n\
+**Pages.** A route that lists a collection takes `?cursor=<opaque>&limit=<number>` (`limit` \
+1 to 100, default 100; else `400 BAD_LIMIT`) and answers `{ items, next }`, with `next` the \
+`cursor` of the next page and `null` on the last. A cursor is opaque: pass back the `next` as \
+given; one the node did not make is `400 BAD_CURSOR`.\n\n\
 **Retries.** `x-calimero-retry-safe` marks the operations a client may send again after a \
 `503` or a lost answer (`x-calimero-retry-requires` names the body field that makes it so, \
-an idempotency key). The sealed channel's own `503` (`{ error: { code: \"busy\", message } }`, \
-outside the envelope: too many sealed requests or sessions at once; the schema \
-`x-calimero-sealed-refusal` names) carries `Retry-After: 1` on any sealed route, and so does \
+an idempotency key). The sealed channel's own `503` (an `Error` with `error: \"busy\"`, \
+outside the envelope: too many sealed requests or sessions at once) carries `Retry-After: 1` on any sealed route, and so does \
 `GET /attestation`'s `503 BUSY` (too many quotes at once); the node's `503 UNAVAILABLE` \
 answers carry none. While the node is under load a handshake's `503` also carries \
 `x-calimero-handshake-cookie`: send the same handshake again once with that header before \
@@ -867,7 +870,7 @@ fn components() -> Vec<Component> {
         component(
             "AppInviteList",
             "`GET /apps/{app}/invites`: the instance's invites.",
-            "{ invites: #AppInviteView[] }",
+            "{ items: #AppInviteView[], next: string | null }",
         )
         .of::<super::apps::AppInviteList>(),
         component(
@@ -891,7 +894,7 @@ fn components() -> Vec<Component> {
         component(
             "AppList",
             "`GET /apps`: the instances the caller reaches.",
-            "{ apps: #AppEntry[] }",
+            "{ items: #AppEntry[], next: string | null }",
         )
         .of::<super::apps::AppList>(),
         component(
@@ -939,7 +942,7 @@ fn components() -> Vec<Component> {
         component(
             "AppsReport",
             "`GET /orgs/{org}/apps` and `GET /auth/apps`: a page of one approval scope's apps, with the scope's approved releases and the releases the cluster's nodes run.",
-            "{ scope: #AppScope, governance: #Governance, approvedReleases: string[] | null, clusterReleases: #ClusterRelease[], apps: #ReportApp[], next: string | null }",
+            "{ scope: #AppScope, governance: #Governance, approvedReleases: string[] | null, clusterReleases: #ClusterRelease[], items: #ReportApp[], next: string | null }",
         )
         .of::<super::AppsReport>(),
         component(
@@ -1041,13 +1044,13 @@ fn components() -> Vec<Component> {
         component(
             "OpsApps",
             "`GET /ops/apps`: a page of what every app runs, for the operator.",
-            "{ fresh: bool, governance: #Governance, apps: #ReportApp[], next: string | null }",
+            "{ fresh: bool, governance: #Governance, items: #ReportApp[], next: string | null }",
         )
         .of::<super::ops::OpsApps>(),
         component(
             "OpsOrgs",
             "`GET /ops/orgs`: a page of organizations and the releases approved to hold their apps.",
-            "{ fresh: bool, governance: #Governance, orgs: { org: string, approvedReleases: string[] | null }[], next: string | null }",
+            "{ fresh: bool, governance: #Governance, items: { org: string, approvedReleases: string[] | null }[], next: string | null }",
         )
         .of::<super::ops::OpsOrgs>(),
         component(
@@ -1059,7 +1062,7 @@ fn components() -> Vec<Component> {
         component(
             "OpsGroups",
             "`GET /ops/groups`: a page of the control-plane groups node `node` hosts, by group id.",
-            "{ node: uint, groups: { family: string, key: string, group: uint, role: string, leader: uint | null, term: uint, lastLog: uint | null, applied: uint, lag: uint, voters: uint[], learners: uint[], stateBytes: uint | null, stopped: bool }[], next: string | null }",
+            "{ node: uint, items: { family: string, key: string, group: uint, role: string, leader: uint | null, term: uint, lastLog: uint | null, applied: uint, lag: uint, voters: uint[], learners: uint[], stateBytes: uint | null, stopped: bool }[], next: string | null }",
         )
         .of::<super::ops::OpsGroups>(),
         component(
@@ -1161,7 +1164,7 @@ fn components() -> Vec<Component> {
         component(
             "PublicLinks",
             "`GET /apps/{app}/public-links`.",
-            "{ links: #LinkView[] }",
+            "{ items: #LinkView[], next: string | null }",
         )
         .of::<super::public_links::PublicLinks>(),
         component(
@@ -1197,7 +1200,7 @@ fn components() -> Vec<Component> {
         component(
             "RunList",
             "`GET /apps/{app}/runs`: a page of the app's compute runs, newest first, and the cursor of the next page (`null`: none).",
-            "{ runs: #Run[], next: string | null }",
+            "{ items: #Run[], next: string | null }",
         )
         .of::<crate::node::RunList>(),
         component(
@@ -1359,7 +1362,7 @@ fn components() -> Vec<Component> {
         component(
             "PackageList",
             "The packages the caller may see.",
-            "{ packages: #Package[] }",
+            "{ items: #Package[], next: string | null }",
         )
         .of::<super::packages::PackageList>(),
         component(
@@ -1431,7 +1434,7 @@ fn components() -> Vec<Component> {
         component(
             "ActivityList",
             "`GET /auth/activity`: what the account's passkeys did, newest first.",
-            "{ activity: #ActivityView[] }",
+            "{ items: #ActivityView[], next: string | null }",
         )
         .of::<super::auth::ActivityList>(),
         component(
@@ -1443,7 +1446,7 @@ fn components() -> Vec<Component> {
         component(
             "AliasList",
             "`GET /auth/aliases`: the account's names for apps.",
-            "{ aliases: { [string]: string } }",
+            "{ items: #AliasView[], next: string | null }",
         )
         .of::<super::auth::AliasList>(),
         component(
@@ -1455,7 +1458,7 @@ fn components() -> Vec<Component> {
         component(
             "ApiKeyList",
             "`GET /auth/apikeys`: the account's keys, never a key itself.",
-            "{ keys: #ApiKey[] }",
+            "{ items: #ApiKey[], next: string | null }",
         )
         .of::<super::auth::ApiKeyList>(),
         component(
@@ -1485,7 +1488,7 @@ fn components() -> Vec<Component> {
         component(
             "SessionList",
             "`GET /auth/sessions`: the account's live sessions, latest active first.",
-            "{ sessions: #SessionView[] }",
+            "{ items: #SessionView[], next: string | null }",
         )
         .of::<super::auth::SessionList>(),
         component(
@@ -1575,7 +1578,7 @@ fn components() -> Vec<Component> {
         component(
             "DeploymentList",
             "`GET /deployments`.",
-            r#"{ deployments: #Deployment[], offered: { id: string, name: string, owner: "account" | "org", ownerName: string | null, apps: { app: string, package: string, version: string }[], to: #Deployer, offeredAt: string, expiresAt: string }[] }"#,
+            r#"{ items: #Deployment[], next: string | null, offered: { id: string, name: string, owner: "account" | "org", ownerName: string | null, apps: { app: string, package: string, version: string }[], to: #Deployer, offeredAt: string, expiresAt: string }[] }"#,
         )
         .of::<super::deployments::DeploymentList>(),
         component(
@@ -1611,7 +1614,7 @@ fn components() -> Vec<Component> {
         component(
             "InviteList",
             "`GET /orgs/{org}/invites`.",
-            "{ invites: #InviteView[] }",
+            "{ items: #InviteView[], next: string | null }",
         )
         .of::<super::orgs::InviteList>(),
         component(
@@ -1653,7 +1656,7 @@ fn components() -> Vec<Component> {
         component(
             "OrgUpdates",
             "`GET /orgs/{org}/updates`: a page of its apps with an update or a pending approval, each as `GET /apps/{app}/update` shows it with its `name`, and the organization's policy.",
-            "{ org: string, policy: #UpgradePolicy, updates: any[], next: string | null }",
+            "{ org: string, policy: #UpgradePolicy, items: any[], next: string | null }",
         )
         .of::<super::update_policies::OrgUpdates>(),
         component(
@@ -1899,11 +1902,6 @@ fn components() -> Vec<Component> {
             "{ service: string, compute?: bool }",
         ),
         component(
-            "SealedRefusal",
-            "The sealed channel's own refusal, outside the envelope and in the clear: not an `Error`. `busy` (`503`, with `Retry-After: 1`): too many sealed requests or sessions at once, send it again; `resent_request_may_have_run` (`409`): a resend after `unknown_session` whose original request this node may already have run, so it is not run again; the other codes (`400`, `malformed` and the like) say the envelope could not be opened.",
-            "{ error: { code: string, message: string } }",
-        ),
-        component(
             "Receipt",
             "The answering node's signature (receipt key, hex) over `(app, index, SHA-256(JCS(result)), node)`.",
             "{ app: string, index: uint, resultHash: string, node: uint, key: string, signature: string }",
@@ -1951,7 +1949,7 @@ fn components() -> Vec<Component> {
         ),
         component(
             "Page",
-            "A page of a list: `next` is the `after` of the next page, `null` on the last.",
+            "A page of a list: `next` is the `cursor` of the next page, `null` on the last.",
             "{ next: string | null }",
         ),
         component(
@@ -2395,7 +2393,7 @@ struct QuotaSettings {
 fn operations() -> Vec<Op> {
     use Who::{AccountHolder, Anyone, AppAccess, Installer, Ops, Session, SignedIn};
 
-    const PAGE: &str = "{ after?: string, limit?: uint }";
+    const PAGE: &str = "{ cursor?: string, limit?: uint }";
     const APPROVAL: &str = "{ version: string, approved?: bool, confirm?: #Confirm }";
     const OUTBOUND: &str =
         "{ package: string, prefixes?: #OutboundSelection, replace?: bool, confirm?: #Confirm }";
@@ -2499,14 +2497,15 @@ fn operations() -> Vec<Op> {
             .ok("#SessionsRevoked"),
         get("/auth/sessions", "sessions_list", AccountHolder, "The account's live sessions")
             .about("Latest active first, at most 256. `openedAt` (Unix seconds) is `null` for a session opened before the node kept it.")
+            .query::<super::PageQuery>(PAGE)
             .ok("#SessionList"),
         delete("/auth/sessions/{session}", "session_revoke", AccountHolder, "End one session")
             .about("`404` for a session the account does not hold live.")
             .ok("{}")
             .errors(&[(404, "NOT_FOUND")]),
         get("/auth/activity", "activity_list", AccountHolder, "What the account's passkeys did")
-            .about("Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `after` keeps the entries after that Unix second.")
-            .query::<super::ActivityQuery>("{ after?: uint }")
+            .about("Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.")
+            .query::<super::PageQuery>(PAGE)
             .ok("#ActivityList"),
         get("/auth/me", "me", SignedIn, "The caller's account")
             .about("The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none; `personal` is always false, kept for older clients), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state.")
@@ -2525,7 +2524,9 @@ fn operations() -> Vec<Op> {
         get("/auth/usage", "usage", SignedIn, "The account's usage against its quotas")
             .about("The apps the account owns, its bundle bytes (a decimal string), API keys and owned organizations; the file bytes held by each payer it belongs to (each organization it is in, and `account:<id>` for its own apps); the cluster's quotas; and what today's runs of the apps the account develops used (decimal strings).")
             .ok("#AccountUsage"),
-        get("/auth/aliases", "alias_list", SignedIn, "The account's aliases").ok("#AliasList"),
+        get("/auth/aliases", "alias_list", SignedIn, "The account's aliases")
+            .query::<super::PageQuery>(PAGE)
+            .ok("#AliasList"),
         get("/auth/aliases/{alias}", "alias_get", SignedIn, "Resolve an alias")
             .ok("#AliasView")
             .errors(&[(404, "NOT_FOUND")]),
@@ -2540,7 +2541,9 @@ fn operations() -> Vec<Op> {
             .ok("#ApiKeyMade")
             .step_up()
             .errors(&[(400, "BAD_FOLLOW_UP"), (400, "BAD_UPGRADE_KEY"), (400, "RESERVED_METHOD"), (400, "WRONG_CHALLENGE"), (409, "FEATURE_NOT_ACTIVE"), (413, "ARGS_TOO_LARGE"), (422, "FOLLOW_UP_FAILED"), (429, "QUOTA_EXCEEDED")]),
-        get("/auth/apikeys", "apikey_list", AccountHolder, "The account's API keys").ok("#ApiKeyList"),
+        get("/auth/apikeys", "apikey_list", AccountHolder, "The account's API keys")
+            .query::<super::PageQuery>(PAGE)
+            .ok("#ApiKeyList"),
         delete("/auth/apikeys/{key}", "apikey_revoke", AccountHolder, "Revoke an API key")
             .opt_json::<super::ConfirmOnlyBody>("#ConfirmOnly")
             .ok("{}")
@@ -2560,6 +2563,7 @@ fn operations() -> Vec<Op> {
             .errors(&[(400, "BAD_PACKAGE"), (400, "BAD_BUNDLE"), (400, "COMPUTE_ABI_MISMATCH"), (400, "PUBLIC_VIEW_NEEDS_EGRESS"), (400, "UNSUPPORTED_BUNDLE"), (400, "ORG_REQUIRED"), (403, "UPLOADS_DISABLED"), (403, "DEPLOY_NOT_GRANTED"), (404, "NOT_FOUND"), (413, "TOO_LARGE"), (422, "COMPILE_TIMEOUT"), (429, "TOO_MANY_COMPILES"), (503, "BUSY")]),
         get("/packages", "package_list", SignedIn, "Installed packages")
             .about("Only the releases the caller may see.")
+            .query::<super::PageQuery>(PAGE)
             .ok("#PackageList"),
         post("/packages/install", "package_install", Installer, "Install a release from the registry")
             .about("For the organization `org` names (the caller a member, else `404`), else the caller's only one (`400 ORG_REQUIRED` in several). A release the registry serves without its credential is public: everyone here uses it. Else it is fetched with the credential and the caller's account, and is private: only the members of the organizations it was installed for use it, and an install for another adds that one; installed for none (the caller is in none), only the accounts that install it use it. `404` when the registry serves it to neither; `403 ACCOUNT_NOT_LINKED` when the registry refuses the caller's account as linked to no Calimero Cloud developer (link it in Calimero Cloud, under node accounts).")
@@ -2597,7 +2601,7 @@ fn operations() -> Vec<Op> {
             .errors(&[(400, "BAD_REQUEST"), (400, "ACCESS_REMOVED"), (400, "NOT_OFFERED"), (400, "VERSION_REQUIRED"), (400, "NO_SUCH_SERVICE"), (400, "AMBIGUOUS_COMPUTE"), (400, "ORG_REQUIRED"), (400, "STANDALONE_INSTANCE"), (400, "ORG_INSTANCE"), (403, "ACCOUNT_NOT_LINKED"), (409, "NO_ORGANIZATION"), (409, "FEATURE_NOT_ACTIVE"), (409, "RELEASE_DEADLINE"), (409, "RUNTIME_TOO_OLD"), (422, "INIT_FAILED"), (429, "QUOTA_EXCEEDED"), (503, "UNAVAILABLE")]),
         get("/apps", "app_list", SignedIn, "Apps the caller reaches")
             .about("The instances the caller reaches; one an `anyone` grant admits is listed only to its owner.")
-            .query::<super::AppListQuery>("{ package?: string, bundle?: string }")
+            .query::<super::AppListQuery>("{ package?: string, bundle?: string, cursor?: string, limit?: uint }")
             .ok("#AppList"),
         get("/apps/{app}", "app_get", SignedIn, "One app")
             .about("`{app}` is an app id or its context id (`hex(SHA-256(app_id))`), here and on every `/apps/{app}` route. A guest sees only their own grant in `grants`.")
@@ -2631,8 +2635,8 @@ fn operations() -> Vec<Op> {
             .ok("#AppOpenApi")
             .errors(&[(404, "NOT_FOUND"), (410, "UNSUPPORTED_ENGINE"), (422, "BAD_ABI")]),
         get("/apps/{app}/runs", "app_runs", AppAccess, "An app's compute runs")
-            .about("Newest first, `limit` (1 to 100, default 20) at a time; `next` is the `before` of the next page, `null` on the last.")
-            .query::<super::RunsQuery>("{ limit?: string, before?: string }")
+            .about("Newest first.")
+            .query::<super::PageQuery>(PAGE)
             .ok("#RunList")
             .errors(&[(400, "BAD_CURSOR"), (400, "BAD_LIMIT"), (404, "NOT_FOUND")]),
         get("/apps/{app}/runs/{run}", "app_run", AppAccess, "One compute run")
@@ -2768,6 +2772,7 @@ fn operations() -> Vec<Op> {
             .errors(&[(400, "BAD_REQUEST"), (400, "WRONG_CHALLENGE"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (429, "QUOTA_EXCEEDED")]),
         get("/apps/{app}/invites", "app_invite_list", Session, "An instance's invites")
             .about("For whoever may change its access: keys, terms and scope, never a token.")
+            .query::<super::PageQuery>(PAGE)
             .ok("#AppInviteList")
             .errors(&[(404, "NOT_FOUND")]),
         delete("/apps/{app}/invites/{key}", "app_invite_revoke", AccountHolder, "Revoke an instance invite")
@@ -2784,6 +2789,7 @@ fn operations() -> Vec<Op> {
             .errors(&[(400, "BAD_REQUEST"), (400, "WRONG_CHALLENGE"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "PUBLIC_LINKS_OFF"), (409, "FEATURE_NOT_ACTIVE"), (429, "QUOTA_EXCEEDED")]),
         get("/apps/{app}/public-links", "public_link_list", Session, "An instance's public links")
             .about("For whoever may change its access: each link's key, terms and creator, never a token.")
+            .query::<super::PageQuery>(PAGE)
             .ok("#PublicLinks")
             .errors(&[(404, "NOT_FOUND")]),
         delete("/apps/{app}/public-links/{link}", "public_link_revoke", AccountHolder, "Revoke a public link")
@@ -3075,6 +3081,7 @@ fn operations() -> Vec<Op> {
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE")]),
         get("/orgs/{org}/invites", "invite_list", Session, "The organization's invites")
             .about("Their keys and terms, never a token: `expiresAt` Unix seconds; `createdBy` and `createdAt` are `null` on an invite from before they were kept.")
+            .query::<super::PageQuery>(PAGE)
             .ok("#InviteList")
             .errors(&[(404, "NOT_FOUND")]),
         delete("/orgs/{org}/invites/{key}", "invite_revoke", Session, "Revoke an invite")
@@ -3140,8 +3147,8 @@ fn operations() -> Vec<Op> {
             .step_up()
             .errors(&[(400, "BAD_UPGRADE_POLICY"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE")]),
         get("/orgs/{org}/updates", "org_updates", AccountHolder, "Updates waiting across an organization's apps")
-            .about("For its owner and admins (`403` to other members, `404` to anyone else): its apps, by id, at most 50 read per page, that have an update available or a first approval waiting, each as `GET /apps/{app}/update` answers it with the app's `name`; `policy` is the organization's; `next` is the `after` of the next page, `null` at the end.")
-            .query::<super::UpdatesQuery>("{ after?: string }")
+            .about("For its owner and admins (`403` to other members, `404` to anyone else): its apps, by id, at most 50 read per page, that have an update available or a first approval waiting, each as `GET /apps/{app}/update` answers it with the app's `name`; `policy` is the organization's; a page ends at `limit` updates or the apps read, so it may hold fewer than `limit` with a `next`.")
+            .query::<super::PageQuery>(PAGE)
             .ok("#OrgUpdates")
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         post("/orgs/{org}/settings", "org_settings", Session, "Change the organization's settings")
@@ -3183,7 +3190,8 @@ fn operations() -> Vec<Op> {
         get("/ops/groups", "ops_groups", Ops, "The control-plane groups on this node")
             .about("Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (as last checkpointed here). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.")
             .query::<super::PageQuery>(PAGE)
-            .ok("#OpsGroups"),
+            .ok("#OpsGroups")
+            .errors(&[(400, "BAD_CURSOR")]),
         get("/ops/served-origins", "origins::ops_served", Ops, "Custom domains to serve")
             .about("Every served origin a package's manager registered, by the package's label, never its name; `addedAt` is RFC 3339.")
             .ok("#ServedOrigins"),
@@ -3342,7 +3350,9 @@ fn operations() -> Vec<Op> {
             .raw("application/octet-stream", "the `.mpk`")
             .ok("#PackageInstalled")
             .errors(&[(400, "BAD_PACKAGE"), (400, "BAD_BUNDLE"), (400, "COMPUTE_ABI_MISMATCH"), (400, "PUBLIC_VIEW_NEEDS_EGRESS"), (400, "UNSUPPORTED_BUNDLE"), (413, "TOO_LARGE"), (422, "COMPILE_TIMEOUT"), (429, "TOO_MANY_COMPILES"), (503, "BUSY")]),
-        get("/ops/packages", "ops_package_list", Ops, "The releases the operator installed").ok("#PackageList"),
+        get("/ops/packages", "ops_package_list", Ops, "The releases the operator installed")
+            .query::<super::PageQuery>(PAGE)
+            .ok("#PackageList"),
         post("/ops/packages/install", "ops_package_install", Ops, "Install a release from the registry as the operator")
             .json::<super::InstallBody>("{ package: string, version: string }")
             .ok("#PackageInstalled")
@@ -3454,6 +3464,7 @@ fn operations() -> Vec<Op> {
             .errors(&[(403, "FORBIDDEN"), (409, "RECOVERY_KEY_REQUIRED")]),
         get("/deployments", "deployment_list", SignedIn, "Deployments")
             .about("The deployments the caller manages, and in `offered` those offered to an owner it acts for, waiting for its acceptance (`POST /deployments/{id}/transfer/accept`).")
+            .query::<super::PageQuery>(PAGE)
             .ok("#DeploymentList"),
         get("/deployments/{id}", "deployment_get", SignedIn, "One deployment")
             .about("As anyone may read it: its name, its owner's kind and name (`null` when unknown), and the releases it offers; never its managers or customers.")
@@ -3894,7 +3905,6 @@ pub(super) fn document() -> Value {
         }],
         "tags": TAGS.iter().map(|(name, description)| json!({ "name": name, "description": description })).collect::<Vec<_>>(),
         "x-calimero-error-details": details_of(ERROR_DETAILS.iter().map(|(code, _)| *code)),
-        "x-calimero-sealed-refusal": { "$ref": "#/components/schemas/SealedRefusal" },
         "paths": paths,
         "components": {
             "schemas": schemas,

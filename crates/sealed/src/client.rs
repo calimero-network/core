@@ -800,11 +800,7 @@ fn is_sealed(response: &reqwest::Response) -> bool {
 async fn refusal(response: reqwest::Response) -> eyre::Report {
     #[derive(Deserialize)]
     struct Body {
-        error: Detail,
-    }
-    #[derive(Deserialize)]
-    struct Detail {
-        code: Option<String>,
+        error: Option<String>,
         message: Option<String>,
     }
 
@@ -821,9 +817,8 @@ async fn refusal(response: reqwest::Response) -> eyre::Report {
     let detail = read_body_capped(response, MAX_REFUSAL)
         .await
         .ok()
-        .and_then(|body| serde_json::from_slice::<Body>(&body).ok())
-        .map(|body| body.error);
-    let code = detail.as_ref().and_then(|detail| detail.code.clone());
+        .and_then(|body| serde_json::from_slice::<Body>(&body).ok());
+    let code = detail.as_ref().and_then(|detail| detail.error.clone());
     if code.as_deref() == Some("stale_transport_key") {
         return StaleTransportKey.into();
     }

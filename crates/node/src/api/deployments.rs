@@ -522,7 +522,8 @@ pub(super) struct DeploymentOffer {
 /// `GET /deployments`.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct DeploymentList {
-    deployments: Vec<DeploymentView>,
+    items: Vec<DeploymentView>,
+    next: Option<String>,
     offered: Vec<OfferedDeployment>,
 }
 
@@ -1008,7 +1009,9 @@ async fn deployment_transfer_cancel(
 async fn deployment_list(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<DeploymentList>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     let p = signed_in(&node, &headers).await?;
     p.unbound()?;
     let account = p.account()?;
@@ -1043,7 +1046,7 @@ async fn deployment_list(
             .values()
             .filter(|d| s.acts_for_with(&d.owner, &account, &judged))
             .map(|d| deployment_json(&node, d))
-            .collect();
+            .collect::<Vec<DeploymentView>>();
         let offered = s
             .deployments
             .records
@@ -1058,8 +1061,15 @@ async fn deployment_list(
             .collect();
         (managed, offered)
     });
-    Ok(Json(DeploymentList {
+    let (items, next) = report::page_of(
         deployments,
+        after.as_deref(),
+        limit,
+        |d: &DeploymentView| d.id.clone(),
+    );
+    Ok(Json(DeploymentList {
+        items,
+        next,
         offered,
     }))
 }
@@ -1541,10 +1551,11 @@ mod answer_tests {
             });
             same(
                 &DeploymentList {
-                    deployments: vec![view],
+                    items: vec![view],
+                    next: None,
                     offered: vec![offered],
                 },
-                &json!({ "deployments": [before], "offered": [offered_before] }),
+                &json!({ "items": [before], "next": null, "offered": [offered_before] }),
             );
             let public = PublicDeployment {
                 id: d.id.clone(),

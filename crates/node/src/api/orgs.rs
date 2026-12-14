@@ -148,7 +148,8 @@ pub(super) struct InviteMade {
 /// `GET /orgs/{org}/invites`.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct InviteList {
-    invites: Vec<InviteView>,
+    items: Vec<InviteView>,
+    next: Option<String>,
 }
 
 /// A pending invite as its list shows it, never its token.
@@ -1532,7 +1533,9 @@ async fn invite_list(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(org): Path<String>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<InviteList>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     let p = signed_in(&node, &headers).await?;
     p.beyond_instance(&node)?;
     let account = p.account()?;
@@ -1561,9 +1564,10 @@ async fn invite_list(
                 .filter(|(_, i)| {
                     i.org == org && s.sees_invite(i, &account, Some(o)) && names_own_teams(o, i)
                 })
-                .map(|(k, i)| invite_json(k, i, now))
-                .collect();
-            Some(InviteList { invites })
+                .map(|(k, i)| invite_json(k, i, now));
+            let (items, next) =
+                crate::report::page_of(invites, after.as_deref(), limit, |i| i.invite_key.clone());
+            Some(InviteList { items, next })
         })
         .ok_or_else(|| ApiError::not_found("no such organization"))?;
     Ok(Json(v))
@@ -1789,7 +1793,7 @@ async fn org_apps(
 ) -> ApiResult {
     let p = signed_in(&node, &headers).await?;
     let account = p.account()?;
-    let limit = q.limit()?;
+    let (limit, after) = (q.limit()?, q.after()?);
     let member = node.sys_org(&org, |s| {
         s.orgs
             .records
@@ -1800,7 +1804,7 @@ async fn org_apps(
         return Err(ApiError::not_found("no such organization"));
     }
     Ok(Json(json!(
-        scope_report(&node, &p, &account, Some(&org), &q, limit).await
+        scope_report(&node, &p, &account, Some(&org), after.as_deref(), limit).await
     )))
 }
 
@@ -1888,9 +1892,10 @@ mod answer_tests {
             same(&invite_json(key, inv, now), &before);
             same(
                 &InviteList {
-                    invites: vec![invite_json(key, inv, now)],
+                    items: vec![invite_json(key, inv, now)],
+                    next: None,
                 },
-                &json!({ "invites": [before] }),
+                &json!({ "items": [before], "next": null }),
             );
         }
         same(
