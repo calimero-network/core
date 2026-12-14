@@ -522,6 +522,12 @@ stopped replica),
 `a_key_with_follow_ups_through_a_node_without_a_copy_is_made_on_a_replica` and
 `an_organization_is_held_by_its_voters_and_its_apps_replicas_only`.
 
+The listings across an account's organizations name none, so they are answered on the node that receives them (`GET /apps`, `GET /auth/apps`, `GET /auth/me`, the updates page and private releases in `GET /packages`).
+On a node without a copy of an organization they judge membership from root's mirror of its tenant group, which trails the group.
+A listing there can briefly trail a membership change: a member just added may not see the organization's apps yet, and a member just removed may still see them listed.
+Opening one of those apps is relayed to a holder and judged fresh, so a removed member cannot use what the listing still shows.
+Regression: `a_listing_through_a_node_without_a_copy_trails_a_membership_change_by_the_mirrors_lag`.
+
 ### Read-your-writes across nodes
 
 Lookups of system objects (`Node::sys_until`) wait up to `Config::read_wait` (2 s) for the local
