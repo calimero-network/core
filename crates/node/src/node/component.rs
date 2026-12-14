@@ -64,7 +64,8 @@ use crate::component::blobs::{
 use crate::component::job_deliveries::{settle, Backoff, Settled, FILE_GONE, NO_DELIVERY_METHOD};
 use crate::component::jobs::JobChange;
 use crate::component::xcall::{
-    backoff_ms, delivery_refs, share_budget, Outgoing, XcallFrom, DELIVER_BATCH, XCALL_WINDOW_MS,
+    backoff_ms, delivery_refs, share_budget, Outgoing, XcallFrom, DELEGATION_REQUIRED,
+    DELIVER_BATCH, XCALL_WINDOW_MS,
 };
 use crate::component::{
     parse_hex32, utc_day, Applied, CallBody, CallEntry, ComponentCmd, DayUsage, Egressed, FileMark,
@@ -4045,13 +4046,20 @@ impl Node {
         }
         // As the person the sending run served, where they granted the source this method
         // of the target, judged now (a grant taken back since stops it); else as the app.
-        let (caller, via) = self.caller_for(
-            source,
-            &target.app_id,
-            &msg.method,
-            msg.on_behalf_of.as_ref(),
-            true,
-        );
+        let (caller, via) = match self
+            .caller_for(
+                source,
+                &target.app_id,
+                &msg.method,
+                msg.on_behalf_of.as_ref(),
+                true,
+            )
+            .await
+        {
+            Ok(caller) => caller,
+            Err(e) if e.status >= 500 => return Err(e.message),
+            Err(e) => return Ok(Some(format!("{}: {}", e.code, e.message))),
+        };
         let req = CallRequest {
             idempotency_key: Some(format!(
                 "{}xcall-{source}-{}",
@@ -4463,16 +4471,20 @@ impl Node {
 
     /// Whom `source`'s call of `method` on `target` runs as: `person` (and `via` = `source`)
     /// where they granted `source` that method of `target` (`SystemState::delegates`) and
-    /// still reach `target`; else `source` itself, with no person named. A method that needs the person's passkey confirmation
-    /// is refused at the target (`ConfirmRequired`), as for any call without one.
-    fn caller_for(
+    /// still reach `target`; else `source` itself, with no person named. A run that serves a
+    /// person and calls a method its release lists to call as them (`uses.<ref>.methods`)
+    /// without that grant is refused `DELEGATION_REQUIRED`, never run as the app. A method that
+    /// needs the person's passkey confirmation is refused at the target (`ConfirmRequired`),
+    /// as for any call without one.
+    /// See [As the person](https://calimero-network.github.io/core/protocol/xcall/#as-the-person).
+    async fn caller_for(
         &self,
         source: &str,
         target: &str,
         method: &str,
         person: Option<&Caller>,
         write: bool,
-    ) -> (Caller, Option<String>) {
+    ) -> Result<(Caller, Option<String>), ApiError> {
         let as_app = || {
             (
                 Caller::App {
@@ -4482,11 +4494,11 @@ impl Node {
             )
         };
         let Some(person) = person.filter(|p| p.is_person()) else {
-            return as_app();
+            return Ok(as_app());
         };
         let account = match person {
             Caller::Account { account } | Caller::ApiKey { account, .. } => account.clone(),
-            _ => return as_app(),
+            _ => return Ok(as_app()),
         };
         let org = self
             .sys(|s| s.apps.records.get(target).map(|t| t.org.clone()))
@@ -4500,10 +4512,29 @@ impl Node {
                 && key_reaches(s, person, target, method, write)
         });
         if granted {
-            (person.clone(), Some(source.to_owned()))
-        } else {
-            as_app()
+            return Ok((person.clone(), Some(source.to_owned())));
         }
+        let records = self.sys(|s| {
+            Some((
+                s.apps.records.get(source)?.clone(),
+                s.apps.records.get(target)?.clone(),
+            ))
+        });
+        let declared = match records {
+            Some((from, to)) => crate::api::apps::delegable_methods(self, &from, &to).await?,
+            None => Vec::new(),
+        };
+        if declared.iter().any(|m| m == method) {
+            return Err(ApiError::new(
+                403,
+                DELEGATION_REQUIRED,
+                &format!(
+                    "{source} calls {method} of {target} as the person it serves, and they have not granted it"
+                ),
+            )
+            .with_details(json!({ "target": target, "method": method })));
+        }
+        Ok(as_app())
     }
 }
 
@@ -4675,12 +4706,17 @@ struct NodeXcall {
 }
 
 /// The node's refusal of a synchronous xcall, for the guest: the target's ABI refusal as
-/// the app error it is (`{code, fields}`), anything else as `{message, error}`.
+/// the app error it is (`{code, fields}`), anything else as `{message, error}` and its
+/// `details` when it has some.
 fn refusal_text(e: &ApiError) -> String {
     if e.details.get("code").is_some() {
         return e.details.to_string();
     }
-    json!({ "message": e.message, "error": e.code }).to_string()
+    let mut refusal = json!({ "message": e.message, "error": e.code });
+    if !e.details.is_null() {
+        refusal["details"] = (*e.details).clone();
+    }
+    refusal.to_string()
 }
 
 /// Why a read-only member's run may not call another app synchronously.
@@ -4737,17 +4773,20 @@ impl NodeXcall {
         }
         let target = self.target(app)?;
         let args = parse_args(args).map_err(|e| xcall_failure(&e))?;
-        let (caller, via) =
-            self.node
-                .caller_for(&self.source, &target, method, self.person.as_ref(), true);
-        let req = CallRequest {
-            idempotency_key: Some(key.to_owned()),
-            sync_from: Some(self.source.clone()),
-            via,
-            ..CallRequest::new(target, method.to_owned(), args, caller)
-        };
         let node = Arc::clone(&self.node);
+        let (source, person) = (self.source.clone(), self.person.clone());
+        let (method, key) = (method.to_owned(), key.to_owned());
         Ok(Box::pin(async move {
+            let (caller, via) = node
+                .caller_for(&source, &target, &method, person.as_ref(), true)
+                .await
+                .map_err(|e| refusal_text(&e))?;
+            let req = CallRequest {
+                idempotency_key: Some(key),
+                sync_from: Some(source),
+                via,
+                ..CallRequest::new(target, method, args, caller)
+            };
             match node.call_component(&req).await {
                 Ok(a) if a.timeout => Err(xcall_failure("the call timed out")),
                 Ok(a) if a.conflict => Err(xcall_failure("the call raced a leader change")),
@@ -4761,15 +4800,18 @@ impl NodeXcall {
     fn prepare_view(&self, app: &str, method: &str, args: &[u8]) -> Result<XcallFuture, String> {
         let target = self.target(app)?;
         let args = parse_args(args).map_err(|e| xcall_failure(&e))?;
-        let (caller, via) =
-            self.node
-                .caller_for(&self.source, &target, method, self.person.as_ref(), false);
-        let req = ViewRequest {
-            via,
-            ..ViewRequest::new(target, method.to_owned(), args, caller)
-        };
         let node = Arc::clone(&self.node);
+        let (source, person, method) =
+            (self.source.clone(), self.person.clone(), method.to_owned());
         Ok(Box::pin(async move {
+            let (caller, via) = node
+                .caller_for(&source, &target, &method, person.as_ref(), false)
+                .await
+                .map_err(|e| refusal_text(&e))?;
+            let req = ViewRequest {
+                via,
+                ..ViewRequest::new(target, method, args, caller)
+            };
             match node.view(&req).await {
                 Ok(a) if a.timeout => Err(xcall_failure("the view timed out")),
                 Ok(a) => answer_bytes(&a.status, &a.result, &a.error),

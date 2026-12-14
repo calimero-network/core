@@ -728,3 +728,23 @@ fn a_resume_charges_nothing_as_its_files_move_with_their_charge() {
     }));
     assert_eq!(new_file_bytes(&cmd), Some(0));
 }
+
+/// A timer, an action's system follow-up and a run another app called serve no person, so
+/// their calls to other apps run as the app whatever the release lists; only an account or
+/// an API key is passed on.
+#[test]
+fn only_a_person_is_forwarded_to_the_apps_a_run_calls() {
+    use calimero_app_host::Caller as H;
+    for caller in [
+        H::System,
+        H::Public,
+        H::App("a".into()),
+        H::Visitor {
+            link: "l".into(),
+            key: "k".into(),
+        },
+    ] {
+        assert_eq!(forwarded(&caller), None, "{caller:?}");
+    }
+    assert!(forwarded(&H::Account("acc".into())).is_some());
+}

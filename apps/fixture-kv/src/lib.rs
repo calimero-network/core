@@ -610,6 +610,20 @@ impl Kv {
         env::xcall_view(&app, "whoView", &NoArgs {}).await
     }
 
+    /// Calls `recordWho { key }` and views `whoView` on app `app` in one batch: answers each
+    /// outcome (`ok`, the view's answer, or `error:<fields>`), so one refused request does
+    /// not hide the other.
+    pub async fn who_both(&mut self, app: String, key: String) -> app::Result<Vec<String>> {
+        let (call, view) = app::join!(
+            env::xcall_call::<Option<()>, _>(&app, "recordWho", &KeyArg { key: &key }),
+            env::xcall_view::<String, _>(&app, "whoView", &NoArgs {}),
+        );
+        Ok(vec![
+            call.map_or_else(|e| format!("error:{}", e.fields), |_| "ok".to_owned()),
+            view.unwrap_or_else(|e| format!("error:{}", e.fields)),
+        ])
+    }
+
     /// Views `method` of app `app` with `{ run }`, as a hand-written xcall would.
     #[app::view]
     pub async fn view_with_run(&self, app: String, method: String, run: String) -> app::Result<()> {

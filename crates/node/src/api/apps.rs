@@ -1860,7 +1860,7 @@ async fn app_outbound_log(
 /// This area's routes, merged into [`super::router`].
 /// The methods of `target` that the release `source` runs lists for its package in its
 /// signed `uses` (`BundleUse::methods`): what a person is asked to let it call as them.
-async fn delegable_methods(
+pub(crate) async fn delegable_methods(
     node: &Node,
     source: &crate::types::AppRecord,
     target: &crate::types::AppRecord,
