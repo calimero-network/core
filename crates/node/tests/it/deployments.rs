@@ -22,7 +22,7 @@ use crate::harness;
 
 use harness::{home_org, kv_wasm, ops_signed, signed_up, typed, wire, Cluster};
 
-const MANAGE_APPLICATION: u32 = 1 << 4;
+const MANAGE_PACKAGE: u32 = 1 << 4;
 
 /// A signed single-service `.mpk` shipping `frontend` files (paths under
 /// `frontend/`, the first is the entry).
@@ -554,7 +554,7 @@ async fn a_deployment_changes_hands_when_its_receiver_accepts() {
 }
 
 /// An account owns a deployment it alone changes; an organization owns one
-/// its `MANAGE_APPLICATION` holders change, each with their own passkey.
+/// its `MANAGE_PACKAGE` holders change, each with their own passkey.
 /// Anyone else, a member without the capability, and a manager whose
 /// capability was withdrawn are refused at the API and, logged anyway with
 /// their own valid consent, where the command applies. Its offers are public
@@ -680,11 +680,11 @@ async fn accounts_and_organizations_own_deployments_their_managers_change() {
     assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
 
     // An organization's deployment: alice owns the org, carol holds
-    // MANAGE_APPLICATION org-wide, bob is a plain member.
+    // MANAGE_PACKAGE org-wide, bob is a plain member.
     let acme = org(&alice, "Acme").await;
     join(&alice, &mut alice_pk, &acme, &bob).await;
     join(&alice, &mut alice_pk, &acme, &carol).await;
-    set_caps(&alice, &mut alice_pk, &acme, &carol_id, MANAGE_APPLICATION).await;
+    set_caps(&alice, &mut alice_pk, &acme, &carol_id, MANAGE_PACKAGE).await;
     recoverable(&alice, &mut alice_pk, &acme, [3; 32]).await;
     // carol needs to see the release to offer it: alice installs it for Acme too.
     let _ok = alice
@@ -768,7 +768,7 @@ async fn accounts_and_organizations_own_deployments_their_managers_change() {
     .unwrap_err();
     assert!(e.contains("manage"), "a withdrawn capability: {e}");
     // Granted again, then removed from the organization: refused the same.
-    set_caps(&alice, &mut alice_pk, &acme, &carol_id, MANAGE_APPLICATION).await;
+    set_caps(&alice, &mut alice_pk, &acme, &carol_id, MANAGE_PACKAGE).await;
     let _ok = alice
         .orgs()
         .remove_member(&acme, &carol_id, Some(&mut alice_pk))
@@ -2472,7 +2472,7 @@ async fn an_instance_shows_its_update_and_who_may_approve_it() {
     .unwrap();
 
     // Carol's organization, with bob a member who may create apps and holds
-    // MANAGE_APPLICATION there; bob creates the instance.
+    // MANAGE_PACKAGE there; bob creates the instance.
     let globex = org(&carol, "Globex").await;
     join(&carol, &mut carol_pk, &globex, &bob).await;
     let bob_id = account_of(&bob).await;
@@ -2481,7 +2481,7 @@ async fn an_instance_shows_its_update_and_who_may_approve_it() {
         &mut carol_pk,
         &globex,
         &bob_id,
-        MANAGE_APPLICATION | CREATE_APP,
+        MANAGE_PACKAGE | CREATE_APP,
     )
     .await;
     let inst = instance(&bob, &d, "com.test.notes", None, Some(&globex))

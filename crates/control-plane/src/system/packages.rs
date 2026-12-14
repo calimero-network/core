@@ -31,7 +31,7 @@ pub struct Packages {
     /// owners hold release approvals, that organization's approved releases govern every instance
     /// of every package the key signs, whoever owns the instance
     /// ([`SystemState::approved_for_release`]); where a package declares
-    /// `upgrades: publisher`, its `MANAGE_APPLICATION` holders upgrade them
+    /// `upgrades: publisher`, its `MANAGE_PACKAGE` holders upgrade them
     /// ([`SystemState::may_upgrade`]).
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub publishers: TrackedMap<String, PublisherBinding>,

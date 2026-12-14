@@ -184,7 +184,7 @@ const NO_RESTORE_UNDER_WAY: Rejection = Rejection::new(
 /// An access change by someone who may not change the app's access.
 const ONLY_MANAGERS_SET_ACCESS: Rejection = Rejection::new(
     RejectionKind::Rejected,
-    "only the app's owner, an organization admin, or whoever manages its team's apps (MANAGE_APPLICATION) may change its access",
+    "only the app's owner, an organization admin, or whoever manages its team's apps (MANAGE_PACKAGE) may change its access",
 );
 /// An access change that would add or drop a public link.
 const LINKS_KEEP_THEIR_CONSENT: Rejection = Rejection::new(

@@ -49,7 +49,7 @@ impl Reader<'_> {
 pub enum ActorKind {
     /// The app's owner, or, for an organization's app, the organization's owner.
     Owner,
-    /// Another account (an organization's member holding `MANAGE_APPLICATION`).
+    /// Another account (an organization's member holding `MANAGE_PACKAGE`).
     Member,
     /// The operator, through the Ops API.
     Operator,

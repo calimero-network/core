@@ -217,7 +217,7 @@ async fn the_leader_checks_upgrade_authority_again() {
         .await
         .map(|b| b.hash)
         .unwrap();
-    // Bob: another account. Carol: a member of Acme, without MANAGE_APPLICATION.
+    // Bob: another account. Carol: a member of Acme, without MANAGE_PACKAGE.
     let (bob, mut bob_pk) = signed_up(&c, 1, "bob").await;
     let (carol, mut carol_pk) = signed_up(&c, 2, "carol").await;
     let token = alice
@@ -242,7 +242,7 @@ async fn the_leader_checks_upgrade_authority_again() {
         (&personal, "another account", &bob_id, &mut bob_pk),
         (
             &in_org,
-            "a member without MANAGE_APPLICATION",
+            "a member without MANAGE_PACKAGE",
             &carol_id,
             &mut carol_pk,
         ),

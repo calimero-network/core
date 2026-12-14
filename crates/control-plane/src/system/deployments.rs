@@ -576,7 +576,7 @@ const OWNER_NAMED: Rejection = Rejection::new(
 /// A deployment created by someone who does not act for its owner.
 const NOT_FOR_OWNER: Rejection = Rejection::new(
     RejectionKind::Rejected,
-    "a deployment is created by its owner account, or by MANAGE_APPLICATION in its organization",
+    "a deployment is created by its owner account, or by MANAGE_PACKAGE in its organization",
 );
 /// A deployment of that id exists already.
 const DEPLOYMENT_EXISTS: Rejection =
@@ -617,7 +617,7 @@ const OWNS_IT_ALREADY: Rejection = Rejection::new(
 /// An acceptance by someone who does not act for the owner it is offered to.
 const NOT_THE_RECEIVER: Rejection = Rejection::new(
     RejectionKind::Rejected,
-    "a deployment is accepted by the account it is offered to, or by MANAGE_APPLICATION in that organization",
+    "a deployment is accepted by the account it is offered to, or by MANAGE_PACKAGE in that organization",
 );
 /// A cancellation by someone who acts for neither end of the offer.
 const NOT_AN_END_OF_THE_OFFER: Rejection = Rejection::new(
@@ -1771,7 +1771,9 @@ impl SystemState {
         extra: &BTreeMap<OrgId, Org>,
     ) -> Result<(), &'static str> {
         if actor == OPERATOR || !self.acts_for_with(&d.owner, actor, extra) {
-            return Err("only the deployment's owner, or MANAGE_APPLICATION in its organization, may manage it");
+            return Err(
+                "only the deployment's owner, or MANAGE_PACKAGE in its organization, may manage it",
+            );
         }
         Ok(())
     }

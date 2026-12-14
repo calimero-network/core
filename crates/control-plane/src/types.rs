@@ -1247,7 +1247,7 @@ pub mod caps {
     /// Inherited into open teams; denying it keeps a member out of them.
     pub const JOIN_OPEN_TEAMS: u32 = 1 << 2;
     pub const MANAGE_MEMBERS: u32 = 1 << 3;
-    pub const MANAGE_APPLICATION: u32 = 1 << 4;
+    pub const MANAGE_PACKAGE: u32 = 1 << 4;
     /// Create a top-level team without being an admin.
     pub const CREATE_TEAM: u32 = 1 << 5;
     /// Delete a team (and what it holds) without being an admin.
