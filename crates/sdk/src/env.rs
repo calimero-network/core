@@ -292,8 +292,12 @@ pub fn xcall_with_bytes<T: Serialize + ?Sized>(
 /// # Errors
 ///
 /// `XcallFailed` with the fields of the failure: the target's app error (`code`,
-/// `fields`), a refusal or a timeout (`message`); `BadOutput` when the result is not a `T`;
-/// `BadArgs` when `args` do not serialize.
+/// `fields`), a refusal (`error`, `message`, and `details` where it has some) or a timeout
+/// (`message`); `BadOutput` when the result is not a `T`; `BadArgs` when `args` do not
+/// serialize. A run serving a person that calls a method this release lists under
+/// `uses.<ref>.methods` is refused `error: "DELEGATION_REQUIRED"` (`details.target`,
+/// `details.method`) unless the person granted it, never run as this app instead
+/// ([As the person](https://calimero-network.github.io/core/protocol/xcall/#as-the-person)).
 pub fn xcall_call<T: DeserializeOwned, A: Serialize + ?Sized>(
     app: &str,
     method: &str,
@@ -428,4 +432,19 @@ pub fn set_timer(info: Option<TimerInfo>) {
 pub fn log(message: &str) {
     // The host owns the sink; a failed write to it has nowhere to be reported.
     let _ = writeln!(std::io::stderr(), "{message}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_delegation_refusal_reaches_the_app_with_its_fields_by_key() {
+        let refusal = r#"{"error":"DELEGATION_REQUIRED","message":"m","details":{"target":"t","method":"x"}}"#;
+        let e = xcall_failure(refusal);
+        assert_eq!(e.code, "XcallFailed");
+        assert_eq!(e.fields["error"], "DELEGATION_REQUIRED");
+        assert_eq!(e.fields["details"]["target"], "t");
+        assert_eq!(e.fields["details"]["method"], "x");
+    }
 }

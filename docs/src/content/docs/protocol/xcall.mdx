@@ -115,8 +115,14 @@ person's events works unchanged under a scheduling plugin.
   view of a granted method runs on the target with the person as the caller and
   `env::via()` (WIT `context.via`, `calimero:app` 0.5.2) naming the source. A
   message is judged when it is delivered, so a grant taken back meanwhile stops it.
-  Anything else (no grant, another method, a person who no longer reaches the
-  target, a timer or an action, a run another app called) runs as the source app.
+  A method the release lists that the person has not granted, or whose target the person no longer reaches, is refused.
+  The call never runs as the source app instead.
+  A synchronous call, view or batch request fails with `XcallFailed`, whose fields are `{ "error": "DELEGATION_REQUIRED", "message": ..., "details": { "target": ..., "method": ... } }`.
+  A message is dead-lettered at its delivery with the same code, and the source's `onXcallFailed` hears it.
+  Each request of a batch is judged alone.
+- **Everything else runs as the source app.**
+  A method the release does not list, and a run that serves no person (a timer, an action, a run another app called), call as `Caller::App(<source>)`.
+  Only a method listed under `methods` is held to the person's grant.
 - **The target's checks apply to the person.** A method that needs the person's
   passkey confirmation is refused (`ConfirmRequired`); a plugin never confirms for
   them. A target that wants less for a call through an app reads `env::via()`.
