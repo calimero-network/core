@@ -3545,6 +3545,21 @@ fn a_move_off_a_lineage_is_refused_unless_its_owner_makes_it_with_the_class_that
         OUTSIDE_LINEAGE,
     );
     *m.state.cluster_version = Some("1.0.1".into());
+
+    // The same package under a key its instances were never handed to is no new lineage.
+    m.state.packages.records.get_mut("p").unwrap().signer_id = "did:key:other".into();
+    let mut same_package = upgrade_to("kv", "alice", "b-1.2.0", Some(("p", "1.2.0")));
+    if let SystemCmd::UpgradeApp { class, .. } = &mut same_package {
+        *class = Some(moves_class());
+    }
+    refuse(
+        &mut m,
+        "the same package, re-signed",
+        same_package,
+        OUTSIDE_LINEAGE,
+    );
+    m.state.packages.records.get_mut("p").unwrap().signer_id = "did:key:z".into();
+
     let _ok = m.run_unproven(move_kv_to_q("alice", "1.2.0")).unwrap();
 }
 

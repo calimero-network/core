@@ -60,6 +60,9 @@ pub enum Feature {
     /// `HandOverPackage`: a package's signing key hands it to another, and its pinned instances
     /// follow.
     PackageHandover,
+    /// An `UpgradeApp` carrying `Reason::MovesLineage`: the owner moves a pinned instance to
+    /// another lineage.
+    LineageMove,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -75,6 +78,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::CallEgressRows,
     Feature::PageKeyRetention,
     Feature::PackageHandover,
+    Feature::LineageMove,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -96,6 +100,7 @@ impl Feature {
             Self::CallEgressRows => "callEgressRows",
             Self::PageKeyRetention => "pageKeyRetention",
             Self::PackageHandover => "packageHandover",
+            Self::LineageMove => "lineageMove",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -112,7 +117,10 @@ impl Feature {
             | Self::ManagedPackages
             | Self::DeploymentGrants => "1.0.0",
             // Above 1.0.0, which every build before them advertises (`supported`).
-            Self::CallEgressRows | Self::PageKeyRetention | Self::PackageHandover => "1.0.1",
+            Self::CallEgressRows
+            | Self::PageKeyRetention
+            | Self::PackageHandover
+            | Self::LineageMove => "1.0.1",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -339,6 +347,15 @@ impl SystemCmd {
             Self::NoteOperatorSecretUse { .. } => vec![Feature::OperatorSecretLimits],
             Self::SetManagedPackage { .. } => vec![Feature::ManagedPackages],
             Self::HandOverPackage { .. } => vec![Feature::PackageHandover],
+            Self::UpgradeApp {
+                class: Some(class), ..
+            } if class
+                .reasons
+                .iter()
+                .any(|r| matches!(r, calimero_bundle::update::Reason::MovesLineage { .. })) =>
+            {
+                vec![Feature::LineageMove]
+            }
             Self::GrantOperatorSecret {
                 grantee: super::Grantee::Deployment(_),
                 ..
@@ -620,6 +637,7 @@ mod tests {
             Feature::CallEgressRows,
             Feature::PageKeyRetention,
             Feature::PackageHandover,
+            Feature::LineageMove,
         ] {
             assert!(check(Some(V1_0), &[f]).is_err(), "{f:?}");
             assert!(check(Some(supported()), &[f]).is_ok(), "{f:?}");

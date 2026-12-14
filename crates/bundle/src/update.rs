@@ -32,8 +32,8 @@
 //!   by another key: the code is no longer from whoever was trusted with it.
 //! - **`egressAdded`**: a destination after the update is covered by none before (members
 //!   counted): data may go somewhere it could not.
-//! - **`movesLineage`**: a pinned instance moves to a release of another package or signer (the
-//!   owner's move off a lineage whose key is lost): from then on it stays on the new one.
+//! - **`movesLineage`**: a pinned instance moves to a release of another package (the owner's
+//!   move off a lineage whose key is lost): from then on it stays on the new one.
 //! - **`stateVersionChanged`**: the app or a member declares another state version
 //!   (`#[app::state(version = N)]`; a side whose component embeds no ABI counts as a
 //!   version of its own): an update runs no migration, so the new code reads data the old
@@ -311,8 +311,8 @@ pub enum Reason {
         member: Option<String>,
         package: String,
     },
-    /// A pinned instance moves off its lineage, to a release of another package or signer: the
-    /// owner's explicit move, never an update. From then on it stays on `to_package` and its signer.
+    /// A pinned instance moves off its lineage, to a release of another package (and so another
+    /// signer): the owner's explicit move, never an update. From then on it stays on `to_package`.
     #[serde(rename_all = "camelCase")]
     MovesLineage {
         member: Option<String>,
@@ -403,7 +403,7 @@ pub fn classify(before: &Unit, after: &Unit) -> Classification {
         }
         if let Some(from) = was
             .get(path)
-            .filter(|f| f.pinned && (f.package != to.package || f.signer != to.signer))
+            .filter(|f| f.pinned && f.package != to.package)
         {
             reasons.push(Reason::MovesLineage {
                 member: at.clone(),

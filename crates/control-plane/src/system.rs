@@ -4354,6 +4354,49 @@ impl SystemState {
         }
     }
 
+    /// Where `app`'s move to `release` leaves its lineage: `None` when it stays on it
+    /// ([`Self::within_lineage`]), or the new lineage of the owner's explicit move off it. That is
+    /// a person's own upgrade (not the operator's, a run's, an update on its own or an API
+    /// key's) to a release of another package, no older than the floor or the release it runs,
+    /// carrying the class that says it, once the cluster version brings it.
+    ///
+    /// # Errors
+    /// [`OUTSIDE_LINEAGE`], or [`LINEAGE_OLDER_RELEASE`] for a move to an older version.
+    pub fn lineage_after(
+        &self,
+        app: &AppRecord,
+        release: Option<&PackageRef>,
+        by_person: bool,
+        class: Option<&crate::types::UpgradeClass>,
+    ) -> Result<Option<AppLineage>, Rejection> {
+        if self.on_lineage(app, release).is_ok() {
+            return self.within_lineage(app, release).map(|()| None);
+        }
+        let says_move = class.is_some_and(|c| {
+            c.reasons
+                .iter()
+                .any(|r| matches!(r, calimero_bundle::update::Reason::MovesLineage { .. }))
+        });
+        let (Some(lineage), Some(to)) = (&app.lineage, release) else {
+            return Err(OUTSIDE_LINEAGE);
+        };
+        let signer = self.packages.records.get(&to.package).map(|p| &p.signer_id);
+        let (Some(signer), true) = (
+            signer.filter(|_| to.package != lineage.package),
+            by_person && says_move && self.cluster_brings(cluster_version::Feature::LineageMove),
+        ) else {
+            return Err(OUTSIDE_LINEAGE);
+        };
+        if !lineage.at_least(&to.version, self.lineage_runs(app, lineage).as_deref()) {
+            return Err(LINEAGE_OLDER_RELEASE);
+        }
+        Ok(Some(AppLineage {
+            package: to.package.clone(),
+            signer_id: signer.clone(),
+            floor: to.version.clone(),
+        }))
+    }
+
     /// Whether `release` is of `app`'s lineage, in any order: a release of its package, still
     /// signed by its signer. An undo goes back along it; an unpinned instance goes anywhere.
     ///
