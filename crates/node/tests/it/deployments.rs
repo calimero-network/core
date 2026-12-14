@@ -468,9 +468,9 @@ async fn a_deployment_changes_hands_when_its_receiver_accepts() {
         .transfer_offer(&d, to_bee(), Some(&mut alice_pk))
         .await
         .unwrap();
-    let listed = bob.deployments().list().await.map(wire).unwrap();
+    let listed = bob.deployments().list(None, None).await.map(wire).unwrap();
     assert_eq!(listed["offered"][0]["id"], json!(d), "{listed}");
-    assert_eq!(listed["deployments"], json!([]), "{listed}");
+    assert_eq!(listed["items"], json!([]), "{listed}");
     forbidden(
         &carol
             .deployments()
@@ -523,10 +523,10 @@ async fn a_deployment_changes_hands_when_its_receiver_accepts() {
         .await
         .unwrap_err(),
     );
-    let listed = bob.deployments().list().await.map(wire).unwrap();
-    assert_eq!(listed["deployments"][0]["id"], json!(d), "{listed}");
+    let listed = bob.deployments().list(None, None).await.map(wire).unwrap();
+    assert_eq!(listed["items"][0]["id"], json!(d), "{listed}");
     assert_eq!(
-        listed["deployments"][0]["transferred"]["from"],
+        listed["items"][0]["transferred"]["from"],
         json!({ "account": alice_id }),
         "{listed}"
     );
@@ -549,7 +549,12 @@ async fn a_deployment_changes_hands_when_its_receiver_accepts() {
         .transfer_offer(&d, typed(json!({ "account": alice_id })), Some(&mut bob_pk))
         .await
         .unwrap();
-    let listed = alice.deployments().list().await.map(wire).unwrap();
+    let listed = alice
+        .deployments()
+        .list(None, None)
+        .await
+        .map(wire)
+        .unwrap();
     assert_eq!(listed["offered"][0]["id"], json!(d), "{listed}");
 }
 
@@ -654,10 +659,15 @@ async fn accounts_and_organizations_own_deployments_their_managers_change() {
         json!([{ "app": "notes", "package": "com.test.notes", "version": "1.0.0" }])
     );
     // The managers' listing.
-    let listed = alice.deployments().list().await.map(wire).unwrap();
-    assert_eq!(listed["deployments"][0]["id"], json!(mine), "{listed}");
-    let listed = bob.deployments().list().await.map(wire).unwrap();
-    assert_eq!(listed["deployments"], json!([]), "{listed}");
+    let listed = alice
+        .deployments()
+        .list(None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(listed["items"][0]["id"], json!(mine), "{listed}");
+    let listed = bob.deployments().list(None, None).await.map(wire).unwrap();
+    assert_eq!(listed["items"], json!([]), "{listed}");
 
     // Withdrawn, then deleted once it offers nothing.
     let e = alice
@@ -710,8 +720,13 @@ async fn accounts_and_organizations_own_deployments_their_managers_change() {
     .await
     .unwrap();
     // The org's owner manages it too.
-    let listed = alice.deployments().list().await.map(wire).unwrap();
-    assert_eq!(listed["deployments"][0]["id"], json!(theirs), "{listed}");
+    let listed = alice
+        .deployments()
+        .list(None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(listed["items"][0]["id"], json!(theirs), "{listed}");
     assert_eq!(
         anon.deployments().get(&theirs).await.map(wire).unwrap()["owner"],
         json!({ "kind": "org", "name": "Acme" })
@@ -2636,7 +2651,7 @@ async fn a_customer_creates_from_an_offered_private_release_and_reads_its_name()
         .await
         .map(wire)
         .unwrap();
-    let entry = report["apps"]
+    let entry = report["items"]
         .as_array()
         .unwrap()
         .iter()

@@ -731,7 +731,7 @@ async fn the_run_list_pages_newest_first_with_caps_and_the_single_run_view() {
         .await
         .map(wire)
         .unwrap();
-    let runs = all["runs"].as_array().unwrap();
+    let runs = all["items"].as_array().unwrap();
     assert_eq!(runs.len(), 2, "{all}");
     assert_eq!(all["next"], Value::Null);
     assert_eq!(runs[0]["run"], json!(second), "newest first");
@@ -751,61 +751,41 @@ async fn the_run_list_pages_newest_first_with_caps_and_the_single_run_view() {
     let page = rig
         .alice
         .apps()
-        .runs(&rig.app, Some("1"), None)
+        .runs(&rig.app, None, Some(1))
         .await
         .map(wire)
         .unwrap();
-    assert_eq!(page["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
     let next = page["next"].as_str().unwrap().to_owned();
     let rest = rig
         .alice
         .apps()
-        .runs(&rig.app, Some("1"), Some(&next))
+        .runs(&rig.app, Some(&next), Some(1))
         .await
         .map(wire)
         .unwrap();
-    assert_eq!(rest["runs"][0]["run"], json!(first), "{rest}");
+    assert_eq!(rest["items"][0]["run"], json!(first), "{rest}");
     assert_eq!(rest["next"], Value::Null);
 
-    for limit in ["0", "101", "x", "-1"] {
+    for limit in [0, 101] {
         let e = rig
             .alice
             .apps()
-            .runs(&rig.app, Some(limit), None)
+            .runs(&rig.app, None, Some(limit))
             .await
             .unwrap_err();
         assert_eq!(e.code(), Some("BAD_LIMIT"), "limit={limit}");
     }
-    let e = rig
-        .alice
-        .apps()
-        .runs(&rig.app, None, Some("zz"))
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("BAD_CURSOR"));
-    let e = rig
-        .alice
-        .apps()
-        .runs(&rig.app, None, Some(""))
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("BAD_CURSOR"), "an empty cursor");
-    let long = format!("1:{}", "a".repeat(255));
-    let e = rig
-        .alice
-        .apps()
-        .runs(&rig.app, None, Some(&long))
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("BAD_CURSOR"), "a cursor over the byte bound");
-    let colon = rig
-        .alice
-        .apps()
-        .runs(&rig.app, None, Some("99999999999999:x:y"))
-        .await
-        .map(wire)
-        .unwrap();
-    assert_eq!(colon["runs"].as_array().unwrap().len(), 2, "{colon}");
+    let long = "a".repeat(513);
+    for cursor in ["!!", "", long.as_str()] {
+        let e = rig
+            .alice
+            .apps()
+            .runs(&rig.app, Some(cursor), None)
+            .await
+            .unwrap_err();
+        assert_eq!(e.code(), Some("BAD_CURSOR"), "cursor={cursor:?}");
+    }
 
     let (bob, _pk) = signed_up(&rig.c, 1, "bob").await;
     let shown = bob
@@ -814,9 +794,9 @@ async fn the_run_list_pages_newest_first_with_caps_and_the_single_run_view() {
         .await
         .map(wire)
         .unwrap();
-    assert_eq!(shown["runs"][1]["state"], "done", "{shown}");
+    assert_eq!(shown["items"][1]["state"], "done", "{shown}");
     assert!(
-        shown["runs"][1]["inputs"][0].get("sha256").is_none(),
+        shown["items"][1]["inputs"][0].get("sha256").is_none(),
         "{shown}"
     );
 }
@@ -835,11 +815,11 @@ async fn a_stranger_lists_runs_without_file_sizes_hashes_or_keys() {
         .map(wire)
         .unwrap();
     assert!(
-        owner["runs"][0]["inputs"][0]["sha256"].is_string(),
+        owner["items"][0]["inputs"][0]["sha256"].is_string(),
         "{owner}"
     );
     assert!(
-        owner["runs"][0]["final"]["outputs"][0]["size"].is_u64(),
+        owner["items"][0]["final"]["outputs"][0]["size"].is_u64(),
         "{owner}"
     );
 
@@ -850,7 +830,7 @@ async fn a_stranger_lists_runs_without_file_sizes_hashes_or_keys() {
         .await
         .map(wire)
         .unwrap();
-    let listed = &shown["runs"][0];
+    let listed = &shown["items"][0];
     assert_eq!(listed["state"], "done", "{shown}");
     for file in [&listed["inputs"][0], &listed["final"]["outputs"][0]] {
         assert!(file["id"].is_string(), "{shown}");
@@ -1831,7 +1811,7 @@ async fn a_failed_runs_message_is_shown_in_both_views_only_to_those_who_list_fil
         .map(wire)
         .unwrap();
     assert_eq!(
-        listed["runs"][0]["final"]["message"],
+        listed["items"][0]["final"]["message"],
         owner["final"]["message"]
     );
 
@@ -1845,8 +1825,8 @@ async fn a_failed_runs_message_is_shown_in_both_views_only_to_those_who_list_fil
         .await
         .map(wire)
         .unwrap();
-    assert!(listed["runs"][0]["final"]["message"].is_null(), "{listed}");
-    assert!(listed["runs"][0]["progress"].is_null(), "{listed}");
+    assert!(listed["items"][0]["final"]["message"].is_null(), "{listed}");
+    assert!(listed["items"][0]["progress"].is_null(), "{listed}");
 }
 
 impl Rig {
@@ -1906,7 +1886,7 @@ async fn a_queued_run_says_why_it_waits_and_proceeds_once_its_pool_has_a_job_nod
         .await
         .map(wire)
         .unwrap();
-    assert_eq!(listed["runs"][0]["queue"], queue);
+    assert_eq!(listed["items"][0]["queue"], queue);
 
     let (bob, _pk) = signed_up(&rig.c, 1, "bob").await;
     let seen = bob.apps().run(&rig.app, &run).await.map(wire).unwrap();
@@ -1917,7 +1897,7 @@ async fn a_queued_run_says_why_it_waits_and_proceeds_once_its_pool_has_a_job_nod
         .await
         .map(wire)
         .unwrap();
-    assert!(listed["runs"][0]["queue"].is_null(), "{listed}");
+    assert!(listed["items"][0]["queue"].is_null(), "{listed}");
 
     let _small = rig.join_pool(JOB_B, "small").await;
     let _ = rig.outcome(&run).await;

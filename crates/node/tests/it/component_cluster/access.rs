@@ -338,8 +338,13 @@ async fn an_api_keys_scope_holds_on_every_route_not_only_calls() {
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
-    let listed: Value = agent.apps().list(None, None).await.map(wire).unwrap();
-    let ids: Vec<&str> = listed["apps"]
+    let listed: Value = agent
+        .apps()
+        .list(None, None, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    let ids: Vec<&str> = listed["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -406,5 +411,5 @@ async fn a_key_asked_with_a_scope_the_node_does_not_read_is_refused() {
         .json(Request::new(Method::GET, "auth/apikeys"))
         .await
         .unwrap();
-    assert_eq!(keys["keys"], json!([]), "no key made: {keys}");
+    assert_eq!(keys["items"], json!([]), "no key made: {keys}");
 }

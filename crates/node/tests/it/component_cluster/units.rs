@@ -103,14 +103,22 @@ async fn creating_an_instance_creates_the_apps_its_release_uses() {
         .unwrap_err();
     assert_eq!(e.code(), Some("USES_NOT_INSTALLED"), "{e}");
     let mine = |apps: Value| -> Vec<String> {
-        apps["apps"]
+        apps["items"]
             .as_array()
             .unwrap()
             .iter()
             .map(|a| a["name"].as_str().unwrap().to_owned())
             .collect()
     };
-    assert!(mine(alice.apps().list(None, None).await.map(wire).unwrap()).is_empty());
+    assert!(mine(
+        alice
+            .apps()
+            .list(None, None, None, None)
+            .await
+            .map(wire)
+            .unwrap()
+    )
+    .is_empty());
 
     let _ = alice
         .packages()
@@ -269,8 +277,13 @@ async fn a_unit_never_creates_a_member_from_a_private_release_its_creator_cannot
             "a stranger must not learn it exists"
         );
     }
-    let mine = bob.apps().list(None, None).await.map(wire).unwrap();
-    assert!(mine["apps"].as_array().unwrap().is_empty(), "{mine}");
+    let mine = bob
+        .apps()
+        .list(None, None, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert!(mine["items"].as_array().unwrap().is_empty(), "{mine}");
     let _ok = alice
         .apps()
         .create(typed(json!({ "name": "acme-vault", "package": vault })))
@@ -407,8 +420,13 @@ async fn a_deployments_unit_never_creates_a_member_from_a_private_release_it_doe
 
     let e = from_offer(&mallory, &d, wrap).await.unwrap_err();
     assert_eq!(e.code(), Some("USES_NOT_INSTALLED"), "{e}");
-    let mine = mallory.apps().list(None, None).await.map(wire).unwrap();
-    assert!(mine["apps"].as_array().unwrap().is_empty(), "{mine}");
+    let mine = mallory
+        .apps()
+        .list(None, None, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert!(mine["items"].as_array().unwrap().is_empty(), "{mine}");
 }
 
 /// A deployment's unit takes a member its owner may use though the deployment does not
@@ -497,8 +515,13 @@ async fn a_deployments_unit_takes_no_member_from_an_offer_that_no_longer_serves(
 
     let e = from_offer(&bob, &d, notes).await.unwrap_err();
     assert_eq!(e.code(), Some("USES_NOT_INSTALLED"), "{e}");
-    let mine = bob.apps().list(None, None).await.map(wire).unwrap();
-    assert!(mine["apps"].as_array().unwrap().is_empty(), "{mine}");
+    let mine = bob
+        .apps()
+        .list(None, None, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert!(mine["items"].as_array().unwrap().is_empty(), "{mine}");
 }
 
 /// A member names the instance that created it: `env::unit_of()` in the member's run answers
@@ -604,7 +627,7 @@ async fn deleting_an_instance_deletes_its_unit_and_never_a_member_alone() {
     let mid_record = alice.apps().get(&mid).await.map(wire).unwrap();
     let kv = mid_record["links"]["kv"].as_str().unwrap().to_owned();
     let names = |apps: Value| -> Vec<String> {
-        let mut n: Vec<String> = apps["apps"]
+        let mut n: Vec<String> = apps["items"]
             .as_array()
             .unwrap()
             .iter()
@@ -616,7 +639,14 @@ async fn deleting_an_instance_deletes_its_unit_and_never_a_member_alone() {
     let mut all = vec![outer.clone(), mid.clone(), kv.clone()];
     all.sort();
     assert_eq!(
-        names(alice.apps().list(None, None).await.map(wire).unwrap()),
+        names(
+            alice
+                .apps()
+                .list(None, None, None, None)
+                .await
+                .map(wire)
+                .unwrap()
+        ),
         all
     );
 
@@ -626,7 +656,14 @@ async fn deleting_an_instance_deletes_its_unit_and_never_a_member_alone() {
         assert_eq!(e.code(), Some("UNIT_MEMBER"), "{e}");
     }
     assert_eq!(
-        names(alice.apps().list(None, None).await.map(wire).unwrap()),
+        names(
+            alice
+                .apps()
+                .list(None, None, None, None)
+                .await
+                .map(wire)
+                .unwrap()
+        ),
         all
     );
 
@@ -637,7 +674,15 @@ async fn deleting_an_instance_deletes_its_unit_and_never_a_member_alone() {
     let mut expected = vec![mid.clone(), kv.clone()];
     expected.sort();
     assert_eq!(members, expected, "{gone}");
-    assert!(names(alice.apps().list(None, None).await.map(wire).unwrap()).is_empty());
+    assert!(names(
+        alice
+            .apps()
+            .list(None, None, None, None)
+            .await
+            .map(wire)
+            .unwrap()
+    )
+    .is_empty());
     for app in [&outer, &mid, &kv] {
         let e = alice.apps().get(app).await.unwrap_err();
         assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");

@@ -183,10 +183,14 @@ async fn org_upgrades_run_report_and_retry_and_aliases_name_apps() {
         alice.auth().alias_get("main").await.map(wire).unwrap()["appId"],
         json!(apps["top"])
     );
-    assert_eq!(
-        alice.auth().alias_list().await.map(wire).unwrap()["aliases"]["main"],
-        json!(apps["top"])
-    );
+    let aliases = alice.auth().alias_list(None, None).await.map(wire).unwrap();
+    let main = aliases["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["alias"] == "main")
+        .unwrap();
+    assert_eq!(main["appId"], json!(apps["top"]));
     // An alias is a path segment a client may build a URL from unescaped: one that
     // starts with `.` (`.main`, `../x`) would read as a relative path, so it is refused.
     for alias in [".main", "../x", "a/b", "my app"] {
@@ -314,7 +318,7 @@ async fn app_versions_and_release_approvals_are_reported_without_names() {
         "{report}"
     );
     let orgs = ops.ops().orgs(None, None).await.map(wire).unwrap();
-    let o = orgs["orgs"]
+    let o = orgs["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -392,7 +396,7 @@ async fn app_versions_and_release_approvals_are_reported_without_names() {
     assert_eq!(m["approvedReleases"], json!(["1.0.0", "2.0.0"]), "{m}");
     let orgs = ops.ops().orgs(None, None).await.map(wire).unwrap();
     assert!(
-        orgs["orgs"]
+        orgs["items"]
             .as_array()
             .unwrap()
             .iter()
@@ -425,7 +429,7 @@ async fn app_versions_and_release_approvals_are_reported_without_names() {
     // In two organizations, the account has no one set of its own: each app's is in
     // its entry.
     assert_eq!(own["approvedReleases"], Value::Null, "{own}");
-    let entry = own["apps"]
+    let entry = own["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -463,7 +467,7 @@ async fn app_versions_and_release_approvals_are_reported_without_names() {
         .await
         .map(wire)
         .unwrap();
-    assert_eq!(theirs["apps"], json!([]), "{theirs}");
+    assert_eq!(theirs["items"], json!([]), "{theirs}");
     // The page size is bounded.
     let e = alice
         .auth()
@@ -743,9 +747,14 @@ async fn the_instance_list_names_the_release_each_instance_runs() {
         .await
         .unwrap();
 
-    let listed = alice.apps().list(None, None).await.map(wire).unwrap();
+    let listed = alice
+        .apps()
+        .list(None, None, None, None)
+        .await
+        .map(wire)
+        .unwrap();
     let row = |id: &str| {
-        listed["apps"]
+        listed["items"]
             .as_array()
             .unwrap()
             .iter()
@@ -758,12 +767,12 @@ async fn the_instance_list_names_the_release_each_instance_runs() {
     assert_eq!(row(&on_p1)["version"], json!("1.0.0"), "{listed}");
     let by_package = alice
         .apps()
-        .list(Some("com.test.b"), None)
+        .list(Some("com.test.b"), None, None, None)
         .await
         .map(wire)
         .unwrap();
     assert_eq!(
-        by_package["apps"].as_array().unwrap().len(),
+        by_package["items"].as_array().unwrap().len(),
         1,
         "{by_package}"
     );

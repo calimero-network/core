@@ -223,7 +223,12 @@ async fn a_guest_reaches_one_instance_only_while_both_switches_allow() {
         &carol.orgs().apps(&acme, None, None).await.unwrap_err(),
         "404",
     );
-    let listed: Vec<String> = carol.apps().list(None, None).await.map(wire).unwrap()["apps"]
+    let listed: Vec<String> = carol
+        .apps()
+        .list(None, None, None, None)
+        .await
+        .map(wire)
+        .unwrap()["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -330,8 +335,13 @@ async fn an_instance_invite_makes_its_redeemer_a_guest() {
         .await
         .map(wire)
         .unwrap()["token"]);
-    let listed = alice.apps().invite_list(&open).await.map(wire).unwrap();
-    assert_eq!(listed["invites"][0]["usesLeft"], 2, "{listed}");
+    let listed = alice
+        .apps()
+        .invite_list(&open, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(listed["items"][0]["usesLeft"], 2, "{listed}");
     assert!(
         !listed.to_string().contains(&token),
         "no token in a listing"
@@ -351,17 +361,27 @@ async fn an_instance_invite_makes_its_redeemer_a_guest() {
         "a guest is in no organization"
     );
     // One use spent; again, listed already, no use spent.
-    let listed = alice.apps().invite_list(&open).await.map(wire).unwrap();
-    assert_eq!(listed["invites"][0]["usesLeft"], 1, "{listed}");
+    let listed = alice
+        .apps()
+        .invite_list(&open, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(listed["items"][0]["usesLeft"], 1, "{listed}");
     // A redemption is signed over the second it is made in, and each is spent once: the same
     // one again within that second is a replay, so the second try comes a second later.
     tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
     let _again = dave.orgs().invite_redeem(&token).await.unwrap();
-    let listed = alice.apps().invite_list(&open).await.map(wire).unwrap();
-    assert_eq!(listed["invites"][0]["usesLeft"], 1, "{listed}");
+    let listed = alice
+        .apps()
+        .invite_list(&open, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(listed["items"][0]["usesLeft"], 1, "{listed}");
 
     // Revoked: erin is refused.
-    let key = s(&listed["invites"][0]["inviteKey"]);
+    let key = s(&listed["items"][0]["inviteKey"]);
     let _ok = alice
         .apps()
         .invite_revoke(&open, &key, Some(&mut a))
@@ -595,6 +615,11 @@ async fn an_old_clients_access_field_is_refused_not_read_as_no_grants() {
         Some("ACCESS_REMOVED"),
         "{refused_create}"
     );
-    let apps = alice.apps().list(None, None).await.map(wire).unwrap();
-    assert_eq!(apps["apps"].as_array().map(Vec::len), Some(0), "{apps}");
+    let apps = alice
+        .apps()
+        .list(None, None, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(apps["items"].as_array().map(Vec::len), Some(0), "{apps}");
 }

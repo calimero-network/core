@@ -193,8 +193,13 @@ async fn an_upgrade_key_upgrades_its_app_and_does_nothing_else() {
         .await
         .map(|k| (k.key_id, k.key))
         .unwrap();
-    let keys = alice.auth().apikey_list().await.map(wire).unwrap();
-    let listed = keys["keys"]
+    let keys = alice
+        .auth()
+        .apikey_list(None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    let listed = keys["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -233,7 +238,7 @@ async fn an_upgrade_key_upgrades_its_app_and_does_nothing_else() {
         .await
         .map(wire)
         .unwrap();
-    let entry = report["apps"]
+    let entry = report["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -254,7 +259,10 @@ async fn an_upgrade_key_upgrades_its_app_and_does_nothing_else() {
     };
     only(ci.auth().me().await.map(wire), "auth/me");
     only(ci.apps().get(&app).await.map(wire), "read the app");
-    only(ci.apps().list(None, None).await.map(wire), "list apps");
+    only(
+        ci.apps().list(None, None, None, None).await.map(wire),
+        "list apps",
+    );
     only(
         ci.apps()
             .call(

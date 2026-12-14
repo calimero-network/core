@@ -2039,7 +2039,7 @@ impl<'a> Runner<'a> {
                     .map(|a| a.iter().map(py::str_of).collect())
                     .unwrap_or_default();
                 let cl = self.client(step).await?;
-                let listed = cl.apps().list(None, None).await.map(wire)?;
+                let listed = cl.apps().list(None, None, None, None).await.map(wire)?;
                 let mut versions: HashMap<String, Value> = HashMap::new();
                 for a in listed["apps"].as_array().cloned().unwrap_or_default() {
                     let id = a["appId"].as_str().unwrap_or_default().to_owned();
@@ -2073,7 +2073,7 @@ impl<'a> Runner<'a> {
             }
             "packages" => {
                 let cl = self.client(step).await?;
-                Ok(cl.packages().list().await.map(wire)?)
+                Ok(cl.packages().list(None, None).await.map(wire)?)
             }
             "call" | "view" => {
                 let out = self.call_or_view(&kind, step).await?;

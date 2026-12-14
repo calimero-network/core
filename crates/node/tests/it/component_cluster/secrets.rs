@@ -272,7 +272,12 @@ async fn a_deployments_secret_reaches_its_instances_unless_they_set_their_own() 
     answers.extend([
         alice.deployments().secrets(&d).await.map(wire).unwrap(),
         alice.deployments().get(&d).await.map(wire).unwrap(),
-        alice.deployments().list().await.map(wire).unwrap(),
+        alice
+            .deployments()
+            .list(None, None)
+            .await
+            .map(wire)
+            .unwrap(),
         alice.deployments().orgs(&d).await.map(wire).unwrap(),
         alice.apps().secrets(&app).await.map(wire).unwrap(),
         alice.apps().get(&app).await.map(wire).unwrap(),

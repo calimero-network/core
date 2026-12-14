@@ -172,21 +172,21 @@ async fn each_node_lists_its_control_plane_groups_for_the_operator() {
             }
             let led = all
                 .iter()
-                .flat_map(|p| p["groups"].as_array().unwrap().clone())
+                .flat_map(|p| p["items"].as_array().unwrap().clone())
                 .filter(|g| g["family"] == json!("tenant") && g["key"] == json!(org))
                 .filter(|g| g["role"] == json!("leader"))
                 .count();
             // A node hosts a group before it joins it (no members yet, `role: none`).
             let joined = all
                 .iter()
-                .flat_map(|p| p["groups"].as_array().unwrap().clone())
+                .flat_map(|p| p["items"].as_array().unwrap().clone())
                 .all(|g| !g["voters"].as_array().unwrap().is_empty());
             // And a node that has not formed the tenant group yet lists none of it: wait until
             // every node lists it, not only the one that leads it.
             let hosted = all
                 .iter()
                 .filter(|p| {
-                    p["groups"]
+                    p["items"]
                         .as_array()
                         .unwrap()
                         .iter()
@@ -207,7 +207,7 @@ async fn each_node_lists_its_control_plane_groups_for_the_operator() {
     let mut leaders: BTreeMap<u64, usize> = BTreeMap::new();
     for page in &listed {
         assert_eq!(page["next"], Value::Null, "{page}");
-        let groups = page["groups"].as_array().unwrap();
+        let groups = page["items"].as_array().unwrap();
         let of = |family: &str| {
             groups
                 .iter()
@@ -246,7 +246,7 @@ async fn each_node_lists_its_control_plane_groups_for_the_operator() {
     );
 
     // Paged two at a time, node 0's list is the same groups in the same order.
-    let whole: Vec<u64> = listed[0]["groups"]
+    let whole: Vec<u64> = listed[0]["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -262,7 +262,7 @@ async fn each_node_lists_its_control_plane_groups_for_the_operator() {
             .map(wire)
             .unwrap();
         paged.extend(
-            page["groups"]
+            page["items"]
                 .as_array()
                 .unwrap()
                 .iter()
@@ -279,7 +279,7 @@ async fn each_node_lists_its_control_plane_groups_for_the_operator() {
         .groups(Some("not-a-group"), None)
         .await
         .unwrap_err();
-    assert_eq!(err.code(), Some("BAD_REQUEST"), "{err}");
+    assert_eq!(err.code(), Some("BAD_CURSOR"), "{err}");
     // An account is not the operator.
     assert!(alice.ops().groups(None, None).await.is_err());
 }

@@ -197,7 +197,7 @@ async fn reaches(c: &Client, org: &str) -> Vec<String> {
     let Ok(v) = c.orgs().apps(org, None, None).await.map(wire) else {
         return Vec::new();
     };
-    v["apps"]
+    v["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -206,7 +206,11 @@ async fn reaches(c: &Client, org: &str) -> Vec<String> {
 }
 
 async fn invites_of(c: &Client, org: &str) -> Vec<Value> {
-    c.orgs().invite_list(org).await.map(wire).unwrap()["invites"]
+    c.orgs()
+        .invite_list(org, None, None)
+        .await
+        .map(wire)
+        .unwrap()["items"]
         .as_array()
         .unwrap()
         .clone()

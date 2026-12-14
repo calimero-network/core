@@ -370,9 +370,14 @@ async fn app_frontends_are_served_and_their_sessions_are_bound() {
         .await
         .map(|k| (k.key_id, k.key))
         .is_err());
-    let listed = carol.apps().list(None, None).await.map(wire).unwrap();
+    let listed = carol
+        .apps()
+        .list(None, None, None, None)
+        .await
+        .map(wire)
+        .unwrap();
     assert!(
-        listed["apps"]
+        listed["items"]
             .as_array()
             .unwrap()
             .iter()

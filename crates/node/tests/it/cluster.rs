@@ -407,10 +407,10 @@ impl FakeRegistry {
 /// The names of the packages `cl` lists, with the versions it sees of each.
 async fn listed(cl: &Client) -> BTreeMap<String, Vec<String>> {
     cl.packages()
-        .list()
+        .list(None, None)
         .await
         .unwrap()
-        .packages
+        .items
         .into_iter()
         .map(|p| {
             let versions = p.versions.into_iter().map(|v| v.version).collect();
@@ -531,24 +531,24 @@ async fn org_of(cl: &Client, app: &str) -> String {
 /// The entry for `app` in a paged app report (`ops/apps`, `orgs/{org}/apps`,
 /// `auth/apps`), reading every page.
 async fn reported_app(cl: &Client, route: &str, app: &str) -> Value {
-    let mut after = String::new();
+    let mut cursor = String::new();
     for _ in 0..100 {
         let sep = if route.contains('?') { '&' } else { '?' };
         let page = cl
             .transport()
             .json(Request::new(
                 Method::GET,
-                format!("{route}{sep}limit=1{after}"),
+                format!("{route}{sep}limit=1{cursor}"),
             ))
             .await
             .unwrap_or_else(|e| panic!("{route}: {e}"));
-        let apps = page["apps"].as_array().unwrap();
+        let apps = page["items"].as_array().unwrap();
         assert!(apps.len() <= 1, "limit=1 answers one at most: {page}");
         if let Some(a) = apps.iter().find(|a| a["app"] == json!(app)) {
             return a.clone();
         }
         match page["next"].as_str() {
-            Some(next) => after = format!("&after={next}"),
+            Some(next) => cursor = format!("&cursor={next}"),
             None => panic!("{app} not in {route}"),
         }
     }

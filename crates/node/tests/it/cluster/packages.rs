@@ -303,11 +303,11 @@ async fn a_registry_release_upgrades_in_place_and_uninstalls_once_nothing_runs_i
     assert_eq!(up["status"], json!("ok"), "{up}");
     let listed = alice
         .apps()
-        .list(Some("com.test.kv"), None)
+        .list(Some("com.test.kv"), None, None, None)
         .await
         .map(wire)
         .unwrap();
-    assert_eq!(listed["apps"][0]["version"], json!("1.0.1"), "{listed}");
+    assert_eq!(listed["items"][0]["version"], json!("1.0.1"), "{listed}");
     let v = alice
         .apps()
         .view(
@@ -348,7 +348,13 @@ async fn a_registry_release_upgrades_in_place_and_uninstalls_once_nothing_runs_i
         .unwrap_err();
     assert!(e.to_string().starts_with("404"), "{e}");
     let _ = alice.packages().uninstall("com.test.kv").await.unwrap();
-    assert!(alice.packages().list().await.unwrap().packages.is_empty());
+    assert!(alice
+        .packages()
+        .list(None, None)
+        .await
+        .unwrap()
+        .items
+        .is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -430,7 +436,13 @@ async fn a_dev_signed_package_is_refused_outside_development() {
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("DEV_SIGNED_PACKAGE"), "{e}");
-    assert!(alice.packages().list().await.unwrap().packages.is_empty());
+    assert!(alice
+        .packages()
+        .list(None, None)
+        .await
+        .unwrap()
+        .items
+        .is_empty());
     drop(c);
 
     let c = Cluster::start(3).await;
@@ -519,7 +531,7 @@ async fn a_private_package_is_listed_only_to_accounts_that_may_use_it() {
     }
     let ops = c.client(0);
     ops.use_api_key("ops-secret").await;
-    let ops_listed = ops.ops().package_list().await.map(wire).unwrap()["packages"].clone();
+    let ops_listed = ops.ops().package_list(None, None).await.map(wire).unwrap()["items"].clone();
     assert_eq!(ops_listed, json!([]), "the operator installed none");
 
     // Creating from it answers as for a release the cluster lacks.
@@ -640,7 +652,7 @@ async fn a_private_package_is_listed_only_to_accounts_that_may_use_it() {
         .package_install("com.test.ops", "1.0.0")
         .await
         .unwrap();
-    let ops_listed = ops.ops().package_list().await.map(wire).unwrap()["packages"].clone();
+    let ops_listed = ops.ops().package_list(None, None).await.map(wire).unwrap()["items"].clone();
     let names: Vec<&str> = ops_listed
         .as_array()
         .unwrap()

@@ -187,8 +187,8 @@ async fn an_instances_origin_signs_people_in_to_that_instance_only() {
         .await
         .unwrap_err();
     assert_eq!(status(&e), 404, "{e}");
-    let listed = wire(carol.apps().list(None, None).await.unwrap());
-    let ids: Vec<&str> = listed["apps"]
+    let listed = wire(carol.apps().list(None, None, None, None).await.unwrap());
+    let ids: Vec<&str> = listed["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -214,11 +214,19 @@ async fn an_instances_origin_signs_people_in_to_that_instance_only() {
         .set_member(&org, &carol_id, typed(json!("admin")), Some(&mut alice_pk))
         .await
         .unwrap();
-    let e = carol.apps().invite_list(&other).await.unwrap_err();
+    let e = carol
+        .apps()
+        .invite_list(&other, None, None)
+        .await
+        .unwrap_err();
     assert_eq!(status(&e), 404, "{e}");
-    let e = carol.apps().public_link_list(&other).await.unwrap_err();
+    let e = carol
+        .apps()
+        .public_link_list(&other, None, None)
+        .await
+        .unwrap_err();
     assert_eq!(status(&e), 404, "{e}");
-    let _ok = carol.apps().invite_list(&store).await.unwrap();
+    let _ok = carol.apps().invite_list(&store, None, None).await.unwrap();
     // Nor anything of the organization's, or of her account's past the store.
     let team = wire(
         alice
@@ -232,14 +240,14 @@ async fn an_instances_origin_signs_people_in_to_that_instance_only() {
         .to_owned();
     let refused = [
         carol.orgs().get(&org, None, None, None).await.map(drop),
-        carol.orgs().invite_list(&org).await.map(drop),
+        carol.orgs().invite_list(&org, None, None).await.map(drop),
         carol.orgs().team_get(&org, &team).await.map(drop),
         carol.orgs().app_team_list(&org).await.map(drop),
         carol.orgs().usage(&org).await.map(drop),
         carol.orgs().policy(&org).await.map(drop),
         carol.orgs().upgrade_status(&org, "run").await.map(drop),
         carol.auth().usage().await.map(drop),
-        carol.auth().alias_list().await.map(drop),
+        carol.auth().alias_list(None, None).await.map(drop),
         carol.apps().undelegate(&store, &other).await.map(drop),
     ];
     for (i, r) in refused.into_iter().enumerate() {
@@ -788,8 +796,8 @@ async fn a_site_grant_admits_the_instances_own_site_sessions_only() {
     let record = wire(carol.apps().get(&store).await.unwrap());
     assert_eq!(record["appId"], store.as_str(), "{record}");
     assert_eq!(record["grants"], json!([{ "kind": "site" }]), "{record}");
-    let listed = wire(carol.apps().list(None, None).await.unwrap());
-    let ids: Vec<&str> = listed["apps"]
+    let listed = wire(carol.apps().list(None, None, None, None).await.unwrap());
+    let ids: Vec<&str> = listed["items"]
         .as_array()
         .unwrap()
         .iter()

@@ -264,8 +264,13 @@ async fn the_app_list_never_names_a_private_sibling_sharing_the_wasm() {
         .unwrap()
         .app_id;
 
-    let listed = bob.apps().list(None, None).await.map(wire).unwrap();
-    let row = listed["apps"]
+    let listed = bob
+        .apps()
+        .list(None, None, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    let row = listed["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -307,14 +312,14 @@ async fn the_app_list_filters_by_the_package_an_instance_runs() {
         .unwrap()
         .app_id;
     let ids = |listed: Value| -> Vec<Value> {
-        listed["apps"]
+        listed["items"]
             .as_array()
             .unwrap()
             .iter()
             .map(|a| a["appId"].clone())
             .collect()
     };
-    let list = |package| bob.apps().list(package, None);
+    let list = |package| bob.apps().list(package, None, None, None);
     let secret = ids(list(Some("com.test.secret")).await.map(wire).unwrap());
     let missing = ids(list(Some("com.test.missing")).await.map(wire).unwrap());
     let notes = ids(list(Some(PACKAGE)).await.map(wire).unwrap());
@@ -329,7 +334,12 @@ async fn the_app_list_filters_by_the_package_an_instance_runs() {
     let in_app = c.client(1);
     let mut bob_in_app = SoftAuthenticator::with_key(&bob_key, "localhost", &app_origin);
     let _s = in_app.sign_in(&mut bob_in_app).await.unwrap();
-    let bound = ids(in_app.apps().list(None, None).await.map(wire).unwrap());
+    let bound = ids(in_app
+        .apps()
+        .list(None, None, None, None)
+        .await
+        .map(wire)
+        .unwrap());
     assert_eq!(bound, vec![json!(app)]);
     let report = in_app
         .auth()
@@ -337,6 +347,6 @@ async fn the_app_list_filters_by_the_package_an_instance_runs() {
         .await
         .map(wire)
         .unwrap();
-    assert_eq!(report["apps"][0]["app"], json!(app), "{report}");
-    assert_eq!(report["apps"].as_array().unwrap().len(), 1, "{report}");
+    assert_eq!(report["items"][0]["app"], json!(app), "{report}");
+    assert_eq!(report["items"].as_array().unwrap().len(), 1, "{report}");
 }

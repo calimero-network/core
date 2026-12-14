@@ -176,7 +176,7 @@ async fn instance(c: &Client, org: &str, package: &str, grants: Value) -> Result
 /// The apps of `org` that `c` reaches, as `GET /orgs/{org}/apps` lists them.
 async fn reaches(c: &Client, org: &str) -> Vec<String> {
     let v = c.orgs().apps(org, None, None).await.map(wire).unwrap();
-    v["apps"]
+    v["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -200,7 +200,11 @@ async fn new_team(c: &Client, org: &str, name: &str) -> String {
 
 /// The invites of `org` that `c` sees (`GET /orgs/{org}/invites`).
 async fn invites_of(c: &Client, org: &str) -> Vec<Value> {
-    c.orgs().invite_list(org).await.map(wire).unwrap()["invites"]
+    c.orgs()
+        .invite_list(org, None, None)
+        .await
+        .map(wire)
+        .unwrap()["items"]
         .as_array()
         .unwrap()
         .clone()
@@ -468,7 +472,7 @@ async fn invites_are_listed_and_revoked_by_whoever_may_see_them() {
     assert_eq!(bob_sees.len(), 1, "{bob_sees:?}");
     assert_eq!(bob_sees[0]["createdBy"], bob_id);
     assert!(invites_of(&carol, &org).await.is_empty());
-    let outside = dave.orgs().invite_list(&org).await.unwrap_err();
+    let outside = dave.orgs().invite_list(&org, None, None).await.unwrap_err();
     assert!(outside.to_string().starts_with("404"), "{outside}");
 
     // Carol may not revoke Bob's (it reads as no invite); Bob may, with his
@@ -2056,7 +2060,7 @@ async fn a_frontend_session_reads_only_the_organizations_and_teams_of_its_packag
     );
     missing(
         "its invites",
-        site.orgs().invite_list(&other).await.map(wire),
+        site.orgs().invite_list(&other, None, None).await.map(wire),
     );
     missing(
         "its team",

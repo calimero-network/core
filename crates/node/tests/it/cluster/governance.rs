@@ -195,7 +195,7 @@ async fn the_operator_installs_the_releases_it_upgrades_to() {
         ))
         .await
         .unwrap();
-    let listed = ops.ops().package_list().await.map(wire).unwrap();
+    let listed = ops.ops().package_list(None, None).await.map(wire).unwrap();
     assert!(listed.to_string().contains("1.1.0"), "{listed}");
     let _ = harness::ops_signed(
         &ops,
@@ -206,11 +206,11 @@ async fn the_operator_installs_the_releases_it_upgrades_to() {
     .unwrap_or_else(|e| panic!("the operator upgrades to its release: {e}"));
     let a = alice
         .apps()
-        .list(Some("com.test.ops"), None)
+        .list(Some("com.test.ops"), None, None, None)
         .await
         .map(wire)
         .unwrap();
-    assert_eq!(a["apps"][0]["version"], "1.1.0", "{a}");
+    assert_eq!(a["items"][0]["version"], "1.1.0", "{a}");
 
     // A release an account installed stays that account's.
     let _ = alice

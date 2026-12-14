@@ -380,8 +380,13 @@ async fn an_offer_that_no_longer_serves_is_no_available_update() {
         let u = bob.apps().update(app).await.map(wire).unwrap();
         assert_eq!(u["available"], Value::Null, "{u}");
     }
-    let org = bob.orgs().updates(&bobco, None).await.map(wire).unwrap();
-    assert_eq!(org["updates"], json!([]), "{org}");
+    let org = bob
+        .orgs()
+        .updates(&bobco, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(org["items"], json!([]), "{org}");
 }
 
 /// Where the operator upgrades apps, its organization run follows only an offer that still
