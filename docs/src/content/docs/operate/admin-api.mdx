@@ -175,6 +175,8 @@ field or variant, bytes that are no JSON) or a query or path parameter that does
 | `POST /package-origins/{package}` | account holder | `{ origin, rpId?, served?, confirm? }`: register an origin whose pages sign people in to the package (`served: true`: the cluster also serves its frontend there, a custom domain); the package's manager, `412` first ([Registered origins](/protocol/identities/#registered-origins)) | `package origins add` |
 | `DELETE /package-origins/{package}` | account holder | `{ origin, confirm? }`: remove one; the sessions opened there end. `412` first | `package origins remove` |
 | `POST /orgs/{org}/publishers` | account holder | `{ signerId, publicKey, signature, confirm? }`: bind a package signing key to the organization (the key's signature over the binding, an `APPROVE_RELEASES` holder's passkey, `412` first), so its `MANAGE_APPLICATION` holders upgrade the apps of packages that declare `upgrades: publisher` | |
+| `GET /packages/{package}/handover` | signed in | `{ package, cluster, signerId, generation }`: who signs the package now and the generation the next handover signs | |
+| `POST /packages/{package}/handover` | signed in | `{ to, publicKey, signature }`: hand the package to a new signing key (the current key's signature over the handover statement); releases the new key signs are accepted, the old key's are not, and pinned instances follow. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.1 | |
 | `GET /publishers/{signer}` | signed in | `{ bound, generation }`: whether a signing key (`did:key`) is bound on this cluster, never to which organization, and the generation the next binding signs | |
 
 Before an install is logged the node checks the publisher signature and every

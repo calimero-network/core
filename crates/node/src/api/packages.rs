@@ -613,6 +613,112 @@ async fn org_publisher(
     ))
 }
 
+/// `POST /packages/{package}/handover`: the package's current signing key hands it to `to`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct HandoverBody {
+    to: String,
+    public_key: String,
+    signature: String,
+}
+
+/// `GET /packages/{package}/handover`, and what a handover answers: who signs the package now,
+/// and the generation the next handover signs.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PackageHandover {
+    package: String,
+    cluster: String,
+    signer_id: String,
+    generation: u64,
+}
+
+fn handover_state(
+    node: &Node,
+    package: &str,
+    account: &str,
+    frontend: bool,
+) -> Option<PackageHandover> {
+    node.sys(|s| {
+        let record = s.package_used(package, account, frontend)?;
+        Some(PackageHandover {
+            package: package.to_owned(),
+            cluster: node.config.cluster.clone(),
+            signer_id: record.signer_id.clone(),
+            generation: record.previous_signers.len() as u64,
+        })
+    })
+}
+
+/// What the package's key signs to hand it over next: the cluster, who signs it now and the
+/// generation, for anyone who sees the package.
+async fn package_handover_state(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(package): Path<String>,
+) -> ApiResult<Json<PackageHandover>> {
+    let p = signed_in(&node, &headers).await?;
+    let account = p.account()?;
+    node.sys_fresh_from(p.sys_index).await;
+    handover_state(
+        &node,
+        &package,
+        &account,
+        p.bound_app() == Some(package.as_str()),
+    )
+    .map(Json)
+    .ok_or_else(|| ApiError::not_found("no such package"))
+}
+
+/// Hand a package to a new signing key: the current key's Ed25519 signature over
+/// `system::package_handover_message` (this cluster's name, the package, the key now and the
+/// new one, the generation from `GET /packages/{package}/handover`), carried by anyone who
+/// sees the package. Releases the new key signs are then accepted and the old key's are not;
+/// the package's pinned instances follow.
+async fn package_handover(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(package): Path<String>,
+    Json(body): Json<HandoverBody>,
+) -> ApiResult<Json<PackageHandover>> {
+    let p = installer(&node, &headers).await?;
+    let account = p.account()?;
+    node.sys_fresh_from(p.sys_index).await;
+    let state = handover_state(&node, &package, &account, false)
+        .ok_or_else(|| ApiError::not_found("no such package"))?;
+    let cluster = state.cluster.clone();
+    let proof = crate::system::PublisherProof {
+        public_key: body.public_key,
+        signature: body.signature,
+    };
+    let message = crate::system::package_handover_message(
+        &cluster,
+        &package,
+        &state.signer_id,
+        &body.to,
+        state.generation,
+    );
+    if !proof.proves(&state.signer_id, &message) {
+        return Err(ApiError::forbidden(
+            "the proof is not the current key's signature over this handover",
+        ));
+    }
+    let _done = node
+        .sys_write(&SystemCmd::HandOverPackage {
+            package: package.clone(),
+            from: state.signer_id,
+            to: body.to,
+            cluster,
+            proof,
+            actor: account.clone(),
+        })
+        .await?;
+    node.sys_fresh().await;
+    handover_state(&node, &package, &account, false)
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("no such package"))
+}
+
 /// What a key signs to bind it here next: this cluster's name and the key's
 /// binding generation, and whether it is bound now. For anyone signed in.
 async fn publisher_binding(
@@ -666,6 +772,10 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route(
             "/packages/{package}/{version}/frontend",
             get(package_frontend),
+        )
+        .route(
+            "/packages/{package}/handover",
+            get(package_handover_state).post(package_handover),
         )
         .route("/orgs/{org}/publishers", post(org_publisher))
         .route("/publishers/{signer}", get(publisher_binding))
