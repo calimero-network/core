@@ -929,7 +929,7 @@ fn imported_release_ships(state: &SystemState, slice: &HolderSlice, record: &App
             .get(&r.version)
             .is_some_and(|v| v.parts(&r.package).any(|(h, _)| h == hash))
     };
-    theirs.signer_id == held.signer_id
+    held.signed_by(&theirs.signer_id)
         && ships(&record.bundle)
         && record.compute_bundle.as_deref().is_none_or(ships)
 }
@@ -979,8 +979,8 @@ fn imported_lineage(
         .get(&pin.package)
         .or(slice.packages.get(&pin.package));
     let theirs = slice.packages.get(&pin.package);
-    if !held.is_some_and(|p| p.signer_id == pin.signer_id)
-        || theirs.is_some_and(|p| p.signer_id != pin.signer_id)
+    if !held.is_some_and(|p| p.signed_by(&pin.signer_id))
+        || theirs.is_some_and(|p| !p.signed_by(&pin.signer_id))
     {
         return Err(OUTSIDE_LINEAGE);
     }
@@ -992,6 +992,9 @@ fn imported_lineage(
             .ok_or(OUTSIDE_LINEAGE)?,
     };
     let mut pin = pin;
+    if let Some(p) = held {
+        pin.signer_id.clone_from(&p.signer_id);
+    }
     floor_at_least_runs(&mut pin, Some(&runs))?;
     Ok(Some(pin))
 }

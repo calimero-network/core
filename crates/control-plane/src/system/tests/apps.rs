@@ -2712,6 +2712,20 @@ fn an_import_keeps_a_pinned_instance_on_its_lineage() {
             "{why}, another signer here"
         );
         assert!(!m.state.apps.records.contains_key("kv"));
+        let mut m = fresh(Some("did:key:new"));
+        m.state
+            .packages
+            .records
+            .get_mut("p")
+            .unwrap()
+            .previous_signers = vec!["did:key:z".into()];
+        let _ok = m.run_unproven(import(slice)).unwrap();
+        let moved = m.state.apps.records["kv"].lineage.clone().unwrap();
+        assert_eq!(
+            (moved.package, moved.signer_id),
+            ("p".into(), "did:key:new".into()),
+            "{why}, the package was handed over here: the pin follows"
+        );
     }
     let mut m = fresh(None);
     assert_eq!(
