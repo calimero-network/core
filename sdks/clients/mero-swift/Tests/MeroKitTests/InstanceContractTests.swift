@@ -68,9 +68,11 @@ final class InstanceContractTests: XCTestCase {
         for call in [RecordedContractCall.Path.query, .execute] {
             do {
                 if call == .query {
-                    _ = try await SignedOutInstanceContract().query(instanceId: instance, method: "get_feed", args: [:])
+                    _ = try await SignedOutInstanceContract().query(
+                        instanceId: instance, method: "get_feed", args: [:])
                 } else {
-                    _ = try await SignedOutInstanceContract().execute(instanceId: instance, method: "get_feed", args: [:])
+                    _ = try await SignedOutInstanceContract().execute(
+                        instanceId: instance, method: "get_feed", args: [:])
                 }
                 XCTFail("expected SignedOutError")
             } catch let error as SignedOutError {
