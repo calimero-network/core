@@ -4399,11 +4399,12 @@ impl SystemState {
     /// Where `app`'s move to `release` leaves its lineage: `None` when it stays on it
     /// ([`Self::within_lineage`]), or the new lineage of the owner's explicit move off it. That is
     /// a person's own upgrade (not the operator's, a run's, an update on its own or an API
-    /// key's) to a release of another package, no older than the floor or the release it runs,
-    /// carrying the class that says it, once the cluster version brings it.
+    /// key's) to a release of another package, carrying the class that says it, once the
+    /// cluster version brings it. Versions of unrelated packages are not compared: the new
+    /// lineage's floor is the release it moves to.
     ///
     /// # Errors
-    /// [`OUTSIDE_LINEAGE`], or [`LINEAGE_OLDER_RELEASE`] for a move to an older version.
+    /// [`OUTSIDE_LINEAGE`], or [`LINEAGE_OLDER_RELEASE`] from [`Self::within_lineage`].
     pub fn lineage_after(
         &self,
         app: &AppRecord,
@@ -4429,9 +4430,6 @@ impl SystemState {
         ) else {
             return Err(OUTSIDE_LINEAGE);
         };
-        if !lineage.at_least(&to.version, self.lineage_runs(app, lineage).as_deref()) {
-            return Err(LINEAGE_OLDER_RELEASE);
-        }
         Ok(Some(AppLineage {
             package: to.package.clone(),
             signer_id: signer.clone(),

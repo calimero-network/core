@@ -837,7 +837,6 @@ async fn an_owner_moves_a_pinned_instance_to_a_new_lineage_with_a_passkey() {
         (SEALED, "1.0.0", 6),
         (MOVED, "1.0.0", 8),
         (MOVED, "0.5.0", 8),
-        (SEALED, "0.9.0", 6),
     ] {
         let _ok = alice
             .packages()
@@ -857,17 +856,6 @@ async fn an_owner_moves_a_pinned_instance_to_a_new_lineage_with_a_passkey() {
     assert_eq!(e.code(), Some("OUTSIDE_LINEAGE"), "{e}");
     assert_eq!((group_bundle(&c, &app), assertions(&pk)), before);
 
-    let older = alice
-        .apps()
-        .upgrade(
-            &app,
-            typed(json!({ "package": MOVED, "version": "0.5.0", "moveLineage": true })),
-            Some(&mut pk),
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(older.code(), Some("LINEAGE_OLDER_RELEASE"), "{older}");
-
     let mut body = target;
     body["moveLineage"] = json!(true);
     let up = alice
@@ -882,14 +870,14 @@ async fn an_owner_moves_a_pinned_instance_to_a_new_lineage_with_a_passkey() {
     assert_eq!(record["lineage"]["package"], json!(MOVED), "{record}");
     assert_eq!(record["lineage"]["signerId"], json!(did(8)), "{record}");
 
-    let back = alice
+    let older = alice
         .apps()
         .upgrade(
             &app,
-            typed(json!({ "package": SEALED, "version": "0.9.0", "moveLineage": true })),
+            typed(json!({ "package": MOVED, "version": "0.5.0" })),
             Some(&mut pk),
         )
         .await
         .unwrap_err();
-    assert_eq!(back.code(), Some("LINEAGE_OLDER_RELEASE"), "{back}");
+    assert_eq!(older.code(), Some("LINEAGE_OLDER_RELEASE"), "{older}");
 }

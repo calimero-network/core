@@ -3456,13 +3456,34 @@ fn an_owner_moves_a_pinned_instance_to_a_new_lineage() {
     assert_eq!(m.state.apps.records["kv"].bundle, "b-q-1.3.0");
 }
 
+/// Version numbers of unrelated packages are not compared: a move to a package whose releases
+/// start below the old package's floor goes through, and the new lineage's floor is its own,
+/// so an older release of that package is refused after.
+#[test]
+fn a_move_to_another_package_starts_its_own_version_line() {
+    use super::LINEAGE_OLDER_RELEASE;
+    let (mut m, _alice) = moving_lineage_fixture();
+    let _ok = m.run_unproven(move_kv_to_q("alice", "1.0.0")).unwrap();
+    let kv = &m.state.apps.records["kv"];
+    assert_eq!(kv.lineage.as_ref().unwrap().floor, "1.0.0");
+    assert_eq!(kv.lineage.as_ref().unwrap().package, "q");
+    let _ok = m
+        .run_unproven(upgrade_to("kv", "alice", "b-q-1.3.0", Some(("q", "1.3.0"))))
+        .unwrap();
+    assert_eq!(
+        m.run_unproven(upgrade_to("kv", "alice", "b-q", Some(("q", "1.0.0"))))
+            .unwrap_err(),
+        LINEAGE_OLDER_RELEASE
+    );
+}
+
 /// A move off a lineage is refused without the owner's confirmation, for anyone but an
 /// organization's owner or admin, for the operator, a run, an update on its own or an API key,
-/// to an older version, to a raw bundle, before the cluster version brings it, and where the
+/// to a raw bundle, before the cluster version brings it, and where the
 /// class does not say it; the instance stays where it was each time.
 #[test]
 fn a_move_off_a_lineage_is_refused_unless_its_owner_makes_it_with_the_class_that_says_so() {
-    use super::{LINEAGE_OLDER_RELEASE, OUTSIDE_LINEAGE};
+    use super::OUTSIDE_LINEAGE;
     let (mut m, _alice) = moving_lineage_fixture();
     let refuse = |m: &mut SystemMachine, why: &str, cmd: SystemCmd, refused: Rejection| {
         assert_eq!(m.run_unproven(cmd).unwrap_err(), refused, "{why}");
@@ -3501,12 +3522,6 @@ fn a_move_off_a_lineage_is_refused_unless_its_owner_makes_it_with_the_class_that
         "a manager of applications, not an admin",
         move_kv_to_q("carol", "1.2.0"),
         NOT_AN_UPGRADE_APPROVER.into(),
-    );
-    refuse(
-        &mut m,
-        "an older version than the floor",
-        move_kv_to_q("alice", "1.0.0"),
-        LINEAGE_OLDER_RELEASE,
     );
     let raw = with(upgrade_to("kv", "alice", "raw", None), &|c| {
         if let SystemCmd::UpgradeApp { class, .. } = c {
