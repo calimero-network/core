@@ -881,3 +881,78 @@ async fn an_owner_moves_a_pinned_instance_to_a_new_lineage_with_a_passkey() {
         .unwrap_err();
     assert_eq!(older.code(), Some("LINEAGE_OLDER_RELEASE"), "{older}");
 }
+
+/// Under a second-approver policy a move off a lineage waits for a first approval of its
+/// target package and version: the first approver's own apply of it is refused, and the
+/// instance stays on its lineage meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_move_under_a_second_approver_policy_waits_for_its_first_approval() {
+    let c = Cluster::start(3).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let org = s(&alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]);
+    for (package, version, pinned, seed) in [(SEALED, "1.0.0", true, 6), (MOVED, "1.0.0", true, 8)]
+    {
+        let _ok = alice
+            .packages()
+            .upload(release_by(package, version, pinned, seed), Some(&org))
+            .await
+            .unwrap();
+    }
+    let _set = alice
+        .transport()
+        .confirmed(
+            calimero_client::Request::new(
+                reqwest::Method::POST,
+                format!("orgs/{org}/upgrade-policy"),
+            )
+            .json(json!({ "policy": { "secondApprover": true } })),
+            &mut pk,
+        )
+        .await
+        .unwrap();
+    let app = create(&alice, "1.0.0", Some(&org)).await;
+    let mv = json!({ "package": MOVED, "version": "1.0.0", "moveLineage": true });
+
+    let waits = alice
+        .apps()
+        .upgrade(&app, typed(mv.clone()), Some(&mut pk))
+        .await
+        .unwrap_err();
+    assert_eq!(waits.code(), Some("SECOND_APPROVAL_REQUIRED"), "{waits}");
+
+    let missing = alice
+        .apps()
+        .approve_upgrade(&app, "9.9.9", Some(MOVED), None, Some(&mut pk))
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code(), Some("NOT_INSTALLED"), "{missing}");
+
+    let first = alice
+        .apps()
+        .approve_upgrade(&app, "1.0.0", Some(MOVED), None, Some(&mut pk))
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(first["approval"]["package"], json!(MOVED), "{first}");
+    assert_eq!(
+        first["approval"]["reasons"][0]["code"], "movesLineage",
+        "{first}"
+    );
+    let again = alice
+        .apps()
+        .upgrade(&app, typed(mv), Some(&mut pk))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        again.code(),
+        Some("SECOND_APPROVAL_REQUIRED"),
+        "the first approver does not apply it: {again}"
+    );
+    let record = alice.apps().get(&app).await.map(wire).unwrap();
+    assert_eq!(record["lineage"]["package"], json!(SEALED), "{record}");
+}

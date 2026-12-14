@@ -615,6 +615,8 @@ enum Action {
     /// with `unit` its members too.
     ApproveFirst {
         app: String,
+        /// The package of the release: another than the app runs where a pinned instance is moved.
+        package: Option<String>,
         version: String,
         unit: bool,
         /// Each app's bundle when the page was made.
@@ -2472,6 +2474,7 @@ async fn upgrade_request(
         Action::ApproveFirst {
             from: BTreeMap::from([(app_id.clone(), app.bundle.clone())]),
             app: app_id,
+            package: Some(package.clone()),
             version: target.version.clone(),
             unit: false,
         }
@@ -2648,6 +2651,7 @@ async fn unit_upgrade_request(
     let action = if step == updates::ApprovalStep::First {
         Action::ApproveFirst {
             app: app_id,
+            package: None,
             version,
             unit: true,
             from,
@@ -3954,10 +3958,16 @@ async fn act(
             crate::api::set_upgrade_policy(node, &p, org, app.as_deref(), *policy, confirm).await?
         }
         Action::ApproveFirst {
-            app, version, unit, ..
+            app,
+            package,
+            version,
+            unit,
+            ..
         } => {
             let record = node.app(app).await?;
-            crate::api::approve_upgrade(node, &p, &record, version, *unit, confirm).await?
+            let package = package.as_deref();
+            crate::api::approve_upgrade(node, &p, &record, (package, version), *unit, confirm)
+                .await?
         }
         Action::CreateOrg {
             name,

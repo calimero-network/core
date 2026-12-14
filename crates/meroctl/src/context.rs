@@ -450,7 +450,7 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
             let app = env.app(&context).await?;
             let mut pk = DevPasskey::load(dev_passkey.as_deref())?;
             let out = apps
-                .approve_upgrade(&app, &version, Some(unit), pk.get())
+                .approve_upgrade(&app, &version, None, Some(unit), pk.get())
                 .await;
             pk.save()?;
             to_json(&out?)?

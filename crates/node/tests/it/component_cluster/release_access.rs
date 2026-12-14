@@ -63,7 +63,8 @@ async fn a_first_approval_answers_a_release_its_approver_may_not_use_as_a_missin
     all_applied(&c).await;
 
     for unit in [None, Some(true)] {
-        let approve = |version: &'static str| bob.apps().approve_upgrade(&app, version, unit, None);
+        let approve =
+            |version: &'static str| bob.apps().approve_upgrade(&app, version, None, unit, None);
         let missing = approve("0.9.0").await.unwrap_err();
         let private = approve("0.2.0").await.unwrap_err();
         assert_eq!(missing.code(), Some("NOT_INSTALLED"), "{missing}");
@@ -73,7 +74,7 @@ async fn a_first_approval_answers_a_release_its_approver_may_not_use_as_a_missin
         );
         let signed = bob
             .apps()
-            .approve_upgrade(&app, "0.2.0", unit, Some(&mut b))
+            .approve_upgrade(&app, "0.2.0", None, unit, Some(&mut b))
             .await
             .unwrap_err();
         assert_eq!(

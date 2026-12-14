@@ -8366,6 +8366,9 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "package": {
+                    "type": "string"
+                  },
                   "version": {
                     "type": "string"
                   },

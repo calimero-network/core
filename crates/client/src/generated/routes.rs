@@ -84,11 +84,13 @@ impl Apps<'_> {
         self,
         app: &str,
         version: &str,
+        package: Option<&str>,
         unit: Option<bool>,
         passkey: Option<&mut dyn Passkey>,
     ) -> Result<ApprovalLogged> {
         let mut fields = Map::new();
         route::put(&mut fields, "version", &version)?;
+        route::put_some(&mut fields, "package", package)?;
         route::put_some(&mut fields, "unit", unit)?;
         let body = Value::Object(fields);
         let req = Request::new(
