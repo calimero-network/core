@@ -1,10 +1,13 @@
 name: Release records
 
-# compat.yaml (and, with the pin job, releases/*.yaml) against the tree: see RELEASING.md,
-# "compat.yaml". Seconds of Python, so it runs on every PR with no `paths:` filter and can
-# be a required check.
+# compat.yaml and releases/*.yaml against the tree: see RELEASING.md, "compat.yaml" and
+# "Pins". Seconds of Python, so it runs on every PR with no `paths:` filter and can be a
+# required check. A review re-runs it: a flag day counts approvals.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  pull_request_review:
+    types: [submitted, dismissed]
   merge_group:
   push:
     branches: ["master"]
@@ -14,7 +17,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   compat:
@@ -38,3 +41,44 @@ jobs:
       # after the baseline moves the major exactly once.
       - name: Check compat.yaml
         run: python3 scripts/release/compat.py check
+
+  pins:
+    name: Platform pins
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # The reviews (a flag day's approvers) and the last drift check's result.
+      pull-requests: read
+      actions: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          # master's history: how long staging ran a set (the soak).
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Test pins.py
+        run: python3 scripts/tests/pins-test.py
+
+      - name: Check releases/*.yaml
+        run: python3 scripts/release/pins.py check
+
+      # A change to production's set: staging ran it for the soak time, nothing in it is a
+      # pre-release, the last drift check passed, and a flag day has two approvers and a
+      # fresh backup.
+      - name: Check the production promotion
+        if: github.event_name == 'pull_request' || github.event_name == 'pull_request_review'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          SOAK_HOURS_CANDIDATE: ${{ vars.SOAK_HOURS_CANDIDATE }}
+          SOAK_HOURS_HOTFIX: ${{ vars.SOAK_HOURS_HOTFIX }}
+          SOAK_HOURS_SEV1: ${{ vars.SOAK_HOURS_SEV1 }}
+          BACKUP_STATUS_URL: ${{ vars.BACKUP_STATUS_URL }}
+        run: python3 scripts/release/pins.py check-pr --base "origin/$BASE"
