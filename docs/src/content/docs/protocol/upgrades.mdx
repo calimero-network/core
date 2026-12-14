@@ -847,8 +847,8 @@ the cluster's system log; the other nodes go on.
 | `clusterVersion` | `SetClusterVersion` | 1.0.0 |
 | `foundingUntilVoters` | `MarkGroupsFormed` keeps a group's founding voters until `NoteGroupVoters` (an apply rule; nothing refused) | 1.0.0 |
 | `callEgressRows` | an app call's entry carries an egress row (`egressed`) and the apps its files came from (`opened`); a call opening files for a caller outside the organization is refused until it is active | 1.0.1 |
-| `packageHandover` | `HandOverPackage` | 1.0.1 |
-| `lineageMove` | an `UpgradeApp` whose class says `movesLineage` | 1.0.1 |
+| `packageHandover` | `HandOverPackage` | 1.0.2 |
+| `lineageMove` | an `UpgradeApp` or `ApproveUpgrade` whose class says `movesLineage` | 1.0.2 |
 | `pageKeyRetention` | a call entry marked `pageKey` keeps a `page:` idempotency key as long as the key it wraps (an apply rule on the mark; nothing refused) | 1.0.1 |
 
 Until every registered node runs a release that brings `callEgressRows`, calls that open a file for a

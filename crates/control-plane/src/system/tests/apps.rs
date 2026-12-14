@@ -3390,7 +3390,7 @@ fn moving_lineage_fixture() -> (SystemMachine, Soft) {
     for version in ["1.2.0", "1.3.0"] {
         let _ok = m.run_unproven(install_q(version)).unwrap();
     }
-    *m.state.cluster_version = Some("1.0.1".into());
+    *m.state.cluster_version = Some("1.0.2".into());
     (m, alice)
 }
 
@@ -3558,7 +3558,7 @@ fn a_move_off_a_lineage_is_refused_unless_its_owner_makes_it_with_the_class_that
         move_kv_to_q("alice", "1.2.0"),
         OUTSIDE_LINEAGE,
     );
-    *m.state.cluster_version = Some("1.0.1".into());
+    *m.state.cluster_version = Some("1.0.2".into());
 
     // The same package under a key its instances were never handed to is no new lineage.
     m.state.packages.records.get_mut("p").unwrap().signer_id = "did:key:other".into();
@@ -3660,4 +3660,49 @@ fn an_unpinned_instance_and_a_move_along_the_lineage_are_judged_as_before() {
         m.state.apps.records["kv"].lineage.as_ref().unwrap().package,
         "p"
     );
+}
+
+/// A first approval of a move off a lineage is gated like the move: an older node cannot
+/// decode `Reason::MovesLineage` in either entry.
+#[test]
+fn an_approval_of_a_lineage_move_needs_the_feature_the_move_does() {
+    use crate::system::cluster_version::Feature;
+    let approval = SystemCmd::ApproveUpgrade {
+        app_id: "kv".into(),
+        package: "q".into(),
+        version: "1.2.0".into(),
+        targets: Default::default(),
+        class: moves_class(),
+        actor: "alice".into(),
+        at: 10,
+        consent: Value::Null,
+        standing: None,
+    };
+    assert_eq!(approval.features(), vec![Feature::LineageMove]);
+    let SystemCmd::ApproveUpgrade { mut class, .. } = approval.clone() else {
+        unreachable!()
+    };
+    class.reasons.clear();
+    let SystemCmd::ApproveUpgrade {
+        app_id,
+        package,
+        version,
+        at,
+        ..
+    } = approval
+    else {
+        unreachable!()
+    };
+    let plain = SystemCmd::ApproveUpgrade {
+        app_id,
+        package,
+        version,
+        targets: Default::default(),
+        class,
+        actor: "alice".into(),
+        at,
+        consent: Value::Null,
+        standing: None,
+    };
+    assert!(plain.features().is_empty());
 }
