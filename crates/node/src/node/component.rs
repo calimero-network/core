@@ -1433,7 +1433,7 @@ impl Node {
                 for x in &mut outcome.xcalls {
                     x.on_behalf_of.clone_from(&forward);
                     if judged {
-                        x.declared = self.declared_by(app_id, &x.app, &x.method);
+                        x.declared = self.declared_by(app_id, &x.app, &x.method, &prepared.hash);
                     }
                 }
                 share_budget(incoming_budget, &mut outcome.xcalls);
@@ -4485,8 +4485,9 @@ impl Node {
     /// as for any call without one.
     ///
     /// `declared` is what an outbox row recorded of its sending release; `None` reads the
-    /// release that runs the source now. The state is read at a read index, and a replica that
-    /// cannot catch up answers `503` rather than refuse, or serve the person, on a stale one.
+    /// release that runs the source now. The state is read at a read index (root and the
+    /// organization's tenant group), and a replica that cannot catch up answers `503` rather than
+    /// refuse, run as the person or run as the app on a stale one.
     /// See [As the person](https://calimero-network.github.io/core/protocol/xcall/#as-the-person).
     async fn caller_for(
         &self,
@@ -4512,10 +4513,12 @@ impl Node {
             Caller::Account { account } | Caller::ApiKey { account, .. } => account.clone(),
             _ => return Ok(as_app()),
         };
-        let fresh = self.sys_fresh().await;
-        let org = self
-            .sys(|s| s.apps.records.get(target).map(|t| t.org.clone()))
-            .and_then(|o| self.org_of(&o));
+        let org_id = self.sys(|s| s.apps.records.get(target).map(|t| t.org.clone()));
+        let fresh = match &org_id {
+            Some(id) => self.caught_up_within_read_wait(id).await,
+            None => self.sys_fresh().await,
+        };
+        let org = org_id.as_deref().and_then(|o| self.org_of(o));
         let (delegated, reaches) = self.sys(|s| {
             (
                 s.delegates(&account, source, target, method),
@@ -4535,12 +4538,18 @@ impl Node {
                 Err(stale())
             };
         }
+        let from_row = declared.is_some();
         let declared = match declared {
             Some(declared) => declared,
             None => self.declares(source, target, method).await?,
         };
         if !declared {
-            return Ok(as_app());
+            // A stale replica may not see a release that lists the method yet.
+            return if fresh || from_row {
+                Ok(as_app())
+            } else {
+                Err(stale())
+            };
         }
         if !fresh {
             return Err(stale());
@@ -4558,17 +4567,11 @@ impl Node {
         .with_details(json!({ "target": target, "method": method })))
     }
 
-    /// What the state alone says of whether the release that runs `source` lists `method` of
-    /// `target` (an outbox row records it); `None` where only the manifest could.
-    fn declared_by(&self, source: &str, target: &str, method: &str) -> Option<bool> {
-        self.sys(|s| {
-            let (from, to) = (s.apps.records.get(source)?, s.apps.records.get(target)?);
-            match s.declaration(from, to, method) {
-                Declaration::Listed => Some(true),
-                Declaration::Unlisted => Some(false),
-                Declaration::Unrecorded => None,
-            }
-        })
+    /// What the state alone says of whether the release that ran `source`, on the bundle `ran`,
+    /// lists `method` of `target` (an outbox row records it); `None` where only the manifest
+    /// could, or where the state's release is not the one that ran.
+    fn declared_by(&self, source: &str, target: &str, method: &str, ran: &str) -> Option<bool> {
+        self.sys(|s| declared_in(s, source, target, method, ran))
     }
 
     /// Whether the release that runs `source` lists `method` of `target` to call as the
@@ -4592,6 +4595,32 @@ impl Node {
                 Ok(listed.iter().any(|m| m == method))
             }
         }
+    }
+}
+
+/// [`Node::declared_by`] on a state: only a release whose bundle is the one that ran judges.
+fn declared_in(
+    s: &crate::system::SystemState,
+    source: &str,
+    target: &str,
+    method: &str,
+    ran: &str,
+) -> Option<bool> {
+    let (from, to) = (s.apps.records.get(source)?, s.apps.records.get(target)?);
+    let at = s.running_release(from)?;
+    let release = s
+        .packages
+        .records
+        .get(&at.package)?
+        .versions
+        .get(&at.version)?;
+    if !release.app_parts().values().any(|bundle| bundle == ran) {
+        return None;
+    }
+    match s.declaration(from, to, method) {
+        Declaration::Listed => Some(true),
+        Declaration::Unlisted => Some(false),
+        Declaration::Unrecorded => None,
     }
 }
 

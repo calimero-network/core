@@ -763,6 +763,65 @@ async fn a_message_is_judged_by_the_release_that_sent_it() {
     assert_eq!(p.stored("sent").await, Value::Null);
 }
 
+/// A node that cannot catch up its system state does not run a method as the app because its
+/// own copy lists nothing: a newer release may list it, so the call answers that it cannot judge.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_replica_that_cannot_catch_up_does_not_run_an_unlisted_method_as_the_app() {
+    // A node that does not lead root, so holding it back holds back no root write.
+    let (mut p, leader, writer) = 'cluster: {
+        for _ in 0..12 {
+            let p = Plugin::start(&[], true).await;
+            let node = |i: usize| &p.c.nodes[i].as_ref().unwrap().node;
+            if let Some(leader) =
+                p.c.app_leader(&p.source)
+                    .filter(|i| !node(*i).system.status().is_leader)
+            {
+                let writer = (0..3).find(|i| *i != leader).unwrap();
+                break 'cluster (p, leader, writer);
+            }
+        }
+        panic!("no cluster whose app leader does not lead root");
+    };
+    let (source, target) = (p.source.clone(), p.target.clone());
+    let node = p.c.nodes[leader].as_ref().unwrap().node.clone();
+    let org = node.sys(|s| s.apps.records[&source].org.clone());
+    let dir = node.config.data_dir.clone();
+    let groups = [
+        calimero_node::node::SYSTEM_GROUP,
+        node.sys(|s| s.tenant_groups[&org]),
+    ];
+    let at_leader = p.c.client(leader);
+    let _s = at_leader.sign_in(&mut p.pk).await.unwrap();
+    for g in groups {
+        calimero_log::testing::hold_apply(&dir, g);
+    }
+    // A write the others apply and this node, held, does not.
+    let at_writer = p.c.client(writer);
+    let _s = at_writer.sign_in(&mut p.pk).await.unwrap();
+    let _org = at_writer
+        .orgs()
+        .create("another", None, None)
+        .await
+        .unwrap();
+    let args = json!({ "app": target, "key": "behind" });
+    let answered = at_leader
+        .apps()
+        .call(&source, "callWho", Some(args.clone()), None, None, None)
+        .await;
+    for g in groups {
+        calimero_log::testing::release_apply(&dir, g);
+    }
+    assert!(answered.is_err(), "ran on a state that cannot be judged");
+    assert_eq!(
+        p.stored("behind").await,
+        Value::Null,
+        "the calendar ran it as the plugin"
+    );
+    // Caught up, the same call runs, as the app: this release lists nothing.
+    let _r = who_call(&at_leader, &source, "callWho", args).await;
+    assert_eq!(p.stored("behind").await, json!(p.as_app()));
+}
+
 /// A release recorded before its methods were kept is judged by its manifest: the declared
 /// method is refused, the undeclared one runs as the app.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

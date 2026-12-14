@@ -768,7 +768,7 @@ fn calling_state(uses: Value) -> crate::system::SystemState {
         }
         let version = serde_json::from_value(json!({
             "version": "1.0.0", "mpk": "", "mpkSize": 0, "source": "upload",
-            "services": {}, "installedBy": "alice", "installedAt": 0,
+            "services": { "": format!("bundle-{id}") }, "installedBy": "alice", "installedAt": 0,
             "uses": if id == "src" { uses.clone() } else { json!({}) },
         }))
         .unwrap();
@@ -834,4 +834,23 @@ fn only_a_delegation_refusal_hands_its_details_to_the_guest() {
         .with_details(json!({ "target": "t", "method": "m" }));
     let said: Value = serde_json::from_str(&refusal_text(&delegation)).unwrap();
     assert_eq!(said["details"], json!({ "target": "t", "method": "m" }));
+}
+
+/// An outbox row records what the release that ran lists: a state whose release is another
+/// (an upgrade since the run, or a replica behind it) says nothing, so the delivery reads it.
+#[test]
+fn an_outbox_row_records_the_declaration_only_of_the_release_that_ran() {
+    let s = calling_state(json!({
+        "cal": { "package": "dst", "range": "^1", "methods": ["send"] },
+    }));
+    assert_eq!(
+        declared_in(&s, "src", "dst", "send", "bundle-src"),
+        Some(true)
+    );
+    assert_eq!(
+        declared_in(&s, "src", "dst", "read", "bundle-src"),
+        Some(false)
+    );
+    assert_eq!(declared_in(&s, "src", "dst", "read", "bundle-older"), None);
+    assert_eq!(declared_in(&s, "src", "dst", "send", "bundle-older"), None);
 }
