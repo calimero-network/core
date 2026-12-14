@@ -699,6 +699,25 @@ async fn a_flood_of_strangers_identified_handshakes_leaves_peers_their_own() {
     );
 }
 
+/// One client flooding anonymous handshakes does not keep an honest
+/// anonymous client from opening its session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_flood_of_anonymous_handshakes_leaves_an_honest_client_its_session() {
+    let (url, transport, _h) = serve(SealedOptions::default()).await;
+    let http = reqwest::Client::new();
+    let handshake = url.join("sealed/handshake").unwrap();
+    let body = [&[2u8][..], &transport.public_key(), &[0u8; 48]].concat();
+    let flooders = flood(&http, &handshake, body).await;
+
+    let honest = Client::with_key(url.clone(), http.clone(), transport.public_key());
+    let req = http.get(url.join("caller").unwrap()).build().unwrap();
+    let outcome = honest.execute(req).await.map(|r| r.status());
+    for flooder in flooders {
+        flooder.abort();
+    }
+    assert_eq!(outcome.unwrap(), 200);
+}
+
 const SALT: &[u8] = b"salt";
 const INFO: &[u8] = b"info";
 
