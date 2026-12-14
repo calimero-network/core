@@ -7,42 +7,42 @@ import XCTest
 final class InMemoryAppBackendGapsTests: XCTestCase {
     private struct Seeded {
         let backend: InMemoryAppBackend
-        let namespace: String
+        let organization: String
         let group: String
-        let context: String
+        let instance: String
     }
 
     private func seeded() async throws -> Seeded {
         let backend = InMemoryAppBackend()
-        let namespace = try await backend.foundNamespace(name: "Team").namespaceId
-        let group = try await backend.createSubgroup(namespaceId: namespace, name: "boards", isPublic: true)
-        let context = try await backend.createContext(
+        let organization = try await backend.foundOrganization(name: "Team").orgId
+        let group = try await backend.createTeam(orgId: organization, name: "boards", isPublic: true)
+        let instance = try await backend.createInstance(
             groupId: group, applicationId: backend.applicationId, name: "Roadmap", initArgs: [:])
-        return Seeded(backend: backend, namespace: namespace, group: group, context: context)
+        return Seeded(backend: backend, organization: organization, group: group, instance: instance)
     }
 
-    func testContextsAndGroupsCarryTheirNames() async throws {
+    func testInstancesAndGroupsCarryTheirNames() async throws {
         let seed = try await seeded()
-        let (backend, namespace, group, context) = (seed.backend, seed.namespace, seed.group, seed.context)
+        let (backend, organization, group, instance) = (seed.backend, seed.organization, seed.group, seed.instance)
 
-        let entries = try await backend.listContextEntries(groupId: group)
-        XCTAssertEqual(entries, [AppContextEntry(id: context, name: "Roadmap")])
-        let contextMeta = try await backend.contextMetadata(groupId: group, contextId: context)
-        XCTAssertEqual(contextMeta, AppMetadata(name: "Roadmap"))
+        let entries = try await backend.listInstanceEntries(groupId: group)
+        XCTAssertEqual(entries, [AppInstanceEntry(id: instance, name: "Roadmap")])
+        let instanceMeta = try await backend.instanceMetadata(groupId: group, instanceId: instance)
+        XCTAssertEqual(instanceMeta, AppMetadata(name: "Roadmap"))
         let groupMeta = try await backend.groupMetadata(groupId: group)
         XCTAssertEqual(groupMeta?.name, "boards")
         let unknown = try await backend.groupMetadata(groupId: "nope")
         XCTAssertNil(unknown)
 
-        try await backend.setContextName(groupId: group, contextId: context, name: "Q3")
+        try await backend.setInstanceName(groupId: group, instanceId: instance, name: "Q3")
         try await backend.setGroupName(groupId: group, name: "planning")
-        try await backend.setGroupName(groupId: namespace, name: "Crew")
-        let renamed = try await backend.listContextEntries(groupId: group)
+        try await backend.setGroupName(groupId: organization, name: "Crew")
+        let renamed = try await backend.listInstanceEntries(groupId: group)
         XCTAssertEqual(renamed.first?.name, "Q3")
-        let subgroups = try await backend.listSubgroups(namespaceId: namespace)
-        XCTAssertEqual(subgroups.first?.name, "planning")
-        let namespaces = try await backend.listNamespaces()
-        XCTAssertEqual(namespaces.first?.name, "Crew")
+        let teams = try await backend.listTeams(orgId: organization)
+        XCTAssertEqual(teams.first?.name, "planning")
+        let organizations = try await backend.listOrganizations()
+        XCTAssertEqual(organizations.first?.name, "Crew")
         do {
             try await backend.setGroupName(groupId: "nope", name: "x")
             XCTFail("an unknown group")
@@ -51,16 +51,16 @@ final class InMemoryAppBackendGapsTests: XCTestCase {
 
     func testMembersRolesAndNames() async throws {
         let seed = try await seeded()
-        let (backend, namespace) = (seed.backend, seed.namespace)
+        let (backend, organization) = (seed.backend, seed.organization)
         let bob = String(repeating: "b0", count: 32)
-        let founder = try await backend.listMembers(groupId: namespace)
+        let founder = try await backend.listMembers(groupId: organization)
         XCTAssertEqual(founder, [AppMember(identity: backend.account, role: "Admin")])
         XCTAssertTrue(founder[0].isAdmin)
 
-        backend.groupMembers[namespace, default: []].append(AppMember(identity: bob, role: "Member", name: "Bob"))
-        try await backend.setMemberName(groupId: namespace, name: "Ana")
-        try await backend.setMemberRole(groupId: namespace, identity: bob, role: .readOnly)
-        var members = try await backend.listMembers(groupId: namespace)
+        backend.groupMembers[organization, default: []].append(AppMember(identity: bob, role: "Member", name: "Bob"))
+        try await backend.setMemberName(groupId: organization, name: "Ana")
+        try await backend.setMemberRole(groupId: organization, identity: bob, role: .readOnly)
+        var members = try await backend.listMembers(groupId: organization)
         XCTAssertEqual(
             members,
             [
@@ -68,49 +68,49 @@ final class InMemoryAppBackendGapsTests: XCTestCase {
                 AppMember(identity: bob, role: "ReadOnly", name: "Bob"),
             ])
 
-        try await backend.removeMember(groupId: namespace, identity: bob)
-        members = try await backend.listMembers(groupId: namespace)
+        try await backend.removeMember(groupId: organization, identity: bob)
+        members = try await backend.listMembers(groupId: organization)
         XCTAssertEqual(members.map(\.identity), [backend.account])
         do {
-            try await backend.setMemberRole(groupId: namespace, identity: bob, role: .admin)
+            try await backend.setMemberRole(groupId: organization, identity: bob, role: .admin)
             XCTFail("not a member any more")
         } catch AccountError.invalidInput {}
     }
 
     func testJoiningMakesTheAccountAMember() async throws {
         let backend = InMemoryAppBackend()
-        let namespace = String(repeating: "7d", count: 32)
-        _ = try await backend.joinNamespace(
-            namespaceId: namespace, invitation: InMemoryAppBackend.invitation(namespaceId: namespace))
-        let members = try await backend.listMembers(groupId: namespace)
+        let organization = String(repeating: "7d", count: 32)
+        _ = try await backend.joinOrganization(
+            orgId: organization, invitation: InMemoryAppBackend.invitation(orgId: organization))
+        let members = try await backend.listMembers(groupId: organization)
         XCTAssertEqual(members, [AppMember(identity: backend.account, role: "Member")])
     }
 
     func testLeavingAndDeleting() async throws {
         let seed = try await seeded()
-        let (backend, namespace, group, context) = (seed.backend, seed.namespace, seed.group, seed.context)
-        try await backend.leaveSubgroup(groupId: group)
-        var member = try await backend.isMember(contextId: context)
-        XCTAssertFalse(member, "leaving a subgroup leaves its contexts")
-        var subgroups = try await backend.listSubgroups(namespaceId: namespace)
-        XCTAssertEqual(subgroups.map(\.groupId), [group], "an open subgroup stays listed")
+        let (backend, organization, group, instance) = (seed.backend, seed.organization, seed.group, seed.instance)
+        try await backend.leaveTeam(groupId: group)
+        var member = try await backend.isMember(instanceId: instance)
+        XCTAssertFalse(member, "leaving a team leaves its instances")
+        var teams = try await backend.listTeams(orgId: organization)
+        XCTAssertEqual(teams.map(\.groupId), [group], "an open team stays listed")
 
-        try await backend.joinContext(contextId: context)
-        try await backend.removeContext(groupId: group, contextId: context)
-        let left = try await backend.listContexts(groupId: group)
+        try await backend.joinInstance(instanceId: instance)
+        try await backend.removeInstance(groupId: group, instanceId: instance)
+        let left = try await backend.listInstances(groupId: group)
         XCTAssertEqual(left, [])
-        member = try await backend.isMember(contextId: context)
+        member = try await backend.isMember(instanceId: instance)
         XCTAssertFalse(member)
 
-        try await backend.deleteSubgroup(groupId: group)
-        subgroups = try await backend.listSubgroups(namespaceId: namespace)
-        XCTAssertEqual(subgroups, [])
+        try await backend.deleteTeam(groupId: group)
+        teams = try await backend.listTeams(orgId: organization)
+        XCTAssertEqual(teams, [])
 
-        try await backend.leaveNamespace(namespaceId: namespace)
-        let namespaces = try await backend.listNamespaces()
-        XCTAssertEqual(namespaces, [])
-        XCTAssertEqual(backend.groupMembers[namespace], [])
-        XCTAssertTrue(backend.log.contains("leaveNamespace \(namespace)"))
+        try await backend.leaveOrganization(orgId: organization)
+        let organizations = try await backend.listOrganizations()
+        XCTAssertEqual(organizations, [])
+        XCTAssertEqual(backend.groupMembers[organization], [])
+        XCTAssertTrue(backend.log.contains("leaveOrganization \(organization)"))
     }
 
     func testABackendOfAnAppsOwnRefusesTheNewCallsByName() async {
@@ -126,38 +126,38 @@ final class InMemoryAppBackendGapsTests: XCTestCase {
     }
 
     func testABoundContractIsWhatAGeneratedClientCalls() {
-        let calling: any ContextContractCalling = RecordingContextContract().bound(to: "ctx")
-        XCTAssertEqual((calling as? BoundContextContract)?.contextId, "ctx")
+        let calling: any InstanceContractCalling = RecordingInstanceContract().bound(to: "ctx")
+        XCTAssertEqual((calling as? BoundInstanceContract)?.instanceId, "ctx")
     }
 }
 
 /// A backend written before the names, blobs and members calls: the defaults keep it conforming.
-private struct MinimalBackend: MeroAppBackend {
+private struct MinimalBackend: MeroInstanceBackend {
     let account = ""
-    var contract: any ContextContract { SignedOutContextContract() }
+    var contract: any InstanceContract { SignedOutInstanceContract() }
     let hasRelay = false
     let canSubscribe = false
-    func listNamespaces() async throws -> [AppNamespace] { [] }
-    func listSubgroups(namespaceId: String) async throws -> [AppSubgroup] { [] }
-    func listContexts(groupId: String) async throws -> [String] { [] }
-    func isMember(contextId: String) async throws -> Bool { false }
-    func joinContext(contextId: String) async throws {}
-    func foundNamespace(name: String) async throws -> AppFoundedNamespace {
-        AppFoundedNamespace(namespaceId: "", haEnabled: false)
+    func listOrganizations() async throws -> [Organization] { [] }
+    func listTeams(orgId: String) async throws -> [Team] { [] }
+    func listInstances(groupId: String) async throws -> [String] { [] }
+    func isMember(instanceId: String) async throws -> Bool { false }
+    func joinInstance(instanceId: String) async throws {}
+    func foundOrganization(name: String) async throws -> AppFoundedOrganization {
+        AppFoundedOrganization(orgId: "", haEnabled: false)
     }
-    func createSubgroup(namespaceId: String, name: String, isPublic: Bool) async throws -> String { "" }
-    func createContext(
+    func createTeam(orgId: String, name: String, isPublic: Bool) async throws -> String { "" }
+    func createInstance(
         groupId: String, applicationId: String, name: String, initArgs: JSONValue
     ) async throws
         -> String
     { "" }
-    func createInvitation(namespaceId: String) async throws -> SignedGroupOpenInvitation {
-        InMemoryAppBackend.invitation(namespaceId: namespaceId)
+    func createInvitation(orgId: String) async throws -> SignedGroupOpenInvitation {
+        InMemoryAppBackend.invitation(orgId: orgId)
     }
-    func joinNamespace(namespaceId: String, invitation: SignedGroupOpenInvitation) async throws -> AppJoinedNamespace {
-        AppJoinedNamespace(namespaceId: namespaceId, published: false, nodeURL: "")
+    func joinOrganization(orgId: String, invitation: SignedGroupOpenInvitation) async throws -> AppJoinedOrganization {
+        AppJoinedOrganization(orgId: orgId, published: false, nodeURL: "")
     }
-    func events(contextId: String) -> AsyncThrowingStream<AppContextEvent, Error> {
+    func events(instanceId: String) -> AsyncThrowingStream<AppInstanceEvent, Error> {
         AsyncThrowingStream { $0.finish() }
     }
 }

@@ -3,21 +3,21 @@ import MeroAPI
 import MeroKit
 import OpenAPIRuntime
 
-/// ``MeroAppBackend`` over a signed-in ``CalimeroClient``: Calimero 1.0's
+/// ``MeroInstanceBackend`` over a signed-in ``CalimeroClient``: Calimero 1.0's
 /// orgs, teams and app instances under the app layer's names.
 /// (== Kotlin `com.calimero.mero.compose.CalimeroAppBackend`.)
 ///
 /// | Backend call | Node route |
 /// | --- | --- |
-/// | ``listNamespaces()`` | `GET /auth/me` (orgs), `GET /orgs/{org}` (metadata, members), `GET /apps?package=` |
-/// | ``listSubgroups(namespaceId:)`` | `GET /orgs/{org}` (teams but the package's app team), `GET /orgs/{org}/teams/{team}` (apps) |
-/// | ``listContexts(groupId:)`` | a team's apps; an org's apps in no team or the package's app team (`GET /apps`) |
-/// | ``isMember(contextId:)`` / ``joinContext(contextId:)`` | `GET /apps/{app}` (reachable or `NotFound`) |
-/// | ``foundNamespace(name:)`` | `POST /orgs`, `POST /orgs/{org}/metadata {package, name}` |
-/// | ``createSubgroup(namespaceId:name:isPublic:)`` | `POST /orgs/{org}/teams {join: everyone \| invite, parent: the app team}` |
-/// | ``createContext(groupId:applicationId:name:initArgs:)`` / ``createServiceContext(groupId:applicationId:service:name:initArgs:)`` | `POST /apps {package (+ service) \| bundle, org, grants: [team \| the app team \| org], initArgs}` |
-/// | ``createInvitation(namespaceId:)`` / ``joinNamespace(namespaceId:invitation:)`` | `POST /orgs/{org}/invites {teams: the app team}`, `POST /invites/{token}/redeem` |
-/// | ``events(contextId:)`` | `GET /apps/{app}/events` (sealed SSE) |
+/// | ``listOrganizations()`` | `GET /auth/me` (orgs), `GET /orgs/{org}` (metadata, members), `GET /apps?package=` |
+/// | ``listTeams(orgId:)`` | `GET /orgs/{org}` (teams but the package's app team), `GET /orgs/{org}/teams/{team}` (apps) |
+/// | ``listInstances(groupId:)`` | a team's apps; an org's apps in no team or the package's app team (`GET /apps`) |
+/// | ``isMember(instanceId:)`` / ``joinInstance(instanceId:)`` | `GET /apps/{app}` (reachable or `NotFound`) |
+/// | ``foundOrganization(name:)`` | `POST /orgs`, `POST /orgs/{org}/metadata {package, name}` |
+/// | ``createTeam(orgId:name:isPublic:)`` | `POST /orgs/{org}/teams {join: everyone \| invite, parent: the app team}` |
+/// | ``createInstance(groupId:applicationId:name:initArgs:)`` / ``createServiceInstance(groupId:applicationId:service:name:initArgs:)`` | `POST /apps {package (+ service) \| bundle, org, grants: [team \| the app team \| org], initArgs}` |
+/// | ``createInvitation(orgId:)`` / ``joinOrganization(orgId:invitation:)`` | `POST /orgs/{org}/invites {teams: the app team}`, `POST /invites/{token}/redeem` |
+/// | ``events(instanceId:)`` | `GET /apps/{app}/events` (sealed SSE) |
 /// | contract `query` / `execute` | `POST /apps/{app}/views` / `POST /apps/{app}/intents` |
 /// | names | org: metadata `name`; team: its name; app: metadata `name` (else its name) |
 /// | members | `GET /orgs/{org}` / team; `POST …/members`, `DELETE …/members/{account}` |
@@ -27,8 +27,8 @@ import OpenAPIRuntime
 /// throw ``PasskeyRequired``.
 ///
 /// With ``consent`` (a session bound to the package, which the node refuses
-/// organization routes), ``foundNamespace(name:)``, ``createInvitation(namespaceId:)``
-/// and ``joinNamespace(namespaceId:invitation:)`` are approved on the node's
+/// organization routes), ``foundOrganization(name:)``, ``createInvitation(orgId:)``
+/// and ``joinOrganization(orgId:invitation:)`` are approved on the node's
 /// consent page instead (`createOrg`, `createInvite`, `acceptInvite`), with
 /// the same answers. Declining throws ``OrgConsentNotApproved``.
 ///
@@ -37,11 +37,11 @@ import OpenAPIRuntime
 /// instances reach it, invites name it, and teams are made under it.
 ///
 /// A `groupId` is `"{orgId}/{teamId}"` for a team (``teamGroupId(org:team:)``)
-/// or an org id for the org itself, as a namespace's root group was.
-public final class CalimeroAppBackend: MeroAppBackend, Sendable {
+/// or an org id for the org itself, as a organization's root group was.
+public final class CalimeroAppBackend: MeroInstanceBackend, Sendable {
     public let account: String
     public let client: CalimeroClient
-    public let contract: any ContextContract
+    public let contract: any InstanceContract
     /// The app's package: what an org is founded for and an app instance created from.
     public let packageName: String
     /// The package version new app instances run; the latest when `nil`.
@@ -64,7 +64,7 @@ public final class CalimeroAppBackend: MeroAppBackend, Sendable {
         self.account = account
         self.packageName = packageName
         self.packageVersion = packageVersion
-        contract = CloudContextContract(client: client)
+        contract = CloudInstanceContract(client: client)
     }
 
     // MARK: Reads
@@ -151,44 +151,44 @@ public final class CalimeroAppBackend: MeroAppBackend, Sendable {
         return (ref.org, ref.team)
     }
 
-    public func listNamespaces() async throws -> [AppNamespace] {
+    public func listOrganizations() async throws -> [Organization] {
         let orgs = try await accountInfo().orgs
         let running = packageName.isEmpty ? [] : Set(try await fetchApps(package: packageName).compactMap(\.org))
-        var out: [AppNamespace] = []
+        var out: [Organization] = []
         for membership in orgs {
             let org = try await fetchOrg(membership.orgId)
             let mine = org.metadata["package"]?.stringValue == packageName || running.contains(org.orgId)
             guard packageName.isEmpty || mine else { continue }
             out.append(
-                AppNamespace(
+                Organization(
                     id: org.orgId, name: org.metadata["name"]?.stringValue ?? org.name, applicationId: packageName,
                     memberCount: org.members.count))
         }
         return out
     }
 
-    public func listSubgroups(namespaceId: String) async throws -> [AppSubgroup] {
-        let org = try await fetchOrg(namespaceId)
+    public func listTeams(orgId: String) async throws -> [Team] {
+        let org = try await fetchOrg(orgId)
         // The package's app team is the org's own place for the app (its
-        // instances are listed with the org's, ``listContextEntries(groupId:)``).
+        // instances are listed with the org's, ``listInstanceEntries(groupId:)``).
         let own = appTeam(org)
-        var out: [AppSubgroup] = []
+        var out: [Team] = []
         for team in org.teams.values.sorted(by: { $0.name < $1.name }) where team.teamId != own {
-            let apps = (try? await fetchTeam(namespaceId, team.teamId).apps.map(\.appId)) ?? []
+            let apps = (try? await fetchTeam(orgId, team.teamId).apps.map(\.appId)) ?? []
             out.append(
-                AppSubgroup(
-                    groupId: teamGroupId(org: namespaceId, team: team.teamId), name: team.name, contextIds: apps))
+                Team(
+                    groupId: teamGroupId(org: orgId, team: team.teamId), name: team.name, instanceIds: apps))
         }
         return out
     }
 
-    public func listContexts(groupId: String) async throws -> [String] {
+    public func listInstances(groupId: String) async throws -> [String] {
         try await listedApps(groupId).map(\.id)
     }
 
-    public func listContextEntries(groupId: String) async throws -> [AppContextEntry] {
+    public func listInstanceEntries(groupId: String) async throws -> [AppInstanceEntry] {
         let listed = try await listedApps(groupId)
-        // A name set with `setContextName` is the app's metadata `name`, which
+        // A name set with `setInstanceName` is the app's metadata `name`, which
         // no listing carries: each app's own record does.
         let named = await withTaskGroup(of: (String, String?).self) { group in
             for app in listed {
@@ -198,7 +198,7 @@ public final class CalimeroAppBackend: MeroAppBackend, Sendable {
             for await (id, name) in group { if let name { out[id] = name } }
             return out
         }
-        return listed.map { AppContextEntry(id: $0.id, name: named[$0.id] ?? $0.name) }
+        return listed.map { AppInstanceEntry(id: $0.id, name: named[$0.id] ?? $0.name) }
     }
 
     /// The apps directly in `groupId`, with the names they were created with.
@@ -222,32 +222,32 @@ public final class CalimeroAppBackend: MeroAppBackend, Sendable {
         return listed
     }
 
-    public func isMember(contextId: String) async throws -> Bool {
+    public func isMember(instanceId: String) async throws -> Bool {
         do {
-            _ = try await appRecord(contextId)
+            _ = try await appRecord(instanceId)
             return true
         } catch is NotFound {
             return false
         }
     }
 
-    public func joinContext(contextId: String) async throws {
-        _ = try await appRecord(contextId)
+    public func joinInstance(instanceId: String) async throws {
+        _ = try await appRecord(instanceId)
     }
 
-    public func foundNamespace(name: String) async throws -> AppFoundedNamespace {
+    public func foundOrganization(name: String) async throws -> AppFoundedOrganization {
         if let consent {
             let result = try await Self.approved(consent.decide { .createOrg(name: name, returnTo: $0) })
             guard let org = result.orgId else { throw Self.noOutcome(result) }
             // A session bound to the package may be refused the metadata
             // write; the org is then listed by the app instances it runs.
             let named = try? await setMetadata(org: org, name: name)
-            return AppFoundedNamespace(
-                namespaceId: org, nameError: named == nil ? "the workspace name could not be saved" : nil)
+            return AppFoundedOrganization(
+                orgId: org, nameError: named == nil ? "the workspace name could not be saved" : nil)
         }
         let org = try await client.orgs.create(name: name).orgId
         try await setMetadata(org: org, name: name)
-        return AppFoundedNamespace(namespaceId: org)
+        return AppFoundedOrganization(orgId: org)
     }
 
     func setMetadata(org: String, name: String) async throws {
@@ -267,20 +267,20 @@ public final class CalimeroAppBackend: MeroAppBackend, Sendable {
         AccountError.protocolViolation("an approved \(result.kind) answered no outcome")
     }
 
-    public func createSubgroup(namespaceId: String, name: String, isPublic: Bool) async throws -> String {
+    public func createTeam(orgId: String, name: String, isPublic: Bool) async throws -> String {
         let join: TeamJoin = isPublic ? .everyone : .invite
         // Under the package's app team when the org has one: a session bound
         // to the package makes teams there only.
-        let parent = appTeam(try await fetchOrg(namespaceId))
+        let parent = appTeam(try await fetchOrg(orgId))
         let team = try await client.orgs.teamCreate(
-            org: namespaceId, name: name, parent: parent, join: join.generated
+            org: orgId, name: name, parent: parent, join: join.generated
         ).teamId
-        return teamGroupId(org: namespaceId, team: team)
+        return teamGroupId(org: orgId, team: team)
     }
 
     /// `applicationId` is a package (`package#service` for one service of a
     /// multi-service package), a bundle hash (dev clusters), or empty for the app's own package.
-    public func createContext(
+    public func createInstance(
         groupId: String, applicationId: String, name: String, initArgs: JSONValue
     ) async throws -> String {
         let place = locate(groupId)
@@ -306,23 +306,23 @@ public final class CalimeroAppBackend: MeroAppBackend, Sendable {
             name, source: source, org: place.org, grants: [team.map { .team($0) } ?? .org], initArgs: initArgs)
     }
 
-    public func createServiceContext(
+    public func createServiceInstance(
         groupId: String, applicationId: String, service: String, name: String, initArgs: JSONValue
     ) async throws -> String {
-        try await createContext(
+        try await createInstance(
             groupId: groupId, applicationId: "\(applicationId.isEmpty ? packageName : applicationId)#\(service)",
             name: name, initArgs: initArgs)
     }
 
-    public func createInvitation(namespaceId: String) async throws -> OrgInvitation {
-        let org = try? await fetchOrg(namespaceId)
+    public func createInvitation(orgId: String) async throws -> OrgInvitation {
+        let org = try? await fetchOrg(orgId)
         return OrgInvitation(
-            namespaceId: namespaceId,
-            token: try await invite(namespaceId, appTeam: org.flatMap(appTeam)),
+            orgId: orgId,
+            token: try await invite(orgId, appTeam: org.flatMap(appTeam)),
             name: org.map { $0.metadata["name"]?.stringValue ?? $0.name })
     }
 
-    public func joinNamespace(namespaceId: String, invitation: OrgInvitation) async throws -> AppJoinedNamespace {
+    public func joinOrganization(orgId: String, invitation: OrgInvitation) async throws -> AppJoinedOrganization {
         let token = invitation.token
         let org: String
         if let consent {
@@ -332,18 +332,18 @@ public final class CalimeroAppBackend: MeroAppBackend, Sendable {
         } else {
             org = try await client.orgs.inviteRedeem(token: token).org
         }
-        return AppJoinedNamespace(
-            namespaceId: org.isEmpty ? namespaceId : org, published: true, nodeURL: await client.nodeUrl)
+        return AppJoinedOrganization(
+            orgId: org.isEmpty ? orgId : org, published: true, nodeURL: await client.nodeUrl)
     }
 
-    public func events(contextId: String) -> AsyncThrowingStream<AppContextEvent, Error> {
-        let source = client.events(contextId)
+    public func events(instanceId: String) -> AsyncThrowingStream<AppInstanceEvent, Error> {
+        let source = client.events(instanceId)
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
                     for try await event in source {
                         continuation.yield(
-                            AppContextEvent(contextId: contextId, kind: event.kind, data: event.data, id: event.id))
+                            AppInstanceEvent(instanceId: instanceId, kind: event.kind, data: event.data, id: event.id))
                     }
                     continuation.finish()
                 } catch {
@@ -366,8 +366,8 @@ public final class CalimeroAppBackend: MeroAppBackend, Sendable {
         return Self.metadata(org.metadata, name: org.name)
     }
 
-    public func contextMetadata(groupId: String, contextId: String) async throws -> AppMetadata? {
-        let app = try await appRecord(contextId)
+    public func instanceMetadata(groupId: String, instanceId: String) async throws -> AppMetadata? {
+        let app = try await appRecord(instanceId)
         return Self.metadata(app["metadata"] ?? .null, name: app["name"]?.stringValue)
     }
 
@@ -384,11 +384,11 @@ public final class CalimeroAppBackend: MeroAppBackend, Sendable {
         _ = try await client.orgs.metadata(org: place.org, metadata: orgMetadata)
     }
 
-    public func setContextName(groupId: String, contextId: String, name: String) async throws {
-        var metadata = try await appRecord(contextId)["metadata"]?.objectValue ?? [:]
+    public func setInstanceName(groupId: String, instanceId: String, name: String) async throws {
+        var metadata = try await appRecord(instanceId)["metadata"]?.objectValue ?? [:]
         metadata["name"] = .string(name)
         let appMetadata = try OpenAPIValueContainer(JSONValue.object(metadata))
-        _ = try await client.apps.metadata(app: contextId, metadata: appMetadata)
+        _ = try await client.apps.metadata(app: instanceId, metadata: appMetadata)
     }
 
     /// A record's name (its metadata's `name`, else `fallback`) and its other string fields.
@@ -402,26 +402,26 @@ public final class CalimeroAppBackend: MeroAppBackend, Sendable {
 
     // MARK: Leaving and deleting
 
-    public func leaveNamespace(namespaceId: String) async throws {
-        let approval = try approver("leaveNamespace")
+    public func leaveOrganization(orgId: String) async throws {
+        let approval = try approver("leaveOrganization")
         _ = try await client.orgs.removeMember(
-            org: namespaceId, account: account, passkey: approval)
+            org: orgId, account: account, passkey: approval)
     }
 
-    public func leaveSubgroup(groupId: String) async throws {
+    public func leaveTeam(groupId: String) async throws {
         let place = locate(groupId)
         guard let team = place.team else {
-            let approval = try approver("leaveSubgroup")
+            let approval = try approver("leaveTeam")
             _ = try await client.orgs.removeMember(
                 org: place.org, account: account, passkey: approval)
             return
         }
-        let approval = try approver("leaveSubgroup")
+        let approval = try approver("leaveTeam")
         _ = try await client.orgs.teamRemoveMember(
             org: place.org, team: team, account: account, passkey: approval)
     }
 
-    public func deleteSubgroup(groupId: String) async throws {
+    public func deleteTeam(groupId: String) async throws {
         let place = locate(groupId)
         guard let team = place.team else {
             throw AccountError.invalidInput("\(groupId) is an organization, not a team")
@@ -429,8 +429,8 @@ public final class CalimeroAppBackend: MeroAppBackend, Sendable {
         _ = try await client.orgs.teamDelete(org: place.org, team: team)
     }
 
-    public func removeContext(groupId: String, contextId: String) async throws {
-        _ = try await client.apps.delete(app: contextId)
+    public func removeInstance(groupId: String, instanceId: String) async throws {
+        _ = try await client.apps.delete(app: instanceId)
     }
 
     // MARK: Members

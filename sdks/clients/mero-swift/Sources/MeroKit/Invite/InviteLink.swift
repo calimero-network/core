@@ -5,7 +5,7 @@ import Foundation
 /// A native app is a client of a node that runs on a computer, so the *link* is
 /// not something the phone opens — it is something the phone hands to a person,
 /// who opens it on the machine with the desktop app. There the launcher resolves
-/// the slug, installs the app if it is missing, and joins the namespace. What
+/// the slug, installs the app if it is missing, and joins the organization. What
 /// the phone needs is therefore only two things: build the link, and accept one
 /// that somebody pastes back in.
 ///
@@ -64,8 +64,8 @@ public enum InviteLink {
     /// - Parameter expectedSlug: when given, a link carrying a *different* app's
     ///   slug returns nil instead of its token. Pass your own package id: another
     ///   app's invitation decodes perfectly well, since the payload shape is
-    ///   shared, and redeeming it would join a namespace belonging to that app's
-    ///   context. This mirrors the JS `invitationFromRaw`, which rejects a
+    ///   shared, and redeeming it would join a organization belonging to that app's
+    ///   instance. This mirrors the JS `invitationFromRaw`, which rejects a
     ///   foreign slug for the same reason. Defaults to nil, which accepts any
     ///   slug — the previous behaviour.
     ///

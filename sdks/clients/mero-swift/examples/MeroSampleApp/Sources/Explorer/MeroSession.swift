@@ -14,7 +14,7 @@ import os
 ///   Keychain for that node (a device passkey cannot belong to `localhost`).
 ///
 /// Both go through MeroKitUI's `MeroAppSession`, as the native apps do:
-/// the chat runs on its `MeroAppBackend`.
+/// the chat runs on its `MeroInstanceBackend`.
 @MainActor
 final class MeroSession: ObservableObject {
     struct LogLine: Identifiable {
@@ -111,7 +111,7 @@ final class MeroSession: ObservableObject {
     }()
 
     /// Mirrors the diagnostics log to the unified log. Lines name spaces,
-    /// contexts and accounts, so the text is private: shown with a debugger
+    /// instances and accounts, so the text is private: shown with a debugger
     /// attached, redacted in a device's collected logs.
     private static let logger = Logger(subsystem: "network.calimero.merokit.sample", category: "session")
 

@@ -64,8 +64,8 @@ final class InviteLinkTests: XCTestCase {
 
     func testRejectsALinkCarryingAnotherAppsSlug() {
         // The payload shape is shared across the fleet, so another app's
-        // invitation decodes fine — redeeming it would join a namespace
-        // belonging to that app's context.
+        // invitation decodes fine — redeeming it would join a organization
+        // belonging to that app's instance.
         let link = InviteLink.invitation(token: "THEIRS", slug: "com.calimero.merostream")
         XCTAssertNil(InviteLink.token(fromPasted: link, expectedSlug: "com.calimero.mero-ar"))
     }
