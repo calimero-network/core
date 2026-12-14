@@ -124,7 +124,10 @@ detail.
    `free`. A pinning release names a semver version. A release signed with the development
    key pins its instances to a key everyone holds; only a node that takes
    development releases (`--allow-unsigned-bundles`) installs one, so such a pin
-   is for local testing only.
+   is for local testing only. A key that is rotated or lost does not strand the
+   pinned instances: the old key can hand the package to a new one, or an
+   instance's owner can move it to another package
+   ([When the publisher's key changes](/protocol/upgrades/#when-the-publishers-key-changes)).
 
    One more comes only from the crate's `[package.metadata.calimero]`:
 

@@ -68,6 +68,9 @@ SetReleaseApproval { scope, version, actor, … }
 BindPublisher { signer_id, org, cluster, proof, actor, … }
   → refused unless actor holds APPROVE_RELEASES in org and proof is the
     key's signature over (cluster, org, key, the key's generation)
+HandOverPackage { package, from, to, cluster, proof, actor }
+  → refused unless from is the package's current key, to is another key, and proof is
+    from's signature over (cluster, package, from, to, the package's handover generation)
 InstallPackage { package, signer_id, release }
   → refused if the package is pinned to another signer, or the same
     version is installed with other contents, or the uploader's quota is spent
@@ -396,6 +399,7 @@ An org run is consented once (`StartUpgradeRun { consent }`: `__upgrade_org`, it
 publisher's `__upgrade_published` over every instance of its package); its per-app `UpgradeApp { run
 }` is judged by the run, found in whichever organization keeps it.
 `BindPublisher` carries a passkey consent over the key's current binding generation;
+`UpgradeApp` that moves a pinned instance to another package carries the owner's passkey consent whose `moveLineage` names the target package, version and signer ([Pinned instances](/protocol/upgrades/#pinned-instances));
 `SetReleaseDeadline` the operator's signature (`cluster / __release_deadline / { version, after }`;
 `after: null` lifts it).
 Credentials and memberships carry the person's consent too (`account:<a>`: `__add_passkey {

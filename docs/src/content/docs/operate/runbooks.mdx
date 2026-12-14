@@ -657,6 +657,14 @@ UPGRADE_FAILED`, `MigrationsNotSupported`;
 each failure; `POST /orgs/{org}/upgrades/{run}/retry` runs the failed ones
 again as a new run.
 
+### A pinned instance's publisher key changed
+
+An operator cannot restore a pinned instance to older code, and a broken pinned release is fixed only by its publisher shipping a newer one.
+A publisher who rotates a key hands the package to the new key with a signed statement, and the pinned instances follow with no action from you or the owners.
+When the key is lost, the owner of each instance moves it to a release of the publisher's new package, with their passkey, one instance at a time.
+Neither path is an operator action, and both are `409 FEATURE_NOT_ACTIVE` until the cluster version is 1.0.1
+([When the publisher's key changes](/protocol/upgrades/#when-the-publishers-key-changes)).
+
 ## Rotate the ops token
 
 The token is per node configuration, not cluster state.

@@ -197,6 +197,35 @@ another organization, keeps the record's `lineage`, and its floor only rises.
 
 A pinning release must name a semver version.
 
+#### When the publisher's key changes
+
+A pinned instance follows its package's signing key, so a key that is rotated or lost would strand every instance.
+Two paths move a pinned instance, one for each case.
+
+**A signed handover (a planned rotation).**
+The package's current key signs a statement that hands the package to a new key.
+The statement is six lines: `calimero-package-handover/v1`, this cluster's name, the package, the current key, the new key and the handover generation (`GET /packages/{package}/handover` answers the cluster, the current key and the generation).
+Anyone who may install packages carries it: `POST /packages/{package}/handover { to, publicKey, signature }`.
+The log checks the key's signature, so the statement needs no passkey of the publisher.
+Afterwards releases the new key signs are accepted and the old key's are refused, and every pinned instance of the package follows with no owner action: its record's signer becomes the new key at its next move, and it stays pinned to the package.
+Handovers chain (A to B, then B to C), and each statement names the generation it was signed for, so a replayed handover (A to B again after B to C), one signed by any key but the current one, one that names the current key, one for another package and one for another cluster are refused.
+A package takes at most 16 handovers.
+
+Before signing, check that the new key is one the publisher will sign with: a handover to a key nobody holds cannot be undone.
+A handover does not bind the new key to the publisher's organization ([Bind a package signing key](/operate/admin-api/)): bind it too, or `upgrades: publisher` runs and the organization's view of the package stop at the old key.
+A package an operator manages as a catalog entry stays pinned only while its key is the operator's, so a handover ends that pinning.
+
+**An owner-approved move (a lost key).**
+When the key is lost nothing can sign a handover.
+The new publisher ships its releases under a package of their own (a package cannot change signer while it has versions), and the owner of each instance moves it explicitly: `POST /apps/{app}/upgrade { package, version, moveLineage: true }`.
+The update is red (`movesLineage`): the consent page and the update view name the old package and signer and the new ones, and the owner's passkey statement names the exact target package, version and signer, so a confirmation for one move approves no other.
+The move is per instance and never in bulk: an organization's or publisher's run, an upgrade key, an auto-update and the operator never make it, and neither does the publisher.
+It is forward only: the target's version must be no older than the instance's floor and the release it runs, and the instance is pinned to the new package and its signer from then on, with the floor at the target.
+Below cluster version 1.0.1 it is `409 FEATURE_NOT_ACTIVE`.
+
+An operator cannot restore a pinned instance to older code, and a pinned release that is broken is fixed only by its publisher shipping a newer one.
+A publisher who first declares `lineage = "pinned"` should know that a move into it is always shown as a red update, so each existing instance needs one manual approval.
+
 ## What an upgrade runs
 
 An upgrade is **code only**: the app's state stays as the old code wrote it,
@@ -818,6 +847,8 @@ the cluster's system log; the other nodes go on.
 | `clusterVersion` | `SetClusterVersion` | 1.0.0 |
 | `foundingUntilVoters` | `MarkGroupsFormed` keeps a group's founding voters until `NoteGroupVoters` (an apply rule; nothing refused) | 1.0.0 |
 | `callEgressRows` | an app call's entry carries an egress row (`egressed`) and the apps its files came from (`opened`); a call opening files for a caller outside the organization is refused until it is active | 1.0.1 |
+| `packageHandover` | `HandOverPackage` | 1.0.1 |
+| `lineageMove` | an `UpgradeApp` whose class says `movesLineage` | 1.0.1 |
 | `pageKeyRetention` | a call entry marked `pageKey` keeps a `page:` idempotency key as long as the key it wraps (an apply rule on the mark; nothing refused) | 1.0.1 |
 
 Until every registered node runs a release that brings `callEgressRows`, calls that open a file for a
@@ -868,6 +899,8 @@ Code: `system.rs` (`SystemState::within_lineage`), `system/apps.rs` (`SystemStat
 - `PackageVersion::lineage` records the manifest's `lineage`.
 - `CreateApp` and `UpgradeApp` set `AppRecord::lineage` from the release that governs the instance, and never clear it; the classifier's `pinsLineage` (`Release::pinned`) is judged at apply from `PackageVersion::lineage`.
 - `on_lineage` (package and signer, any order) judges an undo; `ships_on_lineage` and `restores_older` a restore (never below the floor); `imported_lineage` an `ImportHolder`'s record.
+- `HandOverPackage` (`system/packages.rs`) checks the current key's signature over `package_handover_message` and pushes the old key onto `PackageRecord::previous_signers`; `signs_lineage` accepts any of them, and `upgrade_app` rewrites an instance's pin to the key now.
+- `lineage_after` judges a move off the lineage: a person's `UpgradeApp` whose class has `movesLineage`, with `lineageMove` active, to a release of another package no older than the floor; `authorize_upgrade` requires the passkey statement to name `{ package, version, signer }` in `moveLineage`.
 - `within_lineage` runs before the step-up, in `run_upgrade` before `__upgrade` reaches the group, and in `UpgradeApp`'s apply, without an operator exemption.
 
 ### Runtime requirements
