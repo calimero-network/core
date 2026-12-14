@@ -3,7 +3,7 @@
   "info": {
     "title": "Calimero node API",
     "version": "1",
-    "description": "Every route a `merod` node serves, on one HTTP API at its `--listen` address. The route table is `router` in `crates/node/src/api.rs`; this document is generated from the registry next to it (`crates/node/src/api/openapi.rs`), whose tests hold it to that table.\n\n**Requests are sealed.** Only `GET /health` and `GET /attestation` travel in the clear. Every other request goes inside the sealed channel (`calimero-sealed`, wire format v2, Noise NK) to the transport key the node's attestation binds, after the client checked the quote against a mero-tee release it trusts; a TDX node refuses plain requests (a node started with `--dev` accepts them). A generic HTTP tool (curl, Postman, a generated client) therefore reaches only those two routes: use a sealing client (`meroctl`, `calimero-client` for Rust, mero-js `CalimeroClient`, calimero-client-py `CloudClient`), or put such a client's transport under the generated code. The paths, bodies and answers below are what travels inside the channel.\n\n**Errors** answer `{ status, error, message, details? }`: `error` is the code, `details` says more (the challenge of a `412 CONFIRM_REQUIRED`, the statement of a `428 OPERATOR_SIGNATURE_REQUIRED`, `leaderUrl` of a `421 NOT_LEADER`). Each operation lists the codes it raises itself and those its credential implies, per status in `x-calimero-codes` (every error answer is the one `Error` schema); any operation may also answer `400 BAD_REQUEST`, `400 REJECTED`, `421 NOT_LEADER` and `503 UNAVAILABLE`. A request refused before its handler runs has the same shape: a body, query or path parameter that does not parse is `400 BAD_REQUEST`, a body past its limit `413 TOO_LARGE`, a JSON body sent without `Content-Type: application/json` `415 UNSUPPORTED_MEDIA_TYPE`, a path no route has `404 NOT_FOUND` and a method its route does not take `405 METHOD_NOT_ALLOWED`. A route that takes a session may answer `421 WRONG_NODE` (no `details`): try another node. `x-calimero-details` on an error response maps each of its codes that carries `details` to that value's schema, and `x-calimero-error-details` at the root maps every such code: one code, one schema, so a client reads `details` by `error`.\n\n**Retries.** `x-calimero-retry-safe` marks the operations a client may send again after a `503` or a lost answer (`x-calimero-retry-requires` names the body field that makes it so, an idempotency key). The sealed channel's own `503` (`{ error: { code: \"busy\", message } }`, outside the envelope: too many sealed requests or sessions at once; the schema `x-calimero-sealed-refusal` names) carries `Retry-After: 1` on any sealed route, and so does `GET /attestation`'s `503 BUSY` (too many quotes at once); the node's `503 UNAVAILABLE` answers carry none. While the node is under load a handshake's `503` also carries `x-calimero-handshake-cookie`: send the same handshake again once with that header before waiting out the `Retry-After`. `x-calimero-step-up` (with `x-calimero-user-verification`, and `x-calimero-step-up-when` where it applies only sometimes) and `x-calimero-operator` mark the two-round operations below.\n\n**Numbers** that may exceed 2^53 (fuel, bytes) travel as decimal strings; every other integer is `format: int64` (read it into a 64-bit integer), and stays below 2^53.",
+    "description": "Every route a `merod` node serves, on one HTTP API at its `--listen` address. The route table is `router` in `crates/node/src/api.rs`; this document is generated from the registry next to it (`crates/node/src/api/openapi.rs`), whose tests hold it to that table.\n\n**Requests are sealed.** Only `GET /health` and `GET /attestation` travel in the clear. Every other request goes inside the sealed channel (`calimero-sealed`, wire format v2, Noise NK) to the transport key the node's attestation binds, after the client checked the quote against a mero-tee release it trusts; a TDX node refuses plain requests (a node started with `--dev` accepts them). A generic HTTP tool (curl, Postman, a generated client) therefore reaches only those two routes: use a sealing client (`meroctl`, `calimero-client` for Rust, mero-js `CalimeroClient`, calimero-client-py `CloudClient`), or put such a client's transport under the generated code. The paths, bodies and answers below are what travels inside the channel.\n\n**Errors** answer `{ status, error, message, details? }`: `error` is the code, `details` says more (the challenge of a `412 CONFIRM_REQUIRED`, the statement of a `428 OPERATOR_SIGNATURE_REQUIRED`, `leaderUrl` of a `421 NOT_LEADER`). Each operation lists the codes it raises itself and those its credential implies, per status in `x-calimero-codes` (every error answer is the one `Error` schema); any operation may also answer `400 BAD_REQUEST`, `400 REJECTED`, `421 NOT_LEADER` and `503 UNAVAILABLE`. A request refused before its handler runs has the same shape: a body, query or path parameter that does not parse is `400 BAD_REQUEST`, a body past its limit `413 TOO_LARGE`, a JSON body sent without `Content-Type: application/json` `415 UNSUPPORTED_MEDIA_TYPE`, a path no route has `404 NOT_FOUND` and a method its route does not take `405 METHOD_NOT_ALLOWED`. A route that takes a session may answer `421 WRONG_NODE` (no `details`): try another node. `x-calimero-details` on an error response maps each of its codes that carries `details` to that value's schema, and `x-calimero-error-details` at the root maps every such code: one code, one schema, so a client reads `details` by `error`.\n\n**Pages.** A route that lists a collection takes `?cursor=<opaque>&limit=<number>` (`limit` 1 to 100, default 100; else `400 BAD_LIMIT`) and answers `{ items, next }`, with `next` the `cursor` of the next page and `null` on the last. A cursor is opaque: pass back the `next` as given; one the node did not make is `400 BAD_CURSOR`.\n\n**Retries.** `x-calimero-retry-safe` marks the operations a client may send again after a `503` or a lost answer (`x-calimero-retry-requires` names the body field that makes it so, an idempotency key). The sealed channel's own `503` (an `Error` with `error: \"busy\"`, outside the envelope: too many sealed requests or sessions at once) carries `Retry-After: 1` on any sealed route, and so does `GET /attestation`'s `503 BUSY` (too many quotes at once); the node's `503 UNAVAILABLE` answers carry none. `x-calimero-step-up` (with `x-calimero-user-verification`, and `x-calimero-step-up-when` where it applies only sometimes) and `x-calimero-operator` mark the two-round operations below.\n\n**Numbers** that may exceed 2^53 (fuel, bytes) travel as decimal strings; every other integer is `format: int64` (read it into a 64-bit integer), and stays below 2^53.",
     "license": {
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
@@ -88,9 +88,6 @@
     "INIT_FAILED": {
       "$ref": "#/components/schemas/InitFailed"
     },
-    "ORIGIN_PROOF_UNAVAILABLE": {
-      "$ref": "#/components/schemas/RetryAfter"
-    },
     "NOT_LEADER": {
       "$ref": "#/components/schemas/NotLeader"
     },
@@ -139,9 +136,6 @@
     "VERSION_REQUIRED": {
       "$ref": "#/components/schemas/VersionRequired"
     }
-  },
-  "x-calimero-sealed-refusal": {
-    "$ref": "#/components/schemas/SealedRefusal"
   },
   "paths": {
     "/apps": {
@@ -415,6 +409,24 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
             }
           }
         ],
@@ -3386,6 +3398,24 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -5309,7 +5339,7 @@
         ],
         "x-calimero-group": "apps",
         "summary": "Register a web origin for an instance",
-        "description": "By whoever manages the instance (its owner or an admin of its organization), with a passkey step-up over `{ origin, rpId }`. The origin's domain must publish the TXT record `_calimero.{host}` = `calimero-origin=org:{org}`, which the `422 ORIGIN_NOT_PROVEN` names (a `localhost` name needs none; a development node asks for none). A passkey ceremony there opens a session bound to the instance's package that reaches this instance alone; what the account may do in it is the instance's grants'. Answers the origin as registered (the one already there, when the same origin is registered again).\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
+        "description": "By whoever manages the instance (its owner or an admin of its organization), with a passkey step-up over `{ origin, rpId }`. A passkey ceremony there opens a session bound to the instance's package that reaches this instance alone; what the account may do in it is the instance's grants'. Answers the origin as registered (the one already there, when the same origin is registered again).\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
         "security": [
           {
             "session": []
@@ -5499,19 +5529,6 @@
               "WRONG_NODE"
             ]
           },
-          "422": {
-            "description": "`ORIGIN_NOT_PROVEN`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-calimero-codes": [
-              "ORIGIN_NOT_PROVEN"
-            ]
-          },
           "429": {
             "description": "`QUOTA_EXCEEDED`",
             "content": {
@@ -5524,24 +5541,6 @@
             "x-calimero-codes": [
               "QUOTA_EXCEEDED"
             ]
-          },
-          "503": {
-            "description": "`ORIGIN_PROOF_UNAVAILABLE`. `details` of `ORIGIN_PROOF_UNAVAILABLE`: a `RetryAfter`.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-calimero-codes": [
-              "ORIGIN_PROOF_UNAVAILABLE"
-            ],
-            "x-calimero-details": {
-              "ORIGIN_PROOF_UNAVAILABLE": {
-                "$ref": "#/components/schemas/RetryAfter"
-              }
-            }
           }
         }
       },
@@ -6373,6 +6372,24 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -6765,7 +6782,7 @@
         ],
         "x-calimero-group": "apps",
         "summary": "An app's compute runs",
-        "description": "Newest first, `limit` (1 to 100, default 20) at a time; `next` is the `before` of the next page, `null` on the last.\n\n**Who:** whoever the app's grants admit (`anyone`: any signed-in account).",
+        "description": "Newest first.\n\n**Who:** whoever the app's grants admit (`anyone`: any signed-in account).",
         "security": [
           {
             "session": []
@@ -6787,7 +6804,7 @@
             }
           },
           {
-            "name": "limit",
+            "name": "cursor",
             "in": "query",
             "required": false,
             "schema": {
@@ -6795,11 +6812,13 @@
             }
           },
           {
-            "name": "before",
+            "name": "limit",
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
             }
           }
         ],
@@ -10075,7 +10094,7 @@
         ],
         "x-calimero-group": "auth",
         "summary": "What the account's passkeys did",
-        "description": "Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `after` keeps the entries after that Unix second.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend).",
+        "description": "Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend).",
         "security": [
           {
             "session": []
@@ -10085,7 +10104,15 @@
         "x-calimero-sealed": true,
         "parameters": [
           {
-            "name": "after",
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
             "in": "query",
             "required": false,
             "schema": {
@@ -10180,6 +10207,26 @@
         ],
         "x-calimero-who": "signed in (a session or an API key)",
         "x-calimero-sealed": true,
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -10190,6 +10237,19 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "`BAD_REQUEST`: the request is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_REQUEST"
+            ]
           },
           "401": {
             "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
@@ -10796,6 +10856,26 @@
         ],
         "x-calimero-who": "an account holder (a passkey session not bound to an app's frontend)",
         "x-calimero-sealed": true,
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -10806,6 +10886,19 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "`BAD_REQUEST`: the request is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_REQUEST"
+            ]
           },
           "401": {
             "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
@@ -11036,7 +11129,7 @@
         "x-calimero-sealed": true,
         "parameters": [
           {
-            "name": "after",
+            "name": "cursor",
             "in": "query",
             "required": false,
             "schema": {
@@ -13422,6 +13515,26 @@
         ],
         "x-calimero-who": "an account holder (a passkey session not bound to an app's frontend)",
         "x-calimero-sealed": true,
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -13432,6 +13545,19 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "`BAD_REQUEST`: the request is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_REQUEST"
+            ]
           },
           "401": {
             "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
@@ -15624,6 +15750,26 @@
         ],
         "x-calimero-who": "signed in (a session or an API key)",
         "x-calimero-sealed": true,
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -15634,6 +15780,19 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "`BAD_REQUEST`: the request is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_REQUEST"
+            ]
           },
           "401": {
             "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
@@ -17578,7 +17737,7 @@
         "x-calimero-sealed": true,
         "parameters": [
           {
-            "name": "after",
+            "name": "cursor",
             "in": "query",
             "required": false,
             "schema": {
@@ -19345,7 +19504,7 @@
         "x-calimero-sealed": true,
         "parameters": [
           {
-            "name": "after",
+            "name": "cursor",
             "in": "query",
             "required": false,
             "schema": {
@@ -19375,7 +19534,7 @@
             }
           },
           "400": {
-            "description": "`BAD_REQUEST`: the request is malformed",
+            "description": "`BAD_CURSOR`; `BAD_REQUEST`: the request is malformed",
             "content": {
               "application/json": {
                 "schema": {
@@ -19384,6 +19543,7 @@
               }
             },
             "x-calimero-codes": [
+              "BAD_CURSOR",
               "BAD_REQUEST"
             ]
           },
@@ -20231,7 +20391,7 @@
         "x-calimero-sealed": true,
         "parameters": [
           {
-            "name": "after",
+            "name": "cursor",
             "in": "query",
             "required": false,
             "schema": {
@@ -20764,6 +20924,26 @@
         ],
         "x-calimero-who": "the ops token",
         "x-calimero-sealed": true,
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -20774,6 +20954,19 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "`BAD_REQUEST`: the request is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_REQUEST"
+            ]
           },
           "401": {
             "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
@@ -25174,7 +25367,7 @@
             }
           },
           {
-            "name": "after",
+            "name": "cursor",
             "in": "query",
             "required": false,
             "schema": {
@@ -26056,6 +26249,24 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
             }
           }
         ],
@@ -29980,7 +30191,7 @@
         ],
         "x-calimero-group": "orgs",
         "summary": "Updates waiting across an organization's apps",
-        "description": "For its owner and admins (`403` to other members, `404` to anyone else): its apps, by id, at most 50 read per page, that have an update available or a first approval waiting, each as `GET /apps/{app}/update` answers it with the app's `name`; `policy` is the organization's; `next` is the `after` of the next page, `null` at the end.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend).",
+        "description": "For its owner and admins (`403` to other members, `404` to anyone else): its apps, by id, at most 50 read per page, that have an update available or a first approval waiting, each as `GET /apps/{app}/update` answers it with the app's `name`; `policy` is the organization's; a page ends at `limit` updates or the apps read, so it may hold fewer than `limit` with a `next`.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend).",
         "security": [
           {
             "session": []
@@ -29998,11 +30209,21 @@
             }
           },
           {
-            "name": "after",
+            "name": "cursor",
             "in": "query",
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
             }
           }
         ],
@@ -31025,7 +31246,7 @@
         ],
         "x-calimero-group": "packages",
         "summary": "Register a frontend origin",
-        "description": "By whoever manages the package, with a passkey step-up over the change, once the origin's domain publishes the TXT record `_calimero.{host}` = `calimero-origin=package:{package}` (a `localhost` name needs none; a development node asks for none). Answers the origin as registered (the one already there, when the same origin is registered again).\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
+        "description": "By whoever manages the package, with a passkey step-up over the change. Answers the origin as registered (the one already there, when the same origin is registered again).\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
         "security": [
           {
             "session": []
@@ -31185,19 +31406,6 @@
               "WRONG_NODE"
             ]
           },
-          "422": {
-            "description": "`ORIGIN_NOT_PROVEN`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-calimero-codes": [
-              "ORIGIN_NOT_PROVEN"
-            ]
-          },
           "429": {
             "description": "`QUOTA_EXCEEDED`",
             "content": {
@@ -31210,24 +31418,6 @@
             "x-calimero-codes": [
               "QUOTA_EXCEEDED"
             ]
-          },
-          "503": {
-            "description": "`ORIGIN_PROOF_UNAVAILABLE`. `details` of `ORIGIN_PROOF_UNAVAILABLE`: a `RetryAfter`.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-calimero-codes": [
-              "ORIGIN_PROOF_UNAVAILABLE"
-            ],
-            "x-calimero-details": {
-              "ORIGIN_PROOF_UNAVAILABLE": {
-                "$ref": "#/components/schemas/RetryAfter"
-              }
-            }
           }
         }
       },
@@ -31624,6 +31814,26 @@
         ],
         "x-calimero-who": "signed in (a session or an API key)",
         "x-calimero-sealed": true,
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -31634,6 +31844,19 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "`BAD_REQUEST`: the request is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_REQUEST"
+            ]
           },
           "401": {
             "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
@@ -34075,15 +34298,22 @@
       "AppInviteList": {
         "type": "object",
         "properties": {
-          "invites": {
+          "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/AppInviteView"
             }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
-          "invites"
+          "items",
+          "next"
         ],
         "description": "`GET /apps/{app}/invites`: the instance's invites."
       },
@@ -34170,15 +34400,22 @@
       "AppList": {
         "type": "object",
         "properties": {
-          "apps": {
+          "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/AppEntry"
             }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
-          "apps"
+          "items",
+          "next"
         ],
         "description": "`GET /apps`: the instances the caller reaches."
       },
@@ -34469,7 +34706,7 @@
               "$ref": "#/components/schemas/ClusterRelease"
             }
           },
-          "apps": {
+          "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ReportApp"
@@ -34487,7 +34724,7 @@
           "governance",
           "approvedReleases",
           "clusterReleases",
-          "apps",
+          "items",
           "next"
         ],
         "description": "`GET /orgs/{org}/apps` and `GET /auth/apps`: a page of one approval scope's apps, with the scope's approved releases and the releases the cluster's nodes run."
@@ -35047,7 +35284,7 @@
           "governance": {
             "$ref": "#/components/schemas/Governance"
           },
-          "apps": {
+          "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ReportApp"
@@ -35063,7 +35300,7 @@
         "required": [
           "fresh",
           "governance",
-          "apps",
+          "items",
           "next"
         ],
         "description": "`GET /ops/apps`: a page of what every app runs, for the operator."
@@ -35077,7 +35314,7 @@
           "governance": {
             "$ref": "#/components/schemas/Governance"
           },
-          "orgs": {
+          "items": {
             "type": "array",
             "items": {
               "type": "object",
@@ -35111,7 +35348,7 @@
         "required": [
           "fresh",
           "governance",
-          "orgs",
+          "items",
           "next"
         ],
         "description": "`GET /ops/orgs`: a page of organizations and the releases approved to hold their apps."
@@ -35156,7 +35393,7 @@
             "format": "int64",
             "minimum": 0
           },
-          "groups": {
+          "items": {
             "type": "array",
             "items": {
               "type": "object",
@@ -35260,7 +35497,7 @@
         },
         "required": [
           "node",
-          "groups",
+          "items",
           "next"
         ],
         "description": "`GET /ops/groups`: a page of the control-plane groups node `node` hosts, by group id."
@@ -35801,15 +36038,22 @@
       "PublicLinks": {
         "type": "object",
         "properties": {
-          "links": {
+          "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/LinkView"
             }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
-          "links"
+          "items",
+          "next"
         ],
         "description": "`GET /apps/{app}/public-links`."
       },
@@ -35975,7 +36219,7 @@
       "RunList": {
         "type": "object",
         "properties": {
-          "runs": {
+          "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Run"
@@ -35989,7 +36233,7 @@
           }
         },
         "required": [
-          "runs",
+          "items",
           "next"
         ],
         "description": "`GET /apps/{app}/runs`: a page of the app's compute runs, newest first, and the cursor of the next page (`null`: none)."
@@ -37000,15 +37244,22 @@
       "PackageList": {
         "type": "object",
         "properties": {
-          "packages": {
+          "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Package"
             }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
-          "packages"
+          "items",
+          "next"
         ],
         "description": "The packages the caller may see."
       },
@@ -37415,15 +37666,22 @@
       "ActivityList": {
         "type": "object",
         "properties": {
-          "activity": {
+          "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ActivityView"
             }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
-          "activity"
+          "items",
+          "next"
         ],
         "description": "`GET /auth/activity`: what the account's passkeys did, newest first."
       },
@@ -37484,15 +37742,22 @@
       "AliasList": {
         "type": "object",
         "properties": {
-          "aliases": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "string"
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AliasView"
             }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
-          "aliases"
+          "items",
+          "next"
         ],
         "description": "`GET /auth/aliases`: the account's names for apps."
       },
@@ -37515,15 +37780,22 @@
       "ApiKeyList": {
         "type": "object",
         "properties": {
-          "keys": {
+          "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ApiKey"
             }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
-          "keys"
+          "items",
+          "next"
         ],
         "description": "`GET /auth/apikeys`: the account's keys, never a key itself."
       },
@@ -37611,15 +37883,22 @@
       "SessionList": {
         "type": "object",
         "properties": {
-          "sessions": {
+          "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/SessionView"
             }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
-          "sessions"
+          "items",
+          "next"
         ],
         "description": "`GET /auth/sessions`: the account's live sessions, latest active first."
       },
@@ -37958,11 +38237,17 @@
       "DeploymentList": {
         "type": "object",
         "properties": {
-          "deployments": {
+          "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Deployment"
             }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "offered": {
             "type": "array",
@@ -38034,7 +38319,8 @@
           }
         },
         "required": [
-          "deployments",
+          "items",
+          "next",
           "offered"
         ],
         "description": "`GET /deployments`."
@@ -38155,15 +38441,22 @@
       "InviteList": {
         "type": "object",
         "properties": {
-          "invites": {
+          "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/InviteView"
             }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
-          "invites"
+          "items",
+          "next"
         ],
         "description": "`GET /orgs/{org}/invites`."
       },
@@ -38273,7 +38566,7 @@
           "policy": {
             "$ref": "#/components/schemas/UpgradePolicy"
           },
-          "updates": {
+          "items": {
             "type": "array",
             "items": {
               "description": "Free-form JSON: its shape is not this API's (see the description around it for whose it is)."
@@ -38289,7 +38582,7 @@
         "required": [
           "org",
           "policy",
-          "updates",
+          "items",
           "next"
         ],
         "description": "`GET /orgs/{org}/updates`: a page of its apps with an update or a pending approval, each as `GET /apps/{app}/update` shows it with its `name`, and the organization's policy."
@@ -39629,7 +39922,7 @@
         "required": [
           "retryAfter"
         ],
-        "description": "`details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE`, `503 BYTES_UNAVAILABLE`, `503 ORIGIN_PROOF_UNAVAILABLE`, `429 TOO_MANY_BODIES` or a `429 RATE_LIMITED` that carries `Retry-After`: the seconds to wait before sending the same request (with the same idempotency key) again."
+        "description": "`details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE`, `503 BYTES_UNAVAILABLE`, `429 TOO_MANY_BODIES` or a `429 RATE_LIMITED` that carries `Retry-After`: the seconds to wait before sending the same request (with the same idempotency key) again."
       },
       "ServiceRefused": {
         "type": "object",
@@ -39645,30 +39938,6 @@
           "service"
         ],
         "description": "`details` of a `400 UNSUPPORTED_BUNDLE`, `400 BAD_BUNDLE`, `400 COMPUTE_ABI_MISMATCH`, `400 PUBLIC_VIEW_NEEDS_EGRESS` or `422 COMPILE_TIMEOUT` refusing one service of a release: the service, and `compute: true` when it was that service's compute component. Absent when the refusal is of a raw bundle."
-      },
-      "SealedRefusal": {
-        "type": "object",
-        "properties": {
-          "error": {
-            "type": "object",
-            "properties": {
-              "code": {
-                "type": "string"
-              },
-              "message": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code",
-              "message"
-            ]
-          }
-        },
-        "required": [
-          "error"
-        ],
-        "description": "The sealed channel's own refusal, outside the envelope and in the clear: not an `Error`. `busy` (`503`, with `Retry-After: 1`): too many sealed requests or sessions at once, send it again; `resent_request_may_have_run` (`409`): a resend after `unknown_session` whose original request this node may already have run, so it is not run again; the other codes (`400`, `malformed` and the like) say the envelope could not be opened."
       },
       "Receipt": {
         "type": "object",
@@ -39930,7 +40199,7 @@
         "required": [
           "next"
         ],
-        "description": "A page of a list: `next` is the `after` of the next page, `null` on the last."
+        "description": "A page of a list: `next` is the `cursor` of the next page, `null` on the last."
       },
       "Release": {
         "type": "object",

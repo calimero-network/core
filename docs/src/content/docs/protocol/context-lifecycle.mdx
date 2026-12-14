@@ -211,7 +211,7 @@ names nothing for anyone else and grants nothing.
   package's apps). The app may be named by its id or its context id; the
   alias keeps the id. An alias is 1 to 64 characters, at most 1,000 per
   account; setting one again repoints it.
-- `GET /auth/aliases` answers `{ aliases: { alias: appId } }`,
+- `GET /auth/aliases` answers `{ items: [{ alias, appId }], next }`,
   `GET /auth/aliases/{alias}` answers `{ alias, appId }`, and `DELETE
   /auth/aliases/{alias}` drops it.
 - Reaching the app is judged when the alias is used, not kept with it: an
