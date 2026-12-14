@@ -129,8 +129,8 @@ public final class RecordingInstanceContract: InstanceContract, @unchecked Senda
 /// memberships in memory, and whose contract is a ``RecordingInstanceContract``.
 ///
 /// It behaves like the relay as far as a view model can tell: founding adds a
-/// organization, creating a team or a instance adds it (the creator is a
-/// member of a instance it creates), joining a instance makes the account a
+/// organization, creating a team or an instance adds it (the creator is a
+/// member of an instance it creates), joining an instance makes the account a
 /// member, and redeeming an invitation adds the organization and gives a
 /// relayless account its relay. Names and members behave the same way:
 /// the founder or creator of a group is its `Admin`, a joiner a `Member`;
@@ -216,7 +216,7 @@ public final class InMemoryAppBackend: MeroInstanceBackend, @unchecked Sendable 
         get { read { $0.teams } }
         set { write { $0.teams = newValue } }
     }
-    /// Instances directly in a group that is not a listed team (a organization's root), by group id.
+    /// Instances directly in a group that is not a listed team (an organization's root), by group id.
     public var rootInstances: [String: [String]] {
         get { read { $0.rootInstances } }
         set { write { $0.rootInstances = newValue } }

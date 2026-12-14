@@ -37,7 +37,7 @@ import OpenAPIRuntime
 /// instances reach it, invites name it, and teams are made under it.
 ///
 /// A `groupId` is `"{orgId}/{teamId}"` for a team (``teamGroupId(org:team:)``)
-/// or an org id for the org itself, as a organization's root group was.
+/// or an org id for the org itself, as an organization's root group was.
 public final class CalimeroAppBackend: MeroInstanceBackend, Sendable {
     public let account: String
     public let client: CalimeroClient

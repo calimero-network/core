@@ -184,7 +184,7 @@ extension MeroInstanceBackend {
     }
 }
 
-/// A instance in a group, with its name. (== Kotlin `AppInstanceEntry`.)
+/// An instance in a group, with its name. (== Kotlin `AppInstanceEntry`.)
 public struct AppInstanceEntry: Identifiable, Hashable, Sendable {
     /// The instance id.
     public let id: String
@@ -209,7 +209,7 @@ public struct AppMetadata: Hashable, Sendable {
     }
 }
 
-/// A member of a organization or team. (== Kotlin `AppMember`.)
+/// A member of an organization or team. (== Kotlin `AppMember`.)
 public struct AppMember: Identifiable, Hashable, Sendable {
     /// The member's account, 64 hex.
     public let identity: String
@@ -228,7 +228,7 @@ public struct AppMember: Identifiable, Hashable, Sendable {
     }
 }
 
-/// A organization this account is a member of. (== Kotlin `Organization`.)
+/// An organization this account is a member of. (== Kotlin `Organization`.)
 public struct Organization: Identifiable, Hashable, Sendable {
     /// The organization's id.
     public let id: String
@@ -246,7 +246,7 @@ public struct Organization: Identifiable, Hashable, Sendable {
     }
 }
 
-/// A team of a organization, and the instances in it. (== Kotlin `Team`.)
+/// A team of an organization, and the instances in it. (== Kotlin `Team`.)
 public struct Team: Hashable, Sendable {
     public let groupId: String
     public let name: String?
@@ -259,7 +259,7 @@ public struct Team: Hashable, Sendable {
     }
 }
 
-/// What founding a organization (an organization) came to. (== Kotlin `AppFoundedOrganization`.)
+/// What founding an organization came to. (== Kotlin `AppFoundedOrganization`.)
 public struct AppFoundedOrganization: Hashable, Sendable {
     /// The organization's id.
     public let orgId: String

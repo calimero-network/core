@@ -175,7 +175,7 @@ interface MeroInstanceBackend {
 
 private fun unsupported(method: String): Nothing = throw UnsupportedOperationException("$method is not supported by this MeroInstanceBackend")
 
-/** A instance in a group, with its name. (Swift `AppInstanceEntry`.) */
+/** An instance in a group, with its name. (Swift `AppInstanceEntry`.) */
 data class AppInstanceEntry(
     /** The instance id. */
     val id: String,

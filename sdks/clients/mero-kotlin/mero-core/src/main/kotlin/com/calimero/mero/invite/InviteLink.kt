@@ -74,7 +74,7 @@ object InviteLink {
      *
      * [expectedSlug], when given, makes a link carrying a *different* app's slug return null
      * instead of its token. Pass your own package id: another app's invitation decodes perfectly
-     * well, since the payload shape is shared, and redeeming it would join a organization belonging to
+     * well, since the payload shape is shared, and redeeming it would join an organization belonging to
      * that app. This mirrors the JS `invitationFromRaw`, which rejects a foreign slug for the same
      * reason. Null (the default) accepts any slug. A *bare token* carries no slug and is always
      * accepted, the same latitude the web apps give a pasted code. (Swift

@@ -78,7 +78,7 @@ class InMemoryAppBackendTest {
         }
 
     @Test
-    fun `joining a instance makes the account a member`() =
+    fun `joining an instance makes the account a member`() =
         runBlocking {
             val backend = InMemoryAppBackend()
             assertFalse(backend.isMember("ctx"))

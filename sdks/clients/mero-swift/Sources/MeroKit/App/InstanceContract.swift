@@ -9,7 +9,7 @@ import Foundation
 // the instance's app id (the node also takes its instance id,
 // `SHA-256(app_id)` hex).
 
-/// The two ways an app reaches the contract in a instance.
+/// The two ways an app reaches the contract in an instance.
 /// (== Kotlin `com.calimero.mero.app.InstanceContract`.)
 ///
 /// ``CloudInstanceContract`` is the real one; ``SignedOutInstanceContract``

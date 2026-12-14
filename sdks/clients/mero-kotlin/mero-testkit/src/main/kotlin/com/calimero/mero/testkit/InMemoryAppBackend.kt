@@ -75,8 +75,8 @@ class RecordingInstanceContract(
  * A [MeroInstanceBackend] that keeps its organizations, teams, instances and memberships in memory,
  * and whose contract is a [RecordingInstanceContract].
  *
- * It behaves like a Calimero 1.0 cluster as far as a view model can tell: founding adds a organization, creating a
- * team or a instance adds it (the creator is a member of a instance it creates), joining a
+ * It behaves like a Calimero 1.0 cluster as far as a view model can tell: founding adds an organization, creating a
+ * team or an instance adds it (the creator is a member of an instance it creates), joining a
  * instance makes the account a member, and redeeming an invitation adds the organization. Names and members behave the same way: the founder or creator
  * of a group is its `Admin`, a joiner a `Member`; leaving or deleting takes the instances with it. Seed state with [organizations],
  * [teams], [members], [instanceNames] and [groupMembers]; make every
@@ -122,7 +122,7 @@ class InMemoryAppBackend(
         get() = synchronized(lock) { field }
         set(value) = synchronized(lock) { field = value }
 
-    /** Instances directly in a group that is not a listed team (a organization's root), by group id. */
+    /** Instances directly in a group that is not a listed team (an organization's root), by group id. */
     var rootInstances: Map<String, List<String>> = emptyMap()
         get() = synchronized(lock) { field }
         set(value) = synchronized(lock) { field = value }
