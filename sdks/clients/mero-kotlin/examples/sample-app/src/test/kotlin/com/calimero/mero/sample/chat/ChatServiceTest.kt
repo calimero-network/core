@@ -22,7 +22,7 @@ class ChatServiceTest {
             assertEquals("Acme", space.name)
             chat.loadChannels(space)
             assertEquals(listOf("general"), chat.channels.map { it.name })
-            assertTrue(backend.log.any { it.startsWith("createSubgroup ${space.id} general open") })
+            assertTrue(backend.log.any { it.startsWith("createTeam ${space.id} general open") })
             assertTrue(backend.recording.calls("set_profile").isNotEmpty())
         }
 

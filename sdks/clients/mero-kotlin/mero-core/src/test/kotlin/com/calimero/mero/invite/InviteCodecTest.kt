@@ -85,7 +85,7 @@ class InviteCodecTest {
 
     @Test
     fun `a real invitation is well under the caps`() {
-        // A namespace invitation exactly as a live node returned it.
+        // A organization invitation exactly as a live node returned it.
         val json =
             checkNotNull(this::class.java.classLoader?.getResourceAsStream("fixtures/invitation-rc32.json")) {
                 "fixtures/invitation-rc32.json missing"

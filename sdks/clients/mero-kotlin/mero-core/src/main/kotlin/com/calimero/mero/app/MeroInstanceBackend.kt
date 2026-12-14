@@ -6,21 +6,13 @@ import kotlinx.serialization.json.JsonNull
 
 /**
  * Everything an app's screens need from a signed-in Calimero account. (Swift
- * `MeroKit.MeroAppBackend`.)
+ * `MeroKit.MeroInstanceBackend`.)
  *
- * The method names are the 0.x ones the native apps were written against; on Calimero 1.0 each
- * maps onto the cluster's own model:
- *
- * | here | Calimero 1.0 |
- * |---|---|
- * | namespace (`namespaceId`) | organization (`orgId`) |
- * | subgroup (`groupId` of a subgroup) | team, as `"{orgId}/{teamId}"` ([teamGroupId]) |
- * | a namespace's root group (`groupId` = `namespaceId`) | the organization itself (apps not on a team) |
- * | context (`contextId`) | app instance (`appId`) |
- * | application (`applicationId`) | package (`com.example.app`), optionally `package#service` |
- * | contract query / execute | `POST /apps/{app}/views` / `POST /apps/{app}/intents` |
- * | invitation | an org invite token (`inv_…`), as [OrgInvitation] |
- * | relay | none: the account talks to the cluster itself over the sealed channel |
+ * Calls take an organization (`orgId`), a team (a group id, `"{orgId}/{teamId}"`: [teamGroupId];
+ * an org id alone names the organization itself, for apps on no team) and an app instance
+ * (`instanceId`, the app's `appId`). An instance is created from a package (`com.example.app`,
+ * optionally `package#service`), and an invitation is an org invite token (`inv_…`), as
+ * [OrgInvitation]. Contract calls are `POST /apps/{app}/views` and `POST /apps/{app}/intents`.
  *
  * [CalimeroAppBackend] is the real one, built by mero-compose's `MeroAppSession` from the signed-in
  * [com.calimero.mero.CalimeroClient]. View models take this interface, so a test hands them
@@ -30,12 +22,12 @@ import kotlinx.serialization.json.JsonNull
  * [UnsupportedOperationException] naming the call, so a backend of an app's own still compiles.
  */
 @Suppress("TooManyFunctions")
-interface MeroAppBackend {
+interface MeroInstanceBackend {
     /** The account, 64 hex. */
     val account: String
 
     /** The contract in any app instance: views for reads, intents for writes. */
-    val contract: ContextContract
+    val contract: InstanceContract
 
     /**
      * Whether the account can reach the cluster. 0.x: "a relay serves this account". On 1.0 there
@@ -47,31 +39,31 @@ interface MeroAppBackend {
     /** Whether [events] streams. Always `true` on 1.0 (`GET /apps/{app}/events`, sealed SSE). */
     val canSubscribe: Boolean
 
-    /** The organizations this account is in (`GET /auth/me`), as namespaces. */
-    suspend fun listNamespaces(): List<AppNamespace>
+    /** The organizations this account is in (`GET /auth/me`), as organizations. */
+    suspend fun listOrganizations(): List<Organization>
 
     /** The teams of an organization this account sees, and the app instances of this app on each. */
-    suspend fun listSubgroups(namespaceId: String): List<AppSubgroup>
+    suspend fun listTeams(orgId: String): List<Team>
 
     /** The app instances of this app directly in [groupId]: an organization (apps on no team), or a team ([teamGroupId]). */
-    suspend fun listContexts(groupId: String): List<String>
+    suspend fun listInstances(groupId: String): List<String>
 
     /** Whether the account reaches the app instance, so its contract calls work (`GET /apps/{app}`). */
-    suspend fun isMember(contextId: String): Boolean
+    suspend fun isMember(instanceId: String): Boolean
 
     /**
      * Join an app instance. On 1.0 an open team admits every member of its organization by itself,
      * so this only checks the app is reachable; an invite-only team needs a lead to add the
      * account. Throws [com.calimero.mero.NotFound] when it is not reachable.
      */
-    suspend fun joinContext(contextId: String)
+    suspend fun joinInstance(instanceId: String)
 
     /** Create an organization named [name] (`POST /orgs`). */
-    suspend fun foundNamespace(name: String): AppFoundedNamespace
+    suspend fun foundOrganization(name: String): AppFoundedOrganization
 
-    /** Create a team in [namespaceId], open (`join: everyone`) or invite-only. Returns its group id ([teamGroupId]). */
-    suspend fun createSubgroup(
-        namespaceId: String,
+    /** Create a team in [orgId], open (`join: everyone`) or invite-only. Returns its group id ([teamGroupId]). */
+    suspend fun createTeam(
+        orgId: String,
         name: String,
         isPublic: Boolean,
     ): String
@@ -81,7 +73,7 @@ interface MeroAppBackend {
      * (an organization, or a team: the instance is then reachable by that team), initialised with
      * [initArgs]. Returns its app id.
      */
-    suspend fun createContext(
+    suspend fun createInstance(
         groupId: String,
         applicationId: String,
         name: String,
@@ -89,42 +81,42 @@ interface MeroAppBackend {
     ): String
 
     /** Mint an invite to an organization (`POST /orgs/{org}/invites`, role `member`, one use, 7 days); a passkey step-up. */
-    suspend fun createInvitation(namespaceId: String): OrgInvitation
+    suspend fun createInvitation(orgId: String): OrgInvitation
 
     /** Redeem an invite (`POST /invites/{token}/redeem`): the account joins the organization at once. */
-    suspend fun joinNamespace(
-        namespaceId: String,
+    suspend fun joinOrganization(
+        orgId: String,
         invitation: OrgInvitation,
-    ): AppJoinedNamespace
+    ): AppJoinedOrganization
 
     /** Live events for one app instance (`GET /apps/{app}/events`, from now on). */
-    fun events(contextId: String): Flow<AppContextEvent>
+    fun events(instanceId: String): Flow<AppInstanceEvent>
 
     /**
      * Create an app instance of one [service] of a multi-service package (battleships' lobby and
-     * match). The default joins them as `package#service` for [createContext].
+     * match). The default joins them as `package#service` for [createInstance].
      */
-    suspend fun createServiceContext(
+    suspend fun createServiceInstance(
         groupId: String,
         applicationId: String,
         service: String,
         name: String,
         initArgs: JsonElement,
-    ): String = createContext(groupId, "$applicationId#$service", name, initArgs)
+    ): String = createInstance(groupId, "$applicationId#$service", name, initArgs)
 
     // ---- names ---------------------------------------------------------------------------
 
-    /** The app instances directly in [groupId], with their names: [listContexts] with what a screen shows. */
-    suspend fun listContextEntries(groupId: String): List<AppContextEntry> = unsupported("listContextEntries")
+    /** The app instances directly in [groupId], with their names: [listInstances] with what a screen shows. */
+    suspend fun listInstanceEntries(groupId: String): List<AppInstanceEntry> = unsupported("listInstanceEntries")
 
     /** An organization's or a team's name and metadata, or null if it has none. */
     suspend fun groupMetadata(groupId: String): AppMetadata? = unsupported("groupMetadata")
 
     /** An app instance's name and metadata, or null if it has none. */
-    suspend fun contextMetadata(
+    suspend fun instanceMetadata(
         groupId: String,
-        contextId: String,
-    ): AppMetadata? = unsupported("contextMetadata")
+        instanceId: String,
+    ): AppMetadata? = unsupported("instanceMetadata")
 
     /** Rename a team (`POST /orgs/{org}/teams/{team}`), or set an organization's display name in its metadata. */
     suspend fun setGroupName(
@@ -133,28 +125,28 @@ interface MeroAppBackend {
     ): Unit = unsupported("setGroupName")
 
     /** Set an app instance's display name in its metadata, keeping the rest. */
-    suspend fun setContextName(
+    suspend fun setInstanceName(
         groupId: String,
-        contextId: String,
+        instanceId: String,
         name: String,
-    ): Unit = unsupported("setContextName")
+    ): Unit = unsupported("setInstanceName")
 
     // ---- leaving and deleting ------------------------------------------------------------
 
     /** Leave an organization (`DELETE /orgs/{org}/members/{me}`, a passkey step-up): every team and app in it with it. */
-    suspend fun leaveNamespace(namespaceId: String): Unit = unsupported("leaveNamespace")
+    suspend fun leaveOrganization(orgId: String): Unit = unsupported("leaveOrganization")
 
     /** Leave a team (`DELETE /orgs/{org}/teams/{team}/members/{me}`, a passkey step-up), and with it the apps on it. */
-    suspend fun leaveSubgroup(groupId: String): Unit = unsupported("leaveSubgroup")
+    suspend fun leaveTeam(groupId: String): Unit = unsupported("leaveTeam")
 
     /** Delete a team and its apps. The node refuses it unless the account may. */
-    suspend fun deleteSubgroup(groupId: String): Unit = unsupported("deleteSubgroup")
+    suspend fun deleteTeam(groupId: String): Unit = unsupported("deleteTeam")
 
     /** Delete an app instance (its owner, or an admin of its organization). */
-    suspend fun removeContext(
+    suspend fun removeInstance(
         groupId: String,
-        contextId: String,
-    ): Unit = unsupported("removeContext")
+        instanceId: String,
+    ): Unit = unsupported("removeInstance")
 
     // ---- members -------------------------------------------------------------------------
 
@@ -181,17 +173,17 @@ interface MeroAppBackend {
     ): Unit = unsupported("setMemberName")
 }
 
-private fun unsupported(method: String): Nothing = throw UnsupportedOperationException("$method is not supported by this MeroAppBackend")
+private fun unsupported(method: String): Nothing = throw UnsupportedOperationException("$method is not supported by this MeroInstanceBackend")
 
-/** A context in a group, with its name. (Swift `AppContextEntry`.) */
-data class AppContextEntry(
-    /** The context id. */
+/** A instance in a group, with its name. (Swift `AppInstanceEntry`.) */
+data class AppInstanceEntry(
+    /** The instance id. */
     val id: String,
-    /** Its name (context metadata), when it has one. */
+    /** Its name (instance metadata), when it has one. */
     val name: String?,
 )
 
-/** A group's, member's or context's metadata record. (Swift `AppMetadata`.) */
+/** A group's, member's or instance's metadata record. (Swift `AppMetadata`.) */
 data class AppMetadata(
     val name: String?,
     /** The record's other fields. Setting a name keeps them. */
@@ -220,8 +212,8 @@ enum class GovernanceMemberRole {
     ReadOnly,
 }
 
-/** An organization this account is in. (Swift `AppNamespace`.) */
-data class AppNamespace(
+/** An organization this account is in. (Swift `Organization`.) */
+data class Organization(
     /** The organization id. */
     val id: String,
     /** Its name. */
@@ -231,37 +223,37 @@ data class AppNamespace(
     val memberCount: Int = 0,
 )
 
-/** A team of an organization, and the app instances of this app on it. (Swift `AppSubgroup`.) */
-data class AppSubgroup(
+/** A team of an organization, and the app instances of this app on it. (Swift `Team`.) */
+data class Team(
     /** `"{orgId}/{teamId}"` ([teamGroupId]). */
     val groupId: String,
     val name: String?,
-    val contextIds: List<String>,
+    val instanceIds: List<String>,
     /** Whether every member of the organization is in it (`join: everyone`). */
     val isPublic: Boolean = false,
 )
 
-/** What creating an organization came to. (Swift `AppFoundedNamespace`.) */
-data class AppFoundedNamespace(
-    val namespaceId: String,
-    /** 0.x: whether the cloud agreed to host the namespace. Always `true` on 1.0: the cluster hosts it. */
+/** What creating an organization came to. (Swift `AppFoundedOrganization`.) */
+data class AppFoundedOrganization(
+    val orgId: String,
+    /** 0.x: whether the cloud agreed to host the organization. Always `true` on 1.0: the cluster hosts it. */
     val haEnabled: Boolean = true,
     val haError: String? = null,
     val nameError: String? = null,
 )
 
-/** What redeeming an invite came to. (Swift `AppJoinedNamespace`.) */
-data class AppJoinedNamespace(
-    val namespaceId: String,
+/** What redeeming an invite came to. (Swift `AppJoinedOrganization`.) */
+data class AppJoinedOrganization(
+    val orgId: String,
     /** 0.x: the join was published, not yet applied. On 1.0 the account is a member at once: `true`. */
     val published: Boolean = true,
     /** 0.x: the relay that admitted the account. On 1.0 the node the client uses. */
     val relayUrl: String = "",
 )
 
-/** A live event in an app instance: something changed there. (Swift `AppContextEvent`.) */
-data class AppContextEvent(
-    val contextId: String,
+/** A live event in an app instance: something changed there. (Swift `AppInstanceEvent`.) */
+data class AppInstanceEvent(
+    val instanceId: String,
     /** The app's event kind (`#[app::event]`). */
     val kind: String,
     /** The event's data, parsed as JSON when it is. */
@@ -270,7 +262,7 @@ data class AppContextEvent(
     val id: String = "",
 )
 
-/** The group id of [team] in [org]: what [AppSubgroup.groupId] and the team calls take. */
+/** The group id of [team] in [org]: what [Team.groupId] and the team calls take. */
 fun teamGroupId(
     org: String,
     team: String,

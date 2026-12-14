@@ -86,7 +86,7 @@ class InviteLinkTest {
     @Test
     fun `rejects a link carrying another app's slug`() {
         // The payload shape is shared across the fleet, so another app's invitation decodes fine;
-        // redeeming it would join a namespace belonging to that app.
+        // redeeming it would join a organization belonging to that app.
         val link = InviteLink.invitation("THEIRS", "com.calimero.merostream")
         assertNull(InviteLink.tokenFromPasted(link, expectedSlug = "com.calimero.mero-ar"))
     }

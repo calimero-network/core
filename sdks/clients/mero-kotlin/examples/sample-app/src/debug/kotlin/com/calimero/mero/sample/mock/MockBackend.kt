@@ -1,9 +1,9 @@
 package com.calimero.mero.sample.mock
 
-import com.calimero.mero.app.MeroAppBackend
+import com.calimero.mero.app.MeroInstanceBackend
 import com.calimero.mero.testkit.InMemoryAppBackend
 import com.calimero.mero.testkit.RecordedContractCall
-import com.calimero.mero.testkit.RecordingContextContract
+import com.calimero.mero.testkit.RecordingInstanceContract
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -21,12 +21,12 @@ import kotlinx.serialization.json.put
 object MockBackend {
     const val AVAILABLE: Boolean = true
 
-    fun backend(): MeroAppBackend {
+    fun backend(): MeroInstanceBackend {
         val messages = mutableMapOf<String, MutableList<JsonObject>>()
         val profiles = mutableMapOf<String, String>()
         lateinit var backend: InMemoryAppBackend
         val contract =
-            RecordingContextContract { call: RecordedContractCall ->
+            RecordingInstanceContract { call: RecordedContractCall ->
                 synchronized(messages) { answer(call, messages, profiles, backend.account) }
             }
         backend = InMemoryAppBackend(recording = contract)
@@ -45,7 +45,7 @@ object MockBackend {
         fun s(key: String) = (args[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
         return when (call.method) {
             "get_messages" -> {
-                val list = messages[call.contextId].orEmpty()
+                val list = messages[call.instanceId].orEmpty()
                 buildJsonObject {
                     put("total_count", list.size)
                     put("messages", JsonArray(list))
@@ -53,7 +53,7 @@ object MockBackend {
                 }
             }
             "send_message" -> {
-                val list = messages.getOrPut(call.contextId) { mutableListOf() }
+                val list = messages.getOrPut(call.instanceId) { mutableListOf() }
                 list +=
                     buildJsonObject {
                         put("id", "m${list.size + 1}")

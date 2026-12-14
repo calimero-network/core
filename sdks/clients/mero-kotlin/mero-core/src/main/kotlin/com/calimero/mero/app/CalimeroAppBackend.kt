@@ -25,11 +25,11 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 
 /**
- * The real [MeroAppBackend]: an app's screens over a signed-in [CalimeroClient], for the app
+ * The real [MeroInstanceBackend]: an app's screens over a signed-in [CalimeroClient], for the app
  * published as [packageName]. (Swift `CalimeroAppBackend`; replaces 0.x's `DelegatedAppBackend`.)
  *
- * Namespaces are organizations, subgroups are teams (`"{orgId}/{teamId}"`), contexts are app
- * instances of [packageName]; see [MeroAppBackend] for the whole mapping. Names live where 1.0
+ * Organizations are organizations, teams are teams (`"{orgId}/{teamId}"`), instances are app
+ * instances of [packageName]; see [MeroInstanceBackend] for the whole mapping. Names live where 1.0
  * keeps them: a team's and an organization's `name`, an app instance's `name`, overridden by a
  * `name` in its metadata once renamed; a member's display name is `name` in their member metadata.
  *
@@ -40,7 +40,7 @@ import kotlinx.serialization.json.put
  * [com.calimero.mero.ConfirmCancelled].
  *
  * With [consent] (a session bound to the package, which the node refuses organization routes),
- * [foundNamespace], [createInvitation] and [joinNamespace] are approved on the node's consent page
+ * [foundOrganization], [createInvitation] and [joinOrganization] are approved on the node's consent page
  * instead (`createOrg`, `createInvite`, `acceptInvite`), with the same answers. Declining throws
  * [OrgConsentNotApproved], and nothing is changed.
  *
@@ -62,7 +62,7 @@ class CalimeroAppBackend(
      * ([servedPageConsent]); null: the node is called directly.
      */
     val consent: OrgConsentApprover?,
-) : MeroAppBackend {
+) : MeroInstanceBackend {
     constructor(
         client: CalimeroClient,
         packageName: String,
@@ -70,51 +70,51 @@ class CalimeroAppBackend(
         passkey: () -> PasskeyProvider? = { null },
     ) : this(client, packageName, account, passkey, null)
 
-    override val contract: ContextContract = CloudContextContract(client)
+    override val contract: InstanceContract = CloudInstanceContract(client)
     override val hasRelay: Boolean = true
     override val canSubscribe: Boolean = true
 
-    override suspend fun listNamespaces(): List<AppNamespace> =
+    override suspend fun listOrganizations(): List<Organization> =
         client.me().orgs.map { org ->
             val members = runCatching { client.getOrg(org.orgId).members.size }.getOrDefault(0)
-            AppNamespace(org.orgId, org.name.ifEmpty { null }, packageName, members)
+            Organization(org.orgId, org.name.ifEmpty { null }, packageName, members)
         }
 
-    override suspend fun listSubgroups(namespaceId: String): List<AppSubgroup> {
-        val org = client.getOrg(namespaceId)
-        val apps = appsByTeam(namespaceId)
-        // The package's app team is the org's own place for the app (listContextEntries lists its instances with the org's).
+    override suspend fun listTeams(orgId: String): List<Team> {
+        val org = client.getOrg(orgId)
+        val apps = appsByTeam(orgId)
+        // The package's app team is the org's own place for the app (listInstanceEntries lists its instances with the org's).
         val own = org.appTeam(packageName)
         return org.teams.values.filter { it.teamId != own }.map { team ->
-            AppSubgroup(teamGroupId(namespaceId, team.teamId), team.name.ifEmpty { null }, apps[team.teamId].orEmpty().map { it.app }, team.join == TeamJoin.EVERYONE.value)
+            Team(teamGroupId(orgId, team.teamId), team.name.ifEmpty { null }, apps[team.teamId].orEmpty().map { it.app }, team.join == TeamJoin.EVERYONE.value)
         }
     }
 
-    override suspend fun listContexts(groupId: String): List<String> = listContextEntries(groupId).map { it.id }
+    override suspend fun listInstances(groupId: String): List<String> = listInstanceEntries(groupId).map { it.id }
 
-    override suspend fun listContextEntries(groupId: String): List<AppContextEntry> {
+    override suspend fun listInstanceEntries(groupId: String): List<AppInstanceEntry> {
         val ref = GroupRef.parse(groupId)
         val byTeam = appsByTeam(ref.org)
-        if (ref.team != null) return byTeam[ref.team].orEmpty().map { AppContextEntry(it.app, it.name) }
+        if (ref.team != null) return byTeam[ref.team].orEmpty().map { AppInstanceEntry(it.app, it.name) }
         // The org's own: its apps that no team holds, and those of the package's app team.
         val own = client.getOrg(ref.org).appTeam(packageName)
-        return (byTeam[null].orEmpty() + own?.let { byTeam[it] }.orEmpty()).map { AppContextEntry(it.app, it.name) }
+        return (byTeam[null].orEmpty() + own?.let { byTeam[it] }.orEmpty()).map { AppInstanceEntry(it.app, it.name) }
     }
 
-    override suspend fun isMember(contextId: String): Boolean =
+    override suspend fun isMember(instanceId: String): Boolean =
         try {
-            client.getApp(contextId)
+            client.getApp(instanceId)
             true
         } catch (_: NotFound) {
             false
         }
 
-    override suspend fun joinContext(contextId: String) {
-        client.getApp(contextId)
+    override suspend fun joinInstance(instanceId: String) {
+        client.getApp(instanceId)
     }
 
-    override suspend fun foundNamespace(name: String): AppFoundedNamespace {
-        val consent = consent ?: return AppFoundedNamespace(client.orgs.create(name = name).orgId)
+    override suspend fun foundOrganization(name: String): AppFoundedOrganization {
+        val consent = consent ?: return AppFoundedOrganization(client.orgs.create(name = name).orgId)
         val result = approved(consent.decide { ConsentRequest.CreateOrg(name, it) })
         val org = (result.outcome as? ConsentOutcome.OrgCreated)?.orgId ?: throw noOutcome(result)
         // A session bound to the package may be refused the metadata write; the org is then
@@ -126,7 +126,7 @@ class CalimeroAppBackend(
             } catch (e: CalimeroError) {
                 false
             }
-        return AppFoundedNamespace(org, nameError = if (named) null else "the workspace name could not be saved")
+        return AppFoundedOrganization(org, nameError = if (named) null else "the workspace name could not be saved")
     }
 
     private suspend fun setMetadata(
@@ -141,18 +141,18 @@ class CalimeroAppBackend(
         client.orgs.metadata(org = org, metadata = metadata)
     }
 
-    override suspend fun createSubgroup(
-        namespaceId: String,
+    override suspend fun createTeam(
+        orgId: String,
         name: String,
         isPublic: Boolean,
     ): String {
         // Under the package's app team when the org has one: a session bound to the package makes teams there only.
-        val parent = client.getOrg(namespaceId).appTeam(packageName)
+        val parent = client.getOrg(orgId).appTeam(packageName)
         val join = if (isPublic) TeamJoin.EVERYONE else TeamJoin.INVITE
-        return teamGroupId(namespaceId, client.orgs.teamCreate(org = namespaceId, name = name, join = join, parent = parent).teamId)
+        return teamGroupId(orgId, client.orgs.teamCreate(org = orgId, name = name, join = join, parent = parent).teamId)
     }
 
-    override suspend fun createContext(
+    override suspend fun createInstance(
         groupId: String,
         applicationId: String,
         name: String,
@@ -172,10 +172,10 @@ class CalimeroAppBackend(
         )
     }
 
-    override suspend fun createInvitation(namespaceId: String): OrgInvitation {
+    override suspend fun createInvitation(orgId: String): OrgInvitation {
         val org =
             try {
-                client.getOrg(namespaceId)
+                client.getOrg(orgId)
             } catch (_: CalimeroError) {
                 null
             }
@@ -184,18 +184,18 @@ class CalimeroAppBackend(
         val consent = consent
         val token =
             if (consent != null) {
-                val result = approved(consent.decide { ConsentRequest.CreateInvite(namespaceId, OrgRole.MEMBER, it, teams = teams) })
+                val result = approved(consent.decide { ConsentRequest.CreateInvite(orgId, OrgRole.MEMBER, it, teams = teams) })
                 (result.outcome as? ConsentOutcome.InviteCreated)?.token ?: throw noOutcome(result)
             } else {
-                client.orgs.inviteCreate(org = namespaceId, role = OrgRole.MEMBER, teams = teams, passkey = approver("createInvitation")).token
+                client.orgs.inviteCreate(org = orgId, role = OrgRole.MEMBER, teams = teams, passkey = approver("createInvitation")).token
             }
-        return OrgInvitation(namespaceId, token, name = org?.name)
+        return OrgInvitation(orgId, token, name = org?.name)
     }
 
-    override suspend fun joinNamespace(
-        namespaceId: String,
+    override suspend fun joinOrganization(
+        orgId: String,
         invitation: OrgInvitation,
-    ): AppJoinedNamespace {
+    ): AppJoinedOrganization {
         val consent = consent
         val joined =
             if (consent != null) {
@@ -204,11 +204,11 @@ class CalimeroAppBackend(
             } else {
                 client.orgs.inviteRedeem(token = invitation.token).org
             }
-        val org = joined.ifEmpty { invitation.namespaceId }
-        return AppJoinedNamespace(org, published = true, relayUrl = client.nodeUrl)
+        val org = joined.ifEmpty { invitation.orgId }
+        return AppJoinedOrganization(org, published = true, relayUrl = client.nodeUrl)
     }
 
-    override fun events(contextId: String): Flow<AppContextEvent> = client.events(contextId).map { AppContextEvent(contextId, it.kind, it.data, it.id) }
+    override fun events(instanceId: String): Flow<AppInstanceEvent> = client.events(instanceId).map { AppInstanceEvent(instanceId, it.kind, it.data, it.id) }
 
     // ---- names ---------------------------------------------------------------------------
 
@@ -222,11 +222,11 @@ class CalimeroAppBackend(
         }
     }
 
-    override suspend fun contextMetadata(
+    override suspend fun instanceMetadata(
         groupId: String,
-        contextId: String,
+        instanceId: String,
     ): AppMetadata? {
-        val app = client.getApp(contextId)
+        val app = client.getApp(instanceId)
         return metadataOf((app["name"] as? JsonPrimitive)?.contentOrNull.orEmpty(), app["metadata"] ?: JsonNull)
     }
 
@@ -242,27 +242,27 @@ class CalimeroAppBackend(
         }
     }
 
-    override suspend fun setContextName(
+    override suspend fun setInstanceName(
         groupId: String,
-        contextId: String,
+        instanceId: String,
         name: String,
     ) {
-        client.apps.metadata(app = contextId, metadata = withName(client.getApp(contextId)["metadata"] ?: JsonNull, name))
+        client.apps.metadata(app = instanceId, metadata = withName(client.getApp(instanceId)["metadata"] ?: JsonNull, name))
     }
 
     // ---- leaving and deleting ------------------------------------------------------------
 
-    override suspend fun leaveNamespace(namespaceId: String) {
-        client.orgs.removeMember(org = namespaceId, account = account, passkey = approver("leaveNamespace"))
+    override suspend fun leaveOrganization(orgId: String) {
+        client.orgs.removeMember(org = orgId, account = account, passkey = approver("leaveOrganization"))
     }
 
-    override suspend fun leaveSubgroup(groupId: String) {
+    override suspend fun leaveTeam(groupId: String) {
         val ref = GroupRef.parse(groupId)
-        val team = ref.team ?: return leaveNamespace(ref.org)
-        client.orgs.teamRemoveMember(org = ref.org, team = team, account = account, passkey = approver("leaveSubgroup"))
+        val team = ref.team ?: return leaveOrganization(ref.org)
+        client.orgs.teamRemoveMember(org = ref.org, team = team, account = account, passkey = approver("leaveTeam"))
     }
 
-    override suspend fun deleteSubgroup(groupId: String) {
+    override suspend fun deleteTeam(groupId: String) {
         val ref = GroupRef.parse(groupId)
         val team = ref.team ?: throw IllegalArgumentException("$groupId is an organization, not a team")
         // A team that holds an app (or one below it does) goes only with a passkey: the node asks
@@ -271,16 +271,16 @@ class CalimeroAppBackend(
         try {
             client.orgs.teamDelete(org = ref.org, team = team, passkey = passkey)
         } catch (e: ConfirmRequired) {
-            if (passkey == null) throw PasskeyRequired("deleteSubgroup")
+            if (passkey == null) throw PasskeyRequired("deleteTeam")
             throw e
         }
     }
 
-    override suspend fun removeContext(
+    override suspend fun removeInstance(
         groupId: String,
-        contextId: String,
+        instanceId: String,
     ) {
-        client.apps.delete(app = contextId)
+        client.apps.delete(app = instanceId)
     }
 
     // ---- members -------------------------------------------------------------------------
