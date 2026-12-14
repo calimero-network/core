@@ -715,7 +715,7 @@ Two mechanisms make that consistent:
 
 Regression tests: `tenant_governance::an_admin_who_joined_later_governs_the_organization`
 and the existing `deployments::accounts_and_organizations_own_deployments_their_managers_change`
-(a member granted `MANAGE_APPLICATION` after the organization was made creates
+(a member granted `MANAGE_PACKAGE` after the organization was made creates
 and manages its deployment). Both are green with the cutover off and showed the
 breaks below only with `shard::ACTIVE = true`, where both failed on this branch
 before these fixes — so the earlier "whole suite green with the cutover on"

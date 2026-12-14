@@ -23,13 +23,13 @@ New code reads the app's data, so an upgrade is one of the three decisions
   (`OrgRole::Admin` or above), whatever its package's signed manifest declares
   (`upgrades: owner | publisher`, [App upgrades](/protocol/governance/#app-upgrades)),
   and nobody else: not the member who created the app, a team's lead, a holder of
-  `MANAGE_APPLICATION`, or the publisher, for an instance of another
+  `MANAGE_PACKAGE`, or the publisher, for an instance of another
   organization. Anyone else is refused `403` before the passkey, and `apply`
   refuses the entry (`ownerApprovedUpgrades`, below). Until every node runs
   1.0.0-rc.33 the rule before holds, and entries logged before it replay as they
-  applied: for `owner` the app's owner or whoever holds `MANAGE_APPLICATION` on
+  applied: for `owner` the app's owner or whoever holds `MANAGE_PACKAGE` on
   its team or organization-wide; for `publisher` the publisher organization's
-  `MANAGE_APPLICATION` holders, for every instance, and nobody until its key is
+  `MANAGE_PACKAGE` holders, for every instance, and nobody until its key is
   bound.
 
   An app's frontend asks `GET /apps/{app}/update` whether there is a release to

@@ -64,7 +64,7 @@ is in [Deployments](/protocol/governance/#deployments).
 - **A signed release in the cluster's registry.** Build and sign it as in
   [Packaging & signing](/build/packaging-signing/).
 - **Who owns the deployment.** Your account, or an organization in which you
-  hold `MANAGE_APPLICATION` organization-wide (its owner and admins do).
+  hold `MANAGE_PACKAGE` organization-wide (its owner and admins do).
   Whoever holds that capability there manages the deployment with you.
 - **On a granted cluster, a deployer grant.** Where the cluster's deployments
   are `granted`, installing a release, creating a deployment and offering an
@@ -364,5 +364,5 @@ and until then no update applies on its own.
   yourself.
 - **Keep the deployment manageable.** Every change needs a manager's
   passkey, and nothing stops an organization-owned deployment from being left
-  with no manager able to sign. Keep more than one `MANAGE_APPLICATION`
+  with no manager able to sign. Keep more than one `MANAGE_PACKAGE`
   holder in the owning organization, each with more than one passkey.
