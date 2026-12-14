@@ -1854,3 +1854,219 @@ fn a_site_grant_is_listed_once() {
         .unwrap_err();
     assert!(refused.message().contains("twice"), "{refused}");
 }
+
+/// A signing key for a test, from one byte.
+fn key(n: u8) -> ed25519_dalek::SigningKey {
+    ed25519_dalek::SigningKey::from_bytes(&[n; 32])
+}
+
+/// The `did:key` of `key`.
+fn did(key: &ed25519_dalek::SigningKey) -> String {
+    calimero_bundle::derive_signer_id_did_key(&key.verifying_key().to_bytes())
+}
+
+/// A handover of `package` from `from` to `to` at `generation`, signed by `signer` over those
+/// terms for `cluster`, carried by `actor`.
+fn handover(
+    cluster: &str,
+    (package, from, to, generation): (&str, &str, &str, u64),
+    signer: &ed25519_dalek::SigningKey,
+    actor: &str,
+) -> SystemCmd {
+    use ed25519_dalek::Signer as _;
+    let message = crate::system::package_handover_message(cluster, package, from, to, generation);
+    SystemCmd::HandOverPackage {
+        package: package.into(),
+        from: from.into(),
+        to: to.into(),
+        cluster: cluster.into(),
+        proof: crate::system::PublisherProof {
+            public_key: calimero_identity::b64url(&signer.verifying_key().to_bytes()),
+            signature: calimero_identity::b64url(&signer.sign(&message).to_bytes()),
+        },
+        actor: actor.into(),
+    }
+}
+
+/// `lineage_fixture` with package `p` and the pinned instance `kv` signed by key 1.
+fn handover_fixture() -> SystemMachine {
+    let mut m = lineage_fixture();
+    let a = did(&key(1));
+    m.state.packages.records.get_mut("p").unwrap().signer_id = a.clone();
+    m.state
+        .apps
+        .records
+        .get_mut("kv")
+        .unwrap()
+        .lineage
+        .as_mut()
+        .unwrap()
+        .signer_id = a;
+    m
+}
+
+/// `p@version` signed by `signer`, installed by alice.
+fn install_signed(signer: &ed25519_dalek::SigningKey, version: &str) -> SystemCmd {
+    let mut cmd = install_pinned("alice", version);
+    if let SystemCmd::InstallPackage { signer_id, .. } = &mut cmd {
+        *signer_id = did(signer);
+    }
+    cmd
+}
+
+/// A pinned instance follows its package to the key it was handed to, with no owner action
+/// beyond the upgrade it was going to make, and the old key's releases are no longer accepted.
+#[test]
+fn a_handover_moves_a_package_and_its_pinned_instances_to_the_new_key() {
+    use crate::system::packages::OTHER_PUBLISHER_KEY;
+    let mut m = handover_fixture();
+    let (a, b) = (key(1), key(2));
+    let to_1_3_0 = || upgrade_to("kv", "alice", "b-1.3.0", Some(("p", "1.3.0")));
+
+    assert_eq!(
+        m.run_unproven(install_signed(&b, "1.3.0")).unwrap_err(),
+        OTHER_PUBLISHER_KEY,
+        "before the handover"
+    );
+    let here = m.cluster.clone();
+    let _ok = m
+        .run_unproven(handover(&here, ("p", &did(&a), &did(&b), 0), &a, "alice"))
+        .unwrap();
+    let p = &m.state.packages.records["p"];
+    assert_eq!(
+        (p.signer_id.clone(), p.previous_signers.clone()),
+        (did(&b), vec![did(&a)])
+    );
+
+    assert_eq!(
+        m.run_unproven(install_signed(&a, "1.4.0")).unwrap_err(),
+        OTHER_PUBLISHER_KEY,
+        "the old key is no longer accepted"
+    );
+    let _ok = m.run_unproven(install_signed(&b, "1.3.0")).unwrap();
+    let _ok = m.run_unproven(to_1_3_0()).unwrap();
+    let kv = &m.state.apps.records["kv"];
+    assert_eq!(kv.bundle, "b-1.3.0");
+    assert_eq!(kv.lineage.as_ref().unwrap().signer_id, did(&b));
+    assert_eq!(kv.lineage.as_ref().unwrap().floor, "1.3.0");
+}
+
+/// A chain A to B, then B to C, leaves C signing and an instance pinned to A following it.
+#[test]
+fn handovers_chain() {
+    let mut m = handover_fixture();
+    let (a, b, c) = (key(1), key(2), key(3));
+    let here = m.cluster.clone();
+    for (signer, from, to, generation) in [(&a, &a, &b, 0), (&b, &b, &c, 1)] {
+        let _ok = m
+            .run_unproven(handover(
+                &here,
+                ("p", &did(from), &did(to), generation),
+                signer,
+                "alice",
+            ))
+            .unwrap();
+    }
+    let p = &m.state.packages.records["p"];
+    assert_eq!(p.signer_id, did(&c));
+    assert_eq!(p.previous_signers, vec![did(&a), did(&b)]);
+    let _ok = m.run_unproven(install_signed(&c, "1.3.0")).unwrap();
+    let _ok = m
+        .run_unproven(upgrade_to("kv", "alice", "b-1.3.0", Some(("p", "1.3.0"))))
+        .unwrap();
+    assert_eq!(m.state.apps.records["kv"].bundle, "b-1.3.0");
+}
+
+/// A handover that is not the package's current key's, names the same key, is replayed, or
+/// is for another package or cluster changes nothing.
+#[test]
+fn a_handover_is_refused_unless_the_current_key_signs_it_once_for_this_package() {
+    let mut m = handover_fixture();
+    let (a, b, c) = (key(1), key(2), key(3));
+    let here = m.cluster.clone();
+    let (ia, ib, ic) = (did(&a), did(&b), did(&c));
+    let _ok = m.run_unproven(install_package_of("q2", &a)).unwrap();
+    let refuse = |m: &mut SystemMachine, why: &str, cmd: SystemCmd| {
+        let before = serde_json::to_value(&m.state.packages.records["p"]).unwrap();
+        assert!(m.run_unproven(cmd).is_err(), "{why}");
+        assert_eq!(
+            serde_json::to_value(&m.state.packages.records["p"]).unwrap(),
+            before,
+            "{why}"
+        );
+    };
+    refuse(
+        &mut m,
+        "a stranger's key",
+        handover(&here, ("p", &ia, &ic, 0), &c, "alice"),
+    );
+    refuse(
+        &mut m,
+        "the new key signing for the old",
+        handover(&here, ("p", &ia, &ib, 0), &b, "alice"),
+    );
+    refuse(
+        &mut m,
+        "the same key",
+        handover(&here, ("p", &ia, &ia, 0), &a, "alice"),
+    );
+    refuse(
+        &mut m,
+        "a wrong generation",
+        handover(&here, ("p", &ia, &ib, 1), &a, "alice"),
+    );
+    refuse(
+        &mut m,
+        "another cluster",
+        handover("elsewhere", ("p", &ia, &ib, 0), &a, "alice"),
+    );
+    refuse(
+        &mut m,
+        "a package it names falsely",
+        handover(&here, ("q2", &ia, &ib, 0), &a, "alice"),
+    );
+    refuse(
+        &mut m,
+        "no account",
+        handover(&here, ("p", &ia, &ib, 0), &a, "nobody"),
+    );
+    let mut lying = handover(&here, ("p", &ia, &ib, 0), &a, "alice");
+    if let SystemCmd::HandOverPackage { to, .. } = &mut lying {
+        *to = ic.clone();
+    }
+    refuse(&mut m, "a signature over another successor", lying);
+    refuse(
+        &mut m,
+        "an unknown package",
+        handover(&here, ("nope", &ia, &ib, 0), &a, "alice"),
+    );
+
+    // Replay: A to B again once the package went on to C, or back to A.
+    let a_to_b = handover(&here, ("p", &ia, &ib, 0), &a, "alice");
+    let _ok = m.run_unproven(a_to_b.clone()).unwrap();
+    let _ok = m
+        .run_unproven(handover(&here, ("p", &ib, &ic, 1), &b, "alice"))
+        .unwrap();
+    refuse(&mut m, "A to B replayed after B to C", a_to_b.clone());
+    let _ok = m
+        .run_unproven(handover(&here, ("p", &ic, &ia, 2), &c, "alice"))
+        .unwrap();
+    refuse(
+        &mut m,
+        "A to B replayed once the package came back to A",
+        a_to_b,
+    );
+}
+
+/// Package `name` of key `signer`, one release.
+fn install_package_of(name: &str, signer: &ed25519_dalek::SigningKey) -> SystemCmd {
+    SystemCmd::InstallPackage {
+        package: name.into(),
+        signer_id: did(signer),
+        release: serde_json::from_value(json!({
+            "version": "1.0.0", "mpk": name, "mpkSize": 1, "source": "upload",
+            "services": { "": format!("b-{name}") }, "installedBy": "alice", "installedAt": 5
+        }))
+        .unwrap(),
+    }
+}

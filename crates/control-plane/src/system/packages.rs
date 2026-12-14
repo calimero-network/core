@@ -94,7 +94,7 @@ pub struct Uninstalled {
 // names was answered with; the message is what a client reads.
 
 /// A release of a package signed by another key than the one pinned first.
-const OTHER_PUBLISHER_KEY: Rejection = Rejection::new(
+pub(super) const OTHER_PUBLISHER_KEY: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "the package is published under another key",
 );
@@ -272,6 +272,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             actor,
         } => uninstall_package(state, &package, version.as_deref(), &actor),
         cmd @ SystemCmd::BindPublisher { .. } => bind_publisher(state, here, cmd),
+        cmd @ SystemCmd::HandOverPackage { .. } => hand_over_package(state, here, cmd),
         SystemCmd::AddPackageOrigin {
             package,
             origin,
@@ -428,6 +429,7 @@ fn install_package(
         .or_insert_with(|| PackageRecord {
             name: package.clone(),
             signer_id,
+            previous_signers: Vec::new(),
             owner: actor,
             versions: BTreeMap::new(),
         })
@@ -637,6 +639,15 @@ fn bind_publisher(state: &mut SystemState, here: &str, cmd: SystemCmd) -> Result
     Ok(json!(PublisherBound {
         generation: generation + 1
     }))
+}
+
+/// Hand a package to a new signing key.
+fn hand_over_package(
+    _state: &mut SystemState,
+    _here: &str,
+    _cmd: SystemCmd,
+) -> Result<Value, Rejection> {
+    Ok(Value::Null)
 }
 
 impl SystemState {

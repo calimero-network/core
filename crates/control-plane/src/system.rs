@@ -585,6 +585,11 @@ pub struct PackageRecord {
     /// The publisher's key (`did:key`), pinned by the first release. Every
     /// later release must be signed by it (the `(package, signer)` identity).
     pub signer_id: String,
+    /// The keys that signed it before, oldest first, each handed over to the next by its own
+    /// signature (`HandOverPackage`). A pinned instance follows the chain; the first signer is
+    /// the one before `signer_id`'s predecessor's. Left out when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous_signers: Vec<String>,
     /// Who installed the first release; may uninstall releases.
     pub owner: AccountId,
     pub versions: BTreeMap<String, PackageVersion>,
@@ -789,6 +794,12 @@ impl PackageVersion {
 }
 
 impl PackageRecord {
+    /// Whether `signer` signs this package now or did before a handover.
+    #[must_use]
+    pub fn signed_by(&self, signer: &str) -> bool {
+        self.signer_id == signer || self.previous_signers.iter().any(|s| s == signer)
+    }
+
     /// The newest release version (semver) that ships exactly `bundle` and `compute` in one
     /// service (a release with only a compute part ships it as both).
     #[must_use]
@@ -2337,6 +2348,22 @@ pub fn publisher_binding_message(
     generation: u64,
 ) -> Vec<u8> {
     format!("calimero-publisher-binding/v1\n{cluster}\n{org}\n{signer_id}\n{generation}")
+        .into_bytes()
+}
+
+/// What a package's current signing key signs to hand the package to `to`: the cluster's name,
+/// the package, both keys and the handover's generation (how many the package has had), so a
+/// statement hands one package over once, on this cluster only, and is never replayed after
+/// the package moved on.
+#[must_use]
+pub fn package_handover_message(
+    cluster: &str,
+    package: &str,
+    from: &str,
+    to: &str,
+    generation: u64,
+) -> Vec<u8> {
+    format!("calimero-package-handover/v1\n{cluster}\n{package}\n{from}\n{to}\n{generation}")
         .into_bytes()
 }
 
@@ -5966,7 +5993,7 @@ impl SystemCmd {
             Self::SetClusterVersion { .. } => Area::Fleet,
             Self::SetOperatorRelease { .. } => Area::Approvals,
             Self::SetReleaseApproval { .. } => Area::Approvals,
-            Self::BindPublisher { .. } => Area::Packages,
+            Self::BindPublisher { .. } | Self::HandOverPackage { .. } => Area::Packages,
             Self::SetReleaseDeadline { .. } => Area::Approvals,
             Self::GrantDeployer { .. } => Area::Deployments,
             Self::RevokeDeployer { .. } => Area::Deployments,
@@ -7338,6 +7365,19 @@ pub enum SystemCmd {
         actor: AccountId,
         #[serde(default)]
         consent: Value,
+    },
+    /// A package's current signing key hands it to `to`: releases signed by `to` are accepted
+    /// from then on, the old key's no longer, and the package's pinned instances follow. The
+    /// proof is `from`'s signature over [`package_handover_message`] at the package's current
+    /// generation. Anyone signed in may carry the statement; the key's signature is the authority.
+    HandOverPackage {
+        package: String,
+        from: String,
+        to: String,
+        /// The cluster's name, as the signature binds it.
+        cluster: String,
+        proof: PublisherProof,
+        actor: AccountId,
     },
     /// The operator sets (`Some`, Unix seconds) or lifts (`None`) the
     /// deadline after which a scope that has not approved `version` (or a
