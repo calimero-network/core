@@ -46,6 +46,8 @@
 //!             0x02 || transport_pk || Noise message 1 (e, es; empty payload)
 //!   response  0x02 || Noise message 2 (e, ee; payload = session_id(16) || lifetime secs, u32 BE)
 //!   keys      (req key, resp key) = Split()
+//!   busy      503 under load, with header x-calimero-handshake-cookie (see `cookie`):
+//!             send the same request again once with that header
 //! identified  version 0x03: Noise_IK_25519_AESGCM_SHA256, same prologue, a node
 //!             calling a peer with its own transport key as its static key
 //!   request   0x03 || transport_pk || Noise message 1 (e, es, s, ss; empty payload)

@@ -53,6 +53,39 @@ The sealed transport (wire format v2) between clients and the node.
   `HANDSHAKES_PER_SECOND`, burst twice it), merod's
   `--sealed-handshakes-per-second`; the client tries a `busy` handshake again
   up to five times. Test: `a_rush_of_clients_past_the_handshake_rate_all_open_their_sessions`.
+- **Handshake cookie** (`cookie.rs`, `server::SealedTransport::admit_anonymous`,
+  `client::SealedTransport::send_handshake`): once the anonymous bucket is
+  below half its burst (`COOKIE_LOAD_SHARE`), an anonymous handshake with no
+  valid cookie is answered `503 busy` with the header
+  `x-calimero-handshake-cookie` (`HANDSHAKE_COOKIE_HEADER`) and costs the
+  node one HMAC: no token, no Diffie-Hellman. The cookie is `{window}.{hex
+  HMAC-SHA256(node key, label || window || handshake body)}`, a window is 10
+  seconds, and a cookie is good for its window and the next. The client sends
+  the same handshake bytes again at once with the cookie, once; a node below
+  the threshold never asks, so nothing changes there. A cookie is bound to
+  its handshake, and spent by a handshake the node admits (so the set holds at
+  most the tokens the bucket gave in the span a cookie lives, `seen_cookies_cap`),
+  not by one refused `busy`. The key is random per process, so a restart voids
+  cookies, and unproven identified handshakes go through the same gate (peers
+  with a proof never do). A header, so an older client reads the reply as the
+  `busy` it was and an older node ignores the cookie: a client that does not
+  answer cookies is refused earlier under load, from half the burst, not at
+  empty. mero-js, mero-swift and mero-kotlin answer it too (mero-py uses this
+  client); the node's CORS layer allows and exposes the header. Residual risk,
+  decided: a flooder that completes the cookie round trip for every
+  handshake, from many addresses, still spends the anonymous bucket and refuses
+  other clients' new sessions `busy`; the node sees no client address, and
+  proof of work is not asked of clients. What bounds it is that each handshake
+  costs the flooder a round trip and a token; per-source limits belong at the
+  operator's TLS front. A blind flood (what a script sending bytes does) no
+  longer drains the bucket below the threshold. Tests:
+  `a_flood_of_anonymous_handshakes_leaves_an_honest_client_its_session`,
+  `below_its_load_threshold_a_node_asks_for_no_cookie`,
+  `under_load_a_handshake_without_a_cookie_is_answered_with_one_and_costs_nothing`,
+  `a_cookie_is_bound_to_its_handshake_and_spent_by_it`,
+  `an_expired_or_forged_cookie_is_answered_with_a_fresh_one`,
+  `a_cookie_refused_for_want_of_a_token_is_not_spent`,
+  `a_client_answers_a_cookie_at_once`.
 - **Which session a full table drops** (`session::displaced`): one that never
   carried a request first; then, while sessions younger than
   `ESTABLISHED_AFTER` (5 minutes) fill a quarter of the table (`YOUNG_SHARE`),
