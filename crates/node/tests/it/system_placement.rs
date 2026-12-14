@@ -1357,3 +1357,128 @@ async fn an_operators_request_through_a_node_without_a_copy_is_vouched_for_by_th
         "no fresh read judged without a copy"
     );
 }
+
+/// How long root's mirror may take to show a membership change in a listing; generous, as
+/// other clusters share the machine.
+const LISTING_LAG_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Whether `GET /apps` answers `app`, as the caller of `client` sees it.
+async fn lists(client: &Client, app: &str) -> bool {
+    let list = client.apps().list(None, None).await.unwrap();
+    list.apps.iter().any(|a| a.app_id == app)
+}
+
+/// An organization with an app, and a node that is neither a voter of the organization nor a
+/// replica of the app, so it holds no copy: `(org, app, that node's index, holder's index)`.
+/// Three voters and three replicas of five nodes leave one out for some of a few organizations.
+async fn app_in_an_org_a_node_holds_no_copy_of(
+    c: &Cluster,
+    alice: &Client,
+) -> (String, String, usize, usize) {
+    let bundle = alice
+        .packages()
+        .bundle_put(harness::kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    for i in 0..ORGS {
+        let org = alice
+            .orgs()
+            .create(&format!("Org {i}"), None, None)
+            .await
+            .unwrap()
+            .org_id;
+        let voters = voters_of(c, &org, 3).await;
+        let app = alice
+            .apps()
+            .create(harness::typed(
+                json!({ "name": "kv", "bundle": &bundle, "org": &org }),
+            ))
+            .await
+            .unwrap()
+            .app_id;
+        let replicas = c.nodes[0]
+            .as_ref()
+            .unwrap()
+            .node
+            .sys(|s| s.apps.records.get(&app).map(|a| a.replicas.clone()))
+            .unwrap();
+        let out = (0..5usize).find(|n| {
+            let id = *n as u64 + 1;
+            !voters.contains(&id) && !replicas.contains(&id)
+        });
+        if let Some(n) = out {
+            return (org, app, n, (voters[0] - 1) as usize);
+        }
+    }
+    panic!("no organization with a node outside its voters and its app's replicas");
+}
+
+/// `GET /apps` through a node that holds no copy of an organization judges membership on
+/// root's mirror, which trails the tenant group. A member added through a holder sees the
+/// organization's apps listed there after the mirror's lag, and a member removed sees them
+/// listed for a while, yet cannot open the app: the app's own route is relayed to a holder and
+/// judged fresh. The lag of each direction is printed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_listing_through_a_node_without_a_copy_trails_a_membership_change_by_the_mirrors_lag() {
+    use calimero_client::types::OrgRole;
+    use std::time::Instant;
+
+    let c = Cluster::start(5).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let (org, app, n, holder) = app_in_an_org_a_node_holds_no_copy_of(&c, &alice).await;
+    let node = &c.nodes[n].as_ref().unwrap().node;
+    let grace = node.config.tenant_drop_grace + FOUNDED;
+    harness::poll::until(grace, "the node holds no copy of the organization", || {
+        node.reads_org_remotely_for_test(&org)
+    })
+    .await;
+    let (bob, _bob_pk) = signed_up(&c, n, "bob").await;
+    let bob_id = harness::wire(bob.auth().me().await.unwrap())["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(!lists(&bob, &app).await, "a non-member lists nothing");
+
+    let at_holder = c.client(holder);
+    let _s = at_holder.sign_in(&mut alice_pk).await.unwrap();
+    let _ = at_holder
+        .orgs()
+        .set_member(&org, &bob_id, OrgRole::Member, Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let added = Instant::now();
+    while !lists(&bob, &app).await {
+        assert!(
+            added.elapsed() < LISTING_LAG_BOUND,
+            "the added member's listing never showed the app"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    eprintln!("listing lag, member added: {:?}", added.elapsed());
+
+    let _ = at_holder
+        .orgs()
+        .remove_member(&org, &bob_id, Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let removed = Instant::now();
+    loop {
+        let listed = lists(&bob, &app).await;
+        // The listing may still show the app; opening it is judged on a holder, fresh.
+        assert!(
+            bob.apps().get(&app).await.is_err(),
+            "a removed member opened the app"
+        );
+        if !listed {
+            break;
+        }
+        assert!(
+            removed.elapsed() < LISTING_LAG_BOUND,
+            "the removed member's listing still shows the app"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    eprintln!("listing lag, member removed: {:?}", removed.elapsed());
+    assert_eq!(node.fresh_without_copy(), 0, "no fresh read without a copy");
+}
