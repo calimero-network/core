@@ -48,7 +48,7 @@ why = "the calimero:app WIT starts again at 1.0.0 with core 1.0.0: a component b
 
 [[cutover]]
 wit = "1.1.0"
-pr = 0
+pr = 6095
 why = "rebuild.put, delete and add answer result<_, limit-exceeded>: a component built on calimero:app 1.0.z is refused at install and rebuilt with this release's SDK"
 
 [[cutover]]
