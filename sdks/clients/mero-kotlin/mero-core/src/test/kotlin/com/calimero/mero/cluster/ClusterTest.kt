@@ -247,9 +247,21 @@ class ClusterTest {
             val (alice, pk) = person(0, "alice-aliases")
             val app = deployKv(alice, "kv-alias")
             alice.auth.aliasSet(alias = "notes", app = app)
-            assertEquals(mapOf("notes" to app), alice.auth.aliasList().items.associate { it.alias to it.appId })
+            assertEquals(
+                mapOf("notes" to app),
+                alice.auth
+                    .aliasList()
+                    .items
+                    .associate { it.alias to it.appId },
+            )
             alice.auth.aliasDelete(alias = "notes")
-            assertEquals(emptyMap<String, String>(), alice.auth.aliasList().items.associate { it.alias to it.appId })
+            assertEquals(
+                emptyMap<String, String>(),
+                alice.auth
+                    .aliasList()
+                    .items
+                    .associate { it.alias to it.appId },
+            )
 
             val org = alice.orgs.create(name = "doomed").orgId
             refused<ConfirmRequired> { alice.orgs.delete(org = org) }
