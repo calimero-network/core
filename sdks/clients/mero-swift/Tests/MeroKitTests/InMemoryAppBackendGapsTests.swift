@@ -118,7 +118,7 @@ final class InMemoryAppBackendGapsTests: XCTestCase {
         do {
             _ = try await backend.listMembers(groupId: "g")
             XCTFail("expected a refusal")
-        } catch let error as MeroAppBackendUnsupported {
+        } catch let error as MeroInstanceBackendUnsupported {
             XCTAssertEqual(error.method, "listMembers")
         } catch {
             XCTFail("\(error)")

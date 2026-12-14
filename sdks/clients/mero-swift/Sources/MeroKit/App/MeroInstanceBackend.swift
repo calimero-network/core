@@ -113,7 +113,7 @@ public protocol MeroInstanceBackend: Sendable {
 /// What a ``MeroInstanceBackend`` that predates a call throws for it, naming the
 /// call. `CalimeroAppBackend` and `InMemoryAppBackend` implement every
 /// call. (== Kotlin `UnsupportedOperationException`.)
-public struct MeroAppBackendUnsupported: Error, Equatable, Sendable {
+public struct MeroInstanceBackendUnsupported: Error, Equatable, Sendable {
     public let method: String
 
     public init(method: String) {
@@ -122,7 +122,7 @@ public struct MeroAppBackendUnsupported: Error, Equatable, Sendable {
 }
 
 // Defaults, so a backend of an app's own (written before these calls) still
-// conforms. Each throws ``MeroAppBackendUnsupported``.
+// conforms. Each throws ``MeroInstanceBackendUnsupported``.
 extension MeroInstanceBackend {
     public func createServiceInstance(
         groupId: String, applicationId: String, service: String, name: String, initArgs: JSONValue
@@ -132,55 +132,55 @@ extension MeroInstanceBackend {
     }
 
     public func listInstanceEntries(groupId: String) async throws -> [AppInstanceEntry] {
-        throw MeroAppBackendUnsupported(method: "listInstanceEntries")
+        throw MeroInstanceBackendUnsupported(method: "listInstanceEntries")
     }
 
     public func groupMetadata(groupId: String) async throws -> AppMetadata? {
-        throw MeroAppBackendUnsupported(method: "groupMetadata")
+        throw MeroInstanceBackendUnsupported(method: "groupMetadata")
     }
 
     public func instanceMetadata(groupId: String, instanceId: String) async throws -> AppMetadata? {
-        throw MeroAppBackendUnsupported(method: "instanceMetadata")
+        throw MeroInstanceBackendUnsupported(method: "instanceMetadata")
     }
 
     public func setGroupName(groupId: String, name: String) async throws {
-        throw MeroAppBackendUnsupported(method: "setGroupName")
+        throw MeroInstanceBackendUnsupported(method: "setGroupName")
     }
 
     public func setInstanceName(groupId: String, instanceId: String, name: String) async throws {
-        throw MeroAppBackendUnsupported(method: "setInstanceName")
+        throw MeroInstanceBackendUnsupported(method: "setInstanceName")
     }
 
     public func leaveOrganization(orgId: String) async throws {
-        throw MeroAppBackendUnsupported(method: "leaveOrganization")
+        throw MeroInstanceBackendUnsupported(method: "leaveOrganization")
     }
 
     public func leaveTeam(groupId: String) async throws {
-        throw MeroAppBackendUnsupported(method: "leaveTeam")
+        throw MeroInstanceBackendUnsupported(method: "leaveTeam")
     }
 
     public func deleteTeam(groupId: String) async throws {
-        throw MeroAppBackendUnsupported(method: "deleteTeam")
+        throw MeroInstanceBackendUnsupported(method: "deleteTeam")
     }
 
     public func removeInstance(groupId: String, instanceId: String) async throws {
-        throw MeroAppBackendUnsupported(method: "removeInstance")
+        throw MeroInstanceBackendUnsupported(method: "removeInstance")
     }
 
     public func listMembers(groupId: String) async throws -> [AppMember] {
-        throw MeroAppBackendUnsupported(method: "listMembers")
+        throw MeroInstanceBackendUnsupported(method: "listMembers")
     }
 
     public func setMemberRole(groupId: String, identity: String, role: GovernanceMemberRole) async throws {
-        throw MeroAppBackendUnsupported(method: "setMemberRole")
+        throw MeroInstanceBackendUnsupported(method: "setMemberRole")
     }
 
     public func removeMember(groupId: String, identity: String) async throws {
-        throw MeroAppBackendUnsupported(method: "removeMember")
+        throw MeroInstanceBackendUnsupported(method: "removeMember")
     }
 
     public func setMemberName(groupId: String, name: String) async throws {
-        throw MeroAppBackendUnsupported(method: "setMemberName")
+        throw MeroInstanceBackendUnsupported(method: "setMemberName")
     }
 }
 
