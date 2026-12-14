@@ -80,9 +80,10 @@ class Fake(c.Tree):
         return self.content.get(path)
 
 
-def tree(router=ROUTER, api=API, wit=WIT_A, abi=(1,), sdk_abi=1, deprecations="", version="1.0.0-rc.16"):
+def tree(router=ROUTER, api=API, wit=WIT_A, abi=(1,), sdk_abi=1, deprecations="", version="1.0.0-rc.16", baseline=None):
     return Fake(
         {
+            "compat.yaml": f"baseline: {baseline!r}\n".replace("None", "null").replace("'", '"'),
             "crates/node/src/api.rs": router + api,
             c.WIT: wit,
             c.ABI_HOST: f"pub const SUPPORTED_ABI_VERSIONS: &[u64] = &[{', '.join(map(str, abi))}];",
@@ -184,6 +185,11 @@ case(
     len(c.check_entries('[[deprecated]]\nroute = "GET /x"\nfield = "y"\nsince = "1.0.0-rc.1"\nremove_after = "1.0.0-rc.9"\n')),
     3,
 )
+case(
+    "a route under a version prefix is refused",
+    [p.split(":")[0] for p in c.compare(tree(), tree(router=ROUTER.replace('"/health"', '"/v1/health"')))],
+    ["route removed", "versioned route"],
+)
 CUTOVER = '[[cutover]]\nfield = "innerKey"\npr = 4999\nwhy = "renamed; mero-js follows in the same release"\n'
 case(
     "a declared cutover lets a removal through at once",
@@ -194,6 +200,27 @@ case(
     "a cutover needs its PR and why",
     len(c.check_entries('[[cutover]]\nroute = "GET /x"\n')),
     1,
+)
+CUT_API = API.replace('"innerKey"', '"inner"')
+case(
+    "a new cutover before a baseline passes",
+    c.compare(tree(), tree(api=CUT_API, deprecations=CUTOVER)),
+    [],
+)
+case(
+    "a new cutover on a minor after the baseline is refused",
+    [p.split(":")[0] for p in c.compare(tree(baseline="1.0.0", version="1.1.0"), tree(api=CUT_API, deprecations=CUTOVER, baseline="1.0.0", version="1.1.0"))],
+    ["a new cutover ships only in a major release"],
+)
+case(
+    "a new cutover in the next major passes",
+    c.compare(tree(baseline="1.0.0", version="1.1.0"), tree(api=CUT_API, deprecations=CUTOVER, baseline="1.0.0", version="2.0.0-rc.1")),
+    [],
+)
+case(
+    "a cutover already in the base is not new",
+    c.compare(tree(deprecations=CUTOVER, baseline="1.0.0", version="1.1.0"), tree(deprecations=CUTOVER, baseline="1.0.0", version="1.1.0")),
+    [],
 )
 WIT_ADDED = WIT_A.replace("}\n", "  set: func(key: list<u8>, value: list<u8>);\n}\n")
 case(

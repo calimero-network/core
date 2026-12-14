@@ -2,7 +2,8 @@
 #
 # Tests the pin rules of scripts/upgrade-path.sh: a pin behind the newest published tag is
 # an error, and a `hard-cutover:` pin is an error once compat.yaml names a baseline unless
-# the line moves the major. GitHub is a local bare repository (git's url.insteadOf).
+# the line moves the major, or once the cut that carries the cutover is published.
+# GitHub is a local bare repository (git's url.insteadOf).
 #
 #   bash scripts/tests/upgrade-path-pin.test.sh
 
@@ -39,6 +40,8 @@ YAML
 }
 compat "$ROOT/before.yaml" null 1.0.0 ""
 compat "$ROOT/minor.yaml" '"1.0.0"' 1.1.0 ""
+compat "$ROOT/published.yaml" null 1.0.0 '{since: "1.0.0-rc.2", kind: hard-cutover, ref: "", why: "x"}'
+compat "$ROOT/unpublished.yaml" null 1.0.0 '{since: "1.0.0-rc.3", kind: hard-cutover, ref: "", why: "x"}'
 compat "$ROOT/major.yaml" '"1.0.0"' 2.0.0 '{since: "1.1.0-rc.1", kind: hard-cutover, ref: "", why: "x"}'
 
 run() { # pin line, compat file, extra env...; the script's output lands in $ROOT/out
@@ -73,6 +76,14 @@ run "hard-cutover: 1 x" "$ROOT/minor.yaml"
 rc=$?
 [ "$rc" -eq 1 ] && grep -q "hard-cutover pin is refused" "$ROOT/out"
 check "a cutover pin fails after a baseline on a minor" $?
+
+run "hard-cutover: 1 x" "$ROOT/unpublished.yaml"
+check "a cutover pin passes while the cut carrying it is unpublished" $?
+
+run "hard-cutover: 1 x" "$ROOT/published.yaml"
+rc=$?
+[ "$rc" -eq 1 ] && grep -q "carries the cutover since 1.0.0-rc.2" "$ROOT/out"
+check "a cutover pin fails once the cut carrying it is published" $?
 
 run "hard-cutover: 1 x" "$ROOT/major.yaml"
 check "a cutover pin passes on a line that moves the major" $?

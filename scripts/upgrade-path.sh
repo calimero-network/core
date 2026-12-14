@@ -59,11 +59,26 @@ COMPAT_FILE="${COMPAT_FILE:-compat.yaml}"
 pinned=$(grep -v '^[[:space:]]*#' "$PIN_FILE" | grep -v '^[[:space:]]*$' | head -n 1)
 FROM_SET="${FROM:-}"
 FROM="${FROM:-$pinned}"
+
+# The newest published version tag (empty when GitHub cannot be reached), and whether the
+# pin is behind it.
+{ read -r newest; read -r behind; } < <(git ls-remote --tags --refs "https://github.com/${REPO:-calimero-network/core}.git" |
+  awk -F/ '{print $3}' | python3 -I -c '
+import re, sys
+def key(v):
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?", v)
+    return None if not m else (int(m[1]), int(m[2]), int(m[3]), 1 if m[4] is None else 0, int(m[4] or 0))
+tags = [t.strip() for t in sys.stdin if key(t.strip())]
+newest = max(tags, key=key) if tags else ""
+pin = key(sys.argv[1])
+print(newest)
+print("behind" if newest and pin and key(newest) > pin else "")' "$pinned" || printf '\n\n')
+
 case "$FROM" in
   hard-cutover:*)
-    # Before the first promoted release a cutover is reported; once compat.yaml names a
-    # baseline only a line that moves the major may declare one.
-    python3 -I scripts/release/compat.py --compat "$COMPAT_FILE" cutover-pin
+    # A cutover pin is reported until the cut that carries it is published, and is refused
+    # once compat.yaml names a baseline unless the line moves the major.
+    python3 -I scripts/release/compat.py --compat "$COMPAT_FILE" cutover-pin --newest "$newest"
     msg="The upgrade path is not run: $PIN_FILE declares ${FROM}. Existing clusters are recreated, not rolled; the next release puts a version back."
     echo "::warning::$msg"
     echo "$msg" >>"$SUMMARY"
@@ -73,21 +88,8 @@ esac
 
 # The pin (not an explicit FROM, which runs another build on purpose) must be the newest
 # published version tag.
-newer=""
-if [ -z "$FROM_SET" ]; then
-  newer=$(git ls-remote --tags --refs "https://github.com/${REPO:-calimero-network/core}.git" | awk -F/ '{print $3}' |
-    python3 -I -c '
-import re, sys
-def key(v):
-    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?", v)
-    return None if not m else (int(m[1]), int(m[2]), int(m[3]), 1 if m[4] is None else 0, int(m[4] or 0))
-tags = [t.strip() for t in sys.stdin if key(t.strip())]
-newest = max(tags, key=key) if tags else ""
-pin = key(sys.argv[1])
-print(newest if newest and pin and key(newest) > pin else "")' "$pinned") || newer=""
-fi
-if [ -n "$newer" ]; then
-  echo "::error::$PIN_FILE pins $pinned, and $newer is tagged: set the pin to it (RELEASING.md, \"The upgrade path pin\")."
+if [ -z "$FROM_SET" ] && [ "$behind" = behind ]; then
+  echo "::error::$PIN_FILE pins $pinned, and $newest is tagged: set the pin to it (RELEASING.md, \"The upgrade path pin\")."
   exit 1
 fi
 

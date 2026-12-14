@@ -102,12 +102,21 @@ class Check(unittest.TestCase):
 
 class CutoverPin(unittest.TestCase):
     def test_a_cutover_pin_is_free_before_the_baseline(self):
-        self.assertTrue(compat.cutover_pin_allowed(data()))
+        self.assertEqual(compat.cutover_pin_problems(data(), ""), [])
 
     def test_after_the_baseline_only_a_line_moving_the_major_may_pin_one(self):
         cut = {"since": "1.1.0-rc.1", "kind": "hard-cutover", "ref": "core#1", "why": "z"}
-        self.assertFalse(compat.cutover_pin_allowed(data(baseline="1.0.0", version="1.1.0")))
-        self.assertTrue(compat.cutover_pin_allowed(data(baseline="1.0.0", version="2.0.0", breaks=[cut])))
+        self.assertTrue(compat.cutover_pin_problems(data(baseline="1.0.0", version="1.1.0"), ""))
+        self.assertEqual(compat.cutover_pin_problems(data(baseline="1.0.0", version="2.0.0", breaks=[cut]), ""), [])
+
+
+class PublishedCutoverPin(unittest.TestCase):
+    def test_a_cutover_pin_fails_once_the_release_carrying_it_is_published(self):
+        d = data(breaks=[dict(BASE["breaks"][0], since="1.0.0-rc.47")])
+        self.assertEqual(compat.cutover_pin_problems(d, "1.0.0-rc.46"), [])
+        self.assertEqual(compat.cutover_pin_problems(d, ""), [])
+        self.assertTrue(compat.cutover_pin_problems(d, "1.0.0-rc.47"))
+        self.assertTrue(compat.cutover_pin_problems(d, "1.0.0"))
 
 
 class Crossed(unittest.TestCase):
