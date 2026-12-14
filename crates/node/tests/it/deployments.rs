@@ -293,6 +293,56 @@ fn forbidden(e: &calimero_client::Error) {
     assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
 }
 
+/// Two customer organizations of one deployment, listed a page at a time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_customer_list_pages_by_cursor() {
+    let c = Cluster::start(3).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let alice_id = account_of(&alice).await;
+    let (carol, _carol_pk) = signed_up(&c, 1, "carol").await;
+    let (erin, _erin_pk) = signed_up(&c, 2, "erin").await;
+    let _ok = alice
+        .packages()
+        .upload(release("com.test.notes", "1.0.0"), None)
+        .await
+        .unwrap();
+    let da = deploy(
+        &alice,
+        &mut alice_pk,
+        "alpha",
+        json!({ "account": alice_id }),
+    )
+    .await;
+    let _ok = offer(
+        &alice,
+        &mut alice_pk,
+        &da,
+        "notes",
+        "com.test.notes",
+        "1.0.0",
+    )
+    .await
+    .unwrap();
+    for (who, name) in [(&carol, "Globex"), (&erin, "Initech")] {
+        let org = org(who, name).await;
+        let _id = instance(who, &da, "com.test.notes", None, Some(&org))
+            .await
+            .unwrap();
+    }
+
+    let listed = crate::common::paging::check(|cursor, limit| {
+        let (deployments, id) = (alice.deployments(), da.clone());
+        async move {
+            deployments
+                .orgs(&id, cursor.as_deref(), limit)
+                .await
+                .map(wire)
+        }
+    })
+    .await;
+    assert_eq!(listed.len(), 2);
+}
+
 /// An organization creates a deployment only holding a recovery key, so a lost passkey
 /// never locks its deployment, and keeps the key while it owns one: rotating it is
 /// allowed, removing it is not. An account's deployment needs none. Each refusal comes
@@ -332,12 +382,7 @@ async fn an_organization_deploys_only_holding_a_recovery_key() {
             .unwrap_err(),
     );
     recoverable(&alice, &mut alice_pk, &acme, [6; 32]).await;
-    let o = alice
-        .orgs()
-        .get(&acme, None, None, None)
-        .await
-        .map(wire)
-        .unwrap();
+    let o = alice.orgs().get(&acme, None, None).await.map(wire).unwrap();
     assert_eq!(
         o["recovery"]["publicKey"],
         json!(calimero_identity::recovery::recovery_public(&[6; 32])),
@@ -910,8 +955,13 @@ async fn deployments_of_one_release_are_independent() {
     assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
 
     // Each deployment lists its own customers only, for its managers only.
-    let listed = alice.deployments().orgs(&da).await.map(wire).unwrap();
-    let orgs = listed["orgs"].as_array().unwrap();
+    let listed = alice
+        .deployments()
+        .orgs(&da, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    let orgs = listed["items"].as_array().unwrap();
     assert_eq!(orgs.len(), 1, "{listed}");
     assert_eq!(orgs[0]["orgId"], json!(globex));
     assert_eq!(orgs[0]["name"], "Globex");
@@ -928,12 +978,17 @@ async fn deployments_of_one_release_are_independent() {
         !listed.to_string().contains(&account_of(&carol).await),
         "no member's account: {listed}"
     );
-    let listed = dave.deployments().orgs(&db).await.map(wire).unwrap();
-    let orgs = listed["orgs"].as_array().unwrap();
+    let listed = dave
+        .deployments()
+        .orgs(&db, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    let orgs = listed["items"].as_array().unwrap();
     assert_eq!(orgs.len(), 1, "{listed}");
     assert_eq!(orgs[0]["orgId"], json!(initech));
-    forbidden(&bob.deployments().orgs(&da).await.unwrap_err());
-    forbidden(&dave.deployments().orgs(&da).await.unwrap_err());
+    forbidden(&bob.deployments().orgs(&da, None, None).await.unwrap_err());
+    forbidden(&dave.deployments().orgs(&da, None, None).await.unwrap_err());
 
     // A withdraw waits for the deployment's own instances.
     let e = alice

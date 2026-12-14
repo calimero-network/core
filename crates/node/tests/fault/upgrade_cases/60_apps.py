@@ -392,7 +392,7 @@ class Xcall(DeepCase):
         xan.call(s["a"], "relay", {"app": "no-such-app", "key": "lost", "value": "x"})
         s["failures"] = until("the dead letter is reported", lambda: _nonempty(xan.result(s["a"], "xcallFailures")))
         check(xan.result(s["b"], "get", {"key": "nope"}) is None, "a method that allows no app ran")
-        s["dead"] = _xcalls(w, s)["deadLetters"]
+        s["dead"] = items(_xcalls(w, s), "deadLetters")
         check(len(s["dead"]) == 1 and s["dead"][0]["app"] == "no-such-app", f"the dead letter: {s['dead']}")
         return s
 
@@ -411,7 +411,7 @@ class Xcall(DeepCase):
         # Every replica answers it from its own state: each keeps the dead letters the old
         # release recorded (a replica that caught up by replaying the log included).
         for n in hosts(w, s["a"]):
-            dead = _xcalls(w, s, n)["deadLetters"]
+            dead = items(_xcalls(w, s, n), "deadLetters")
             lost = [d for d in s["dead"] if d not in dead]
             check(not lost, f"replica {n} lost the dead letters {lost} (it lists {dead})")
 
@@ -623,7 +623,7 @@ class AppOrigins(DeepCase):
 
     def _read(self, w, s):
         s["read"] = snap(person(w, "yara"), self._path(s))
-        eq([o["origin"] for o in s["read"]["origins"]], [s["origin"]], "the instance's origins")
+        eq([o["origin"] for o in items(s["read"], "origins")], [s["origin"]], "the instance's origins")
 
     def populate(self, w):
         yara = person(w, "yara")

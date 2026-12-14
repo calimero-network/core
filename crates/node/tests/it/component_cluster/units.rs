@@ -841,7 +841,7 @@ async fn an_owner_attaches_an_app_and_the_instance_reads_it_with_linked() {
     let linked =
         |name: &'static str| strong_view(&alice, &notes, "linked", json!({ "name": name }));
     let row = |links: &Value, name: &str| {
-        links["links"]
+        links["items"]
             .as_array()
             .unwrap()
             .iter()
@@ -851,7 +851,18 @@ async fn an_owner_attaches_an_app_and_the_instance_reads_it_with_linked() {
     };
 
     // Before: the member is linked and in range; the attach reference holds nothing.
-    let links = alice.apps().links(&notes).await.map(wire).unwrap();
+    let links = alice
+        .apps()
+        .links(&notes, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    let paged = crate::common::paging::check(|cursor, limit| {
+        let (apps, app) = (alice.apps(), notes.clone());
+        async move { apps.links(&app, cursor.as_deref(), limit).await.map(wire) }
+    })
+    .await;
+    assert_eq!(&paged, links["items"].as_array().unwrap(), "by name");
     assert_eq!(
         row(&links, "kv"),
         json!({ "name": "kv", "package": "com.calimero.a-kv", "range": "^0.1", "mode": "create",
@@ -922,7 +933,12 @@ async fn an_owner_attaches_an_app_and_the_instance_reads_it_with_linked() {
         .unwrap();
     assert_eq!(got["inRange"], json!(false));
     assert_eq!(got["version"], json!("3.0.0"));
-    let links = alice.apps().links(&notes).await.map(wire).unwrap();
+    let links = alice
+        .apps()
+        .links(&notes, None, None)
+        .await
+        .map(wire)
+        .unwrap();
     assert_eq!(row(&links, "calendar")["inRange"], json!(false));
     assert_eq!(linked("calendar").await, json!(cal3));
 

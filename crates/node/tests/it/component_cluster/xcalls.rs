@@ -102,7 +102,13 @@ async fn component_xcalls_are_delivered_in_order_or_dead_lettered() {
         "the last value wins and the outbox empties",
         || async {
             let last = strong_view(&alice, &target, "get", json!({ "key": "k" })).await;
-            let pending = alice.apps().xcalls(&source).await.map(wire).unwrap()["pending"].clone();
+            let pending = alice
+                .apps()
+                .xcalls(&source, None, None)
+                .await
+                .map(wire)
+                .unwrap()["pending"]
+                .clone();
             if last == json!("4") && pending == json!(0) {
                 Ok(())
             } else {
@@ -112,7 +118,12 @@ async fn component_xcalls_are_delivered_in_order_or_dead_lettered() {
     )
     .await;
     assert_eq!(
-        alice.apps().xcalls(&source).await.map(wire).unwrap()["deadLetters"],
+        alice
+            .apps()
+            .xcalls(&source, None, None)
+            .await
+            .map(wire)
+            .unwrap()["items"],
         json!([])
     );
 
@@ -158,8 +169,13 @@ async fn component_xcalls_are_delivered_in_order_or_dead_lettered() {
         crate::harness::poll::EVENTUALLY,
         "two dead letters and nothing pending",
         || async {
-            let x = alice.apps().xcalls(&source).await.map(wire).unwrap();
-            let dead = x["deadLetters"].as_array().cloned().unwrap_or_default();
+            let x = alice
+                .apps()
+                .xcalls(&source, None, None)
+                .await
+                .map(wire)
+                .unwrap();
+            let dead = x["items"].as_array().cloned().unwrap_or_default();
             if dead.len() == 2 && x["pending"] == json!(0) {
                 Ok(dead)
             } else {
@@ -168,6 +184,12 @@ async fn component_xcalls_are_delivered_in_order_or_dead_lettered() {
         },
     )
     .await;
+    let paged = crate::common::paging::check(|cursor, limit| {
+        let (apps, app) = (alice.apps(), source.clone());
+        async move { apps.xcalls(&app, cursor.as_deref(), limit).await.map(wire) }
+    })
+    .await;
+    assert_eq!(paged, dead, "oldest first, page by page");
     assert_eq!(dead[0]["app"], json!("no-such-app"));
     assert!(dead[0]["reason"]
         .as_str()
@@ -211,7 +233,7 @@ async fn component_xcalls_are_delivered_in_order_or_dead_lettered() {
         "{failures}"
     );
     // Only the owner reads them.
-    let e = bob.apps().xcalls(&source).await.unwrap_err();
+    let e = bob.apps().xcalls(&source, None, None).await.unwrap_err();
     assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
 }
 
@@ -259,8 +281,13 @@ async fn an_app_that_xcalls_itself_stops_at_the_chain_budget() {
             Duration::from_secs(120),
             "the chain ends in a dead letter with nothing pending",
             || async {
-                let x = alice.apps().xcalls(&app).await.map(wire).unwrap();
-                let dead = x["deadLetters"].as_array().cloned().unwrap_or_default();
+                let x = alice
+                    .apps()
+                    .xcalls(&app, None, None)
+                    .await
+                    .map(wire)
+                    .unwrap();
+                let dead = x["items"].as_array().cloned().unwrap_or_default();
                 if !dead.is_empty() && x["pending"] == json!(0) {
                     Ok(dead)
                 } else {
@@ -324,15 +351,24 @@ async fn xcalls_sent_from_on_xcall_failed_share_the_chain_budget() {
         Duration::from_secs(120),
         "the loop ends in a spent dead letter with nothing pending",
         || async {
-            let x = alice.apps().xcalls(&app).await.map(wire).unwrap();
-            let dead = x["deadLetters"].as_array().cloned().unwrap_or_default();
+            let pending = alice.apps().xcalls(&app, None, None).await.unwrap().pending;
+            let dead = calimero_client::pages::all_pages(|c| {
+                let (apps, app) = (alice.apps(), app.clone());
+                async move {
+                    let x = apps.xcalls(&app, c.as_deref(), None).await?;
+                    Ok((x.items, x.next))
+                }
+            })
+            .await
+            .unwrap();
+            let dead: Vec<Value> = dead.into_iter().map(wire).collect();
             let spent = dead
                 .last()
                 .is_some_and(|d| d["reason"].as_str().unwrap().contains("budget"));
-            if spent && x["pending"] == json!(0) {
+            if spent && pending == 0 {
                 Ok(dead)
             } else {
-                Err((bounces().await, x["pending"].clone(), dead.len()))
+                Err((bounces().await, pending, dead.len()))
             }
         },
     )
@@ -445,11 +481,25 @@ async fn an_app_calls_another_as_the_person_only_with_their_grant() {
         json!(["recordWho", "whoView"]),
         "{granted}"
     );
-    let listed = alice.apps().delegations(&source).await.map(wire).unwrap();
+    let listed = alice
+        .apps()
+        .delegations(&source, None, None)
+        .await
+        .map(wire)
+        .unwrap();
     assert_eq!(
-        listed["delegations"],
-        json!({ target.clone(): ["recordWho", "whoView"] })
+        listed["items"],
+        json!([{ "target": target, "methods": ["recordWho", "whoView"] }])
     );
+    crate::common::paging::refuses_bad_input(|cursor, limit| {
+        let (apps, app) = (alice.apps(), source.clone());
+        async move {
+            apps.delegations(&app, cursor.as_deref(), limit)
+                .await
+                .map(wire)
+        }
+    })
+    .await;
 
     // Now the calendar sees Alice through the plugin: by message (once the logged cluster
     // version lets an outbox row name her, shortly after start), call and view.
@@ -555,12 +605,19 @@ async fn dead_letters_move_with_the_app_and_any_node_lists_them() {
         )
         .await
         .unwrap();
-    let dead_of = |x: &Value| x["deadLetters"].as_array().cloned().unwrap_or_default();
+    let dead_of = |x: &Value| x["items"].as_array().cloned().unwrap_or_default();
     let before = crate::harness::poll::eventually(
         crate::harness::poll::EVENTUALLY,
         "a dead letter",
         || async {
-            let before = dead_of(&alice.apps().xcalls(&source).await.map(wire).unwrap());
+            let before = dead_of(
+                &alice
+                    .apps()
+                    .xcalls(&source, None, None)
+                    .await
+                    .map(wire)
+                    .unwrap(),
+            );
             if before.is_empty() {
                 Err(before)
             } else {
@@ -619,7 +676,7 @@ async fn dead_letters_move_with_the_app_and_any_node_lists_them() {
         cl.use_session(session.clone()).await;
         let x = cl
             .apps()
-            .xcalls(&source)
+            .xcalls(&source, None, None)
             .await
             .map(wire)
             .unwrap_or_else(|e| panic!("node {n}: {e}"));

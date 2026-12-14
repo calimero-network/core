@@ -614,7 +614,10 @@ async fn only_the_operator_enables_a_package_it_manages_in_every_organization() 
         .json(Request::new(Method::GET, "ops/managed-packages"))
         .await
         .unwrap();
-    assert_eq!(listed, managed);
+    assert_eq!(
+        listed,
+        json!({ "items": [{ "package": PACKAGE, "signer": signer }], "next": null })
+    );
 
     // The organization's approval no longer reaches its instance.
     not_approved(&enrich(&alice, &app, "b").await.unwrap_err());

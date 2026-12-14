@@ -49,12 +49,7 @@ async fn only_releases_the_owner_approved_hold_an_apps_data() {
     // Her organization approves the release of the node she made it through.
     let mine = home_org(&alice).await;
     assert_eq!(
-        alice
-            .orgs()
-            .get(&mine, None, None, None)
-            .await
-            .map(wire)
-            .unwrap()["approvedReleases"],
+        alice.orgs().get(&mine, None, None).await.map(wire).unwrap()["approvedReleases"],
         json!(["1.0.0"])
     );
     let bundle = alice
@@ -259,12 +254,7 @@ async fn approving_an_organizations_releases_needs_approve_releases() {
         .release_approval(&org, "9.2.0", None, Some(&mut alice_pk))
         .await
         .unwrap();
-    let view = alice
-        .orgs()
-        .get(&org, None, None, None)
-        .await
-        .map(wire)
-        .unwrap();
+    let view = alice.orgs().get(&org, None, None).await.map(wire).unwrap();
     let approvers: Vec<String> = serde_json::from_value(view["releaseApprovers"].clone()).unwrap();
     assert!(approvers.contains(&bob_id), "{view}");
     assert_eq!(approvers.len(), 3, "{view}");
@@ -620,7 +610,7 @@ async fn a_publisher_package_is_upgraded_by_its_customers_owner_and_admins() {
         .unwrap();
     let view = pam
         .orgs()
-        .get(&publisher, None, None, None)
+        .get(&publisher, None, None)
         .await
         .map(wire)
         .unwrap();

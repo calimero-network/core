@@ -18,6 +18,12 @@ from upgrade_deep import (DeepCase, anyone, check, decision, decisions, eq, inst
 from upgrade_path import Failed, case
 
 
+def _security(p, org):
+    """`GET /orgs/{org}/members?detail=security` with its rows under `items`, as a released node names them `members`."""
+    got = snap(p, f"orgs/{org}/members?detail=security")
+    return {**{k: v for k, v in got.items() if k != "members"}, "items": items(got, "members")}
+
+
 @case
 class Members(DeepCase):
     name = "org-members-roles"
@@ -53,7 +59,7 @@ class Members(DeepCase):
 
     def _record(self, w, s):
         s["reads"] = {who: snap(person(w, who), f"orgs/{s['org']}") for who in ("olga", "mia", "gus")}
-        s["security"] = snap(person(w, "olga"), f"orgs/{s['org']}/members?detail=security")
+        s["security"] = _security(person(w, "olga"), s["org"])
 
     def _decide(self, w, s):
         app, org = s["app"], s["org"]
@@ -75,7 +81,7 @@ class Members(DeepCase):
     def check(self, w, s):
         for who, want in s["reads"].items():
             same_read(person(w, who), f"orgs/{s['org']}", want, "the organization")
-        same_read(person(w, "olga"), f"orgs/{s['org']}/members?detail=security", s["security"], "members' security")
+        subset(_security(person(w, "olga"), s["org"]), s["security"], "members' security")
         same_decisions(self._decide(w, s), s["decisions"], "organization access")
         eq(person(w, "mox").result(s["app"], "get", {"key": "by"}), "mia", "the organization app's data")
 
@@ -446,7 +452,7 @@ class StateCaps(DeepCase):
              "and `maxMetadataBytesPerOrg` at 20 000 (a third team and team metadata past the bound refused "
              "`429 QUOTA_EXCEEDED`), then put the quotas back")
     verifies = ("the cluster's quotas at their defaults; the organization's two teams and metadata; its teams in "
-                "pages of one (`limit`, `nextTeamsAfter`), then all of them; a third team on the defaults")
+                "its members in pages of one (`limit`, `cursor`), then all of them; a third team on the defaults")
 
     BOUNDS = {"maxTeamsPerOrg": 2, "maxMetadataBytesPerOrg": 20_000}
     DEFAULTS = {"maxTeamsPerOrg": 1000, "maxMetadataBytesPerOrg": 1024 * 1024,
@@ -475,17 +481,15 @@ class StateCaps(DeepCase):
         o = pola.get(f"orgs/{s['org']}")
         eq(sorted(o.get("teams", {})), s["teams"], "the organization's teams")
         eq(len(json.dumps(o.get("metadata"))), len(json.dumps({"about": "x" * 15_000})), "its metadata")
-        eq(o.get("nextTeamsAfter"), None, "one page holds every team")
-        paged, after = [], None
-        for _ in s["teams"]:
-            page = pola.get(f"orgs/{s['org']}?limit=1" + (f"&teamsAfter={after}" if after else ""))
-            paged += list(page.get("teams", {}))
-            after = page.get("nextTeamsAfter")
-            if after is None:
+        paged, cursor = [], None
+        while True:
+            page = pola.get(f"orgs/{s['org']}?limit=1" + (f"&cursor={cursor}" if cursor else ""))
+            eq(sorted(page.get("teams", {})), s["teams"], "every page holds all the teams")
+            paged += list(page.get("members", {}))
+            cursor = page.get("next")
+            if cursor is None:
                 break
-            eq(after, paged[-1], "the next page's cursor")
-        eq(paged, s["teams"], "the teams in pages of one")
-        eq(after, None, "the last page")
+        eq(paged, sorted(o.get("members", {})), "the members in pages of one")
 
     def exercise(self, w, s):
         pola = person(w, "pola")

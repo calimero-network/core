@@ -339,7 +339,9 @@ class DeploymentTransfer(DeepCase):
 def _grants(w, node=None):
     """`GET /deployers` as the operator, each grant without its time of granting."""
     got = ops(w, "GET", "deployers", node=node)
-    got["grants"] = sorted(({k: g.get(k) for k in ("key", "deployer", "until", "grantedBy")} for g in got["grants"]),
+    rows = items(got, "grants")
+    got = {k: v for k, v in got.items() if k not in ("grants", "items", "next")}
+    got["grants"] = sorted(({k: g.get(k) for k in ("key", "deployer", "until", "grantedBy")} for g in rows),
                            key=lambda g: g["key"])
     return got
 

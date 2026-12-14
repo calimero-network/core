@@ -273,3 +273,133 @@ async fn the_ops_lists_page_by_cursor() {
     .await;
     assert!(groups.len() >= 2);
 }
+
+/// Two origins registered for an instance and two for its package.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_origin_lists_page_by_cursor() {
+    let c = Cluster::start(3).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let org = home_org(&alice).await;
+    let _ok = alice
+        .packages()
+        .upload(release("com.test.origins", "1.0.0"), None)
+        .await
+        .unwrap();
+    let app = alice
+        .apps()
+        .create(typed(json!({
+            "name": "site", "package": "com.test.origins", "version": "1.0.0", "org": org
+        })))
+        .await
+        .unwrap()
+        .app_id;
+    for n in ["one", "two"] {
+        let _ok = alice
+            .apps()
+            .origin_add(
+                &app,
+                &format!("https://{n}.example.com"),
+                None,
+                Some(&mut pk),
+            )
+            .await
+            .unwrap();
+        let _ok = alice
+            .packages()
+            .origins_add(
+                "com.test.origins",
+                &format!("https://package-{n}.example.com"),
+                None,
+                None,
+                Some(&mut pk),
+            )
+            .await
+            .unwrap();
+    }
+
+    let own = check(|cursor, limit| {
+        let (apps, app) = (alice.apps(), app.clone());
+        async move { apps.origins(&app, cursor.as_deref(), limit).await.map(wire) }
+    })
+    .await;
+    assert_eq!(own.len(), 2);
+    let package = check(|cursor, limit| {
+        let packages = alice.packages();
+        async move {
+            packages
+                .origins_list("com.test.origins", cursor.as_deref(), limit)
+                .await
+                .map(wire)
+        }
+    })
+    .await;
+    assert_eq!(package.len(), 2);
+}
+
+/// An organization of two members with two app teams.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_member_and_app_team_lists_page_by_cursor() {
+    let c = Cluster::start(3).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let (bob, _bob_pk) = signed_up(&c, 1, "bob").await;
+    let org = home_org(&alice).await;
+    let token = alice
+        .orgs()
+        .invite_create(&org, typed(json!({ "role": "member" })), Some(&mut pk))
+        .await
+        .map(wire)
+        .unwrap();
+    let _r = bob
+        .orgs()
+        .invite_redeem(token["token"].as_str().unwrap())
+        .await
+        .unwrap();
+    let mut packages = Vec::new();
+    for package in ["com.test.team-a", "com.test.team-b"] {
+        let _ok = alice
+            .packages()
+            .upload(release(package, "1.0.0"), None)
+            .await
+            .unwrap();
+        let _app = alice
+            .apps()
+            .create(typed(json!({
+                "name": package, "package": package, "version": "1.0.0", "org": org
+            })))
+            .await
+            .unwrap();
+        packages.push(json!({ "package": package, "name": package }));
+    }
+    let _scoped = alice
+        .orgs()
+        .app_teams_scope(&org, Some(typed(json!(packages))), None, Some(&mut pk))
+        .await
+        .unwrap();
+
+    let members = check(|cursor, limit| {
+        let orgs = alice.orgs();
+        let org = org.clone();
+        async move {
+            orgs.members(
+                &org,
+                Some(calimero_client::types::OrgMembersDetail::Security),
+                cursor.as_deref(),
+                limit,
+            )
+            .await
+            .map(wire)
+        }
+    })
+    .await;
+    assert_eq!(members.len(), 2);
+    let teams = check(|cursor, limit| {
+        let (orgs, org) = (alice.orgs(), org.clone());
+        async move {
+            orgs.app_team_list(&org, cursor.as_deref(), limit)
+                .await
+                .map(wire)
+        }
+    })
+    .await;
+    assert_eq!(teams.len(), 2);
+}

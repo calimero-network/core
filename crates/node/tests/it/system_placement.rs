@@ -133,7 +133,7 @@ async fn new_groups_vote_on_nodes_across_the_fleet() {
     for i in 0..5 {
         let reader = c.client(i);
         let _s = reader.sign_in(&mut pk).await.unwrap();
-        let got = harness::wire(reader.orgs().get(org, None, None, None).await.unwrap());
+        let got = harness::wire(reader.orgs().get(org, None, None).await.unwrap());
         assert_eq!(
             got["metadata"],
             json!({ "placed": true }),
@@ -426,7 +426,7 @@ async fn a_request_for_an_organization_a_node_holds_no_copy_of_is_relayed_to_one
         .metadata(&org, json!({ "via": "relay" }))
         .await
         .unwrap();
-    let got = harness::wire(bob.orgs().get(&org, None, None, None).await.unwrap());
+    let got = harness::wire(bob.orgs().get(&org, None, None).await.unwrap());
     assert_eq!(got["metadata"], json!({ "via": "relay" }), "{got}");
     let _ = bob
         .orgs()
@@ -444,7 +444,7 @@ async fn a_request_for_an_organization_a_node_holds_no_copy_of_is_relayed_to_one
         calimero_node::metrics::relayed_of("/orgs/{org}/metadata") > metered,
         "the relay is counted by route"
     );
-    let seen = harness::wire(alice.orgs().get(&org, None, None, None).await.unwrap());
+    let seen = harness::wire(alice.orgs().get(&org, None, None).await.unwrap());
     assert!(
         seen.to_string().contains(&carol_id),
         "the member added through the relay: {seen}"
@@ -454,7 +454,7 @@ async fn a_request_for_an_organization_a_node_holds_no_copy_of_is_relayed_to_one
     for r in c.nodes.iter().flatten() {
         r.node.read_org_remotely(&org, true);
     }
-    let loop_refused = bob.orgs().get(&org, None, None, None).await.unwrap_err();
+    let loop_refused = bob.orgs().get(&org, None, None).await.unwrap_err();
     assert_eq!(loop_refused.code(), Some("UNAVAILABLE"), "{loop_refused}");
 }
 
@@ -772,7 +772,7 @@ async fn a_consent_request_and_an_invite_through_a_node_without_a_copy() {
         .as_str()
         .unwrap()
         .to_owned();
-    let seen = harness::wire(alice.orgs().get(&org, None, None, None).await.unwrap());
+    let seen = harness::wire(alice.orgs().get(&org, None, None).await.unwrap());
     assert_eq!(seen["members"][&carol_id], "member", "{seen}");
     assert_eq!(node.fresh_without_copy(), 0, "no fresh read without a copy");
 }
@@ -914,7 +914,7 @@ async fn an_invite_accepted_or_spent_through_a_node_without_a_copy() {
         SoftAuthenticator::with_key(&dave_pk, "localhost", &crate::consent_page::origin(&url));
     let ((code, done), _args) = page.approve(&c, &mut on_page).await;
     assert_eq!(code, 200, "{done}");
-    let seen = harness::wire(alice.orgs().get(&org, None, None, None).await.unwrap());
+    let seen = harness::wire(alice.orgs().get(&org, None, None).await.unwrap());
     assert_eq!(seen["members"][&dave_id], "member", "{seen}");
 
     // Carol signs up with another invite through the same node: once spent, it leaves root's
@@ -961,7 +961,7 @@ async fn a_relayed_read_goes_on_to_the_next_holder_when_one_is_down() {
     // When the stopped holder led the group, the next one answers `503` until it has a leader
     // again; the relay passes that on as any holder's answer.
     let seen = harness::poll::eventually(FOUNDED, "a read through the next holder", || {
-        reader.orgs().get(&org, None, None, None)
+        reader.orgs().get(&org, None, None)
     })
     .await;
     let seen = harness::wire(seen);
@@ -1006,7 +1006,7 @@ async fn a_client_following_holders_skips_the_relay_after_its_first_request() {
     reader.use_session(alice.session().await.unwrap()).await;
     let before = node.relayed_requests();
     for _ in 0..4 {
-        let seen = harness::wire(reader.orgs().get(&org, None, None, None).await.unwrap());
+        let seen = harness::wire(reader.orgs().get(&org, None, None).await.unwrap());
         assert_eq!(seen["orgId"], org.as_str(), "{seen}");
     }
     assert_eq!(
@@ -1023,7 +1023,7 @@ async fn a_client_following_holders_skips_the_relay_after_its_first_request() {
     // The stopped holder may have led the tenant group or root: until the survivors elect
     // another, a fresh read answers `503`, as the test above shows. Read once they have.
     led_without(&c, &org, named).await;
-    let seen = harness::wire(reader.orgs().get(&org, None, None, None).await.unwrap());
+    let seen = harness::wire(reader.orgs().get(&org, None, None).await.unwrap());
     assert_eq!(seen["orgId"], org.as_str(), "{seen}");
     assert_eq!(
         node.relayed_requests(),

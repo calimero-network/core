@@ -71,7 +71,9 @@ def _approve_everywhere(w):
 
 def _deployers(w, node=None):
     got = ops(w, "GET", "deployers", node=node)
-    got["grants"] = {g["key"]: g.get("until") for g in got["grants"]}
+    rows = items(got, "grants")
+    got = {k: v for k, v in got.items() if k not in ("grants", "items", "next")}
+    got["grants"] = {g["key"]: g.get("until") for g in rows}
     return got
 
 
@@ -201,7 +203,7 @@ class OwnerDeployers(DeepCase):
     def check(self, w, s):
         owner = person(w, OWNER)
         for n in w.members():
-            got = {g["key"]: g.get("until") for g in owner.get("deployers", node=n)["grants"]}
+            got = {g["key"]: g.get("until") for g in items(owner.get("deployers", node=n), "grants")}
             subset({k: got.get(k) for k in s["grants"]}, s["grants"], f"the owner's grants on node {n}")
             check(not any(k.endswith(person(w, r).id) for k in got for r in s["refused"]),
                   f"a revoked grant is back on node {n}: {got}")

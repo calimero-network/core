@@ -426,14 +426,23 @@ async fn only_granted_accounts_install_on_a_granted_cluster() {
     );
 
     // Only the operator (and the owner) read the grants.
-    let listed = ops.deployments().deployer_list().await.map(wire).unwrap();
+    let listed = ops
+        .deployments()
+        .deployer_list(None, None)
+        .await
+        .map(wire)
+        .unwrap();
     assert_eq!(listed["deployments"], "granted");
     assert_eq!(listed["deployers"], "operator");
     assert_eq!(
-        listed["grants"][0]["deployer"],
+        listed["items"][0]["deployer"],
         json!({ "account": alice_id })
     );
-    let e = bob.deployments().deployer_list().await.unwrap_err();
+    let e = bob
+        .deployments()
+        .deployer_list(None, None)
+        .await
+        .unwrap_err();
     assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
 
     // Revoked: no new install, and no instance outside a deployment, even of
@@ -690,9 +699,14 @@ async fn the_cluster_owner_grants_deployers_once_the_operator_names_it() {
         .await
         .map(|b| b.hash)
         .unwrap();
-    let listed = owner.deployments().deployer_list().await.map(wire).unwrap();
+    let listed = owner
+        .deployments()
+        .deployer_list(None, None)
+        .await
+        .map(wire)
+        .unwrap();
     assert_eq!(listed["owner"], json!({ "account": owner_id }));
-    assert_eq!(listed["grants"].as_array().unwrap().len(), 2);
+    assert_eq!(listed["items"].as_array().unwrap().len(), 2);
 
     let _ok = owner
         .deployments()

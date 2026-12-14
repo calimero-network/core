@@ -246,12 +246,7 @@ async fn teams_work_like_v1_subgroups() {
     let err = set(&bob, &secret_app, "x").await.unwrap_err();
     assert_eq!(err.code(), Some("NOT_FOUND"), "{err}");
     assert!(bob.orgs().team_get(&org, &secret).await.is_err());
-    let listed = bob
-        .orgs()
-        .get(&org, None, None, None)
-        .await
-        .map(wire)
-        .unwrap();
+    let listed = bob.orgs().get(&org, None, None).await.map(wire).unwrap();
     assert!(listed["teams"].get(&secret).is_none(), "{listed}");
     assert!(listed["teams"].get(&open).is_some(), "{listed}");
     let _ok = alice

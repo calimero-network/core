@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 
+from rv2 import items
 from upgrade_deep import (DeepCase, Failed, check, decision, eq, install, join, new_org, people, person, refused,
                           scrub, subset, until)
 from upgrade_path import case
@@ -222,7 +223,7 @@ class AttachedAppDelegation(DeepCase):
 
     @staticmethod
     def _link(bran, s):
-        rows = bran.get(f"apps/{s['app']}/links").get("links") or []
+        rows = items(bran.get(f"apps/{s['app']}/links"), "links") or []
         return next((r for r in rows if r.get("name") == "calendar"), None)
 
     def check(self, w, s):
@@ -230,7 +231,9 @@ class AttachedAppDelegation(DeepCase):
         eq(bran.get(f"apps/{s['app']}").get("attached"), {"calendar": s["cal"]}, "booking's attached calendar")
         subset(scrub(self._link(bran, s)), s["link"], "booking's calendar reference")
         granted = {s["cal"]: ["addEvent", "myEvents"]} if s["granted"] else {}
-        eq(bree.get(f"apps/{s['app']}/delegations").get("delegations") or {}, granted, "bree's grant to booking")
+        listed = bree.get(f"apps/{s['app']}/delegations")
+        got = {d["target"]: d["methods"] for d in listed["items"]} if "items" in listed else listed.get("delegations") or {}
+        eq(got, granted, "bree's grant to booking")
         eq(bree.result(s["cal"], "myEvents"), s["mine"], "bree's own events in the calendar")
         for n in w.members():
             eq(bree.result(s["app"], "freeSlots", node=n), _free(s, "bree"), f"bree's free slots through node {n}")

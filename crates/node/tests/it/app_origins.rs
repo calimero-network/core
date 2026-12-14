@@ -121,12 +121,14 @@ async fn an_instances_origin_signs_people_in_to_that_instance_only() {
         (&json!(SITE), &json!(SITE_RP), &json!(store), &json!(KV)),
         "{added}"
     );
-    let listed = wire(alice.apps().origins(&store).await.unwrap());
-    assert_eq!(listed["origins"][0]["origin"], SITE, "{listed}");
-    assert!(wire(alice.apps().origins(&other).await.unwrap())["origins"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    let listed = wire(alice.apps().origins(&store, None, None).await.unwrap());
+    assert_eq!(listed["items"][0]["origin"], SITE, "{listed}");
+    assert!(
+        wire(alice.apps().origins(&other, None, None).await.unwrap())["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     let e = alice
         .apps()
         .origin_add(&other, SITE, None, Some(&mut alice_pk))
@@ -239,10 +241,10 @@ async fn an_instances_origin_signs_people_in_to_that_instance_only() {
         .unwrap()
         .to_owned();
     let refused = [
-        carol.orgs().get(&org, None, None, None).await.map(drop),
+        carol.orgs().get(&org, None, None).await.map(drop),
         carol.orgs().invite_list(&org, None, None).await.map(drop),
         carol.orgs().team_get(&org, &team).await.map(drop),
-        carol.orgs().app_team_list(&org).await.map(drop),
+        carol.orgs().app_team_list(&org, None, None).await.map(drop),
         carol.orgs().usage(&org).await.map(drop),
         carol.orgs().policy(&org).await.map(drop),
         carol.orgs().upgrade_status(&org, "run").await.map(drop),
@@ -521,10 +523,12 @@ async fn a_packages_manager_takes_back_an_origin_an_instance_holds() {
         (&json!(OWN), &json!(null)),
         "{added}"
     );
-    assert!(wire(bob.apps().origins(&store).await.unwrap())["origins"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    assert!(
+        wire(bob.apps().origins(&store, None, None).await.unwrap())["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     let e = carol.auth().me().await.unwrap_err();
     assert_eq!(status(&e), 401, "{e}");
 }
@@ -712,8 +716,8 @@ async fn signed_in_at_site(
 
 /// `store` holds no origin, and `person`'s session from the site is over.
 async fn assert_site_gone(manager: &Client, store: &str, person: &Client) {
-    let listed = wire(manager.apps().origins(store).await.unwrap());
-    assert!(listed["origins"].as_array().unwrap().is_empty(), "{listed}");
+    let listed = wire(manager.apps().origins(store, None, None).await.unwrap());
+    assert!(listed["items"].as_array().unwrap().is_empty(), "{listed}");
     let e = person.auth().me().await.unwrap_err();
     assert_eq!(status(&e), 401, "{e}");
 }

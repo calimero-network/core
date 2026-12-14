@@ -50,12 +50,7 @@ async fn organizations_gate_apps_and_api_keys_are_scoped() {
     let e = carol.orgs().invite_redeem(&invite).await.unwrap_err();
     assert!(e.code().is_some());
 
-    let o: Value = bob
-        .orgs()
-        .get(&org, None, None, None)
-        .await
-        .map(wire)
-        .unwrap();
+    let o: Value = bob.orgs().get(&org, None, None).await.map(wire).unwrap();
     assert_eq!(o["members"][&bob_id], json!("member"));
     assert_eq!(o["teams"][&team]["members"][&bob_id], json!(false));
 
@@ -358,12 +353,7 @@ async fn an_api_keys_scope_holds_on_every_route_not_only_calls() {
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
-    let o: Value = alice
-        .orgs()
-        .get(&org, None, None, None)
-        .await
-        .map(wire)
-        .unwrap();
+    let o: Value = alice.orgs().get(&org, None, None).await.map(wire).unwrap();
     assert_ne!(o["metadata"]["label"], json!("taken"), "{o}");
     let a: Value = alice.apps().get(other).await.map(wire).unwrap();
     assert_ne!(a["metadata"]["label"], json!("taken"), "{a}");

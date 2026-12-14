@@ -1006,7 +1006,13 @@ async fn turning_the_origin_off_cuts_a_running_inside_stream_of_a_received_ref()
     for _ in 0..3 {
         assert!(w.stream_by(&w.carol, &peer, &big).await.is_ok(), "inside");
     }
-    let rows = w.alice.apps().bytes_egress_log(&peer).await.unwrap().rows;
+    let rows = w
+        .alice
+        .apps()
+        .bytes_egress_log(&peer, None, None)
+        .await
+        .unwrap()
+        .items;
     assert!(rows.is_empty(), "an inside caller is not logged: {rows:?}");
 
     let parts = vec![json!({ "id": big }); BIG_PARTS];

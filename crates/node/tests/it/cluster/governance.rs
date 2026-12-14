@@ -566,12 +566,7 @@ async fn credentials_memberships_and_the_fleet_are_approved_where_they_are_made(
         .set_member(&org, &bob_id, OrgRole::Admin, Some(&mut apk))
         .await
         .unwrap();
-    let o = alice
-        .orgs()
-        .get(&org, None, None, None)
-        .await
-        .map(wire)
-        .unwrap();
+    let o = alice.orgs().get(&org, None, None).await.map(wire).unwrap();
     assert_eq!(o["members"][&bob_id], json!("admin"), "{o}");
 
     // The operator: 428 first, then signed.
