@@ -20,6 +20,7 @@ import okio.Buffer
 import okio.Source
 import okio.Timeout
 import okio.buffer
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -302,6 +303,45 @@ class SealedTransportTest {
         assertEquals("/sealed/handshake", HANDSHAKE_PATH)
         assertEquals("/sealed", SEALED_PATH)
         assertEquals(listOf("$base/sealed/handshake", "$base/sealed"), net.requests.toList())
+    }
+
+    @Test
+    fun `answers a handshake cookie by sending the same handshake again with it`() {
+        val node = StandInNode { _, _ -> ok() }
+        node.handshakeCookie = "opaque-cookie"
+        val net = FakeNet(node::handle)
+        val sealed = SealedTransport(base, node.transportKey, net.client)
+
+        get(sealed.client, "/admin-api/health").use { assertEquals(200, it.code) }
+
+        assertEquals(listOf(null, "opaque-cookie"), node.handshakeCookies.toList())
+        assertArrayEquals(net.bodies[0], net.bodies[1])
+        assertEquals(listOf("$base$HANDSHAKE_PATH", "$base$HANDSHAKE_PATH", "$base$SEALED_PATH"), net.requests.toList())
+    }
+
+    @Test
+    fun `falls to the busy retry when the node refuses the cookie resend`() {
+        val node = StandInNode { _, _ -> ok() }
+        node.handshakeCookie = "opaque-cookie"
+        node.refuseCookieResend = true
+        val net = FakeNet(node::handle)
+        val sealed = SealedTransport(base, node.transportKey, net.client)
+
+        get(sealed.client, "/admin-api/health").use { assertEquals(200, it.code) }
+
+        assertEquals(listOf(null, "opaque-cookie", null), node.handshakeCookies.toList())
+        assertFalse(net.bodies[0].contentEquals(net.bodies[2]))
+        assertEquals(1, node.handshakes)
+    }
+
+    @Test
+    fun `sends no cookie header when the node sent none`() {
+        val node = StandInNode { _, _ -> ok() }
+        val sealed = SealedTransport(base, node.transportKey, FakeNet(node::handle).client)
+
+        get(sealed.client, "/admin-api/health").use { assertEquals(200, it.code) }
+
+        assertEquals(listOf<String?>(null), node.handshakeCookies.toList())
     }
 
     @Test
