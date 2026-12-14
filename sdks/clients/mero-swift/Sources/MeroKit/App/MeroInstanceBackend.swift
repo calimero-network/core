@@ -400,10 +400,6 @@ public struct OrgInvitation: Codable, Hashable, Sendable, CustomStringConvertibl
     }
 }
 
-/// The pre-1.0 name of ``OrgInvitation``, kept so apps that name it build.
-/// Its shape changed: a signed group invitation became an invite token.
-public typealias SignedGroupOpenInvitation = OrgInvitation
-
 /// The group id of `team` in `org`: what ``Team/groupId`` and the
 /// team calls take. (== Kotlin `teamGroupId`.)
 public func teamGroupId(org: String, team: String) -> String { "\(org)/\(team)" }

@@ -16,7 +16,7 @@ and results, its errors and events. `meroctl app codegen` turns it into an
 OpenAPI 3.1 document and a thin typed client over the client you already use:
 mero-js's `CalimeroClient` (its `client.apps.call` and `client.apps.view`),
 calimero-client-py's `Client` (the same, answering JSON), or the `CalimeroClient`
-and `ContextContractCalling` of swift-sdk (MeroKit) and kotlin-sdk (mero-core). They keep doing the
+and `InstanceContractCalling` of swift-sdk (MeroKit) and kotlin-sdk (mero-core). They keep doing the
 work (the attested, sealed channel, sessions, passkey step-ups, retries); the
 generated code only adds the method names and types.
 
@@ -245,10 +245,10 @@ do {
 ```
 
 A call takes `idempotencyKey:` last, a view `stale:` and `minIndex:`, a `confirm`
-method `passkey:`. Over a `ContextContractCalling` (`init(contract:)`,
+method `passkey:`. Over a `InstanceContractCalling` (`init(contract:)`,
 `init(backend:app:)`) a view is `query` and a call `execute`; `confirm` methods,
 `events()` and an `idempotencyKey` need `init(client:app:)` and throw
-`MeroAppBackendUnsupported` otherwise. Decode `MeroAppBackend.events` with
+`MeroInstanceBackendUnsupported` otherwise. Decode `MeroInstanceBackend.events` with
 `KvStoreClient.Event(kind:data:)`. Put each client in a module of its own (one
 target per service).
 
@@ -259,7 +259,7 @@ and kotlinx.coroutines on the classpath (no serialization plugin needed):
 
 ```kotlin
 val kv = KvStoreClient(calimeroClient, appId)        // every method
-val kv = KvStoreClient(backend, appId)               // MeroAppBackend's contract
+val kv = KvStoreClient(backend, appId)               // MeroInstanceBackend's contract
 
 kv.set(key = "greeting", value = "hello")
 val value: String? = kv.get(key = "greeting")
@@ -282,7 +282,7 @@ try {
 The trailing parameters and the two ways to build it are Swift's:
 `(client, app)` runs every method; `(contract)` and `(backend, app)` run calls and
 views and throw `UnsupportedOperationException` for the rest. Decode
-`MeroAppBackend.events` with `KvStoreClient.Event.decode(kind, data)`.
+`MeroInstanceBackend.events` with `KvStoreClient.Event.decode(kind, data)`.
 
 ## Byte bodies and streamed answers
 

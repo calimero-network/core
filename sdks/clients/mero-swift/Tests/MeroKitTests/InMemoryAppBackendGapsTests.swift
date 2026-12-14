@@ -151,10 +151,10 @@ private struct MinimalBackend: MeroInstanceBackend {
     ) async throws
         -> String
     { "" }
-    func createInvitation(orgId: String) async throws -> SignedGroupOpenInvitation {
+    func createInvitation(orgId: String) async throws -> OrgInvitation {
         InMemoryAppBackend.invitation(orgId: orgId)
     }
-    func joinOrganization(orgId: String, invitation: SignedGroupOpenInvitation) async throws -> AppJoinedOrganization {
+    func joinOrganization(orgId: String, invitation: OrgInvitation) async throws -> AppJoinedOrganization {
         AppJoinedOrganization(orgId: orgId, published: false, nodeURL: "")
     }
     func events(instanceId: String) -> AsyncThrowingStream<AppInstanceEvent, Error> {
