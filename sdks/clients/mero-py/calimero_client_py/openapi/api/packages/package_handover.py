@@ -109,13 +109,13 @@ def sync_detailed(
     """Hand a package to a new signing key
 
      The current signing key's Ed25519 signature over the handover statement (`GET
-    /packages/{package}/handover` has the generation), carried by anyone who may install packages.
-    Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned
-    instances follow with no owner action. Refused `403` unless the current key signed it, `409` when it
-    names the current key, a key that is not a `did:key`, or the package's handovers are used up. Check
-    that `to` is a key you will sign with: a handover to a key nobody holds cannot be undone. The new
-    key is not bound to the publisher organization by this: bind it too (`POST /orgs/{org}/publishers`).
-    `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.1.
+    /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`:
+    it holds the key it takes), carried by anyone who may install packages. Afterwards releases signed
+    by `to` are accepted and the old key's are not, and the package's pinned instances follow with no
+    owner action. Refused `403` unless the current key signed it, `409` when it names the current key, a
+    key that is not a `did:key`, or a key bound to another organization than the old key. The new key
+    takes over the old key's publisher binding. A package takes any number of handovers. `409
+    FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
 
     **Who:** signed in (a session or an API key).
 
@@ -152,13 +152,13 @@ def sync(
     """Hand a package to a new signing key
 
      The current signing key's Ed25519 signature over the handover statement (`GET
-    /packages/{package}/handover` has the generation), carried by anyone who may install packages.
-    Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned
-    instances follow with no owner action. Refused `403` unless the current key signed it, `409` when it
-    names the current key, a key that is not a `did:key`, or the package's handovers are used up. Check
-    that `to` is a key you will sign with: a handover to a key nobody holds cannot be undone. The new
-    key is not bound to the publisher organization by this: bind it too (`POST /orgs/{org}/publishers`).
-    `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.1.
+    /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`:
+    it holds the key it takes), carried by anyone who may install packages. Afterwards releases signed
+    by `to` are accepted and the old key's are not, and the package's pinned instances follow with no
+    owner action. Refused `403` unless the current key signed it, `409` when it names the current key, a
+    key that is not a `did:key`, or a key bound to another organization than the old key. The new key
+    takes over the old key's publisher binding. A package takes any number of handovers. `409
+    FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
 
     **Who:** signed in (a session or an API key).
 
@@ -190,13 +190,13 @@ async def asyncio_detailed(
     """Hand a package to a new signing key
 
      The current signing key's Ed25519 signature over the handover statement (`GET
-    /packages/{package}/handover` has the generation), carried by anyone who may install packages.
-    Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned
-    instances follow with no owner action. Refused `403` unless the current key signed it, `409` when it
-    names the current key, a key that is not a `did:key`, or the package's handovers are used up. Check
-    that `to` is a key you will sign with: a handover to a key nobody holds cannot be undone. The new
-    key is not bound to the publisher organization by this: bind it too (`POST /orgs/{org}/publishers`).
-    `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.1.
+    /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`:
+    it holds the key it takes), carried by anyone who may install packages. Afterwards releases signed
+    by `to` are accepted and the old key's are not, and the package's pinned instances follow with no
+    owner action. Refused `403` unless the current key signed it, `409` when it names the current key, a
+    key that is not a `did:key`, or a key bound to another organization than the old key. The new key
+    takes over the old key's publisher binding. A package takes any number of handovers. `409
+    FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
 
     **Who:** signed in (a session or an API key).
 
@@ -231,13 +231,13 @@ async def asyncio(
     """Hand a package to a new signing key
 
      The current signing key's Ed25519 signature over the handover statement (`GET
-    /packages/{package}/handover` has the generation), carried by anyone who may install packages.
-    Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned
-    instances follow with no owner action. Refused `403` unless the current key signed it, `409` when it
-    names the current key, a key that is not a `did:key`, or the package's handovers are used up. Check
-    that `to` is a key you will sign with: a handover to a key nobody holds cannot be undone. The new
-    key is not bound to the publisher organization by this: bind it too (`POST /orgs/{org}/publishers`).
-    `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.1.
+    /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`:
+    it holds the key it takes), carried by anyone who may install packages. Afterwards releases signed
+    by `to` are accepted and the old key's are not, and the package's pinned instances follow with no
+    owner action. Refused `403` unless the current key signed it, `409` when it names the current key, a
+    key that is not a `did:key`, or a key bound to another organization than the old key. The new key
+    takes over the old key's publisher binding. A package takes any number of handovers. `409
+    FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
 
     **Who:** signed in (a session or an API key).
 

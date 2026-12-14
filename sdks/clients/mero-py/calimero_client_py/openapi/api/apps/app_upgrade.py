@@ -136,7 +136,7 @@ def sync_detailed(
     admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher)
     moves it to a release of another package, signed by another key, whose version is not older than the
     running one: the update is red (`movesLineage`), the step-up statement names the target package,
-    version and signer, the pin is re-targeted to it from then on, and below cluster version 1.0.1 it is
+    version and signer, the pin is re-targeted to it from then on, and below cluster version 1.0.2 it is
     `409 FEATURE_NOT_ACTIVE`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
@@ -193,7 +193,7 @@ def sync(
     admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher)
     moves it to a release of another package, signed by another key, whose version is not older than the
     running one: the update is red (`movesLineage`), the step-up statement names the target package,
-    version and signer, the pin is re-targeted to it from then on, and below cluster version 1.0.1 it is
+    version and signer, the pin is re-targeted to it from then on, and below cluster version 1.0.2 it is
     `409 FEATURE_NOT_ACTIVE`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
@@ -245,7 +245,7 @@ async def asyncio_detailed(
     admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher)
     moves it to a release of another package, signed by another key, whose version is not older than the
     running one: the update is red (`movesLineage`), the step-up statement names the target package,
-    version and signer, the pin is re-targeted to it from then on, and below cluster version 1.0.1 it is
+    version and signer, the pin is re-targeted to it from then on, and below cluster version 1.0.2 it is
     `409 FEATURE_NOT_ACTIVE`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
@@ -300,7 +300,7 @@ async def asyncio(
     admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher)
     moves it to a release of another package, signed by another key, whose version is not older than the
     running one: the update is red (`movesLineage`), the step-up statement names the target package,
-    version and signer, the pin is re-targeted to it from then on, and below cluster version 1.0.1 it is
+    version and signer, the pin is re-targeted to it from then on, and below cluster version 1.0.2 it is
     `409 FEATURE_NOT_ACTIVE`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers

@@ -17,11 +17,15 @@ class HandoverBody:
         to (str):
         public_key (str):
         signature (str):
+        to_public_key (str):
+        to_signature (str):
     """
 
     to: str
     public_key: str
     signature: str
+    to_public_key: str
+    to_signature: str
 
     def to_dict(self) -> dict[str, Any]:
         to = self.to
@@ -30,6 +34,10 @@ class HandoverBody:
 
         signature = self.signature
 
+        to_public_key = self.to_public_key
+
+        to_signature = self.to_signature
+
         field_dict: dict[str, Any] = {}
 
         field_dict.update(
@@ -37,6 +45,8 @@ class HandoverBody:
                 "to": to,
                 "publicKey": public_key,
                 "signature": signature,
+                "toPublicKey": to_public_key,
+                "toSignature": to_signature,
             }
         )
 
@@ -51,10 +61,16 @@ class HandoverBody:
 
         signature = d.pop("signature")
 
+        to_public_key = d.pop("toPublicKey")
+
+        to_signature = d.pop("toSignature")
+
         handover_body = cls(
             to=to,
             public_key=public_key,
             signature=signature,
+            to_public_key=to_public_key,
+            to_signature=to_signature,
         )
 
         return handover_body

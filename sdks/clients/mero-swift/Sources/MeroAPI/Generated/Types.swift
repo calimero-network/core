@@ -501,7 +501,7 @@ public protocol APIProtocol: Sendable {
     func appUpdate(_ input: Operations.AppUpdate.Input) async throws -> Operations.AppUpdate.Output
     /// Upgrade an app instance
     ///
-    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package, signed by another key, whose version is not older than the running one: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on, and below cluster version 1.0.1 it is `409 FEATURE_NOT_ACTIVE`.
+    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package, signed by another key, whose version is not older than the running one: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on, and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -1543,7 +1543,7 @@ public protocol APIProtocol: Sendable {
     func packageHandoverState(_ input: Operations.PackageHandoverState.Input) async throws -> Operations.PackageHandoverState.Output
     /// Hand a package to a new signing key
     ///
-    /// The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation), carried by anyone who may install packages. Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances follow with no owner action. Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or the package's handovers are used up. Check that `to` is a key you will sign with: a handover to a key nobody holds cannot be undone. The new key is not bound to the publisher organization by this: bind it too (`POST /orgs/{org}/publishers`). `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.1.
+    /// The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`: it holds the key it takes), carried by anyone who may install packages. Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances follow with no owner action. Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or a key bound to another organization than the old key. The new key takes over the old key's publisher binding. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -2624,7 +2624,7 @@ extension APIProtocol {
     }
     /// Upgrade an app instance
     ///
-    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package, signed by another key, whose version is not older than the running one: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on, and below cluster version 1.0.1 it is `409 FEATURE_NOT_ACTIVE`.
+    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package, signed by another key, whose version is not older than the running one: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on, and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -4674,7 +4674,7 @@ extension APIProtocol {
     }
     /// Hand a package to a new signing key
     ///
-    /// The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation), carried by anyone who may install packages. Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances follow with no owner action. Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or the package's handovers are used up. Check that `to` is a key you will sign with: a handover to a key nobody holds cannot be undone. The new key is not bound to the publisher organization by this: bind it too (`POST /orgs/{org}/publishers`). `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.1.
+    /// The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`: it holds the key it takes), carried by anyone who may install packages. Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances follow with no owner action. Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or a key bound to another organization than the old key. The new key takes over the old key's publisher binding. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -5594,25 +5594,37 @@ public enum Components {
             public var publicKey: Swift.String
             /// - Remark: Generated from `#/components/schemas/HandoverBody/signature`.
             public var signature: Swift.String
+            /// - Remark: Generated from `#/components/schemas/HandoverBody/toPublicKey`.
+            public var toPublicKey: Swift.String
+            /// - Remark: Generated from `#/components/schemas/HandoverBody/toSignature`.
+            public var toSignature: Swift.String
             /// Creates a new `HandoverBody`.
             ///
             /// - Parameters:
             ///   - to:
             ///   - publicKey:
             ///   - signature:
+            ///   - toPublicKey:
+            ///   - toSignature:
             public init(
                 to: Swift.String,
                 publicKey: Swift.String,
-                signature: Swift.String
+                signature: Swift.String,
+                toPublicKey: Swift.String,
+                toSignature: Swift.String
             ) {
                 self.to = to
                 self.publicKey = publicKey
                 self.signature = signature
+                self.toPublicKey = toPublicKey
+                self.toSignature = toSignature
             }
             public enum CodingKeys: String, CodingKey {
                 case to
                 case publicKey
                 case signature
+                case toPublicKey
+                case toSignature
             }
             public init(from decoder: any Decoder) throws {
                 let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -5628,10 +5640,20 @@ public enum Components {
                     Swift.String.self,
                     forKey: .signature
                 )
+                self.toPublicKey = try container.decode(
+                    Swift.String.self,
+                    forKey: .toPublicKey
+                )
+                self.toSignature = try container.decode(
+                    Swift.String.self,
+                    forKey: .toSignature
+                )
                 try decoder.ensureNoAdditionalProperties(knownKeys: [
                     "to",
                     "publicKey",
-                    "signature"
+                    "signature",
+                    "toPublicKey",
+                    "toSignature"
                 ])
             }
         }
@@ -28551,7 +28573,7 @@ public enum Operations {
     }
     /// Upgrade an app instance
     ///
-    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package, signed by another key, whose version is not older than the running one: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on, and below cluster version 1.0.1 it is `409 FEATURE_NOT_ACTIVE`.
+    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package, signed by another key, whose version is not older than the running one: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on, and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -28783,6 +28805,8 @@ public enum Operations {
             @frozen public enum Body: Sendable, Hashable {
                 /// - Remark: Generated from `#/paths/apps/{app}/upgrade-approvals/POST/requestBody/json`.
                 public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/upgrade-approvals/POST/requestBody/json/package`.
+                    public var package: Swift.String?
                     /// - Remark: Generated from `#/paths/apps/{app}/upgrade-approvals/POST/requestBody/json/version`.
                     public var version: Swift.String
                     /// - Remark: Generated from `#/paths/apps/{app}/upgrade-approvals/POST/requestBody/json/unit`.
@@ -28792,25 +28816,33 @@ public enum Operations {
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
+                    ///   - package:
                     ///   - version:
                     ///   - unit:
                     ///   - confirm:
                     public init(
+                        package: Swift.String? = nil,
                         version: Swift.String,
                         unit: Swift.Bool? = nil,
                         confirm: Components.Schemas.Confirm? = nil
                     ) {
+                        self.package = package
                         self.version = version
                         self.unit = unit
                         self.confirm = confirm
                     }
                     public enum CodingKeys: String, CodingKey {
+                        case package
                         case version
                         case unit
                         case confirm
                     }
                     public init(from decoder: any Decoder) throws {
                         let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.package = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .package
+                        )
                         self.version = try container.decode(
                             Swift.String.self,
                             forKey: .version
@@ -28824,6 +28856,7 @@ public enum Operations {
                             forKey: .confirm
                         )
                         try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "package",
                             "version",
                             "unit",
                             "confirm"
@@ -46193,7 +46226,7 @@ public enum Operations {
     }
     /// Hand a package to a new signing key
     ///
-    /// The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation), carried by anyone who may install packages. Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances follow with no owner action. Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or the package's handovers are used up. Check that `to` is a key you will sign with: a handover to a key nobody holds cannot be undone. The new key is not bound to the publisher organization by this: bind it too (`POST /orgs/{org}/publishers`). `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.1.
+    /// The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`: it holds the key it takes), carried by anyone who may install packages. Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances follow with no owner action. Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or a key bound to another organization than the old key. The new key takes over the old key's publisher binding. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
