@@ -393,6 +393,10 @@ pub struct UpgradeSubject {
     /// deployment offers, which is what leaving it out means; any other instance names it.
     #[serde(default)]
     to_version: Option<String>,
+    /// Another package to move a pinned instance to (its owner's move off a lineage whose key
+    /// is lost): the page is red and names both signers. Absent: the app's own package.
+    #[serde(default)]
+    to_package: Option<String>,
 }
 
 /// The version an upgrade request moves `app` (running `package`, service `service`) to
@@ -572,6 +576,8 @@ enum Action {
         service: Option<String>,
         /// The target release's `.mpk` (its manifest included).
         mpk: String,
+        /// The owner's move of a pinned instance to `package`, another one than it runs.
+        move_lineage: bool,
     },
     Outbound {
         scope: ReleaseScope,
@@ -2237,7 +2243,18 @@ async fn upgrade_request(
             "this app runs a development bundle, not a signed release; upgrade it directly",
         )
     })?;
-    let package = current.at.package.clone();
+    let from_package = current.at.package.clone();
+    let package = subject
+        .to_package
+        .clone()
+        .unwrap_or_else(|| from_package.clone());
+    let moves = package != from_package;
+    if moves && (app.lineage.is_none() || member_of_unit) {
+        return Err(ApiError::bad_request(
+            "NOT_PINNED",
+            "only a pinned instance moves to another package; name a version of its own",
+        ));
+    }
     let service = current.at.service.clone();
     let (to_version, bundle) = requested_release(
         node,
@@ -2292,7 +2309,7 @@ async fn upgrade_request(
                 .cloned()
         })
         .ok_or_else(|| ApiError::not_found("no such release"))?;
-    let from = release_facts(node, &package, &current.version).await?;
+    let from = release_facts(node, &from_package, &current.version).await?;
     let to = release_facts(node, &package, &target).await?;
     let key = service.clone().unwrap_or_default();
     let (from_abi, to_abi) = (
@@ -2301,7 +2318,7 @@ async fn upgrade_request(
     );
     let sheet = capability_sheet(
         &Side {
-            package: &package,
+            package: &from_package,
             version: &current.version.version,
             service: service.as_deref(),
             bundle: &app.bundle,
@@ -2335,6 +2352,12 @@ async fn upgrade_request(
         .map_or_else(|| package.clone(), |m| m.name.clone());
     let (old, new) = (&current.version.version, &target.version);
     let mut notes = Vec::new();
+    if moves {
+        notes.push(format!(
+            "This moves the app off {from_package}, signed by {}, to {package}, signed by {}. It stays pinned to {package} and never moves back.",
+            from.signer, to.signer
+        ));
+    }
     let origins = sheet["frontend"]["newLoginOrigins"]
         .as_array()
         .cloned()
@@ -2366,13 +2389,20 @@ async fn upgrade_request(
     let unit = if member_of_unit {
         None
     } else {
-        crate::egress::judged_update(node, &app, &target.version, false).await?
+        crate::egress::judged_update(node, &app, (&package, &target.version), false).await?
     };
     let mut points = vec![
-        json!(format!(
-            "{} moves from version {old} to {new}, for everyone who uses it.",
-            app.name
-        )),
+        json!(if moves {
+            format!(
+                "{} moves from {from_package} {old} to {package} {new}, for everyone who uses it.",
+                app.name
+            )
+        } else {
+            format!(
+                "{} moves from version {old} to {new}, for everyone who uses it.",
+                app.name
+            )
+        }),
         json!(format!(
             "Until you approve, nothing changes: it keeps running {old}."
         )),
@@ -2407,7 +2437,11 @@ async fn upgrade_request(
             "name": app.name,
             "org": app.org,
         },
-        "headline": format!("Upgrade {name} from {old} to {new}"),
+        "headline": if moves {
+            format!("Move {name} from {from_package} {old} to {package} {new}")
+        } else {
+            format!("Upgrade {name} from {old} to {new}")
+        },
         "title": format!("Update {} to version {new}", app.name),
         "points": points,
         "attention": attention,
@@ -2449,6 +2483,7 @@ async fn upgrade_request(
             version: target.version.clone(),
             service,
             mpk: target.mpk.clone(),
+            move_lineage: moves,
         }
     };
     Ok((action, model))
@@ -2473,6 +2508,7 @@ async fn unit_upgrade_request(
         UpgradeSubject {
             app: app_id.clone(),
             to_version: subject.to_version.clone(),
+            to_package: None,
         },
         Part::Instance,
     )
@@ -2495,6 +2531,7 @@ async fn unit_upgrade_request(
             UpgradeSubject {
                 app: member.app_id.clone(),
                 to_version: Some(t.version.clone()),
+                to_package: None,
             },
             Part::Member,
         )
@@ -2530,7 +2567,9 @@ async fn unit_upgrade_request(
         .flat_map(|m| m["notes"].as_array().cloned().unwrap_or_default())
         .collect();
     // The whole unit moves: its egress after is the members' targets', classified once.
-    let unit = crate::egress::judged_update(node, &plan.app, &version, true).await?;
+    let unit =
+        crate::egress::judged_update(node, &plan.app, (&plan.target.package, &version), true)
+            .await?;
     if let Some(c) = &unit {
         points.insert(points.len() - 1, json!(destinations_point(c, true)));
     }
@@ -4049,6 +4088,7 @@ async fn act(
             package,
             version,
             service,
+            move_lineage,
             ..
         } => {
             upgrade_app(
@@ -4059,6 +4099,7 @@ async fn act(
                     package: Some(package.clone()),
                     version: Some(version.clone()),
                     service: service.clone(),
+                    move_lineage: *move_lineage,
                     confirm,
                     ..UpgradeBody::default()
                 },
