@@ -362,10 +362,10 @@ class SealedTransport private constructor(
             carrier.newCall(builder.build()).execute()
         }
         // A node under load answers 503 busy with a cookie: the same message goes again at once, once.
-        val cookie = post(null).let { first ->
-            first.header(HANDSHAKE_COOKIE_HEADER)?.takeIf { first.code == 503 }?.also { first.close() }
-                ?: return readHandshake(first, noise, sentAt)
-        }
+        val first = post(null)
+        val cookie = first.header(HANDSHAKE_COOKIE_HEADER)?.takeIf { first.code == 503 }
+        if (cookie == null) return readHandshake(first, noise, sentAt)
+        first.close()
         return readHandshake(post(cookie), noise, sentAt)
     }
 
