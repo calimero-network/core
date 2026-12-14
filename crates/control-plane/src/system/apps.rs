@@ -1174,6 +1174,18 @@ fn upgrade_app(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
         Some(app) => state.lineage_after(app, release.as_ref(), by_person, class.as_ref())?,
         None => None,
     };
+    // The move lands on a release its mover may use: one private to another organization is
+    // not theirs to pin an instance to.
+    if moved_to.is_some() {
+        let usable = release.as_ref().is_some_and(|to| {
+            state
+                .release_used(&to.package, &to.version, &actor)
+                .is_some()
+        });
+        if !usable {
+            return Err(RELEASE_NOT_USABLE);
+        }
+    }
     // An instance from no deployment enters another package only as its upgrader
     // could create one there.
     if !by_operator {

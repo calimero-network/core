@@ -3849,3 +3849,60 @@ fn a_move_to_a_version_that_is_not_semver_is_refused() {
         "p"
     );
 }
+
+/// Only a current owner or admin of the instance's organization moves it: one removed from it
+/// or an owner of another organization is refused, and so is a move into a release private to
+/// another organization, which the instance's owner may not use.
+#[test]
+fn a_move_is_refused_for_admins_outside_the_org_and_into_another_orgs_private_package() {
+    let (mut m, _alice) = moving_lineage_fixture();
+    for who in ["eve", "zed"] {
+        let _ok = m.run_unproven(account(who)).unwrap();
+    }
+    own_org(&mut m, "zed");
+    if let Some(o) = m.state.orgs.records.get_mut("org") {
+        let _prev = o.members.insert("eve".into(), crate::types::OrgRole::Admin);
+    }
+    let _ok = m.run_unproven(install_private_q("1.4.0", "zed")).unwrap();
+    let refuse = |m: &mut SystemMachine, why: &str, cmd: SystemCmd| {
+        assert!(m.run_unproven(cmd).is_err(), "{why}");
+        let kv = &m.state.apps.records["kv"];
+        assert_eq!(kv.lineage.as_ref().unwrap().package, "p", "{why}");
+    };
+    refuse(
+        &mut m,
+        "an owner of another organization",
+        move_kv_to_q("zed", "1.2.0"),
+    );
+    refuse(
+        &mut m,
+        "a release private to another organization",
+        move_kv_to_q("alice", "1.4.0"),
+    );
+    if let Some(o) = m.state.orgs.records.get_mut("org") {
+        let _gone = o.members.remove("eve");
+    }
+    refuse(&mut m, "an admin who left", move_kv_to_q("eve", "1.2.0"));
+    if let Some(o) = m.state.orgs.records.get_mut("org") {
+        let _prev = o.members.insert("eve".into(), crate::types::OrgRole::Admin);
+    }
+    let _ok = m.run_unproven(move_kv_to_q("eve", "1.2.0")).unwrap();
+    assert_eq!(
+        m.state.apps.records["kv"].lineage.as_ref().unwrap().package,
+        "q"
+    );
+}
+
+/// `q@version` installed by `by` for their own organization alone.
+fn install_private_q(version: &str, by: &str) -> SystemCmd {
+    SystemCmd::InstallPackage {
+        package: "q".into(),
+        signer_id: "did:key:q".into(),
+        release: serde_json::from_value(json!({
+            "version": version, "mpk": format!("q{version}"), "mpkSize": 1, "source": "registry",
+            "services": { "": format!("b-q-{version}") }, "installedBy": by, "installedAt": 5,
+            "visibility": "private", "orgs": [p(by)]
+        }))
+        .unwrap(),
+    }
+}
