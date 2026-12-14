@@ -848,8 +848,8 @@ impl SystemState {
         app.release.as_ref().or_else(|| self.governing_release(app))
     }
 
-    /// What the classifier reads of an installed release that the log holds: its package's
-    /// pinned signer, its `outbound` prefixes, the origins its page may connect to and its
+    /// What the classifier reads of an installed release that the log holds: the key that
+    /// signed it (a handover leaves older releases under their own), its `outbound` prefixes, the origins its page may connect to and its
     /// secrets' hosts. Its ABI (state
     /// version, methods) and its `uses` methods are in the `.mpk`, not the log: the API
     /// judges those, and apply takes its word for them.
@@ -859,7 +859,7 @@ impl SystemState {
         Some(Release {
             package: package.to_owned(),
             version: version.to_owned(),
-            signer: p.signer_id.clone(),
+            signer: p.signer_of(version).to_owned(),
             outbound: v.outbound.iter().cloned().collect(),
             connect: v.frontend_connect.iter().cloned().collect(),
             secrets: v.secrets.clone(),

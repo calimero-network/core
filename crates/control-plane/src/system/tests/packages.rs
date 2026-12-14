@@ -2309,3 +2309,41 @@ fn a_handover_carries_the_publisher_binding_to_the_new_key() {
         "an unbound key stays unbound"
     );
 }
+
+/// A release signed by the key a handover brought in is a signer change for an instance on
+/// an older release: the log alone classifies the crossing red, so a green claim for it
+/// (a proposer logging the rotation as a quiet update) is refused at apply.
+#[test]
+fn crossing_a_handover_is_red_in_the_log() {
+    use crate::system::UPGRADE_CLASS_MISMATCH;
+    use calimero_bundle::update::{Class, Reason};
+    let (a, b) = (key(1), key(2));
+    let mut m = handover_fixture();
+    let here = m.cluster.clone();
+    let _ok = m
+        .run_unproven(handover(&here, ("p", &did(&a), &did(&b), 0), &a, "alice"))
+        .unwrap();
+    let _ok = m.run_unproven(install_signed(&b, "1.3.0")).unwrap();
+    let to = |class| {
+        let mut cmd = upgrade_to("kv", "alice", "b-1.3.0", Some(("p", "1.3.0")));
+        if let SystemCmd::UpgradeApp { class: c, .. } = &mut cmd {
+            *c = Some(class);
+        }
+        cmd
+    };
+    assert_eq!(
+        m.run_unproven(to(green())).unwrap_err(),
+        UPGRADE_CLASS_MISMATCH,
+        "a green claim for the crossing"
+    );
+    let red = crate::types::UpgradeClass {
+        class: Class::Red,
+        reasons: vec![Reason::SignerChanged {
+            member: None,
+            from: did(&a),
+            to: did(&b),
+        }],
+    };
+    let _ok = m.run_unproven(to(red)).unwrap();
+    assert_eq!(m.state.apps.records["kv"].bundle, "b-1.3.0");
+}
