@@ -731,6 +731,7 @@ async fn hand_over(
         .map(wire)
         .unwrap();
     let key = ed25519_dalek::SigningKey::from_bytes(&[by; 32]);
+    let taker = ed25519_dalek::SigningKey::from_bytes(&[to; 32]);
     let message = calimero_node::system::package_handover_message(
         &c.name,
         SEALED,
@@ -745,6 +746,8 @@ async fn hand_over(
             &did(to),
             &calimero_identity::b64url(&key.verifying_key().to_bytes()),
             &calimero_identity::b64url(&key.sign(&message).to_bytes()),
+            &calimero_identity::b64url(&taker.verifying_key().to_bytes()),
+            &calimero_identity::b64url(&taker.sign(&message).to_bytes()),
         )
         .await
         .map(wire)

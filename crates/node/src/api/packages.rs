@@ -584,6 +584,7 @@ async fn org_publisher(
         public_key: body.public_key,
         signature: body.signature,
     };
+
     let message =
         crate::system::publisher_binding_message(&cluster, &org, &body.signer_id, generation);
     if !proof.proves(&body.signer_id, &message) {
@@ -613,13 +614,16 @@ async fn org_publisher(
     ))
 }
 
-/// `POST /packages/{package}/handover`: the package's current signing key hands it to `to`.
+/// `POST /packages/{package}/handover`: the package's current signing key hands it to `to`,
+/// and `to` signs the same statement to take it.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct HandoverBody {
     to: String,
     public_key: String,
     signature: String,
+    to_public_key: String,
+    to_signature: String,
 }
 
 /// `GET /packages/{package}/handover`, and what a handover answers: who signs the package now,
@@ -645,7 +649,7 @@ fn handover_state(
             package: package.to_owned(),
             cluster: node.config.cluster.clone(),
             signer_id: record.signer_id.clone(),
-            generation: record.previous_signers.len() as u64,
+            generation: record.generation(),
         })
     })
 }
@@ -691,6 +695,10 @@ async fn package_handover(
         public_key: body.public_key,
         signature: body.signature,
     };
+    let to_proof = crate::system::PublisherProof {
+        public_key: body.to_public_key,
+        signature: body.to_signature,
+    };
     let message = crate::system::package_handover_message(
         &cluster,
         &package,
@@ -698,9 +706,9 @@ async fn package_handover(
         &body.to,
         state.generation,
     );
-    if !proof.proves(&state.signer_id, &message) {
+    if !proof.proves(&state.signer_id, &message) || !to_proof.proves(&body.to, &message) {
         return Err(ApiError::forbidden(
-            "the proof is not the current key's signature over this handover",
+            "the proofs are not the current key's and the new key's signatures over this handover",
         ));
     }
     let _done = node
@@ -710,6 +718,7 @@ async fn package_handover(
             to: body.to,
             cluster,
             proof,
+            to_proof,
             actor: account.clone(),
         })
         .await?;

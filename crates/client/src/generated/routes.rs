@@ -3758,11 +3758,15 @@ impl Packages<'_> {
         to: &str,
         public_key: &str,
         signature: &str,
+        to_public_key: &str,
+        to_signature: &str,
     ) -> Result<PackageHandover> {
         let mut fields = Map::new();
         route::put(&mut fields, "to", &to)?;
         route::put(&mut fields, "publicKey", &public_key)?;
         route::put(&mut fields, "signature", &signature)?;
+        route::put(&mut fields, "toPublicKey", &to_public_key)?;
+        route::put(&mut fields, "toSignature", &to_signature)?;
         let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,

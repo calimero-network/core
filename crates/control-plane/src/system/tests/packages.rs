@@ -2207,7 +2207,7 @@ fn a_package_is_handed_over_past_the_history_it_keeps() {
         keys.push(to);
     }
     let p = &m.state.packages.records["p"];
-    assert_eq!(p.handovers, 20);
+    assert_eq!((p.handovers, p.generation()), (20, 20));
     assert_eq!(p.signer_id, did(&keys[20]));
     assert!(p.previous_signers.len() < 20, "the history is bounded");
     assert_eq!(p.previous_signers.last(), Some(&did(&keys[19])));
@@ -2250,7 +2250,7 @@ fn a_handover_statement_stays_spent_after_the_package_is_removed() {
 fn a_handover_carries_the_publisher_binding_to_the_new_key() {
     let (ka, a) = publisher_key(7);
     let (kb, b) = publisher_key(8);
-    let mut bound = || {
+    let bound = || {
         let mut m = publishing(&a, "publisher");
         let _ok = m
             .run_unproven(bind(&ka, &a, ("pub", "pub"), 0, "pam"))
@@ -2265,6 +2265,10 @@ fn a_handover_carries_the_publisher_binding_to_the_new_key() {
         .unwrap();
     assert_eq!(m.state.publisher_of_signer(&b), Some(&"pub".to_owned()));
     assert_eq!(m.state.binding_generation(&b), 1);
+    assert!(
+        m.state.reclaims_instance_origins("p"),
+        "the manager still takes back instance origins"
+    );
     assert_eq!(
         m.state.publisher_of_signer(&a),
         Some(&"pub".to_owned()),
@@ -2346,4 +2350,43 @@ fn crossing_a_handover_is_red_in_the_log() {
     };
     let _ok = m.run_unproven(to(red)).unwrap();
     assert_eq!(m.state.apps.records["kv"].bundle, "b-1.3.0");
+}
+
+/// The names a package's host had under the keys it was handed over from, for a passkey made
+/// under one to answer under the next, and no name for a package no key handed on.
+#[test]
+fn a_package_host_keeps_its_names_under_earlier_keys() {
+    let (a, b, c) = (key(1), key(2), key(3));
+    let mut m = handover_fixture();
+    let here = m.cluster.clone();
+    let site = crate::origins::Site {
+        package: "p".into(),
+        deployment: None,
+    };
+    assert!(m.state.served_sites_before(&site).is_empty());
+    for (from, to, generation) in [(&a, &b, 0), (&b, &c, 1)] {
+        let _ok = m
+            .run_unproven(handover(
+                &here,
+                ("p", &did(from), &did(to), generation),
+                from,
+                "alice",
+            ))
+            .unwrap();
+    }
+    assert_eq!(
+        m.state.served_site(&site),
+        Some(format!("package:p:{}", did(&c)))
+    );
+    assert_eq!(
+        m.state.served_sites_before(&site),
+        vec![
+            format!("package:p:{}", did(&a)),
+            format!("package:p:{}", did(&b))
+        ]
+    );
+    assert!(m
+        .state
+        .live_sites()
+        .contains(&format!("package:p:{}", did(&a))));
 }

@@ -806,6 +806,12 @@ impl PackageVersion {
 }
 
 impl PackageRecord {
+    /// The generation the next handover signs: never below the keys kept, never lowered.
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.handovers.max(self.previous_signers.len() as u64)
+    }
+
     /// The key that signed `version`.
     #[must_use]
     pub fn signer_of(&self, version: &str) -> &str {

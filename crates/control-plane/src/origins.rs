@@ -281,6 +281,23 @@ impl SystemState {
     #[must_use]
     pub fn served_site(&self, site: &Site) -> Option<String> {
         let signer = &self.packages.records.get(&site.package)?.signer_id;
+        self.site_signed_by(site, signer)
+    }
+
+    /// The names `site` had under the keys the package was handed over from: a passkey made
+    /// under one is the same site's, as the log shows that key handed the package on.
+    #[must_use]
+    pub fn served_sites_before(&self, site: &Site) -> Vec<String> {
+        let Some(p) = self.packages.records.get(&site.package) else {
+            return Vec::new();
+        };
+        p.previous_signers
+            .iter()
+            .filter_map(|signer| self.site_signed_by(site, signer))
+            .collect()
+    }
+
+    fn site_signed_by(&self, site: &Site, signer: &str) -> Option<String> {
         Some(match &site.deployment {
             None => format!("package:{}:{signer}", site.package),
             Some(id) => {
@@ -302,11 +319,15 @@ impl SystemState {
                 let package = deployment_package(d)?;
                 Some((package.to_owned(), Some(d.id.clone())))
             }))
-            .filter_map(|(package, deployment)| {
-                self.served_site(&Site {
+            .flat_map(|(package, deployment)| {
+                let site = Site {
                     package,
                     deployment,
-                })
+                };
+                self.served_site(&site)
+                    .into_iter()
+                    .chain(self.served_sites_before(&site))
+                    .collect::<Vec<_>>()
             });
         self.packages
             .package_origins

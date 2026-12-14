@@ -193,6 +193,10 @@ pub struct HandoverBody {
     #[serde(rename = "publicKey")]
     pub public_key: String,
     pub signature: String,
+    #[serde(rename = "toPublicKey")]
+    pub to_public_key: String,
+    #[serde(rename = "toSignature")]
+    pub to_signature: String,
 }
 
 /// The request body of `POST /orgs/{org}/packages/{package}/upgrade`.

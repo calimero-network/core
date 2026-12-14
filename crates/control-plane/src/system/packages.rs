@@ -740,8 +740,8 @@ fn hand_over_package(
     if !calimero_bundle::is_signer_id_did_key(&to) || to == calimero_bundle::DEV_SIGNER_ID {
         return Err(BAD_HANDOVER_TARGET);
     }
-    let generation = record.handovers as usize;
-    let message = package_handover_message(here, &package, &from, &to, generation as u64);
+    let generation = record.generation();
+    let message = package_handover_message(here, &package, &from, &to, generation);
     if !proof.proves(&from, &message) || !to_proof.proves(&to, &message) {
         return Err(BAD_HANDOVER_PROOF);
     }
@@ -768,7 +768,7 @@ fn hand_over_package(
     if record.previous_signers.len() > MAX_PREVIOUS_SIGNERS {
         let _oldest = record.previous_signers.remove(0);
     }
-    record.handovers += 1;
+    record.handovers = generation + 1;
     record.signer_id = to.clone();
     if let Some(org) = org {
         if state.publisher_of_signer(&to).is_none() {
