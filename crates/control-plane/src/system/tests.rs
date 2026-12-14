@@ -221,6 +221,7 @@ fn proven_cluster() -> (SystemMachine, Soft, Soft, Soft) {
                     zone: String::new(),
                     role: crate::types::NodeRole::Replica,
                     pool: String::new(),
+                    slots: 0,
                 })
                 .to_vec(),
         })

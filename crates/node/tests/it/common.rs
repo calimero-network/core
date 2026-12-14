@@ -429,6 +429,18 @@ impl Cluster {
         )
         .await;
     }
+
+    /// Waits until the leader's admission of job node `id` put its reported slots in node 1's
+    /// directory: a run is granted nothing before.
+    pub async fn wait_job_slots(&self, id: u64) {
+        let node = &self.nodes[0].as_ref().unwrap().node;
+        crate::harness::poll::until(
+            crate::harness::poll::EVENTUALLY,
+            &format!("node 1 holds job node {id}'s reported slots"),
+            || node.sys(|s| s.job_nodes().any(|n| n.id == id && n.slots > 0)),
+        )
+        .await;
+    }
 }
 
 /// The key the test packages are signed with.

@@ -13,7 +13,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tracing::error;
 
-use crate::limits::RUNS_PER_JOB_NODE;
 use crate::types::{
     Access, Account, AccountId, ApiKeyRecord, AppId, AppLineage, AppRecord, Audience, Components,
     Grant, Invite, NodeRecord, NodeRole, Org, OrgId, OrgRole, RefreshRecord, Team, TeamId,
@@ -2475,16 +2474,15 @@ impl SystemState {
     #[must_use]
     pub fn pool_capacity(&self, pool: &str) -> usize {
         if self.fleet.pools.is_empty() {
-            return self.job_nodes().count() * RUNS_PER_JOB_NODE;
+            return self.job_nodes().map(|n| n.slots as usize).sum();
         }
         let Some(config) = self.fleet.pools.get(pool) else {
             return 0;
         };
-        let nodes = self
-            .job_nodes()
+        self.job_nodes()
             .filter(|n| Self::node_pool(n) == pool)
-            .count();
-        nodes * config.runs_per_node as usize
+            .map(|n| n.slots.min(config.runs_per_node) as usize)
+            .sum()
     }
 
     /// Sets the file bytes an app holds, and its payer's total with it.
@@ -5914,7 +5912,9 @@ impl SystemCmd {
     pub const fn area(&self) -> Area {
         match self {
             Self::RegisterNode { .. } => Area::Fleet,
-            Self::RemoveNode { .. } | Self::DrainNode { .. } => Area::Fleet,
+            Self::RemoveNode { .. } | Self::DrainNode { .. } | Self::SetJobNodeSlots { .. } => {
+                Area::Fleet
+            }
             Self::PutBundle { .. } => Area::Packages,
             Self::InstallPackage { .. } => Area::Packages,
             Self::UninstallPackage { .. } => Area::Packages,
@@ -6607,6 +6607,14 @@ pub enum SystemCmd {
         /// judged but not spent: the `RemoveNode` that ends the removal spends it.
         #[serde(default)]
         proof: Value,
+    },
+    /// The system leader records the runs job node `id` reported taking at once, once the
+    /// attestation it verified (which binds the count) was made for registration `epoch`
+    /// of that id. No proof: it is the nodes' own.
+    SetJobNodeSlots {
+        id: u64,
+        epoch: u64,
+        slots: u32,
     },
     PutBundle {
         hash: String,

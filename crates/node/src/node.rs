@@ -4149,6 +4149,7 @@ impl Node {
                         zone: String::new(),
                         role: NodeRole::Replica,
                         pool: String::new(),
+                        slots: 0,
                     })
                     .collect();
                 let _r = self

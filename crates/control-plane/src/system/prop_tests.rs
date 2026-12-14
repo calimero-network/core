@@ -424,6 +424,7 @@ fn node(id: u64) -> NodeRecord {
         zone: String::new(),
         role: NodeRole::Replica,
         pool: String::new(),
+        slots: 0,
     }
 }
 
