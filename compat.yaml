@@ -37,8 +37,8 @@ downgrade_to: null
 #   kind:  hard-cutover   existing clusters cannot roll onto it in place: recreated,
 #                         or after 1.0 a flag day with a data migration
 #          client-visible a client or SDK must change
-#          deprecation    a warning; removal comes no sooner than 30 days and one
-#                         promoted release later
+#          deprecation    a warning; removal comes no sooner than 3 releases and 90 days
+#                         later (docs: operate/compatibility)
 breaks:
   - since: "1.0.0-rc.4"
     kind: hard-cutover

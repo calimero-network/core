@@ -316,7 +316,7 @@ it reports in the merge queue as skipped, which passes.
   `.github/upgrade-from` names one of them, or declares a cutover and the list is empty.
 - `breaks`: every declared break, oldest first (`since` its first build; `kind`
   `hard-cutover`, `client-visible` or `deprecation`). A deprecation is declared here
-  at least 30 days, and one promoted release, before the removal.
+  at least 3 releases and 90 days before the removal.
 
 Who reads it:
 
@@ -341,6 +341,24 @@ Who reads it:
 
 Versions order on the clean version, then the build counter: `1.0.0-rc.41` and
 `1.0.0+rc.41` are one build.
+
+### The compatibility promise
+
+The rules are in [the compatibility page](docs/src/content/docs/operate/compatibility.mdx), which is their single source.
+
+- The API has no version prefix; it changes only additively between majors.
+- A deprecated route or field lasts at least 3 releases and at least 90 days, whichever is longer.
+  `scripts/check-api-compat.py` refuses a removal before both (`MIN_DEPRECATION_RELEASES`, `MIN_DEPRECATION_DAYS`).
+- A hard cutover ships only in a major release once 1.0.0 is promoted.
+  `compat.py check` refuses a break after `baseline` on a version that does not move the major.
+- `Upgrade path` fails, rather than warns, on a pin behind the newest published tag, and on a `hard-cutover:` pin once `compat.yaml` names a `baseline` (unless that line moves the major).
+
+The cut that promotes 1.0.0 turns the last two on:
+
+1. Fill `upgrade_from` with every build production clusters run.
+2. Set `baseline: "1.0.0"`.
+3. Pin `.github/upgrade-from` to a version, not a `hard-cutover:` line.
+   `compat.py check` and `Upgrade path` then hold every later line to the rules above.
 
 ### Pins
 
