@@ -71,7 +71,8 @@ def sync_detailed(
      The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none;
     `personal` is always false, kept for older clients), recovery state, and how the caller came
     (`via`). A session opened on an instance's own site reads the account's id and name and that
-    instance's organization alone: `passkeys` empty, no recovery state.
+    instance's organization alone: `passkeys` empty, no recovery state. On a node without a copy of an
+    organization the listing can trail a membership change by the mirror's lag.
 
     **Who:** signed in (a session or an API key).
 
@@ -101,7 +102,8 @@ def sync(
      The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none;
     `personal` is always false, kept for older clients), recovery state, and how the caller came
     (`via`). A session opened on an instance's own site reads the account's id and name and that
-    instance's organization alone: `passkeys` empty, no recovery state.
+    instance's organization alone: `passkeys` empty, no recovery state. On a node without a copy of an
+    organization the listing can trail a membership change by the mirror's lag.
 
     **Who:** signed in (a session or an API key).
 
@@ -127,7 +129,8 @@ async def asyncio_detailed(
      The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none;
     `personal` is always false, kept for older clients), recovery state, and how the caller came
     (`via`). A session opened on an instance's own site reads the account's id and name and that
-    instance's organization alone: `passkeys` empty, no recovery state.
+    instance's organization alone: `passkeys` empty, no recovery state. On a node without a copy of an
+    organization the listing can trail a membership change by the mirror's lag.
 
     **Who:** signed in (a session or an API key).
 
@@ -155,7 +158,8 @@ async def asyncio(
      The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none;
     `personal` is always false, kept for older clients), recovery state, and how the caller came
     (`via`). A session opened on an instance's own site reads the account's id and name and that
-    instance's organization alone: `passkeys` empty, no recovery state.
+    instance's organization alone: `passkeys` empty, no recovery state. On a node without a copy of an
+    organization the listing can trail a membership change by the mirror's lag.
 
     **Who:** signed in (a session or an API key).
 

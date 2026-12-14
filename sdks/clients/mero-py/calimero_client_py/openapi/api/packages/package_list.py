@@ -63,7 +63,8 @@ def sync_detailed(
 ) -> Response[Union[Error, PackageList]]:
     """Installed packages
 
-     Only the releases the caller may see.
+     Only the releases the caller may see. On a node without a copy of an organization the listing can
+    trail a membership change by the mirror's lag.
 
     **Who:** signed in (a session or an API key).
 
@@ -90,7 +91,8 @@ def sync(
 ) -> Optional[Union[Error, PackageList]]:
     """Installed packages
 
-     Only the releases the caller may see.
+     Only the releases the caller may see. On a node without a copy of an organization the listing can
+    trail a membership change by the mirror's lag.
 
     **Who:** signed in (a session or an API key).
 
@@ -113,7 +115,8 @@ async def asyncio_detailed(
 ) -> Response[Union[Error, PackageList]]:
     """Installed packages
 
-     Only the releases the caller may see.
+     Only the releases the caller may see. On a node without a copy of an organization the listing can
+    trail a membership change by the mirror's lag.
 
     **Who:** signed in (a session or an API key).
 
@@ -138,7 +141,8 @@ async def asyncio(
 ) -> Optional[Union[Error, PackageList]]:
     """Installed packages
 
-     Only the releases the caller may see.
+     Only the releases the caller may see. On a node without a copy of an organization the listing can
+    trail a membership change by the mirror's lag.
 
     **Who:** signed in (a session or an API key).
 

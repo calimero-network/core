@@ -87,7 +87,8 @@ def sync_detailed(
 
      The apps the account owns, in any organization (a package-bound session: its package's), with its
     only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to,
-    its last upgrade, its replicas' releases and `lastWriteAt`.
+    its last upgrade, its replicas' releases and `lastWriteAt`. On a node without a copy of an
+    organization the listing can trail a membership change by the mirror's lag.
 
     **Who:** signed in (a session or an API key).
 
@@ -125,7 +126,8 @@ def sync(
 
      The apps the account owns, in any organization (a package-bound session: its package's), with its
     only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to,
-    its last upgrade, its replicas' releases and `lastWriteAt`.
+    its last upgrade, its replicas' releases and `lastWriteAt`. On a node without a copy of an
+    organization the listing can trail a membership change by the mirror's lag.
 
     **Who:** signed in (a session or an API key).
 
@@ -158,7 +160,8 @@ async def asyncio_detailed(
 
      The apps the account owns, in any organization (a package-bound session: its package's), with its
     only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to,
-    its last upgrade, its replicas' releases and `lastWriteAt`.
+    its last upgrade, its replicas' releases and `lastWriteAt`. On a node without a copy of an
+    organization the listing can trail a membership change by the mirror's lag.
 
     **Who:** signed in (a session or an API key).
 
@@ -194,7 +197,8 @@ async def asyncio(
 
      The apps the account owns, in any organization (a package-bound session: its package's), with its
     only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to,
-    its last upgrade, its replicas' releases and `lastWriteAt`.
+    its last upgrade, its replicas' releases and `lastWriteAt`. On a node without a copy of an
+    organization the listing can trail a membership change by the mirror's lag.
 
     **Who:** signed in (a session or an API key).
 

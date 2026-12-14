@@ -231,7 +231,9 @@ def sync_detailed(
     teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or
     all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the
     approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a
-    deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most.
+    deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates
+    page, on a node without a copy of an organization, can trail a membership change by the mirror's
+    lag.
 
     **Who:** a passkey session (an API key is refused).
 
@@ -311,7 +313,9 @@ def sync(
     teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or
     all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the
     approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a
-    deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most.
+    deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates
+    page, on a node without a copy of an organization, can trail a membership change by the mirror's
+    lag.
 
     **Who:** a passkey session (an API key is refused).
 
@@ -386,7 +390,9 @@ async def asyncio_detailed(
     teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or
     all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the
     approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a
-    deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most.
+    deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates
+    page, on a node without a copy of an organization, can trail a membership change by the mirror's
+    lag.
 
     **Who:** a passkey session (an API key is refused).
 
@@ -464,7 +470,9 @@ async def asyncio(
     teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or
     all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the
     approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a
-    deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most.
+    deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates
+    page, on a node without a copy of an organization, can trail a membership change by the mirror's
+    lag.
 
     **Who:** a passkey session (an API key is refused).
 

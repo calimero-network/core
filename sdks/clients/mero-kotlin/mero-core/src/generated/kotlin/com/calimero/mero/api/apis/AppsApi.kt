@@ -1343,7 +1343,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps
      * Apps the caller reaches
-     * The instances the caller reaches; one an &#x60;anyone&#x60; grant admits is listed only to its owner.  **Who:** signed in (a session or an API key).
+     * The instances the caller reaches; one an &#x60;anyone&#x60; grant admits is listed only to its owner. On a node without a copy of an organization the listing can trail a membership change by the mirror&#39;s lag.  **Who:** signed in (a session or an API key).
      * @param `package`  (optional)
      * @param bundle  (optional)
      * @return AppList
@@ -1376,7 +1376,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps
      * Apps the caller reaches
-     * The instances the caller reaches; one an &#x60;anyone&#x60; grant admits is listed only to its owner.  **Who:** signed in (a session or an API key).
+     * The instances the caller reaches; one an &#x60;anyone&#x60; grant admits is listed only to its owner. On a node without a copy of an organization the listing can trail a membership change by the mirror&#39;s lag.  **Who:** signed in (a session or an API key).
      * @param `package`  (optional)
      * @param bundle  (optional)
      * @return ApiResponse<AppList?>

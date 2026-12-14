@@ -681,7 +681,7 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /packages
      * Installed packages
-     * Only the releases the caller may see.  **Who:** signed in (a session or an API key).
+     * Only the releases the caller may see. On a node without a copy of an organization the listing can trail a membership change by the mirror&#39;s lag.  **Who:** signed in (a session or an API key).
      * @return PackageList
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -712,7 +712,7 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /packages
      * Installed packages
-     * Only the releases the caller may see.  **Who:** signed in (a session or an API key).
+     * Only the releases the caller may see. On a node without a copy of an organization the listing can trail a membership change by the mirror&#39;s lag.  **Who:** signed in (a session or an API key).
      * @return ApiResponse<PackageList?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception

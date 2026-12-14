@@ -17,7 +17,7 @@ import struct Foundation.Date
 public protocol APIProtocol: Sendable {
     /// Apps the caller reaches
     ///
-    /// The instances the caller reaches; one an `anyone` grant admits is listed only to its owner.
+    /// The instances the caller reaches; one an `anyone` grant admits is listed only to its owner. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -669,7 +669,7 @@ public protocol APIProtocol: Sendable {
     func apikeyRevoke(_ input: Operations.ApikeyRevoke.Input) async throws -> Operations.ApikeyRevoke.Output
     /// The account's own apps
     ///
-    /// The apps the account owns, in any organization (a package-bound session: its package's), with its only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to, its last upgrade, its replicas' releases and `lastWriteAt`.
+    /// The apps the account owns, in any organization (a package-bound session: its package's), with its only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to, its last upgrade, its replicas' releases and `lastWriteAt`. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -694,7 +694,7 @@ public protocol APIProtocol: Sendable {
     func logoutAll(_ input: Operations.LogoutAll.Input) async throws -> Operations.LogoutAll.Output
     /// The caller's account
     ///
-    /// The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none; `personal` is always false, kept for older clients), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state.
+    /// The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none; `personal` is always false, kept for older clients), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -868,7 +868,7 @@ public protocol APIProtocol: Sendable {
     func bundlePut(_ input: Operations.BundlePut.Input) async throws -> Operations.BundlePut.Output
     /// Ask the account's owner to approve
     ///
-    /// From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most.
+    /// From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates page, on a node without a copy of an organization, can trail a membership change by the mirror's lag.
     ///
     /// **Who:** a passkey session (an API key is refused).
     ///
@@ -1489,7 +1489,7 @@ public protocol APIProtocol: Sendable {
     func originsRemove(_ input: Operations.OriginsRemove.Input) async throws -> Operations.OriginsRemove.Output
     /// Installed packages
     ///
-    /// Only the releases the caller may see.
+    /// Only the releases the caller may see. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -1638,7 +1638,7 @@ public protocol APIProtocol: Sendable {
 extension APIProtocol {
     /// Apps the caller reaches
     ///
-    /// The instances the caller reaches; one an `anyone` grant admits is listed only to its owner.
+    /// The instances the caller reaches; one an `anyone` grant admits is listed only to its owner. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -2938,7 +2938,7 @@ extension APIProtocol {
     }
     /// The account's own apps
     ///
-    /// The apps the account owns, in any organization (a package-bound session: its package's), with its only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to, its last upgrade, its replicas' releases and `lastWriteAt`.
+    /// The apps the account owns, in any organization (a package-bound session: its package's), with its only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to, its last upgrade, its replicas' releases and `lastWriteAt`. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -2975,7 +2975,7 @@ extension APIProtocol {
     }
     /// The caller's account
     ///
-    /// The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none; `personal` is always false, kept for older clients), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state.
+    /// The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none; `personal` is always false, kept for older clients), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -3289,7 +3289,7 @@ extension APIProtocol {
     }
     /// Ask the account's owner to approve
     ///
-    /// From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most.
+    /// From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates page, on a node without a copy of an organization, can trail a membership change by the mirror's lag.
     ///
     /// **Who:** a passkey session (an API key is refused).
     ///
@@ -4558,7 +4558,7 @@ extension APIProtocol {
     }
     /// Installed packages
     ///
-    /// Only the releases the caller may see.
+    /// Only the releases the caller may see. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -19978,7 +19978,7 @@ public enum Components {
 public enum Operations {
     /// Apps the caller reaches
     ///
-    /// The instances the caller reaches; one an `anyone` grant admits is listed only to its owner.
+    /// The instances the caller reaches; one an `anyone` grant admits is listed only to its owner. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -31536,7 +31536,7 @@ public enum Operations {
     }
     /// The account's own apps
     ///
-    /// The apps the account owns, in any organization (a package-bound session: its package's), with its only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to, its last upgrade, its replicas' releases and `lastWriteAt`.
+    /// The apps the account owns, in any organization (a package-bound session: its package's), with its only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to, its last upgrade, its replicas' releases and `lastWriteAt`. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -31901,7 +31901,7 @@ public enum Operations {
     }
     /// The caller's account
     ///
-    /// The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none; `personal` is always false, kept for older clients), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state.
+    /// The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none; `personal` is always false, kept for older clients), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -34772,7 +34772,7 @@ public enum Operations {
     }
     /// Ask the account's owner to approve
     ///
-    /// From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most.
+    /// From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates page, on a node without a copy of an organization, can trail a membership change by the mirror's lag.
     ///
     /// **Who:** a passkey session (an API key is refused).
     ///
@@ -45179,7 +45179,7 @@ public enum Operations {
     }
     /// Installed packages
     ///
-    /// Only the releases the caller may see.
+    /// Only the releases the caller may see. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag.
     ///
     /// **Who:** signed in (a session or an API key).
     ///

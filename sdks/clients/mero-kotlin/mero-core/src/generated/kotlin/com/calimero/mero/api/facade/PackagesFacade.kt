@@ -161,7 +161,7 @@ class PackagesFacade internal constructor(
     /**
      * Installed packages
      *
-     * Only the releases the caller may see.
+     * Only the releases the caller may see. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag.
      *
      * **Who:** signed in (a session or an API key).
      *
