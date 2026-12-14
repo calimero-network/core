@@ -46,7 +46,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import rv2
-from rv2 import Cluster, PackageRegistry
+from rv2 import Cluster, PackageRegistry, items, next_page
 
 # The node tests' operator key (harness OPERATOR_SEED, [9; 32]), as compute_e2e.py signs with.
 OPERATOR_SEED = "09" * 32
@@ -422,12 +422,12 @@ def _stuck_groups(fleet, said: str) -> str:
     seen: dict[int, list[str]] = {g: [] for g in sorted(stuck)}
     for n in getattr(fleet, "members", []):
         try:
-            groups, after = [], None
+            groups, more = [], None
             while True:
-                page = fleet.ops_get("ops/groups?limit=100" + (f"&after={after}" if after is not None else ""), n)
-                groups += page.get("groups") or []
-                after = page.get("next")
-                if after is None:
+                page = fleet.ops_get("ops/groups?limit=100" + (f"&{more}" if more else ""), n)
+                groups += items(page, "groups") or []
+                more = next_page(page, "after")
+                if more is None:
                     break
         except Exception as e:  # noqa: BLE001 -- a report on a failure: name the node that did not answer
             for views in seen.values():

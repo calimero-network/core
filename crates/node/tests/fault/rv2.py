@@ -103,6 +103,17 @@ def b64url(b: bytes) -> str:
     return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
 
 
+def items(resp, old_key):
+    """A list route's rows: `items` on this tree, `old_key` on a released node."""
+    return resp["items"] if "items" in resp else resp[old_key]
+
+
+def next_page(page, old_param):
+    """The query part that fetches the page after `page` (`cursor=` here, `old_param=` on a released node), or None."""
+    nxt = page.get("next")
+    return None if nxt is None else f"{'cursor' if 'items' in page else old_param}={nxt}"
+
+
 def dev_storage_key(cluster: str) -> bytes:
     # crates/node/src/main.rs: sha256("calimero-dev-storage-key|{cluster}")
     return hashlib.sha256(f"calimero-dev-storage-key|{cluster}".encode()).digest()

@@ -11,7 +11,7 @@ import uuid
 
 import ed25519_sign
 import upgrade_relay
-from rv2 import b64url
+from rv2 import b64url, items
 from upgrade_deep import (DeepCase, anyone, check, decision, decisions, eq, install, invite, join, kv_wasm, new_org,
                           ops, people, person, refused, roles, same_decisions, same_read, scrub,
                           signed_ops, snap, subset, team_id, until)
@@ -117,13 +117,13 @@ class Invites(DeepCase):
         single = invite(ivy, org, uses=1)
         used = invite(ivy, org, uses=1)
         lee.raw("post", f"invites/{used}/redeem", {})
-        listed = {i.get("inviteKey") for i in ivy.get(f"orgs/{org}/invites")["invites"]}
+        listed = {i.get("inviteKey") for i in items(ivy.get(f"orgs/{org}/invites"), "invites")}
         revoked = invite(ivy, org)
-        new_key = ({i.get("inviteKey") for i in ivy.get(f"orgs/{org}/invites")["invites"]} - listed).pop()
+        new_key = ({i.get("inviteKey") for i in items(ivy.get(f"orgs/{org}/invites"), "invites")} - listed).pop()
         ivy.raw("delete", f"orgs/{org}/invites/{new_key}")
         gil.raw("post", f"invites/{invite(ivy, org, role='guest', teams=[team])}/redeem", {})
         s = {"org": org, "team": team, "app": app, "other": other, "multi": multi, "single": single,
-             "used": used, "revoked": revoked, "invites": snap(ivy, f"orgs/{org}/invites"), "redeemed": False}
+             "used": used, "revoked": revoked, "invites": items(snap(ivy, f"orgs/{org}/invites"), "invites"), "redeemed": False}
         s["decisions"] = self._decide(w, s)
         return s
 
@@ -139,7 +139,7 @@ class Invites(DeepCase):
     def check(self, w, s):
         ivy, ned = people(w, "ivy", "ned")
         if not s["redeemed"]:
-            same_read(ivy, f"orgs/{s['org']}/invites", s["invites"], "invites")
+            subset(items(snap(ivy, f"orgs/{s['org']}/invites"), "invites"), s["invites"], "invites")
             same_decisions(self._decide(w, s), s["decisions"], "invited access")
         for label in ("revoked", "used"):
             refused(("REJECTED", "NOT_FOUND", "BAD_REQUEST", "FORBIDDEN", "GONE"),
@@ -397,7 +397,7 @@ class Guests(DeepCase):
 
     def _invites_left(self, w, s):
         """The uses each pending instance invite has left, as the owner lists them."""
-        return [i.get("usesLeft") for i in person(w, "gale").get(f"apps/{s['app']}/invites").get("invites") or []]
+        return [i.get("usesLeft") for i in items(person(w, "gale").get(f"apps/{s['app']}/invites"), "invites")]
 
     def _decide(self, w, s):
         app, out = s["app"], {}

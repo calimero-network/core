@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import urllib.parse
 
+from rv2 import items, next_page
 from upgrade_deep import (DeepCase, Failed, check, decisions, eq, fixture, install, join, kv_wasm, new_org, ops,
                           people, person, refused, same_decisions, signed_ops, subset)
 from upgrade_path import FROM_RELEASE, TO_RELEASE, case
@@ -50,15 +51,15 @@ def _approve_everywhere(w):
             for o in me.get("orgs", []):
                 if o["role"] in ("owner", "admin"):
                     approvers.setdefault(o["orgId"], p)
-        after, waiting = None, []
+        more, waiting = None, []
         while True:
-            page = ops(w, "GET", "ops/orgs" + (f"?after={after}" if after else ""))
-            for o in page["orgs"]:
+            page = ops(w, "GET", "ops/orgs" + (f"?{more}" if more else ""))
+            for o in items(page, "orgs"):
                 held = o["approvedReleases"]
                 if held is not None and FROM_RELEASE in held and release not in held:
                     waiting.append(o["org"])
-            after = page.get("next")
-            if not after:
+            more = next_page(page, "after")
+            if more is None:
                 break
         missing = [o for o in waiting if o not in approvers]
         check(not missing, f"organizations no harness account approves for: {missing}")
@@ -165,7 +166,7 @@ class GrantedInstalls(DeepCase):
         for name, app in s["apps"].items():
             eq(person(w, name).result(app, "get", {"key": "k"}), name, f"{name}'s app")
         same_decisions(self._decide(w, s["seen"]), s["decisions"], "an ungranted account's installs")
-        listed = {p["package"] for p in person(w, "gus-dev").get("packages")["packages"]}
+        listed = {p["package"] for p in items(person(w, "gus-dev").get("packages"), "packages")}
         check(set(s["installed"]) <= listed, f"the granted account's packages: {sorted(listed)}")
 
     def exercise(self, w, s):
@@ -205,7 +206,7 @@ class OwnerDeployers(DeepCase):
             check(not any(k.endswith(person(w, r).id) for k in got for r in s["refused"]),
                   f"a revoked grant is back on node {n}: {got}")
         refused("FORBIDDEN", lambda: person(w, "rex-revoked").get("deployers"), "an account reads the deployers")
-        listed = {p["package"] for p in person(w, "rex-revoked").get("packages")["packages"]}
+        listed = {p["package"] for p in items(person(w, "rex-revoked").get("packages"), "packages")}
         check(s["rex_package"] in listed, f"the revoked account's release is gone: {sorted(listed)}")
         for name in s["refused"]:
             refused("DEPLOY_NOT_GRANTED", lambda p=person(w, name): install(p, w, "kv-c-1.0.0.mpk"),
@@ -260,14 +261,14 @@ class OwnerReleaseApprovals(DeepCase):
 
 
 def _approved(w, org):
-    after = None
+    more = None
     while True:
-        page = ops(w, "GET", "ops/orgs" + (f"?after={after}" if after else ""))
-        for o in page["orgs"]:
+        page = ops(w, "GET", "ops/orgs" + (f"?{more}" if more else ""))
+        for o in items(page, "orgs"):
             if o["org"] == org:
                 return set(o["approvedReleases"] or [])
-        after = page.get("next")
-        if not after:
+        more = next_page(page, "after")
+        if more is None:
             raise Failed(f"organization {org} is not listed")
 
 

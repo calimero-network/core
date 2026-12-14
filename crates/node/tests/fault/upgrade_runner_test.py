@@ -64,6 +64,19 @@ class Spans:
         return a0 < b1 and b0 < a1
 
 
+class ListShapes(unittest.TestCase):
+    """A list route answers `items`/`cursor` on this tree and a per-route key/`after` on a released node."""
+
+    def test_rows_come_from_either_shape(self):
+        self.assertEqual(rv2.items({"items": [1], "next": None}, "runs"), [1])
+        self.assertEqual(rv2.items({"runs": [2], "next": None}, "runs"), [2])
+
+    def test_the_next_page_uses_the_shape_the_page_came_in(self):
+        self.assertEqual(rv2.next_page({"items": [], "next": "c"}, "after"), "cursor=c")
+        self.assertEqual(rv2.next_page({"groups": [], "next": "c"}, "after"), "after=c")
+        self.assertIsNone(rv2.next_page({"items": [], "next": None}, "after"))
+
+
 class Concurrency(unittest.TestCase):
     def test_cases_of_a_phase_run_at_once_up_to_the_jobs(self):
         sp = Spans()
@@ -450,11 +463,11 @@ class HoldingFleet:
         if not 1 <= limit <= 100:  # the node's MAX_REPORT_PAGE
             raise rv2.HttpError(400, {"error": "BAD_LIMIT", "message": "limit is 1 to 100"})
         if path.startswith("ops/groups"):
-            return {"groups": [{"family": "tenant", "key": org, "role": "voter"}
+            return {"items": [{"family": "tenant", "key": org, "role": "voter"}
                                for org, nodes in self.held.items() if node in nodes]
                     + [{"family": "root", "key": "", "role": "voter"}], "next": None}
         if path.startswith("ops/apps"):
-            return {"apps": [{"app": APP_A, "scope": {"kind": "org", "org": ORG_A}}], "next": None}
+            return {"items": [{"app": APP_A, "scope": {"kind": "org", "org": ORG_A}}], "next": None}
         raise AssertionError(path)
 
 

@@ -12,7 +12,7 @@ from pathlib import Path
 from upgrade_deep import (DeepCase, anyone, check, decision, eq, host, hosts, install, kv_wasm, new_org, ops,
                           ops_text, person, refused, rolled_from, same_read, scrub, signed_ops, snap, subset, until)
 from upgrade_deep import not_covered
-from rv2 import HttpError
+from rv2 import HttpError, items, next_page
 from upgrade_path import case
 
 
@@ -236,12 +236,12 @@ class ControlGroups(DeepCase):
 
 def _ops_groups(w, node):
     """Every control-plane group `node` hosts, `GET /ops/groups` page by page."""
-    groups, after = [], None
+    groups, more = [], None
     while True:
-        page = ops(w, "GET", "ops/groups" + (f"?after={after}" if after else ""), node=node)
-        groups += page["groups"]
-        after = page.get("next")
-        if not after:
+        page = ops(w, "GET", "ops/groups" + (f"?{more}" if more else ""), node=node)
+        groups += items(page, "groups")
+        more = next_page(page, "after")
+        if more is None:
             return groups
 
 
