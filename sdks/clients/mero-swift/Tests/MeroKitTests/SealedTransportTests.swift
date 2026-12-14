@@ -292,6 +292,70 @@ final class SealedTransportTests: XCTestCase {
         XCTAssertEqual(node.handshakes, 1)
     }
 
+    /// Answers handshake POST number n (from 0) with `refuse(n)`, or passes it to the node; records each one.
+    private func recordHandshakes(
+        _ node: SealedStandInNode, refuse: @escaping @Sendable (Int) -> MockURLProtocol.Stub?
+    ) -> Box<[(body: Data, cookie: String?)]> {
+        let seen = Box<[(body: Data, cookie: String?)]>([])
+        MockURLProtocol.setHandler { request in
+            let isHandshake = request.url?.path.hasSuffix(SealedTransport.handshakePath) == true
+            guard isHandshake else { return node.handle(request) }
+            let n = seen.get.count
+            let cookie = request.value(forHTTPHeaderField: SealedTransport.handshakeCookieHeader)
+            seen.update { $0.append((FakeCloudNode.body(request), cookie)) }
+            return refuse(n) ?? node.handle(request)
+        }
+        return seen
+    }
+
+    private func busy(cookie: String?) -> MockURLProtocol.Stub {
+        var headers = ["Retry-After": "0.01"]
+        if let cookie { headers[SealedTransport.handshakeCookieHeader] = cookie }
+        return SealedStandInNode.refusal(503, "busy", headers: headers)
+    }
+
+    func testResendsTheSameHandshakeWithTheCookieTheNodeSent() async throws {
+        let node = SealedStandInNode { _ in .ok() }
+        let seen = recordHandshakes(node) { n in
+            n == 0 ? self.busy(cookie: "opaque-cookie") : nil
+        }
+        let (_, response) = try await transport(node).data(for: request("/admin-api/health"))
+        XCTAssertEqual(response.statusCode, 200)
+        XCTAssertEqual(seen.get.count, 2)
+        XCTAssertNil(seen.get[0].cookie)
+        XCTAssertEqual(seen.get[1].cookie, "opaque-cookie")
+        XCTAssertEqual(seen.get[1].body, seen.get[0].body)
+        XCTAssertEqual(node.handshakes, 1)
+    }
+
+    func testFallsToTheBusyRetryWhenTheNodeRefusesTheCookieResend() async throws {
+        let node = SealedStandInNode { _ in .ok() }
+        let seen = recordHandshakes(node) { n in
+            switch n {
+            case 0: return self.busy(cookie: "first")
+            case 1: return self.busy(cookie: "second")
+            default: return nil
+            }
+        }
+        let (_, response) = try await transport(node).data(for: request("/admin-api/health"))
+        XCTAssertEqual(response.statusCode, 200)
+        XCTAssertEqual(seen.get.count, 3)
+        XCTAssertEqual(seen.get[1].cookie, "first")
+        XCTAssertNil(seen.get[2].cookie)
+        XCTAssertNotEqual(seen.get[2].body, seen.get[0].body)
+    }
+
+    func testSendsNoCookieHeaderWhenTheNodeSentNone() async throws {
+        let node = SealedStandInNode { _ in .ok() }
+        let seen = recordHandshakes(node) { n in
+            n == 0 ? self.busy(cookie: nil) : nil
+        }
+        let (_, response) = try await transport(node).data(for: request("/admin-api/health"))
+        XCTAssertEqual(response.statusCode, 200)
+        XCTAssertEqual(seen.get.count, 2)
+        XCTAssertTrue(seen.get.allSatisfy { $0.cookie == nil })
+    }
+
     func testOpensTheSessionAtSealedHandshakeAndSendsRequestsToSealed() async throws {
         let node = SealedStandInNode { _ in .ok() }
         let paths = Box<[String]>([])
