@@ -359,9 +359,16 @@ struct Plugin {
 }
 
 impl Plugin {
-    async fn start(declared: &[&str]) -> Self {
+    /// `recorded`: the releases keep their methods in the system state; otherwise the cluster
+    /// stays on the version before that, and they are read from the manifest.
+    async fn start(declared: &[&str], recorded: bool) -> Self {
         let publisher = ed25519_dalek::SigningKey::from_bytes(&[43; 32]);
-        let c = Cluster::start(3).await;
+        let c = Cluster::start_with(3, |cfg| {
+            if !recorded {
+                calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some("1.0.0"));
+            }
+        })
+        .await;
         let (alice, pk) = signed_up(&c, 0, "alice").await;
         let _org = alice.orgs().create("alice org", None, None).await.unwrap();
         let alice_id = alice.auth().me().await.map(wire).unwrap()["accountId"]
@@ -397,6 +404,11 @@ impl Plugin {
             .await
             .map(|a| a.app_id)
             .unwrap();
+        let kept = c.nodes[0].as_ref().unwrap().node.sys(|s| {
+            let release = s.packages.records["com.test.d-plugin"].versions["1.0.0"].clone();
+            release.uses["cal"].methods.clone()
+        });
+        assert_eq!(kept.is_some(), recorded, "{kept:?}");
         Self {
             c,
             alice,
@@ -405,6 +417,24 @@ impl Plugin {
             source,
             target,
         }
+    }
+
+    /// Publishes release `version` of the plugin, listing `declared` of the calendar's methods.
+    async fn publish_plugin(&self, version: &str, declared: &[&str]) {
+        let publisher = ed25519_dalek::SigningKey::from_bytes(&[43; 32]);
+        let uses = json!({
+            "cal": { "package": "com.test.d-cal", "range": "^1", "mode": "attach",
+                     "methods": declared },
+        });
+        let mpk = mpk_using(
+            "com.test.d-plugin",
+            version,
+            &kv_wasm(),
+            &publisher,
+            &[],
+            uses,
+        );
+        let _ = self.alice.packages().upload(mpk, None).await.unwrap();
     }
 
     fn as_app(&self) -> String {
@@ -543,7 +573,7 @@ fn assert_delegation_required(fields: &Value, target: &str, method: &str) {
 /// (`DELEGATION_REQUIRED`) and the target never sees the source app in the person's place.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_app_calls_another_as_the_person_only_with_their_grant() {
-    let mut p = Plugin::start(&["recordWho", "whoView"]).await;
+    let mut p = Plugin::start(&["recordWho", "whoView"], true).await;
     let (source, target) = (p.source.clone(), p.target.clone());
     p.warm_up().await;
 
@@ -665,7 +695,7 @@ async fn an_app_calls_another_as_the_person_only_with_their_grant() {
 /// refused request inside a batch leaves the others as they would have been.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_undeclared_method_runs_as_the_app_and_a_batch_refuses_only_the_declared_one() {
-    let mut p = Plugin::start(&["recordWho"]).await;
+    let mut p = Plugin::start(&["recordWho"], true).await;
     let (source, target) = (p.source.clone(), p.target.clone());
 
     // `whoView` is not listed: the calendar sees the plugin, as it always has.
@@ -693,6 +723,60 @@ async fn an_undeclared_method_runs_as_the_app_and_a_batch_refuses_only_the_decla
     let answers = who_call(&p.alice, &source, "whoBoth", both("granted")).await;
     assert_eq!(answers, json!(["ok", p.as_app()]));
     assert_eq!(p.stored("granted").await, json!(p.as_alice()));
+}
+
+/// A message is judged by the release that sent it: one the sender's release listed stays
+/// refused once an upgrade stops listing it, rather than running as the app.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_message_is_judged_by_the_release_that_sent_it() {
+    let mut p = Plugin::start(&["recordWho"], true).await;
+    let (source, target) = (p.source.clone(), p.target.clone());
+    p.publish_plugin("1.0.1", &[]).await;
+    p.warm_up().await;
+    let dirs: Vec<_> = p.c.configs.iter().map(|c| c.data_dir.clone()).collect();
+    for dir in &dirs {
+        calimero_node::testing::pause_xcalls(dir, true);
+    }
+    let _r = who_call(
+        &p.alice,
+        &source,
+        "relayWho",
+        json!({ "app": target, "key": "sent" }),
+    )
+    .await;
+    let _upgraded = p
+        .alice
+        .apps()
+        .upgrade(
+            &source,
+            typed(json!({ "version": "1.0.1" })),
+            Some(&mut p.pk),
+        )
+        .await
+        .unwrap();
+    for dir in &dirs {
+        calimero_node::testing::pause_xcalls(dir, false);
+    }
+    let dead = p.dead_letters(1).await;
+    let reason = dead[0]["reason"].as_str().unwrap();
+    assert!(reason.starts_with(DELEGATION_REQUIRED), "{reason}");
+    assert_eq!(p.stored("sent").await, Value::Null);
+}
+
+/// A release recorded before its methods were kept is judged by its manifest: the declared
+/// method is refused, the undeclared one runs as the app.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_release_that_kept_no_methods_is_judged_by_its_manifest() {
+    let p = Plugin::start(&["recordWho"], false).await;
+    let target = p.target.clone();
+    let called = p
+        .refused("callWho", json!({ "app": target, "key": "sync" }))
+        .await;
+    assert_delegation_required(&called, &target, "recordWho");
+    assert_eq!(
+        who_call(&p.alice, &p.source, "askWho", json!({ "app": target })).await,
+        json!(p.as_app())
+    );
 }
 
 async fn who_call(client: &Client, app: &str, method: &str, args: Value) -> Value {

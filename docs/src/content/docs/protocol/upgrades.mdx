@@ -819,6 +819,7 @@ the cluster's system log; the other nodes go on.
 | `foundingUntilVoters` | `MarkGroupsFormed` keeps a group's founding voters until `NoteGroupVoters` (an apply rule; nothing refused) | 1.0.0 |
 | `callEgressRows` | an app call's entry carries an egress row (`egressed`) and the apps its files came from (`opened`); a call opening files for a caller outside the organization is refused until it is active | 1.0.1 |
 | `pageKeyRetention` | a call entry marked `pageKey` keeps a `page:` idempotency key as long as the key it wraps (an apply rule on the mark; nothing refused) | 1.0.1 |
+| `declaredXcalls` | a release's record keeps the methods it calls as the person (`uses.<ref>.methods`), and an outbox row records whether its sender's release lists its method (`declared`); below it a release is judged by its manifest (nothing refused) | 1.0.1 |
 
 Until every registered node runs a release that brings `callEgressRows`, calls that open a file for a
 non-member or a page session answer `409 FEATURE_NOT_ACTIVE`. The system leader raises the logged

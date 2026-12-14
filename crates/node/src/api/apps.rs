@@ -1875,8 +1875,11 @@ pub(crate) async fn delegable_methods(
         from.at.service.as_deref(),
     )
     .await?;
-    let uses: BTreeMap<String, calimero_bundle::BundleUse> =
-        serde_json::from_value(card["uses"].clone()).unwrap_or_default();
+    let uses: BTreeMap<String, calimero_bundle::BundleUse> = match card.get("uses") {
+        None | Some(Value::Null) => BTreeMap::new(),
+        Some(uses) => serde_json::from_value(uses.clone())
+            .map_err(|_| ApiError::internal("the release's uses are not readable"))?,
+    };
     let mut methods: Vec<String> = uses
         .into_values()
         .filter(|u| u.package == to.at.package)

@@ -57,6 +57,10 @@ pub enum Feature {
     /// A page session's idempotency key (`page:`) takes the retention class of the key it wraps,
     /// for an entry the leader marked (`CallEntry::page_key`): an older node gives it its own.
     PageKeyRetention,
+    /// A release's record keeps the methods it calls as the person (`ReleaseUse::methods`), and
+    /// an outbox row whether its sender's release lists its method (`XcallOut::declared`): an
+    /// older node drops both.
+    DeclaredXcalls,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -71,6 +75,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::DeploymentGrants,
     Feature::CallEgressRows,
     Feature::PageKeyRetention,
+    Feature::DeclaredXcalls,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -91,6 +96,7 @@ impl Feature {
             Self::DeploymentGrants => "deploymentGrants",
             Self::CallEgressRows => "callEgressRows",
             Self::PageKeyRetention => "pageKeyRetention",
+            Self::DeclaredXcalls => "declaredXcalls",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -107,7 +113,7 @@ impl Feature {
             | Self::ManagedPackages
             | Self::DeploymentGrants => "1.0.0",
             // Above 1.0.0, which every build before them advertises (`supported`).
-            Self::CallEgressRows | Self::PageKeyRetention => "1.0.1",
+            Self::CallEgressRows | Self::PageKeyRetention | Self::DeclaredXcalls => "1.0.1",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }

@@ -167,6 +167,12 @@ class Units(DeepCase):
         self.check(w, s)
 
 
+def _delegation_required(f, what):
+    """`f()` is refused as a listed method the person has not granted (`DELEGATION_REQUIRED`)."""
+    got = decision(f)
+    check(got != "ok" and "DELEGATION_REQUIRED" in str(got.detail), f"{what}: {got}")
+
+
 def _free(s):
     """The offered slots bree is still free at: booking reads the busy times of the person
     it calls the calendar as, while they grant it."""
@@ -231,25 +237,22 @@ class AttachedAppDelegation(DeepCase):
         granted = {s["cal"]: ["addEvent", "myEvents"]} if s["granted"] else {}
         eq(bree.get(f"apps/{s['app']}/delegations").get("delegations") or {}, granted, "bree's grant to booking")
         eq(bree.result(s["cal"], "myEvents"), s["mine"], "bree's own events in the calendar")
-        for n in w.members():
-            if s["granted"]:
+        if s["granted"]:
+            for n in w.members():
                 eq(bree.result(s["app"], "freeSlots", node=n), _free(s), f"bree's free slots through node {n}")
-            else:
-                got = decision(lambda: bree.result(s["app"], "freeSlots", node=n))
-                check(got != "ok", f"bree's free slots through node {n} without the grant: {got}")
-            got = decision(lambda: bran.result(s["app"], "freeSlots", node=n))
-            check(got != "ok", f"bran's free slots through node {n} without a grant: {got}")
         if s["granted"]:
             eq(decision(lambda: bree.call(s["app"], "book", {"at": s["slots"][2], "title": "secret",
                                                              "private": True})),
                s["private"], "a private booking through booking")
 
     def exercise(self, w, s):
-        bree = person(w, "bree")
+        bran, bree = people(w, "bran", "bree")
         self._book(w, s, self.SLOTS[3], "after the roll")
         eq(bree.result(s["cal"], "myEvents"), s["mine"], "the booking on the new release in bree's calendar")
         bree.raw("delete", f"apps/{s['app']}/delegations/{s['cal']}", approve=False)
         s["granted"] = False
-        got = decision(lambda: bree.call(s["app"], "book", {"at": self.SLOTS[2], "title": "after the grant"}))
-        check(got != "ok", f"a booking once the grant is taken back: {got}")
+        _delegation_required(lambda: bree.call(s["app"], "book", {"at": self.SLOTS[2], "title": "after the grant"}),
+                             "a booking once the grant is taken back")
+        _delegation_required(lambda: bree.result(s["app"], "freeSlots"), "bree's free slots without the grant")
+        _delegation_required(lambda: bran.result(s["app"], "freeSlots"), "bran's free slots without a grant")
         self.check(w, s)

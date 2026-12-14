@@ -202,6 +202,7 @@ fn a_call_that_sends_an_xcall_or_starts_an_action_is_a_write() {
             method: "set".into(),
             args: Value::Null,
             on_behalf_of: None,
+            declared: None,
             budget: None,
         }],
         ..Outcome::default()
@@ -747,4 +748,90 @@ fn only_a_person_is_forwarded_to_the_apps_a_run_calls() {
         assert_eq!(forwarded(&caller), None, "{caller:?}");
     }
     assert!(forwarded(&H::Account("acc".into())).is_some());
+}
+
+/// A system state with the app `src`, whose release's `uses` is `uses` (`null`: it keeps no
+/// record of its release), and the app `dst` of package `dst`.
+fn calling_state(uses: Value) -> crate::system::SystemState {
+    let mut s = crate::system::SystemState::default();
+    for id in ["src", "dst"] {
+        let app: AppRecord = serde_json::from_value(json!({
+            "appId": id, "name": id, "group": 1, "bundle": "b", "owner": "alice",
+            "org": "o1", "grants": [], "replicas": [1], "createdAt": 0,
+            "executor": "component", "links": {},
+            "release": { "package": id, "version": "1.0.0" },
+        }))
+        .unwrap();
+        let _prev = s.apps.records.insert(id.into(), app);
+        if id == "src" && uses.is_null() {
+            continue;
+        }
+        let version = serde_json::from_value(json!({
+            "version": "1.0.0", "mpk": "", "mpkSize": 0, "source": "upload",
+            "services": {}, "installedBy": "alice", "installedAt": 0,
+            "uses": if id == "src" { uses.clone() } else { json!({}) },
+        }))
+        .unwrap();
+        let package = crate::system::PackageRecord {
+            name: id.into(),
+            signer_id: String::new(),
+            owner: "alice".into(),
+            versions: [("1.0.0".to_owned(), version)].into(),
+        };
+        let _prev = s.packages.records.insert(id.into(), package);
+    }
+    s
+}
+
+fn declaration_of(s: &crate::system::SystemState, method: &str) -> Declaration {
+    let (src, dst) = (&s.apps.records["src"], &s.apps.records["dst"]);
+    s.declaration(src, dst, method)
+}
+
+/// A release lists a method for the target's package only when its record says so; a record
+/// that kept no methods, or none at all, is the manifest's to say, never "nothing listed".
+#[test]
+fn a_release_lists_a_method_only_as_its_record_says() {
+    let uses = |methods: Value| {
+        json!({ "cal": { "package": "dst", "range": "^1", "methods": methods },
+                "other": { "package": "elsewhere", "range": "^1", "methods": ["send"] } })
+    };
+    let s = calling_state(uses(json!(["send", "read"])));
+    assert_eq!(declaration_of(&s, "send"), Declaration::Listed);
+    assert_eq!(declaration_of(&s, "write"), Declaration::Unlisted);
+    let none_listed = calling_state(uses(json!([])));
+    assert_eq!(declaration_of(&none_listed, "send"), Declaration::Unlisted);
+    let unrecorded = calling_state(json!({
+        "cal": { "package": "dst", "range": "^1" },
+    }));
+    assert_eq!(declaration_of(&unrecorded, "send"), Declaration::Unrecorded);
+    let no_record = calling_state(Value::Null);
+    assert_eq!(declaration_of(&no_record, "send"), Declaration::Unrecorded);
+}
+
+/// An app that runs no release, or whose target runs none, lists nothing: only a release's
+/// signed manifest declares methods.
+#[test]
+fn an_app_with_no_release_lists_nothing() {
+    let mut s =
+        calling_state(json!({ "cal": { "package": "dst", "range": "^1", "methods": ["send"] } }));
+    s.apps.records.get_mut("dst").unwrap().release = None;
+    assert_eq!(declaration_of(&s, "send"), Declaration::Unlisted);
+}
+
+/// A refusal's `details` reach the guest only for `DELEGATION_REQUIRED`: others name nodes
+/// and leaders.
+#[test]
+fn only_a_delegation_refusal_hands_its_details_to_the_guest() {
+    let leader = ApiError::new(421, "NOT_LEADER", "ask the leader")
+        .with_details(json!({ "leader": "http://10.0.0.3:2501" }));
+    let said: Value = serde_json::from_str(&refusal_text(&leader)).unwrap();
+    assert_eq!(
+        said,
+        json!({ "message": "ask the leader", "error": "NOT_LEADER" })
+    );
+    let delegation = ApiError::new(403, DELEGATION_REQUIRED, "no")
+        .with_details(json!({ "target": "t", "method": "m" }));
+    let said: Value = serde_json::from_str(&refusal_text(&delegation)).unwrap();
+    assert_eq!(said["details"], json!({ "target": "t", "method": "m" }));
 }

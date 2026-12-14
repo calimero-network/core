@@ -116,7 +116,10 @@ person's events works unchanged under a scheduling plugin.
   `env::via()` (WIT `context.via`, `calimero:app` 0.5.2) naming the source. A
   message is judged when it is delivered, so a grant taken back meanwhile stops it.
   A method the release lists that the person has not granted, or whose target the person no longer reaches, is refused.
-  The call never runs as the source app instead.
+  The call does not run as the source app instead.
+  A message is judged by the release that sent it, as its leader recorded when it logged the run.
+  A message queued by an earlier release, or by a node before the cluster version brings that record, is judged by the release running at its delivery.
+  The state is read at a read index: a replica that cannot catch up answers `503` and the message is retried, never refused or run as the person on a stale state.
   A synchronous call, view or batch request fails with `XcallFailed`, whose fields are `{ "error": "DELEGATION_REQUIRED", "message": ..., "details": { "target": ..., "method": ... } }`.
   A message is dead-lettered at its delivery with the same code, and the source's `onXcallFailed` hears it.
   Each request of a batch is judged alone.
