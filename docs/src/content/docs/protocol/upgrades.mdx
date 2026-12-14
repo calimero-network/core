@@ -203,25 +203,30 @@ A pinned instance follows its package's signing key, so a key that is rotated or
 Two paths move a pinned instance, one for each case.
 
 **A signed handover (a planned rotation).**
-The package's current key signs a statement that hands the package to a new key.
+The package's current key signs a statement that hands the package to a new key, and the new key signs the same statement to take it, so a handover to a key nobody holds, or to a point no signature verifies under, is refused.
 The statement is six lines: `calimero-package-handover/v1`, this cluster's name, the package, the current key, the new key and the handover generation (`GET /packages/{package}/handover` answers the cluster, the current key and the generation).
-Anyone who may install packages carries it: `POST /packages/{package}/handover { to, publicKey, signature }`.
-The log checks the key's signature, so the statement needs no passkey of the publisher.
-Afterwards releases the new key signs are accepted and the old key's are refused, and every pinned instance of the package follows with no owner action: its record's signer becomes the new key at its next move, and it stays pinned to the package.
-Handovers chain (A to B, then B to C), and each statement names the generation it was signed for, so a replayed handover (A to B again after B to C), one signed by any key but the current one, one that names the current key, one for another package and one for another cluster are refused.
-A package takes at most 16 handovers.
+The statement names the cluster's name because the log holds no other identifier of it that every replica and every signer can read.
+Anyone who may install packages carries it: `POST /packages/{package}/handover { to, publicKey, signature, toPublicKey, toSignature }`.
+The log checks both signatures, so the statement needs no passkey of the publisher.
+Afterwards releases the new key signs are accepted and the old key's are refused, and every pinned instance of the package follows with no owner action: it stays pinned to the package, and its record's signer becomes the new key at its next move.
+The publisher organization binding of the old key moves to the new key with the handover, so the package's manager does not fall back to its first installer; a new key already bound to another organization is refused.
+The passkeys users made on the package's own host stay valid there under the new key.
+Handovers chain (A to B, then B to C).
+Each statement names the generation it was signed for, and the generation only rises (it survives the package being uninstalled and installed again), so a replayed handover, one signed by any key but the current one, one that names the current key, one for another package and one for another cluster are refused.
+A package takes any number of handovers; only the last 16 earlier keys are kept for pinned instances to follow, so an instance that has not moved across more than 16 rotations has to be moved by its owner.
 
-Before signing, check that the new key is one the publisher will sign with: a handover to a key nobody holds cannot be undone.
-A handover does not bind the new key to the publisher's organization ([Bind a package signing key](/operate/admin-api/)): bind it too, or `upgrades: publisher` runs and the organization's view of the package stop at the old key.
+Crossing a handover is a signer change: moving an instance from a release the old key signed to one the new key signed is red (`signerChanged`) in the log, so an update on its own never applies it and the owner approves it with their passkey.
 A package an operator manages as a catalog entry stays pinned only while its key is the operator's, so a handover ends that pinning.
 
 **An owner-approved move (a lost key).**
 When the key is lost nothing can sign a handover.
-The new publisher ships its releases under a package of their own (a package cannot change signer while it has versions), and the owner of each instance moves it explicitly: `POST /apps/{app}/upgrade { package, version, moveLineage: true }`.
-The update is red (`movesLineage`): the consent page and the update view name the old package and signer and the new ones, and the owner's passkey statement names the exact target package, version and signer, so a confirmation for one move approves no other.
-The move is per instance and never in bulk: an organization's or publisher's run, an upgrade key, an auto-update and the operator never make it, and neither does the publisher.
-It is forward only: the target's version must be no older than the instance's floor and the release it runs, and the instance is pinned to the new package and its signer from then on, with the floor at the target.
-Below cluster version 1.0.1 it is `409 FEATURE_NOT_ACTIVE`.
+The new publisher ships its releases under a package of their own (a package cannot change signer while it has versions), and an owner or admin of each instance's organization moves it explicitly: `POST /apps/{app}/upgrade { package, version, moveLineage: true }`.
+The update is red (`movesLineage`): the consent page and the update view name the old package and signer and the new ones, and the passkey statement names the exact target package, version and signer, so a confirmation for one move approves no other.
+Where the app's policy asks for a second approver, another owner or admin first approves the same target (`POST /apps/{app}/upgrade-approvals { package, version }`), and the move is applied by the other.
+The move is per instance and never in bulk: an organization's or publisher's run, an upgrade key, an auto-update and the operator never make it, and neither does the publisher, and the target must be a release the person moving it may use.
+Versions of unrelated packages are not compared: the instance is pinned to the new package and its signer from then on, with the floor at the target, and moves only forward from there.
+Below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`.
+A move link can name any public package, so an admin may be sent one for a package they have no reason to trust: the red page naming both signers and the passkey statement are the barrier, and an admin reads the signer on the page before approving.
 
 An operator cannot restore a pinned instance to older code, and a pinned release that is broken is fixed only by its publisher shipping a newer one.
 A publisher who first declares `lineage = "pinned"` should know that a move into it is always shown as a red update, so each existing instance needs one manual approval.

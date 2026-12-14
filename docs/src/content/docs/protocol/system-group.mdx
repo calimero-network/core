@@ -68,9 +68,9 @@ SetReleaseApproval { scope, version, actor, … }
 BindPublisher { signer_id, org, cluster, proof, actor, … }
   → refused unless actor holds APPROVE_RELEASES in org and proof is the
     key's signature over (cluster, org, key, the key's generation)
-HandOverPackage { package, from, to, cluster, proof, actor }
-  → refused unless from is the package's current key, to is another key, and proof is
-    from's signature over (cluster, package, from, to, the package's handover generation)
+HandOverPackage { package, from, to, cluster, proof, to_proof, actor }
+  → refused unless from is the package's current key, to is another key, and proof and to_proof are
+    from's and to's signatures over (cluster, package, from, to, the package's handover generation)
 InstallPackage { package, signer_id, release }
   → refused if the package is pinned to another signer, or the same
     version is installed with other contents, or the uploader's quota is spent

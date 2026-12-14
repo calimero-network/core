@@ -3879,6 +3879,13 @@ fn a_move_is_refused_for_admins_outside_the_org_and_into_another_orgs_private_pa
         "a release private to another organization",
         move_kv_to_q("alice", "1.4.0"),
     );
+    own_org(&mut m, "eve");
+    let _ok = m.run_unproven(install_private_q("1.5.0", "eve")).unwrap();
+    refuse(
+        &mut m,
+        "a release only the admin moving it may use, not the instance's owner",
+        move_kv_to_q("eve", "1.5.0"),
+    );
     if let Some(o) = m.state.orgs.records.get_mut("org") {
         let _gone = o.members.remove("eve");
     }

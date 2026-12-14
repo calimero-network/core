@@ -1177,10 +1177,11 @@ fn upgrade_app(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
     // The move lands on a release its mover may use: one private to another organization is
     // not theirs to pin an instance to.
     if moved_to.is_some() {
+        let owner = state.apps.records.get(&app_id).map(|a| a.owner.clone());
         let usable = release.as_ref().is_some_and(|to| {
-            state
-                .release_used(&to.package, &to.version, &actor)
-                .is_some()
+            std::iter::once(&actor)
+                .chain(owner.as_ref())
+                .all(|who| state.release_used(&to.package, &to.version, who).is_some())
         });
         if !usable {
             return Err(RELEASE_NOT_USABLE);
