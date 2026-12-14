@@ -718,6 +718,137 @@ async fn a_flood_of_anonymous_handshakes_leaves_an_honest_client_its_session() {
     assert_eq!(outcome.unwrap(), 200);
 }
 
+/// An anonymous handshake whose key is zero: the node charges it, then refuses
+/// it `400` once it does the work, so `400` means admitted and `503` refused.
+fn garbage_handshake(transport: &SealedTransport) -> Vec<u8> {
+    [&[2u8][..], &transport.public_key(), &[0u8; 48]].concat()
+}
+
+/// Posts `body` to `handshake`, with `cookie` if given: the status and the
+/// cookie the answer carries.
+async fn post_handshake(
+    http: &reqwest::Client,
+    handshake: &Url,
+    body: &[u8],
+    cookie: Option<&str>,
+) -> (u16, Option<String>) {
+    let mut request = http.post(handshake.clone()).body(body.to_vec());
+    if let Some(cookie) = cookie {
+        request = request.header("x-calimero-handshake-cookie", cookie);
+    }
+    let response = request.send().await.unwrap();
+    let cookie = response
+        .headers()
+        .get("x-calimero-handshake-cookie")
+        .map(|value| value.to_str().unwrap().to_owned());
+    (response.status().as_u16(), cookie)
+}
+
+/// A node whose anonymous budget is 10 a second, burst 20, and a load of
+/// 11 handshakes already past it: under half its burst, with a few tokens
+/// left.
+async fn node_under_load() -> (Url, Arc<SealedTransport>, reqwest::Client, Url) {
+    let (url, transport, _h) = serve(SealedOptions {
+        handshakes_per_second: Some(10),
+        ..SealedOptions::default()
+    })
+    .await;
+    let http = reqwest::Client::new();
+    let handshake = url.join("sealed/handshake").unwrap();
+    for i in 0..11u8 {
+        let mut body = garbage_handshake(&transport);
+        body.push(i);
+        assert_eq!(post_handshake(&http, &handshake, &body, None).await.0, 400);
+    }
+    (url, transport, http, handshake)
+}
+
+/// Below its load threshold a node answers a handshake as it always did: no
+/// cookie, no second round trip.
+#[tokio::test]
+async fn below_its_load_threshold_a_node_asks_for_no_cookie() {
+    let (url, transport, _h) = serve(SealedOptions::default()).await;
+    let http = reqwest::Client::new();
+    let handshake = url.join("sealed/handshake").unwrap();
+    for i in 0..50u8 {
+        let mut body = garbage_handshake(&transport);
+        body.push(i);
+        assert_eq!(
+            post_handshake(&http, &handshake, &body, None).await,
+            (400, None)
+        );
+    }
+}
+
+/// Under load a handshake with no cookie is answered with one, and spends
+/// nothing: a spray of them leaves the budget for the clients that answer.
+#[tokio::test]
+async fn under_load_a_handshake_without_a_cookie_is_answered_with_one_and_costs_nothing() {
+    let (_url, transport, http, handshake) = node_under_load().await;
+    let body = garbage_handshake(&transport);
+    let (status, cookie) = post_handshake(&http, &handshake, &body, None).await;
+    assert_eq!(status, 503);
+    let cookie = cookie.expect("a cookie");
+
+    for i in 0..200u8 {
+        let mut other = body.clone();
+        other.push(i);
+        assert_eq!(post_handshake(&http, &handshake, &other, None).await.0, 503);
+    }
+    let (status, _) = post_handshake(&http, &handshake, &body, Some(&cookie)).await;
+    assert_eq!(status, 400, "admitted: the spray spent no tokens");
+}
+
+/// A cookie answers the handshake it was issued for, once.
+#[tokio::test]
+async fn a_cookie_is_bound_to_its_handshake_and_spent_by_it() {
+    let (_url, transport, http, handshake) = node_under_load().await;
+    let body = garbage_handshake(&transport);
+    let mut other = body.clone();
+    other.push(1);
+
+    let cookie = post_handshake(&http, &handshake, &body, None)
+        .await
+        .1
+        .unwrap();
+    let (status, fresh) = post_handshake(&http, &handshake, &other, Some(&cookie)).await;
+    assert_eq!(
+        (status, fresh.is_some()),
+        (503, true),
+        "another handshake's cookie"
+    );
+
+    assert_eq!(
+        post_handshake(&http, &handshake, &body, Some(&cookie))
+            .await
+            .0,
+        400
+    );
+    let (status, fresh) = post_handshake(&http, &handshake, &body, Some(&cookie)).await;
+    assert_eq!(
+        (status, fresh.is_some()),
+        (503, true),
+        "a cookie sent again"
+    );
+}
+
+/// A cookie from a window gone by, or one that is no cookie at all, is
+/// answered with a fresh one.
+#[tokio::test]
+async fn an_expired_or_forged_cookie_is_answered_with_a_fresh_one() {
+    let (_url, transport, http, handshake) = node_under_load().await;
+    let body = garbage_handshake(&transport);
+    let cookie = post_handshake(&http, &handshake, &body, None)
+        .await
+        .1
+        .unwrap();
+    let (_, mac) = cookie.split_once('.').unwrap();
+    for forged in [format!("1.{mac}"), format!("garbage.{mac}"), "x".to_owned()] {
+        let (status, fresh) = post_handshake(&http, &handshake, &body, Some(&forged)).await;
+        assert_eq!((status, fresh.is_some()), (503, true), "{forged}");
+    }
+}
+
 const SALT: &[u8] = b"salt";
 const INFO: &[u8] = b"info";
 
