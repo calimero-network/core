@@ -300,10 +300,10 @@ is the exception.
    (`a_listing_through_a_node_without_a_copy_trails_a_membership_change_by_the_mirrors_lag`). The
    fix, if the lag proves too long, is to ask each organization's holder (a bounded fan-out); making
    root's mirror read-your-writes was not chosen. A removed member sees a stale listing but cannot
-   open the app, as each app route is relayed and judged fresh. What must not, and step 3 settles: an app replica reads
-   its organization on every run, watch and event (`component.rs` `with_org`, `api/watches.rs`,
-   `local_events`), so a replica holds its organization's copy and waits for it, never root's
-   mirror. An install whose organization is chosen on the consent page itself is approved on
+   open the app, as each app route is relayed and judged fresh. What must not, and step 3
+   settles: an app replica reads its organization on every run, watch and event (`component.rs`
+   `with_org`, `api/watches.rs`, `local_events`), so a replica holds its organization's copy and
+   waits for it, never root's mirror. An install whose organization is chosen on the consent page itself is approved on
    the node that holds the request; through a node without a copy of the chosen organization it
    answers `503`.
 3. Done (on [calimero-network/core#5851](https://github.com/calimero-network/core/pull/5851)):

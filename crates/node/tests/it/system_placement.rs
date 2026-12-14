@@ -1414,14 +1414,65 @@ async fn app_in_an_org_a_node_holds_no_copy_of(
     panic!("no organization with a node outside its voters and its app's replicas");
 }
 
+/// Whether `client`'s `GET /apps/{app}` opens the app, or is refused `NOT_FOUND` (a relayed
+/// request judged on a holder); any other answer fails the test.
+async fn opens(client: &Client, app: &str) -> bool {
+    match client.apps().get(app).await {
+        Ok(_) => true,
+        Err(e) => {
+            assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
+            false
+        }
+    }
+}
+
+/// Keeps every node from mirroring a tenant to root, or lets them again.
+fn hold_mirrors(c: &Cluster, hold: bool) {
+    for r in c.nodes.iter().flatten() {
+        calimero_node::testing::hold_mirror(&r.node.config.public_url, hold);
+    }
+}
+
+/// `bob_id` added to `org` through `at_holder`: `bob` (on a node without a copy) opens `app` at
+/// once, and this waits for his listing to show it, answering how long that took.
+async fn added_to_the_listing(
+    at_holder: &Client,
+    bob: &Client,
+    org: &str,
+    app: &str,
+    bob_id: &str,
+    alice_pk: &mut calimero_identity::testing::SoftAuthenticator,
+) -> std::time::Duration {
+    use calimero_client::types::OrgRole;
+
+    let _ = at_holder
+        .orgs()
+        .set_member(org, bob_id, OrgRole::Member, Some(alice_pk))
+        .await
+        .unwrap();
+    let added = std::time::Instant::now();
+    assert!(
+        opens(bob, app).await,
+        "the added member opens the app at once"
+    );
+    while !lists(bob, app).await {
+        assert!(
+            added.elapsed() < LISTING_LAG_BOUND,
+            "the added member's listing never showed the app"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    added.elapsed()
+}
+
 /// `GET /apps` through a node that holds no copy of an organization judges membership on
-/// root's mirror, which trails the tenant group. A member added through a holder sees the
-/// organization's apps listed there after the mirror's lag, and a member removed sees them
-/// listed for a while, yet cannot open the app: the app's own route is relayed to a holder and
-/// judged fresh. The lag of each direction is printed.
+/// root's mirror, which trails the tenant group. A member added through a holder opens the app
+/// at once and sees the organization's apps listed there after the mirror's lag (printed). A
+/// member removed through a holder is refused the app at once, and while root's mirror is held
+/// back the listing still shows it; once the mirror catches up the listing drops it (lag
+/// printed, with the mirror not held).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_listing_through_a_node_without_a_copy_trails_a_membership_change_by_the_mirrors_lag() {
-    use calimero_client::types::OrgRole;
     use std::time::Instant;
 
     let c = Cluster::start(5).await;
@@ -1439,40 +1490,27 @@ async fn a_listing_through_a_node_without_a_copy_trails_a_membership_change_by_t
         .unwrap()
         .to_owned();
     assert!(!lists(&bob, &app).await, "a non-member lists nothing");
+    assert!(!opens(&bob, &app).await, "a non-member opens nothing");
 
     let at_holder = c.client(holder);
     let _s = at_holder.sign_in(&mut alice_pk).await.unwrap();
-    let _ = at_holder
-        .orgs()
-        .set_member(&org, &bob_id, OrgRole::Member, Some(&mut alice_pk))
-        .await
-        .unwrap();
-    let added = Instant::now();
-    while !lists(&bob, &app).await {
-        assert!(
-            added.elapsed() < LISTING_LAG_BOUND,
-            "the added member's listing never showed the app"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-    eprintln!("listing lag, member added: {:?}", added.elapsed());
+    eprintln!(
+        "listing lag, member added: {:?}",
+        added_to_the_listing(&at_holder, &bob, &org, &app, &bob_id, &mut alice_pk).await
+    );
 
+    // Removed with the mirror running: the lag as it is.
     let _ = at_holder
         .orgs()
         .remove_member(&org, &bob_id, Some(&mut alice_pk))
         .await
         .unwrap();
     let removed = Instant::now();
-    loop {
-        let listed = lists(&bob, &app).await;
-        // The listing may still show the app; opening it is judged on a holder, fresh.
-        assert!(
-            bob.apps().get(&app).await.is_err(),
-            "a removed member opened the app"
-        );
-        if !listed {
-            break;
-        }
+    assert!(
+        !opens(&bob, &app).await,
+        "the removed member is refused at once"
+    );
+    while lists(&bob, &app).await {
         assert!(
             removed.elapsed() < LISTING_LAG_BOUND,
             "the removed member's listing still shows the app"
@@ -1480,5 +1518,36 @@ async fn a_listing_through_a_node_without_a_copy_trails_a_membership_change_by_t
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     eprintln!("listing lag, member removed: {:?}", removed.elapsed());
+
+    // Removed with the mirror held back: the window is certain, not a race.
+    let _ = added_to_the_listing(&at_holder, &bob, &org, &app, &bob_id, &mut alice_pk).await;
+    hold_mirrors(&c, true);
+    let _ = at_holder
+        .orgs()
+        .remove_member(&org, &bob_id, Some(&mut alice_pk))
+        .await
+        .unwrap();
+    assert!(
+        !opens(&bob, &app).await,
+        "the removed member is refused at once"
+    );
+    assert!(
+        lists(&bob, &app).await,
+        "the listing still shows the app while root's mirror is behind"
+    );
+    assert!(!opens(&bob, &app).await, "listed, and still refused");
+    hold_mirrors(&c, false);
+    let released = Instant::now();
+    while lists(&bob, &app).await {
+        assert!(
+            released.elapsed() < LISTING_LAG_BOUND,
+            "the listing never dropped the app once the mirror ran again"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    eprintln!(
+        "listing lag after the mirror was held: {:?}",
+        released.elapsed()
+    );
     assert_eq!(node.fresh_without_copy(), 0, "no fresh read without a copy");
 }
