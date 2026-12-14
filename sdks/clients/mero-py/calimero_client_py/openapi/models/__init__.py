@@ -345,6 +345,7 @@ from .grant_type_4_kind import GrantType4Kind
 from .grant_type_5 import GrantType5
 from .grant_type_5_kind import GrantType5Kind
 from .group_status import GroupStatus
+from .handover_body import HandoverBody
 from .health import Health
 from .holder_recovered import HolderRecovered
 from .init_failed import InitFailed
@@ -516,6 +517,7 @@ from .outbound_audit_entry_failure import OutboundAuditEntryFailure
 from .outbound_log import OutboundLog
 from .outbound_selection_type_0 import OutboundSelectionType0
 from .package import Package
+from .package_handover import PackageHandover
 from .package_install_body import PackageInstallBody
 from .package_installed import PackageInstalled
 from .package_installed_services import PackageInstalledServices
@@ -714,6 +716,8 @@ from .unit_member import UnitMember
 from .update_reason_type_0 import UpdateReasonType0
 from .update_reason_type_0_code import UpdateReasonType0Code
 from .update_reason_type_1 import UpdateReasonType1
+from .update_reason_type_10 import UpdateReasonType10
+from .update_reason_type_10_code import UpdateReasonType10Code
 from .update_reason_type_1_code import UpdateReasonType1Code
 from .update_reason_type_2 import UpdateReasonType2
 from .update_reason_type_2_code import UpdateReasonType2Code
@@ -1094,6 +1098,7 @@ __all__ = (
     "GrantType5",
     "GrantType5Kind",
     "GroupStatus",
+    "HandoverBody",
     "Health",
     "HolderRecovered",
     "InitFailed",
@@ -1247,6 +1252,7 @@ __all__ = (
     "OutboundLog",
     "OutboundSelectionType0",
     "Package",
+    "PackageHandover",
     "PackageInstallBody",
     "PackageInstalled",
     "PackageInstalledServices",
@@ -1439,6 +1445,8 @@ __all__ = (
     "UpdateReasonType0",
     "UpdateReasonType0Code",
     "UpdateReasonType1",
+    "UpdateReasonType10",
+    "UpdateReasonType10Code",
     "UpdateReasonType1Code",
     "UpdateReasonType2",
     "UpdateReasonType2Code",

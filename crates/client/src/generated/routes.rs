@@ -3749,6 +3749,40 @@ impl Packages<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
+    /// Hand a package to a new signing key.
+    ///
+    /// `POST /packages/{package}/handover` (`package_handover`). Who: signed in (a session or an API key).
+    pub async fn handover(
+        self,
+        package: &str,
+        to: &str,
+        public_key: &str,
+        signature: &str,
+    ) -> Result<PackageHandover> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "to", &to)?;
+        route::put(&mut fields, "publicKey", &public_key)?;
+        route::put(&mut fields, "signature", &signature)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::POST,
+            format!("packages/{}/handover", route::segment(package)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Who signs a package and what its next handover signs.
+    ///
+    /// `GET /packages/{package}/handover` (`package_handover_state`). Who: signed in (a session or an API key).
+    pub async fn handover_state(self, package: &str) -> Result<PackageHandover> {
+        let req = Request::new(
+            Method::GET,
+            format!("packages/{}/handover", route::segment(package)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
     /// Install a release from the registry.
     ///
     /// `POST /packages/install` (`package_install`). Who: an installer (an account holder, or an unscoped API key that is not read-only).

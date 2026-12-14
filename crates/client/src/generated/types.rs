@@ -185,6 +185,16 @@ pub struct PublisherBody {
     pub confirm: Option<Confirm>,
 }
 
+/// The request body of `POST /packages/{package}/handover`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandoverBody {
+    pub to: String,
+    #[serde(rename = "publicKey")]
+    pub public_key: String,
+    pub signature: String,
+}
+
 /// The request body of `POST /orgs/{org}/packages/{package}/upgrade`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct PublisherUpgradeBody {
@@ -2515,6 +2525,19 @@ pub struct PackageInstalled {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PackageList {
     pub packages: Vec<Package>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// Who signs a package now and the generation the next handover signs.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PackageHandover {
+    pub package: String,
+    pub cluster: String,
+    #[serde(rename = "signerId")]
+    pub signer_id: String,
+    pub generation: u64,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -4893,7 +4916,7 @@ pub struct UnitMember {
     pub extra: Map<String, Value>,
 }
 
-/// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on.
+/// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `movesLineage`: a pinned part moves to a release of another package (`toPackage`, signed by `toSigner`) from `fromPackage` (signed by `fromSigner`), so its pin follows the new package from then on. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "code")]
 pub enum UpdateReason {
@@ -4940,6 +4963,18 @@ pub enum UpdateReason {
     PinsLineage {
         package: String,
         member: Option<String>,
+    },
+    #[serde(rename = "movesLineage")]
+    MovesLineage {
+        #[serde(rename = "toSigner")]
+        to_signer: String,
+        member: Option<String>,
+        #[serde(rename = "fromPackage")]
+        from_package: String,
+        #[serde(rename = "fromSigner")]
+        from_signer: String,
+        #[serde(rename = "toPackage")]
+        to_package: String,
     },
     #[serde(rename = "bytesEgress")]
     BytesEgress {
@@ -7372,6 +7407,9 @@ pub struct AppUpgradeRequest {
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
+    #[serde(rename = "moveLineage")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_lineage: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub migrate: Option<String>,
 }

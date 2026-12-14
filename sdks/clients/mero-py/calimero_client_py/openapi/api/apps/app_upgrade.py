@@ -132,7 +132,12 @@ def sync_detailed(
     installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a
     release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that
     package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an
-    older release `409 LINEAGE_OLDER_RELEASE`, before the step-up.
+    older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or
+    admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher)
+    moves it to a release of another package, signed by another key, whose version is not older than the
+    running one: the update is red (`movesLineage`), the step-up statement names the target package,
+    version and signer, the pin is re-targeted to it from then on, and below cluster version 1.0.1 it is
+    `409 FEATURE_NOT_ACTIVE`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -184,7 +189,12 @@ def sync(
     installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a
     release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that
     package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an
-    older release `409 LINEAGE_OLDER_RELEASE`, before the step-up.
+    older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or
+    admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher)
+    moves it to a release of another package, signed by another key, whose version is not older than the
+    running one: the update is red (`movesLineage`), the step-up statement names the target package,
+    version and signer, the pin is re-targeted to it from then on, and below cluster version 1.0.1 it is
+    `409 FEATURE_NOT_ACTIVE`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -231,7 +241,12 @@ async def asyncio_detailed(
     installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a
     release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that
     package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an
-    older release `409 LINEAGE_OLDER_RELEASE`, before the step-up.
+    older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or
+    admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher)
+    moves it to a release of another package, signed by another key, whose version is not older than the
+    running one: the update is red (`movesLineage`), the step-up statement names the target package,
+    version and signer, the pin is re-targeted to it from then on, and below cluster version 1.0.1 it is
+    `409 FEATURE_NOT_ACTIVE`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -281,7 +296,12 @@ async def asyncio(
     installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a
     release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that
     package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an
-    older release `409 LINEAGE_OLDER_RELEASE`, before the step-up.
+    older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or
+    admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher)
+    moves it to a release of another package, signed by another key, whose version is not older than the
+    running one: the update is red (`movesLineage`), the step-up statement names the target package,
+    version and signer, the pin is re-targeted to it from then on, and below cluster version 1.0.1 it is
+    `409 FEATURE_NOT_ACTIVE`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
