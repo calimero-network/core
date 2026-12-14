@@ -9,6 +9,7 @@
 //! replaces (`app/check.rs`): offline against a `.mpk`, with a node against an
 //! installed version.
 
+use calimero_client::pages::all_pages;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -393,7 +394,13 @@ pub async fn run_package(cmd: PackageCmd, env: &Env) -> eyre::Result<Value> {
             }
             (None, None) => unreachable!("clap requires one"),
         },
-        PackageCmd::List => json!({ "packages": packages.list().await?.packages }),
+        PackageCmd::List => json!({
+            "items": all_pages(|c| async move {
+                let p = packages.list(c.as_deref(), None).await?;
+                Ok((p.items, p.next))
+            })
+            .await?
+        }),
         PackageCmd::Get { package } => to_json(&packages.get(&package).await?)?,
         PackageCmd::Versions { package } => {
             json!({ "package": package, "versions": packages.get(&package).await?.versions })
@@ -577,17 +584,21 @@ async fn push(env: &Env, a: &WatchArgs) -> eyre::Result<Value> {
     let bytes = read_file(path)?;
     let (body, targets) = if path.extension().is_some_and(|e| e == "mpk") {
         let installed = client.packages().upload(bytes, a.org.as_deref()).await?;
-        let targets = if contexts.is_empty() {
+        let targets: Vec<String> = if contexts.is_empty() {
             let me = client.auth().me().await?.account_id;
-            client
-                .apps()
-                .list(Some(&installed.package), None)
-                .await?
-                .apps
-                .into_iter()
-                .filter(|a| a.owner == me)
-                .map(|a| a.app_id)
-                .collect()
+            let package = &installed.package;
+            all_pages(|c| async move {
+                let p = client
+                    .apps()
+                    .list(Some(package), None, c.as_deref(), None)
+                    .await?;
+                Ok((p.items, p.next))
+            })
+            .await?
+            .into_iter()
+            .filter(|a| a.owner == me)
+            .map(|a| a.app_id)
+            .collect()
         } else {
             resolve_all(env, contexts).await?
         };

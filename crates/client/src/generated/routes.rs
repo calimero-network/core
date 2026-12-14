@@ -321,8 +321,19 @@ impl Apps<'_> {
     /// An instance's invites.
     ///
     /// `GET /apps/{app}/invites` (`app_invite_list`). Who: a passkey session (an API key is refused).
-    pub async fn invite_list(self, app: &str) -> Result<AppInviteList> {
-        let req = Request::new(Method::GET, format!("apps/{}/invites", route::segment(app)));
+    pub async fn invite_list(
+        self,
+        app: &str,
+        cursor: Option<&str>,
+        limit: Option<u64>,
+    ) -> Result<AppInviteList> {
+        let mut req = Request::new(Method::GET, format!("apps/{}/invites", route::segment(app)));
+        if let Some(v) = cursor {
+            req = req.query("cursor", v);
+        }
+        if let Some(v) = limit {
+            req = req.query("limit", v.to_string());
+        }
         route::json(self.client.transport(), req, None, None, false).await
     }
 
@@ -424,13 +435,25 @@ impl Apps<'_> {
     /// Apps the caller reaches.
     ///
     /// `GET /apps` (`app_list`). Who: signed in (a session or an API key).
-    pub async fn list(self, package: Option<&str>, bundle: Option<&str>) -> Result<AppList> {
+    pub async fn list(
+        self,
+        package: Option<&str>,
+        bundle: Option<&str>,
+        cursor: Option<&str>,
+        limit: Option<u64>,
+    ) -> Result<AppList> {
         let mut req = Request::new(Method::GET, "apps");
         if let Some(v) = package {
             req = req.query("package", v);
         }
         if let Some(v) = bundle {
             req = req.query("bundle", v);
+        }
+        if let Some(v) = cursor {
+            req = req.query("cursor", v);
+        }
+        if let Some(v) = limit {
+            req = req.query("limit", v.to_string());
         }
         route::json(self.client.transport(), req, None, None, false).await
     }
@@ -651,11 +674,22 @@ impl Apps<'_> {
     /// An instance's public links.
     ///
     /// `GET /apps/{app}/public-links` (`public_link_list`). Who: a passkey session (an API key is refused).
-    pub async fn public_link_list(self, app: &str) -> Result<PublicLinks> {
-        let req = Request::new(
+    pub async fn public_link_list(
+        self,
+        app: &str,
+        cursor: Option<&str>,
+        limit: Option<u64>,
+    ) -> Result<PublicLinks> {
+        let mut req = Request::new(
             Method::GET,
             format!("apps/{}/public-links", route::segment(app)),
         );
+        if let Some(v) = cursor {
+            req = req.query("cursor", v);
+        }
+        if let Some(v) = limit {
+            req = req.query("limit", v.to_string());
+        }
         route::json(self.client.transport(), req, None, None, false).await
     }
 
@@ -727,15 +761,15 @@ impl Apps<'_> {
     pub async fn runs(
         self,
         app: &str,
-        limit: Option<&str>,
-        before: Option<&str>,
+        cursor: Option<&str>,
+        limit: Option<u64>,
     ) -> Result<RunList> {
         let mut req = Request::new(Method::GET, format!("apps/{}/runs", route::segment(app)));
-        if let Some(v) = limit {
-            req = req.query("limit", v);
+        if let Some(v) = cursor {
+            req = req.query("cursor", v);
         }
-        if let Some(v) = before {
-            req = req.query("before", v);
+        if let Some(v) = limit {
+            req = req.query("limit", v.to_string());
         }
         route::json(self.client.transport(), req, None, None, false).await
     }
@@ -1056,10 +1090,14 @@ impl Auth<'_> {
     /// The account's own apps.
     ///
     /// `GET /auth/apps` (`account_apps`). Who: signed in (a session or an API key).
-    pub async fn account_apps(self, after: Option<&str>, limit: Option<u64>) -> Result<AppsReport> {
+    pub async fn account_apps(
+        self,
+        cursor: Option<&str>,
+        limit: Option<u64>,
+    ) -> Result<AppsReport> {
         let mut req = Request::new(Method::GET, "auth/apps");
-        if let Some(v) = after {
-            req = req.query("after", v);
+        if let Some(v) = cursor {
+            req = req.query("cursor", v);
         }
         if let Some(v) = limit {
             req = req.query("limit", v.to_string());
@@ -1151,10 +1189,17 @@ impl Auth<'_> {
     /// What the account's passkeys did.
     ///
     /// `GET /auth/activity` (`activity_list`). Who: an account holder (a passkey session not bound to an app's frontend).
-    pub async fn activity_list(self, after: Option<u64>) -> Result<ActivityList> {
+    pub async fn activity_list(
+        self,
+        cursor: Option<&str>,
+        limit: Option<u64>,
+    ) -> Result<ActivityList> {
         let mut req = Request::new(Method::GET, "auth/activity");
-        if let Some(v) = after {
-            req = req.query("after", v.to_string());
+        if let Some(v) = cursor {
+            req = req.query("cursor", v);
+        }
+        if let Some(v) = limit {
+            req = req.query("limit", v.to_string());
         }
         route::json(self.client.transport(), req, None, None, false).await
     }
@@ -1184,8 +1229,14 @@ impl Auth<'_> {
     /// The account's aliases.
     ///
     /// `GET /auth/aliases` (`alias_list`). Who: signed in (a session or an API key).
-    pub async fn alias_list(self) -> Result<AliasList> {
-        let req = Request::new(Method::GET, "auth/aliases");
+    pub async fn alias_list(self, cursor: Option<&str>, limit: Option<u64>) -> Result<AliasList> {
+        let mut req = Request::new(Method::GET, "auth/aliases");
+        if let Some(v) = cursor {
+            req = req.query("cursor", v);
+        }
+        if let Some(v) = limit {
+            req = req.query("limit", v.to_string());
+        }
         route::json(self.client.transport(), req, None, None, false).await
     }
 
@@ -1222,8 +1273,14 @@ impl Auth<'_> {
     /// The account's API keys.
     ///
     /// `GET /auth/apikeys` (`apikey_list`). Who: an account holder (a passkey session not bound to an app's frontend).
-    pub async fn apikey_list(self) -> Result<ApiKeyList> {
-        let req = Request::new(Method::GET, "auth/apikeys");
+    pub async fn apikey_list(self, cursor: Option<&str>, limit: Option<u64>) -> Result<ApiKeyList> {
+        let mut req = Request::new(Method::GET, "auth/apikeys");
+        if let Some(v) = cursor {
+            req = req.query("cursor", v);
+        }
+        if let Some(v) = limit {
+            req = req.query("limit", v.to_string());
+        }
         route::json(self.client.transport(), req, None, None, false).await
     }
 
@@ -1457,8 +1514,18 @@ impl Auth<'_> {
     /// The account's live sessions.
     ///
     /// `GET /auth/sessions` (`sessions_list`). Who: an account holder (a passkey session not bound to an app's frontend).
-    pub async fn sessions_list(self) -> Result<SessionList> {
-        let req = Request::new(Method::GET, "auth/sessions");
+    pub async fn sessions_list(
+        self,
+        cursor: Option<&str>,
+        limit: Option<u64>,
+    ) -> Result<SessionList> {
+        let mut req = Request::new(Method::GET, "auth/sessions");
+        if let Some(v) = cursor {
+            req = req.query("cursor", v);
+        }
+        if let Some(v) = limit {
+            req = req.query("limit", v.to_string());
+        }
         route::json(self.client.transport(), req, None, None, false).await
     }
 
@@ -1616,8 +1683,14 @@ impl Deployments<'_> {
     /// Deployments.
     ///
     /// `GET /deployments` (`deployment_list`). Who: signed in (a session or an API key).
-    pub async fn list(self) -> Result<DeploymentList> {
-        let req = Request::new(Method::GET, "deployments");
+    pub async fn list(self, cursor: Option<&str>, limit: Option<u64>) -> Result<DeploymentList> {
+        let mut req = Request::new(Method::GET, "deployments");
+        if let Some(v) = cursor {
+            req = req.query("cursor", v);
+        }
+        if let Some(v) = limit {
+            req = req.query("limit", v.to_string());
+        }
         route::json(self.client.transport(), req, None, None, false).await
     }
 
@@ -1899,10 +1972,10 @@ impl Ops<'_> {
     /// What each app runs.
     ///
     /// `GET /ops/apps` (`ops_apps`). Who: the ops token.
-    pub async fn apps(self, after: Option<&str>, limit: Option<u64>) -> Result<OpsApps> {
+    pub async fn apps(self, cursor: Option<&str>, limit: Option<u64>) -> Result<OpsApps> {
         let mut req = Request::new(Method::GET, "ops/apps");
-        if let Some(v) = after {
-            req = req.query("after", v);
+        if let Some(v) = cursor {
+            req = req.query("cursor", v);
         }
         if let Some(v) = limit {
             req = req.query("limit", v.to_string());
@@ -2041,10 +2114,10 @@ impl Ops<'_> {
     /// The control-plane groups on this node.
     ///
     /// `GET /ops/groups` (`ops_groups`). Who: the ops token.
-    pub async fn groups(self, after: Option<&str>, limit: Option<u64>) -> Result<OpsGroups> {
+    pub async fn groups(self, cursor: Option<&str>, limit: Option<u64>) -> Result<OpsGroups> {
         let mut req = Request::new(Method::GET, "ops/groups");
-        if let Some(v) = after {
-            req = req.query("after", v);
+        if let Some(v) = cursor {
+            req = req.query("cursor", v);
         }
         if let Some(v) = limit {
             req = req.query("limit", v.to_string());
@@ -2123,10 +2196,10 @@ impl Ops<'_> {
     /// Each organization's approved releases.
     ///
     /// `GET /ops/orgs` (`ops_orgs`). Who: the ops token.
-    pub async fn orgs(self, after: Option<&str>, limit: Option<u64>) -> Result<OpsOrgs> {
+    pub async fn orgs(self, cursor: Option<&str>, limit: Option<u64>) -> Result<OpsOrgs> {
         let mut req = Request::new(Method::GET, "ops/orgs");
-        if let Some(v) = after {
-            req = req.query("after", v);
+        if let Some(v) = cursor {
+            req = req.query("cursor", v);
         }
         if let Some(v) = limit {
             req = req.query("limit", v.to_string());
@@ -2170,8 +2243,18 @@ impl Ops<'_> {
     /// The releases the operator installed.
     ///
     /// `GET /ops/packages` (`ops_package_list`). Who: the ops token.
-    pub async fn package_list(self) -> Result<PackageList> {
-        let req = Request::new(Method::GET, "ops/packages");
+    pub async fn package_list(
+        self,
+        cursor: Option<&str>,
+        limit: Option<u64>,
+    ) -> Result<PackageList> {
+        let mut req = Request::new(Method::GET, "ops/packages");
+        if let Some(v) = cursor {
+            req = req.query("cursor", v);
+        }
+        if let Some(v) = limit {
+            req = req.query("limit", v.to_string());
+        }
         route::json(self.client.transport(), req, None, None, false).await
     }
 
@@ -2831,12 +2914,12 @@ impl Orgs<'_> {
     pub async fn apps(
         self,
         org: &str,
-        after: Option<&str>,
+        cursor: Option<&str>,
         limit: Option<u64>,
     ) -> Result<AppsReport> {
         let mut req = Request::new(Method::GET, format!("orgs/{}/apps", route::segment(org)));
-        if let Some(v) = after {
-            req = req.query("after", v);
+        if let Some(v) = cursor {
+            req = req.query("cursor", v);
         }
         if let Some(v) = limit {
             req = req.query("limit", v.to_string());
@@ -2975,8 +3058,19 @@ impl Orgs<'_> {
     /// The organization's invites.
     ///
     /// `GET /orgs/{org}/invites` (`invite_list`). Who: a passkey session (an API key is refused).
-    pub async fn invite_list(self, org: &str) -> Result<InviteList> {
-        let req = Request::new(Method::GET, format!("orgs/{}/invites", route::segment(org)));
+    pub async fn invite_list(
+        self,
+        org: &str,
+        cursor: Option<&str>,
+        limit: Option<u64>,
+    ) -> Result<InviteList> {
+        let mut req = Request::new(Method::GET, format!("orgs/{}/invites", route::segment(org)));
+        if let Some(v) = cursor {
+            req = req.query("cursor", v);
+        }
+        if let Some(v) = limit {
+            req = req.query("limit", v.to_string());
+        }
         route::json(self.client.transport(), req, None, None, false).await
     }
 
@@ -3601,10 +3695,18 @@ impl Orgs<'_> {
     /// Updates waiting across an organization's apps.
     ///
     /// `GET /orgs/{org}/updates` (`org_updates`). Who: an account holder (a passkey session not bound to an app's frontend).
-    pub async fn updates(self, org: &str, after: Option<&str>) -> Result<OrgUpdates> {
+    pub async fn updates(
+        self,
+        org: &str,
+        cursor: Option<&str>,
+        limit: Option<u64>,
+    ) -> Result<OrgUpdates> {
         let mut req = Request::new(Method::GET, format!("orgs/{}/updates", route::segment(org)));
-        if let Some(v) = after {
-            req = req.query("after", v);
+        if let Some(v) = cursor {
+            req = req.query("cursor", v);
+        }
+        if let Some(v) = limit {
+            req = req.query("limit", v.to_string());
         }
         route::json(self.client.transport(), req, None, None, false).await
     }
@@ -3770,8 +3872,14 @@ impl Packages<'_> {
     /// Installed packages.
     ///
     /// `GET /packages` (`package_list`). Who: signed in (a session or an API key).
-    pub async fn list(self) -> Result<PackageList> {
-        let req = Request::new(Method::GET, "packages");
+    pub async fn list(self, cursor: Option<&str>, limit: Option<u64>) -> Result<PackageList> {
+        let mut req = Request::new(Method::GET, "packages");
+        if let Some(v) = cursor {
+            req = req.query("cursor", v);
+        }
+        if let Some(v) = limit {
+            req = req.query("limit", v.to_string());
+        }
         route::json(self.client.transport(), req, None, None, false).await
     }
 

@@ -5,6 +5,7 @@
 //! changes one is approved with a passkey (`--dev-passkey` on a development
 //! cluster, else the node answers `412 CONFIRM_REQUIRED`).
 
+use calimero_client::pages::all_pages;
 use std::io::{IsTerminal as _, Read as _, Write as _};
 use std::path::PathBuf;
 
@@ -215,7 +216,24 @@ async fn deployer(env: &Env, owner: Owner) -> eyre::Result<Deployer> {
 
 /// The deployments this account manages.
 async fn managed(env: &Env) -> eyre::Result<Vec<Deployment>> {
-    Ok(env.client.deployments().list().await?.deployments)
+    Ok(deployment_pages(env).await?.0)
+}
+
+/// Every deployment this account manages, and those offered to it (the first page lists them all).
+async fn deployment_pages(env: &Env) -> eyre::Result<(Vec<Deployment>, Vec<Value>)> {
+    let offered = std::cell::RefCell::new(Vec::new());
+    let items = all_pages(|c| {
+        let offered = &offered;
+        async move {
+            let p = env.client.deployments().list(c.as_deref(), None).await?;
+            if c.is_none() {
+                *offered.borrow_mut() = p.offered.iter().map(to_json).collect::<Result<_, _>>()?;
+            }
+            Ok((p.items, p.next))
+        }
+    })
+    .await?;
+    Ok((items, offered.into_inner()))
 }
 
 /// The id of the deployment `arg` names ([`resolve`]).
@@ -340,7 +358,10 @@ fn csv_field(s: &str) -> String {
 pub async fn run(cmd: DeploymentCmd, env: &Env) -> eyre::Result<Value> {
     let deployments = env.client.deployments();
     Ok(match cmd {
-        DeploymentCmd::List => to_json(&deployments.list().await?)?,
+        DeploymentCmd::List => {
+            let (items, offered) = deployment_pages(env).await?;
+            json!({ "items": items, "offered": offered })
+        }
         DeploymentCmd::Get { deployment } => {
             // `GET /deployments/{id}` is public: without a session, the id.
             let id = if env.api_key.is_some() || env.home.session(&env.url).is_some() {

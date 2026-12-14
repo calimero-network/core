@@ -4,6 +4,7 @@
 //! operator (`merod --release-approvals/--app-upgrades/--outbound-approvals
 //! operator`) are made here; the node refuses the others.
 
+use calimero_client::pages::all_pages;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -381,7 +382,13 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
             )
             .await,
         )?,
-        OpsCmd::Packages => to_json(&ops.package_list().await?)?,
+        OpsCmd::Packages => json!({
+            "items": all_pages(|c| async move {
+                let p = ops.package_list(c.as_deref(), None).await?;
+                Ok((p.items, p.next))
+            })
+            .await?
+        }),
         OpsCmd::Install {
             coords,
             version,

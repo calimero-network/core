@@ -519,7 +519,8 @@ pub struct AppEvent {
 /// `GET /apps/{app}/invites`: the instance's invites.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppInviteList {
-    pub invites: Vec<AppInviteView>,
+    pub items: Vec<AppInviteView>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -567,7 +568,8 @@ pub struct AppLinkList {
 /// `GET /apps`: the instances the caller reaches.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppList {
-    pub apps: Vec<AppEntry>,
+    pub items: Vec<AppEntry>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -746,7 +748,7 @@ pub struct AppsReport {
     pub approved_releases: Option<Vec<String>>,
     #[serde(rename = "clusterReleases")]
     pub cluster_releases: Vec<ClusterRelease>,
-    pub apps: Vec<ReportApp>,
+    pub items: Vec<ReportApp>,
     pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
@@ -1133,7 +1135,7 @@ pub struct NodeRemoved {
 pub struct OpsApps {
     pub fresh: bool,
     pub governance: Governance,
-    pub apps: Vec<ReportApp>,
+    pub items: Vec<ReportApp>,
     pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
@@ -1141,7 +1143,7 @@ pub struct OpsApps {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct OpsOrgsOrgsItem {
+pub struct OpsOrgsItemsItem {
     pub org: String,
     #[serde(rename = "approvedReleases")]
     pub approved_releases: Option<Vec<String>>,
@@ -1155,7 +1157,7 @@ pub struct OpsOrgsOrgsItem {
 pub struct OpsOrgs {
     pub fresh: bool,
     pub governance: Governance,
-    pub orgs: Vec<OpsOrgsOrgsItem>,
+    pub items: Vec<OpsOrgsItemsItem>,
     pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
@@ -1220,7 +1222,7 @@ pub struct OpsDeployment {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct OpsGroupsGroupsItem {
+pub struct OpsGroupsItemsItem {
     pub family: String,
     pub key: String,
     pub group: u64,
@@ -1245,7 +1247,7 @@ pub struct OpsGroupsGroupsItem {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OpsGroups {
     pub node: u64,
-    pub groups: Vec<OpsGroupsGroupsItem>,
+    pub items: Vec<OpsGroupsItemsItem>,
     pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
@@ -1518,7 +1520,8 @@ pub struct PublicLinkMade {
 /// `GET /apps/{app}/public-links`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PublicLinks {
-    pub links: Vec<LinkView>,
+    pub items: Vec<LinkView>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1594,7 +1597,7 @@ pub struct ReplicasSet {
 /// `GET /apps/{app}/runs`: a page of the app's compute runs, newest first, and the cursor of the next page (`null`: none).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RunList {
-    pub runs: Vec<Run>,
+    pub items: Vec<Run>,
     pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
@@ -2514,7 +2517,8 @@ pub struct PackageInstalled {
 /// The packages the caller may see.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PackageList {
-    pub packages: Vec<Package>,
+    pub items: Vec<Package>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2778,7 +2782,8 @@ pub struct AccountView {
 /// `GET /auth/activity`: what the account's passkeys did, newest first.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ActivityList {
-    pub activity: Vec<ActivityView>,
+    pub items: Vec<ActivityView>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2840,7 +2845,8 @@ pub struct ActivityView {
 /// `GET /auth/aliases`: the account's names for apps.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AliasList {
-    pub aliases: BTreeMap<String, String>,
+    pub items: Vec<AliasView>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2860,7 +2866,8 @@ pub struct AliasView {
 /// `GET /auth/apikeys`: the account's keys, never a key itself.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ApiKeyList {
-    pub keys: Vec<ApiKey>,
+    pub items: Vec<ApiKey>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2923,7 +2930,8 @@ pub struct RecoveryCode {
 /// `GET /auth/sessions`: the account's live sessions, latest active first.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SessionList {
-    pub sessions: Vec<SessionView>,
+    pub items: Vec<SessionView>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -3322,7 +3330,8 @@ pub struct DeploymentListOfferedItem {
 /// `GET /deployments`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DeploymentList {
-    pub deployments: Vec<Deployment>,
+    pub items: Vec<Deployment>,
+    pub next: Option<String>,
     pub offered: Vec<DeploymentListOfferedItem>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
@@ -3393,7 +3402,8 @@ pub struct EgressSet {
 /// `GET /orgs/{org}/invites`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct InviteList {
-    pub invites: Vec<InviteView>,
+    pub items: Vec<InviteView>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -3470,7 +3480,7 @@ pub struct OrgSettingsSet {
 pub struct OrgUpdates {
     pub org: String,
     pub policy: UpgradePolicy,
-    pub updates: Vec<Value>,
+    pub items: Vec<Value>,
     pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
@@ -4205,18 +4215,6 @@ pub struct ServiceRefused {
     pub compute: Option<bool>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct SealedRefusalError {
-    pub code: String,
-    pub message: String,
-}
-
-/// The sealed channel's own refusal, outside the envelope and in the clear: not an `Error`. `busy` (`503`, with `Retry-After: 1`): too many sealed requests or sessions at once, send it again; `resent_request_may_have_run` (`409`): a resend after `unknown_session` whose original request this node may already have run, so it is not run again; the other codes (`400`, `malformed` and the like) say the envelope could not be opened.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct SealedRefusal {
-    pub error: SealedRefusalError,
-}
-
 pub use crate::attest::Receipt;
 
 /// One way into an instance; an instance's `grants` are a list of them, and none is its owner alone. `org`: every member of its organization (not beside a team grant); `team`: members of that team; `account`: one person, a member of the organization (a named member) or not (a guest, admitted only while the instance's release says `guests: allowed` and its organization's `allowGuests` is on), with an optional `scope` the app defines and reads for its caller (opaque JSON, at most 256 bytes; the platform admits, the app scopes); `anyone`: any signed-in account, a member or not; never a caller without an account, who comes in only through a public link; `site`: the sessions opened on one of the instance's own registered origins (`/apps/{app}/origins`), while that registration holds, never a session of the cluster's own page or of another instance's origin (once per list; needs cluster version `siteGrants`); `link`: a public link, whose token's holders call the instance's public methods as anonymous visitors (its key, never a token; made and revoked on `/apps/{app}/public-links` only, shown to whoever may change the instance's access, and kept as they are by `POST /apps/{app}/access`). At most 16 teams and 1000 accounts.
@@ -4455,7 +4453,7 @@ impl<'de> Deserialize<'de> for SignUp {
     }
 }
 
-/// A page of a list: `next` is the `after` of the next page, `null` on the last.
+/// A page of a list: `next` is the `cursor` of the next page, `null` on the last.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Page {
     pub next: Option<String>,

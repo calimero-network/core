@@ -194,9 +194,6 @@ pub enum NamespaceCmd {
     Updates {
         #[arg(value_name = "ORG")]
         namespace: String,
-        /// The page after this instance id.
-        #[arg(long)]
-        after: Option<String>,
     },
     /// Approve a mero-tee release to hold the organization's instances
     /// (where the owner holds release approvals).
@@ -550,8 +547,20 @@ pub async fn run(cmd: NamespaceCmd, env: &Env) -> eyre::Result<Value> {
                 }
             }
         }
-        NamespaceCmd::Updates { namespace, after } => {
-            to_json(&orgs.updates(&namespace, after.as_deref()).await?)?
+        NamespaceCmd::Updates { namespace } => {
+            let first = orgs.updates(&namespace, None, None).await?;
+            let mut out = to_json(&first)?;
+            let mut next = first.next;
+            while let Some(cursor) = next {
+                let page = orgs.updates(&namespace, Some(&cursor), None).await?;
+                out["items"]
+                    .as_array_mut()
+                    .into_iter()
+                    .for_each(|a| a.extend(page.items.iter().filter_map(|i| to_json(i).ok())));
+                next = page.next;
+            }
+            out["next"] = Value::Null;
+            out
         }
     })
 }
