@@ -314,6 +314,7 @@ async fn waiting_attestation(
         kms: None,
         job_key: None,
         cluster_identity: None,
+        slots: None,
         interval: None,
         scratch: None,
     }))
@@ -566,6 +567,7 @@ mod tests {
                 zone: String::new(),
                 role: NodeRole::Replica,
                 pool: String::new(),
+                slots: 0,
             },
         );
         assert_eq!(
@@ -588,6 +590,7 @@ mod tests {
                 zone: String::new(),
                 role: NodeRole::Job,
                 pool: String::new(),
+                slots: 0,
             },
         );
         assert_eq!(recipient_addr(&s, None, &peers, 3), None);

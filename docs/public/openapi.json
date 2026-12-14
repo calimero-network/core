@@ -39927,6 +39927,11 @@
           "clusterIdentity": {
             "type": "string"
           },
+          "slots": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
           "interval": {
             "$ref": "#/components/schemas/IntervalProof"
           },
@@ -39944,7 +39949,7 @@
           "node",
           "mock"
         ],
-        "description": "A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` and `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, `memory`, or `sealed` under a key it holds in memory) only from a job node, never from this API."
+        "description": "A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey`, `slots` (the runs it takes at once, which its quote binds) and `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, `memory`, or `sealed` under a key it holds in memory) only from a job node, never from this API."
       },
       "IntervalProof": {
         "type": "object",
@@ -40168,6 +40173,11 @@
           },
           "pool": {
             "type": "string"
+          },
+          "slots": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         },
         "required": [
@@ -40176,7 +40186,7 @@
           "zone",
           "role"
         ],
-        "description": "A registered node: its id, address, zone, role and (a job node's) compute pool, absent for none."
+        "description": "A registered node: its id, address, zone, role and (a job node's) compute pool, absent for none, and the runs a job node reported taking at once (absent until the leader admitted it)."
       },
       "Quotas": {
         "type": "object",

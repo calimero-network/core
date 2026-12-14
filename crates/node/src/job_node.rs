@@ -37,7 +37,7 @@ use crate::error::ApiError;
 use crate::job_wire::LOAD_SIGNATURE_HEADER;
 use crate::node::attested_release;
 
-pub use calimero_control_plane::limits::RUNS_PER_JOB_NODE;
+pub use calimero_control_plane::limits::{MAX_JOB_SLOTS, RUNS_PER_JOB_NODE};
 
 const SCRATCH_DIR: &str = "scratch"; // Where run files live under the data directory
 
@@ -293,6 +293,9 @@ fn check_cluster_identity(identity: &[u8; 32]) -> eyre::Result<()> {
 /// Start a job node and serve until stopped.
 pub async fn run_job(config: JobConfig) -> eyre::Result<RunningJob> {
     check_cluster_identity(&config.cluster_identity)?;
+    if !(1..=MAX_JOB_SLOTS).contains(&config.slots) {
+        eyre::bail!("a job node takes between 1 and {MAX_JOB_SLOTS} runs at once");
+    }
     let scratch = config.data_dir.join(SCRATCH_DIR);
     // A restarted node knows no runs: what an earlier process left is no one's.
     if scratch.exists() {
@@ -475,6 +478,8 @@ async fn attestation(
     if q.purpose.as_deref() != Some("jobs") {
         return Err(ApiError::not_found("a job node attests only its job key"));
     }
+    let slots = u32::try_from(job.config.slots)
+        .map_err(|_| ApiError::internal("the job node's slots do not fit"))?;
     let transport_key = job.transport.public_key();
     let job_key = job.job_key.verifying_key().to_bytes();
     let mut report = [0; 64];
@@ -487,6 +492,7 @@ async fn attestation(
         &job.config.cluster,
         job.config.node_id,
         Some(&job.config.cluster_identity),
+        slots,
     );
     let (scratch, kms) = job.scratch_kind();
     report[32..].copy_from_slice(&match scratch {
@@ -508,6 +514,7 @@ async fn attestation(
         kms,
         job_key: Some(hex::encode(job_key)),
         cluster_identity: Some(hex::encode(job.config.cluster_identity)),
+        slots: Some(slots),
         interval: None,
         scratch: scratch.map(str::to_owned),
     };

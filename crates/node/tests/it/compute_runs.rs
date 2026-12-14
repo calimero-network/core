@@ -109,6 +109,7 @@ impl Rig {
         for id in job_ids {
             let job = c.start_job_node(*id, |_| {}).await;
             c.register_job_node(*id, &job.url).await;
+            c.wait_job_slots(*id).await;
             jobs.push(job);
         }
         Self {
@@ -2357,4 +2358,52 @@ async fn a_wall_capped_attempt_whose_final_was_lost_is_not_retried_when_its_job_
     let rec = until_ended(&rig, &run, 60).await;
     assert_eq!(rec.final_.unwrap().outcome, failed(FailedReason::Timeout));
     assert_eq!(rec.attempts.len(), 1, "a wall cap is not retried");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_job_node_admitted_reports_its_slots_into_the_directory() {
+    let c = Cluster::start_with(3, |_| {}).await;
+    let small = c.start_job_node(JOB_A, |cfg| cfg.slots = 1).await;
+    let large = c.start_job_node(JOB_B, |cfg| cfg.slots = 5).await;
+    c.register_job_node(JOB_A, &small.url).await;
+    c.register_job_node(JOB_B, &large.url).await;
+    c.wait_job_slots(JOB_A).await;
+    c.wait_job_slots(JOB_B).await;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    assert_eq!(node.sys(|s| s.pool_capacity("")), 6);
+    let recorded = node.sys(|s| s.job_nodes().map(|n| (n.id, n.slots)).collect::<Vec<_>>());
+    assert_eq!(recorded, vec![(JOB_A, 1), (JOB_B, 5)]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_job_node_restarted_with_other_slots_is_recorded_with_them() {
+    let c = Cluster::start_with(3, |_| {}).await;
+    let job = c.start_job_node(JOB_A, |cfg| cfg.slots = 4).await;
+    c.register_job_node(JOB_A, &job.url).await;
+    c.wait_job_slots(JOB_A).await;
+    let listen = job
+        .url
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .parse()
+        .unwrap();
+    let url = job.url.clone();
+    job.running.stop().await;
+    let _again = c
+        .start_job_node(JOB_A, |cfg| {
+            cfg.listen = listen;
+            cfg.slots = 1;
+        })
+        .await;
+    // A call to the old key would fail and drop the kept attestation; drop it here.
+    for n in c.nodes.iter().flatten() {
+        n.node.forget_job(JOB_A);
+    }
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    crate::harness::poll::until(
+        crate::harness::poll::EVENTUALLY,
+        &format!("the leader recorded the restarted job node at {url} with 1 slot"),
+        || node.sys(|s| s.job_nodes().any(|n| n.id == JOB_A && n.slots == 1)),
+    )
+    .await;
 }

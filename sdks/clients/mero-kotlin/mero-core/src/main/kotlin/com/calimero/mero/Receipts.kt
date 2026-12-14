@@ -39,7 +39,7 @@ private const val JOB_RECEIPT_DOMAIN = "calimero.job.receipt.v1\u0000"
 private const val JOB_REPORT_DOMAIN = "calimero.compute.report.v1\u0000"
 private const val JOB_REPORT_LOG_DOMAIN = "calimero.compute.report.log.v1\u0000"
 private const val JOB_ASSIGNMENT_DOMAIN = "calimero.compute.assignment.digest.v1\u0000"
-private const val JOB_KEY_DOMAIN = "calimero.tee-attest.job-key.v1"
+private const val JOB_KEY_DOMAIN = "calimero.tee-attest.job-key.v2"
 private const val RECEIPT_KEY_DOMAIN = "calimero.tee-attest.receipt-key.v3"
 private const val RECEIPT_VERSION_SIGNED = 1L
 private const val RECEIPT_VERSION_JOBS = 2L
@@ -149,6 +149,7 @@ data class JobAttestation(
     val mock: Boolean,
     val jobKey: String? = null,
     val clusterIdentity: String? = null,
+    val slots: Long? = null,
 )
 
 /**
@@ -301,7 +302,7 @@ private val attestationDoc =
             "node" to u64,
             "mock" to bool,
         ),
-        mapOf("receiptKey" to str, "governance" to obj, "kms" to obj, "jobKey" to str, "clusterIdentity" to str),
+        mapOf("receiptKey" to str, "governance" to obj, "kms" to obj, "jobKey" to str, "clusterIdentity" to str, "slots" to u64),
         open = true,
     )
 private val stepRun =
@@ -411,6 +412,7 @@ private fun jobAttestationOf(o: JsonObject): JobAttestation {
         mock = o.text("mock") == "true",
         jobKey = o.textOrNull("jobKey"),
         clusterIdentity = o.textOrNull("clusterIdentity"),
+        slots = o.longOrNull("slots"),
     )
 }
 
@@ -835,8 +837,8 @@ fun jobAssignmentMessage(
 
 /**
  * What a job-node attestation's quote binds after the nonce (core's `job_key_binding`): both keys,
- * the release and cluster (length-prefixed), the node id, and the cluster identity when there is
- * one. Hex.
+ * the release and cluster (length-prefixed), the node id, the cluster identity when there is
+ * one, and the runs the node takes at once ([slots], u32). Hex.
  */
 fun jobKeyBinding(
     transportKey: ByteArray,
@@ -844,8 +846,18 @@ fun jobKeyBinding(
     release: String,
     cluster: String,
     node: Long,
-    clusterIdentity: ByteArray? = null,
-): String = Hex.encode(sha256(concat(utf8(JOB_KEY_DOMAIN), transportKey, jobKey, prefixed(release), prefixed(cluster), u64be(node), clusterIdentity ?: ByteArray(0))))
+    clusterIdentity: ByteArray?,
+    slots: Long,
+): String = Hex.encode(sha256(concat(utf8(JOB_KEY_DOMAIN), transportKey, jobKey, prefixed(release), prefixed(cluster), u64be(node), clusterIdentity ?: ByteArray(0), u32be(slots))))
+
+/** The most runs a job node may report taking at once (core's `MAX_JOB_SLOTS`). */
+private const val MAX_JOB_SLOTS = 64L
+
+/** The runs a job node's attestation says it takes at once: 1 to [MAX_JOB_SLOTS]. */
+private fun jobSlots(slots: Long?): Long {
+    if (slots == null || slots < 1 || slots > MAX_JOB_SLOTS) refuse("its attestation's slots are not a count of 1 to 64")
+    return slots
+}
 
 /** The reason a job signed for [outcome]: `Signed(reason)` (null when done), or null for an end only the leader gives. */
 private class Signed(
@@ -1202,6 +1214,7 @@ internal suspend fun verifyJobQuote(
             doc.cluster,
             doc.node,
             strictHex(doc.clusterIdentity, "the cluster identity", 32),
+            jobSlots(doc.slots),
         )
     verifyQuoteBinding(AttestationDoc(quote = doc.quote, transportKey = doc.transportKey, release = doc.release), nonce, Hex.decode(binding, "binding", 32), policy, "job key", httpClient)
 }

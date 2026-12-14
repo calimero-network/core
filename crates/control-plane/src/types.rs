@@ -437,6 +437,14 @@ pub struct NodeRecord {
     /// The compute pool a job node serves; empty is [`crate::system::DEFAULT_POOL`].
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub pool: String,
+    /// The runs a job node takes at once, as its attestation reported them to the leader; 0
+    /// until it is admitted.
+    #[serde(default, skip_serializing_if = "no_slots")]
+    pub slots: u32,
+}
+
+fn no_slots(n: &u32) -> bool {
+    *n == 0
 }
 
 /// Which components a release, and the app made from it, has.

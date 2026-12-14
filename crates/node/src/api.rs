@@ -1820,6 +1820,7 @@ async fn attestation(
         kms,
         job_key: None,
         cluster_identity: orchestrator.then(|| hex::encode(node.cluster_identity())),
+        slots: None,
         interval,
         scratch: None,
     };

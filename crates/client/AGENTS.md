@@ -65,7 +65,7 @@ its cluster still runs such a node, and a client never takes it
 
 `verify_job_key` (`purpose=jobs`, a job node's attestation, `AttestationDoc::job_key`,
 absent from every other document) shares `verify_report`: report data =
-`nonce || SHA-256("calimero.tee-attest.job-key.v1" || x25519 transport key || ed25519 job key || release || cluster || node id)`
+`nonce || SHA-256("calimero.tee-attest.job-key.v2" || x25519 transport key || ed25519 job key || release || cluster || node id || cluster identity || slots u32 BE)`
 (text length-prefixed), so swapping any of them breaks it. It answers `(transport_key, job_key)`; the leader checks a job node with it, and
 a caller verifying a job receipt checks each job key it names (via `job_run_attestation`) (mero-js `jobKeyBinding` mirrors the binding).
 

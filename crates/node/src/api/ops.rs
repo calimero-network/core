@@ -417,6 +417,7 @@ async fn ops_register_node(
                 zone: b.zone,
                 role: b.role,
                 pool: b.pool,
+                slots: 0,
             },
             proof,
         })

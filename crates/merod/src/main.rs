@@ -566,8 +566,13 @@ async fn start_job(home: Option<PathBuf>, args: NodeArgs) -> eyre::Result<()> {
     if !dev && (args.tee_release.is_none() || args.tee_profile.is_none()) {
         eyre::bail!("a TDX job node needs MERO_TEE_VERSION and MERO_TEE_PROFILE to attest itself");
     }
-    if args.job_slots == Some(0) {
-        eyre::bail!("--job-slots must be at least 1");
+    if let Some(slots) = args.job_slots {
+        if !(1..=calimero_node::MAX_JOB_SLOTS).contains(&slots) {
+            eyre::bail!(
+                "--job-slots must be between 1 and {}",
+                calimero_node::MAX_JOB_SLOTS
+            );
+        }
     }
     // A job node holds its runs' files as they are where the host cannot read them: like a
     // replica's store, on a data disk the TD encrypts with a key from mero-kms, or in memory.

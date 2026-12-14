@@ -12228,7 +12228,7 @@ public enum Components {
                 case profile
             }
         }
-        /// A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` and `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, `memory`, or `sealed` under a key it holds in memory) only from a job node, never from this API.
+        /// A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey`, `slots` (the runs it takes at once, which its quote binds) and `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, `memory`, or `sealed` under a key it holds in memory) only from a job node, never from this API.
         ///
         /// - Remark: Generated from `#/components/schemas/AttestationDoc`.
         public struct AttestationDoc: Codable, Hashable, Sendable {
@@ -12258,6 +12258,8 @@ public enum Components {
             public var jobKey: Swift.String?
             /// - Remark: Generated from `#/components/schemas/AttestationDoc/clusterIdentity`.
             public var clusterIdentity: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/AttestationDoc/slots`.
+            public var slots: Swift.Int64?
             /// - Remark: Generated from `#/components/schemas/AttestationDoc/interval`.
             public var interval: Components.Schemas.IntervalProof?
             /// - Remark: Generated from `#/components/schemas/AttestationDoc/scratch`.
@@ -12278,6 +12280,7 @@ public enum Components {
             ///   - kms:
             ///   - jobKey:
             ///   - clusterIdentity:
+            ///   - slots:
             ///   - interval:
             ///   - scratch:
             public init(
@@ -12294,6 +12297,7 @@ public enum Components {
                 kms: Components.Schemas.KmsKeys? = nil,
                 jobKey: Swift.String? = nil,
                 clusterIdentity: Swift.String? = nil,
+                slots: Swift.Int64? = nil,
                 interval: Components.Schemas.IntervalProof? = nil,
                 scratch: Swift.String? = nil
             ) {
@@ -12310,6 +12314,7 @@ public enum Components {
                 self.kms = kms
                 self.jobKey = jobKey
                 self.clusterIdentity = clusterIdentity
+                self.slots = slots
                 self.interval = interval
                 self.scratch = scratch
             }
@@ -12327,6 +12332,7 @@ public enum Components {
                 case kms
                 case jobKey
                 case clusterIdentity
+                case slots
                 case interval
                 case scratch
             }
