@@ -1718,7 +1718,9 @@ async fn app_xcalls(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(app_id): Path<String>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult {
+    let (limit, after) = (q.limit()?, q.after()?);
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, "*", false).await?;
@@ -1730,7 +1732,10 @@ async fn app_xcalls(
     if app.executor != crate::types::Executor::Component {
         return Err(ApiError::unsupported_engine());
     }
-    Ok(Json(node.app_xcalls(&app).await?))
+    let replica: crate::component::ReplicaXcalls =
+        serde_json::from_value(node.app_xcalls(&app).await?)
+            .map_err(|_| ApiError::unavailable("no replica answered"))?;
+    Ok(Json(json!(replica.page(after.as_deref(), limit))))
 }
 
 /// What the app's storage holds: keys, bytes, the bytes of its files, and when it last
@@ -1857,7 +1862,9 @@ async fn app_outbound_log(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(app_id): Path<String>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult {
+    let (limit, after) = (q.limit()?, q.after()?);
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, "*", false).await?;
@@ -1868,7 +1875,8 @@ async fn app_outbound_log(
         ));
     }
     Ok(Json(
-        serde_json::to_value(node.outbound_log(&app).await).unwrap_or_default(),
+        serde_json::to_value(node.outbound_log(&app, after.as_deref(), limit).await)
+            .unwrap_or_default(),
     ))
 }
 
@@ -2039,12 +2047,14 @@ async fn app_undelegate(
     Ok(Json(json!({})))
 }
 
-/// What the caller lets `source` do as them: `{ source, delegations: { target: [method] } }`.
+/// What the caller lets `source` do as them: `{ source, items: [{ target, methods }], next }`.
 async fn app_delegations(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(source_id): Path<String>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult {
+    let (limit, after) = (q.limit()?, q.after()?);
     let source_id = node.canonical_app_id(&source_id);
     let p = signed_in(&node, &headers).await?;
     let account = p.account()?;
@@ -2061,9 +2071,15 @@ async fn app_delegations(
             .cloned()
             .unwrap_or_default()
     });
+    let (page, next) = crate::report::page_of(granted, after.as_deref(), limit, |(t, _)| t.clone());
+    let items = page
+        .into_iter()
+        .map(|(target, methods)| DelegationRow { target, methods })
+        .collect();
     Ok(Json(json!(Delegations {
         source: source_id,
-        delegations: granted,
+        items,
+        next,
     })))
 }
 
@@ -2375,7 +2391,9 @@ async fn app_links(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(app_id): Path<String>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult {
+    let (limit, after) = (q.limit()?, q.after()?);
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let _p = gate(&node, &headers, &app, "*", false).await?;
@@ -2395,9 +2413,12 @@ async fn app_links(
             rows.push(link_row(&node, name, None, linked(name)));
         }
     }
+    rows.sort_by(|a, b| a.name.cmp(&b.name));
+    let (items, next) = crate::report::page_of(rows, after.as_deref(), limit, |r| r.name.clone());
     Ok(Json(json!(AppLinkList {
         app: app_id,
-        links: rows,
+        items,
+        next,
     })))
 }
 
@@ -2574,23 +2595,29 @@ async fn app_origins(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(app): Path<String>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<AppOriginList>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     let app = node.canonical_app_id(&app);
     let account = holder(&node, &headers).await?.account()?;
     manages_instance(&node, &account, &app).await?;
-    let origins = node.sys(|s| {
+    let mut origins: Vec<crate::origins::OriginView> = node.sys(|s| {
         s.origins_of_app(&app)
             .map(|(origin, o)| crate::origins::origin_json(origin, o))
             .collect()
     });
-    Ok(Json(AppOriginList { app, origins }))
+    origins.sort_by(|a, b| a.origin.cmp(&b.origin));
+    let (items, next) =
+        crate::report::page_of(origins, after.as_deref(), limit, |o| o.origin.clone());
+    Ok(Json(AppOriginList { app, items, next }))
 }
 
 /// `GET /apps/{app}/origins`: the origins registered for an instance.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct AppOriginList {
     app: String,
-    origins: Vec<crate::origins::OriginView>,
+    items: Vec<crate::origins::OriginView>,
+    next: Option<String>,
 }
 
 /// Register an origin for app instance `app`, with a manager's passkey assertion over
@@ -2915,7 +2942,15 @@ pub(super) struct DelegationMade {
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Delegations {
     source: String,
-    delegations: BTreeMap<String, Vec<String>>,
+    items: Vec<DelegationRow>,
+    next: Option<String>,
+}
+
+/// One target of [`Delegations`] and the methods the caller let the source call on it.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct DelegationRow {
+    target: String,
+    methods: Vec<String>,
 }
 
 /// `GET /apps/{app}/secrets`: each secret the release declares, by name.
@@ -2971,7 +3006,8 @@ pub(super) struct SecretCleared {
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct AppLinkList {
     app: String,
-    links: Vec<LinkRow>,
+    items: Vec<LinkRow>,
+    next: Option<String>,
 }
 
 /// One link of an instance: the reference (`null` fields for one its release no longer names),

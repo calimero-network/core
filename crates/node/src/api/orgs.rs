@@ -15,6 +15,10 @@ const PASSKEYS_COUNTED: usize = 3;
 pub(super) struct MembersQuery {
     #[serde(default)]
     detail: Option<String>,
+    #[serde(default)]
+    cursor: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
 }
 
 /// `GET /orgs/{org}/members?detail=security`: for the organization's owner
@@ -34,6 +38,11 @@ async fn org_members(
     Path(org): Path<String>,
     Query(q): Query<MembersQuery>,
 ) -> ApiResult<Json<MemberSecurityList>> {
+    let page = PageQuery {
+        cursor: q.cursor.clone(),
+        limit: q.limit,
+    };
+    let (limit, after) = (page.limit()?, page.after()?);
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     if q.detail.as_deref() != Some("security") {
@@ -56,10 +65,11 @@ async fn org_members(
                 "only the organization's owner and admins see its members' security",
             ));
         }
-        let members = o
-            .members
-            .iter()
-            .filter(|(m, _)| o.sees_member(&account, m))
+        let seen = o.members.iter().filter(|(m, _)| o.sees_member(&account, m));
+        let (page, next) =
+            crate::report::page_of(seen, after.as_deref(), limit, |(m, _)| (*m).clone());
+        let items = page
+            .into_iter()
             .map(|(m, role)| {
                 let acc = s.accounts.records.get(m);
                 let passkeys = acc.map_or(0, |a| a.passkeys.len());
@@ -91,7 +101,8 @@ async fn org_members(
             .collect();
         Ok(Json(MemberSecurityList {
             org_id: org.clone(),
-            members,
+            items,
+            next,
         }))
     })
 }
@@ -102,7 +113,8 @@ async fn org_members(
 #[serde(rename_all = "camelCase")]
 pub(super) struct MemberSecurityList {
     org_id: String,
-    members: Vec<MemberSecurity>,
+    items: Vec<MemberSecurity>,
+    next: Option<String>,
 }
 
 /// One member of [`MemberSecurityList`].
@@ -172,7 +184,8 @@ pub(super) struct InviteView {
 #[serde(rename_all = "camelCase")]
 pub(super) struct AppTeamList {
     mode: crate::types::OrgMode,
-    app_teams: Vec<AppTeamRow>,
+    items: Vec<AppTeamRow>,
+    next: Option<String>,
 }
 
 /// One app team of [`AppTeamList`].
@@ -253,34 +266,13 @@ pub(crate) async fn create_org(
     Ok(Json(v))
 }
 
-/// The teams, and the members, one `GET /orgs/{org}` answers when it names no `limit`, and the
-/// most it answers with one: as many as an organization may hold teams
-/// (`system::state_caps::MAX_TEAMS_PER_ORG`), so a caller that reads one page reads them all.
-pub(super) const ORG_PAGE_LIMIT: usize = 1_000;
-
-/// `GET /orgs/{org}`'s pages: at most `limit` teams (by id, after `teamsAfter`) and `limit`
-/// members (by account, after `membersAfter`), each page's `next...` the cursor of the next.
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct OrgQuery {
-    #[serde(default)]
-    limit: Option<usize>,
-    #[serde(default)]
-    teams_after: Option<String>,
-    #[serde(default)]
-    members_after: Option<String>,
-}
-
 async fn org_get(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(org): Path<String>,
-    Query(q): Query<OrgQuery>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult {
-    let limit = q.limit.unwrap_or(ORG_PAGE_LIMIT);
-    if limit == 0 || limit > ORG_PAGE_LIMIT {
-        return Err(malformed("limit is 1 to 1000"));
-    }
+    let (limit, after) = (q.limit()?, q.after()?);
     let p = signed_in(&node, &headers).await?;
     p.beyond_instance(&node)?;
     let account = p.account()?;
@@ -314,8 +306,7 @@ async fn org_get(
     if let Some(m) = v.get_mut("allApps").and_then(Value::as_array_mut) {
         m.retain(|a| a.as_str().is_some_and(|a| o.sees_member(&account, a)));
     }
-    let teams_next = page_teams(&mut v, q.teams_after.as_deref(), limit);
-    let members_next = page_members(&mut v, &o, &account, q.members_after.as_deref(), limit);
+    let next = page_members(&mut v, &o, &account, after.as_deref(), limit);
     // Root's mirror holds a placeholder of the organization's metadata, never its value:
     // read from there (its tenant not hosted here in time), the metadata is left out.
     if !node.tenant_holds(&org) && node.sys(|s| s.tenant_groups.contains_key(&org)) {
@@ -349,8 +340,7 @@ async fn org_get(
         let _prev = obj.insert("mode".into(), json!(o.mode()));
         let _prev = obj.insert("releaseApprovers".into(), json!(approvers));
         let _prev = obj.insert("publishes".into(), json!(publishes));
-        let _prev = obj.insert("nextTeamsAfter".into(), json!(teams_next));
-        let _prev = obj.insert("nextMembersAfter".into(), json!(members_next));
+        let _prev = obj.insert("next".into(), json!(next));
         let _prev = obj.insert(
             "newWorkStopped".into(),
             stall.map_or(
@@ -362,21 +352,6 @@ async fn org_get(
     Ok(Json(v))
 }
 
-/// Keeps the page of `teams` after `after`, at most `limit`; the cursor of the next page, if any.
-fn page_teams(v: &mut Value, after: Option<&str>, limit: usize) -> Option<String> {
-    let teams = v.get_mut("teams").and_then(Value::as_object_mut)?;
-    let page: Vec<String> = teams
-        .keys()
-        .filter(|id| after.is_none_or(|after| id.as_str() > after))
-        .take(limit + 1)
-        .cloned()
-        .collect();
-    let next = (page.len() > limit).then(|| page[limit - 1].clone());
-    let kept: BTreeSet<&String> = page.iter().take(limit).collect();
-    teams.retain(|id, _| kept.contains(id));
-    next
-}
-
 /// Keeps the page of the members `account` sees after `after`, at most `limit`, in `members`,
 /// `capabilities`, `memberMetadata` and `allApps`; the cursor of the next page, if any.
 fn page_members(
@@ -386,15 +361,9 @@ fn page_members(
     after: Option<&str>,
     limit: usize,
 ) -> Option<String> {
-    let page: Vec<&String> = o
-        .members
-        .keys()
-        .filter(|m| o.sees_member(account, m))
-        .filter(|m| after.is_none_or(|after| m.as_str() > after))
-        .take(limit + 1)
-        .collect();
-    let next = (page.len() > limit).then(|| page[limit - 1].clone());
-    let kept: BTreeSet<&str> = page.iter().take(limit).map(|m| m.as_str()).collect();
+    let seen = o.members.keys().filter(|m| o.sees_member(account, m));
+    let (page, next) = crate::report::page_of(seen, after, limit, |m| (*m).clone());
+    let kept: BTreeSet<&str> = page.iter().map(|m| m.as_str()).collect();
     for field in ["members", "capabilities", "memberMetadata"] {
         if let Some(m) = v.get_mut(field).and_then(Value::as_object_mut) {
             m.retain(|a, _| kept.contains(a.as_str()));
@@ -1629,7 +1598,9 @@ async fn app_team_list(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(org): Path<String>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<AppTeamList>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     let p = signed_in(&node, &headers).await?;
     p.beyond_instance(&node)?;
     let account = p.account()?;
@@ -1642,12 +1613,16 @@ async fn app_team_list(
             if !p.reads_org(s, o) {
                 return None;
             }
-            let app_teams = o
+            let teams = o
                 .teams
                 .values()
                 .filter_map(|t| Some((t.app_package()?, t)))
                 .filter(|(package, _)| p.bound_app().is_none_or(|b| b == *package))
-                .filter(|(_, t)| role >= OrgRole::Member || o.in_team(&account, &t.team_id))
+                .filter(|(_, t)| role >= OrgRole::Member || o.in_team(&account, &t.team_id));
+            let (page, next) =
+                crate::report::page_of(teams, after.as_deref(), limit, |(_, t)| t.team_id.clone());
+            let items = page
+                .into_iter()
                 .map(|(package, t)| {
                     let count = o
                         .members
@@ -1668,7 +1643,8 @@ async fn app_team_list(
                 .collect();
             Some(AppTeamList {
                 mode: o.mode(),
-                app_teams,
+                items,
+                next,
             })
         })
         .ok_or_else(|| ApiError::not_found("no such organization"))?;
@@ -1914,7 +1890,7 @@ mod answer_tests {
         ] {
             let typed = MemberSecurityList {
                 org_id: "o1".to_owned(),
-                members: vec![MemberSecurity {
+                items: vec![MemberSecurity {
                     account: "alice".to_owned(),
                     name: name.map(str::to_owned),
                     role: OrgRole::Admin,
@@ -1928,6 +1904,7 @@ mod answer_tests {
                     last_active_day: day.map(str::to_owned),
                     sessions: 3,
                 }],
+                next: None,
             };
             let member = json!({
                 "account": "alice",
@@ -1939,7 +1916,10 @@ mod answer_tests {
                 "lastActiveDay": day,
                 "sessions": 3,
             });
-            same(&typed, &json!({ "orgId": "o1", "members": [member] }));
+            same(
+                &typed,
+                &json!({ "orgId": "o1", "items": [member], "next": null }),
+            );
         }
         let quotas = crate::system::Quotas::default();
         same(
@@ -1960,7 +1940,7 @@ mod answer_tests {
             same(
                 &AppTeamList {
                     mode: crate::types::OrgMode::Shared,
-                    app_teams: vec![AppTeamRow {
+                    items: vec![AppTeamRow {
                         package: "p1".to_owned(),
                         team_id: "t1".to_owned(),
                         name: "P1".to_owned(),
@@ -1970,8 +1950,9 @@ mod answer_tests {
                         member: true,
                         manages: false,
                     }],
+                    next: None,
                 },
-                &json!({ "mode": crate::types::OrgMode::Shared, "appTeams": [json!({
+                &json!({ "mode": crate::types::OrgMode::Shared, "items": [json!({
                     "package": "p1",
                     "teamId": "t1",
                     "name": "P1",
@@ -1980,7 +1961,7 @@ mod answer_tests {
                     "defaultCapabilities": caps,
                     "member": true,
                     "manages": false,
-                })] }),
+                })], "next": null }),
             );
         }
     }

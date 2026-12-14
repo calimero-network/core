@@ -329,37 +329,22 @@ pub enum MetadataCmd {
     },
 }
 
-/// An organization's record (`GET /orgs/{org}`), its teams and members read page by page until
-/// the node names no next page (`nextTeamsAfter`, `nextMembersAfter`).
+/// An organization's record (`GET /orgs/{org}`), its members read page by page until the node
+/// names no next page (`next`; every page holds all its teams).
 pub async fn org(env: &Env, namespace: &str) -> eyre::Result<Org> {
     let orgs = env.client.orgs();
-    let mut whole = orgs.get(namespace, None, None, None).await?;
-    let (mut teams_after, mut members_after) = (
-        whole.next_teams_after.clone().flatten(),
-        whole.next_members_after.clone().flatten(),
-    );
-    while teams_after.is_some() || members_after.is_some() {
-        // A list already read whole is asked past every id (ids are ASCII), so it answers none.
-        let page = orgs
-            .get(
-                namespace,
-                None,
-                teams_after.as_deref().or(Some("\u{10ffff}")),
-                members_after.as_deref().or(Some("\u{10ffff}")),
-            )
-            .await?;
-        whole.teams.extend(page.teams);
+    let mut whole = orgs.get(namespace, None, None).await?;
+    while let Some(next) = whole.next.take().flatten() {
+        let page = orgs.get(namespace, Some(&next), None).await?;
         whole.members.extend(page.members);
         whole.capabilities.extend(page.capabilities);
         whole.member_metadata.extend(page.member_metadata);
         if let Some(more) = page.all_apps {
             whole.all_apps.get_or_insert_with(Vec::new).extend(more);
         }
-        teams_after = page.next_teams_after.flatten();
-        members_after = page.next_members_after.flatten();
+        whole.next = page.next;
     }
-    whole.next_teams_after = None;
-    whole.next_members_after = None;
+    whole.next = None;
     Ok(whole)
 }
 
@@ -432,11 +417,18 @@ pub async fn run(cmd: NamespaceCmd, env: &Env) -> eyre::Result<Value> {
         NamespaceCmd::Members(MembersCmd::List {
             namespace,
             security: true,
-        }) => to_json(
-            &orgs
-                .members(&namespace, Some(OrgMembersDetail::Security))
-                .await?,
-        )?,
+        }) => {
+            let security = || Some(OrgMembersDetail::Security);
+            let mut whole = orgs.members(&namespace, security(), None, None).await?;
+            while let Some(next) = whole.next.take() {
+                let page = orgs
+                    .members(&namespace, security(), Some(&next), None)
+                    .await?;
+                whole.items.extend(page.items);
+                whole.next = page.next;
+            }
+            to_json(&whole)?
+        }
         NamespaceCmd::Members(MembersCmd::Add {
             namespace,
             account,

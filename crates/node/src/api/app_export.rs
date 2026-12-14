@@ -7,7 +7,7 @@ use std::path::Path as FsPath;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::{get, post};
@@ -433,17 +433,21 @@ async fn export_log(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(app_id): Path<String>,
+    Query(q): Query<super::PageQuery>,
 ) -> ApiResult<Json<BytesEgressLog>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     let (_p, app) = manager(&node, &headers, &app_id, "reads its export log").await?;
     let EgressState {
         export_rows,
         export_totals,
         ..
     } = node.bytes_egress_strong(&app, true).await?;
-    Ok(Json(BytesEgressLog {
-        rows: export_rows,
-        totals: export_totals,
-    }))
+    Ok(Json(BytesEgressLog::page(
+        export_rows,
+        export_totals,
+        after.as_deref(),
+        limit,
+    )))
 }
 
 /// Clears the plaintext state segments exports under way left in `data_dir`: nothing runs yet.

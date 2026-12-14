@@ -1079,24 +1079,23 @@ pub(super) struct OperatorSecretChange {
 async fn ops_secrets(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<OperatorSecretList>> {
     operator(&node, &headers)?;
+    let (limit, after) = (q.limit()?, q.after()?);
     let _caught_up = node.sys_fresh().await;
-    Ok(Json(node.sys(|s| {
-        OperatorSecretList {
-            secrets: s
-                .deployments
+    let (items, next) = node.sys(|s| {
+        report::page_of(
+            s.deployments
                 .operator_secrets
                 .iter()
-                .map(|(name, secret)| {
-                    (
-                        name.clone(),
-                        crate::system::OperatorSecretView::of(name, secret),
-                    )
-                })
-                .collect(),
-        }
-    })))
+                .map(|(name, secret)| crate::system::OperatorSecretView::of(name, secret)),
+            after.as_deref(),
+            limit,
+            |v: &crate::system::OperatorSecretView| v.name.clone(),
+        )
+    });
+    Ok(Json(OperatorSecretList { items, next }))
 }
 
 /// One of the operator's secrets: its fingerprint and scope, never its value.
@@ -1185,19 +1184,21 @@ async fn ops_secret_grants(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(name): Path<String>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<OperatorSecretGrants>> {
     operator(&node, &headers)?;
+    let (limit, after) = (q.limit()?, q.after()?);
     let _caught_up = node.sys_fresh().await;
-    node.sys(|s| {
-        s.deployments
-            .operator_secrets
-            .get(&name)
-            .map(|o| OperatorSecretGrants {
-                grants: o.grants.iter().cloned().map(String::from).collect(),
-            })
-    })
-    .map(Json)
-    .ok_or_else(|| crate::node::rejected(crate::system::NO_OPERATOR_SECRET))
+    let grants: BTreeSet<String> = node
+        .sys(|s| {
+            s.deployments
+                .operator_secrets
+                .get(&name)
+                .map(|o| o.grants.iter().cloned().map(String::from).collect())
+        })
+        .ok_or_else(|| crate::node::rejected(crate::system::NO_OPERATOR_SECRET))?;
+    let (items, next) = report::page_of(grants, after.as_deref(), limit, String::clone);
+    Ok(Json(OperatorSecretGrants { items, next }))
 }
 
 /// What each grantee of the operator's secret `name`, and every run that carried it in all
@@ -1210,42 +1211,41 @@ async fn ops_secret_usage(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(name): Path<String>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<OperatorSecretUsage>> {
     operator(&node, &headers)?;
+    let (limit, after) = (q.limit()?, q.after()?);
     let _caught_up = node.sys_fresh().await;
     let month = crate::system::utc_month(now_secs());
-    node.sys(|s| {
-        s.deployments
-            .operator_secrets
-            .get(&name)
-            .map(|o| OperatorSecretUsage {
-                month,
-                limits: o.limits.clone(),
-                total: {
-                    let used = s.secret_use(&name, None, month);
-                    GranteeUsage {
-                        requests: used.requests,
-                        units: used.units,
-                    }
-                },
-                grantees: o
-                    .grants
-                    .iter()
-                    .map(|g| {
-                        let used = s.secret_use(&name, Some(g), month);
-                        (
-                            String::from(g.clone()),
-                            GranteeUsage {
-                                requests: used.requests,
-                                units: used.units,
-                            },
-                        )
-                    })
-                    .collect(),
-            })
-    })
-    .map(Json)
-    .ok_or_else(|| crate::node::rejected(crate::system::NO_OPERATOR_SECRET))
+    let (limits, total, grantees) = node
+        .sys(|s| {
+            let o = s.deployments.operator_secrets.get(&name)?;
+            let spent = |grantee: Option<&_>| {
+                let used = s.secret_use(&name, grantee, month);
+                GranteeUsage {
+                    requests: used.requests,
+                    units: used.units,
+                }
+            };
+            let grantees: Vec<GranteeUsageItem> = o
+                .grants
+                .iter()
+                .map(|g| (String::from(g.clone()), spent(Some(g))))
+                .collect::<BTreeMap<_, _>>()
+                .into_iter()
+                .map(|(grantee, usage)| GranteeUsageItem { grantee, usage })
+                .collect();
+            Some((o.limits.clone(), spent(None), grantees))
+        })
+        .ok_or_else(|| crate::node::rejected(crate::system::NO_OPERATOR_SECRET))?;
+    let (items, next) = report::page_of(grantees, after.as_deref(), limit, |g| g.grantee.clone());
+    Ok(Json(OperatorSecretUsage {
+        month,
+        limits,
+        total,
+        items,
+        next,
+    }))
 }
 
 /// Grant the operator's secret `name` to `grantee` (`app:<id>`, `org:<id>`, which need not
@@ -1568,16 +1568,18 @@ impl PriceTableView {
     }
 }
 
-/// `GET /ops/secrets`: the operator's secrets by name, never a value.
+/// `GET /ops/secrets`: a page of the operator's secrets by name, never a value.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct OperatorSecretList {
-    secrets: BTreeMap<String, crate::system::OperatorSecretView>,
+    items: Vec<crate::system::OperatorSecretView>,
+    next: Option<String>,
 }
 
 /// `GET /ops/secrets/{name}/grants`: whom it is granted to.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct OperatorSecretGrants {
-    grants: BTreeSet<String>,
+    items: Vec<String>,
+    next: Option<String>,
 }
 
 /// `GET /ops/secrets/{name}/usage`: what each grantee spent this month, and the limits.
@@ -1589,7 +1591,16 @@ pub(super) struct OperatorSecretUsage {
     limits: crate::system::SecretLimits,
     /// What every run that carried the secret spent, whatever grant reached it.
     total: GranteeUsage,
-    grantees: BTreeMap<String, GranteeUsage>,
+    items: Vec<GranteeUsageItem>,
+    next: Option<String>,
+}
+
+/// One grantee of [`OperatorSecretUsage`] and what it spent.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct GranteeUsageItem {
+    grantee: String,
+    #[serde(flatten)]
+    usage: GranteeUsage,
 }
 
 /// What one grantee spent with an operator's secret in a month.

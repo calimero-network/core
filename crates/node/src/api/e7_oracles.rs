@@ -48,7 +48,8 @@ fn calls_answer_as_before() {
     writes_as_before::<crate::node::RunList>(&json!({ "items": [], "next": null }));
     writes_as_before::<crate::component::XcallsReport>(&json!({
         "pending": 2,
-        "deadLetters": [{ "seq": 1, "app": "b", "method": "m", "reason": "gone", "atMs": 5 }],
+        "items": [{ "seq": 1, "app": "b", "method": "m", "reason": "gone", "atMs": 5 }],
+        "next": null,
     }));
 }
 
@@ -148,7 +149,7 @@ fn app_answers_answer_as_before() {
         &json!({ "source": "a1", "target": "a2", "methods": ["m"] }),
     );
     writes_as_before::<super::apps::Delegations>(
-        &json!({ "source": "a1", "delegations": { "a2": ["m"] } }),
+        &json!({ "source": "a1", "items": [{ "target": "a2", "methods": ["m"] }], "next": null }),
     );
     // The row as the handler built it: the declared fields, the optional ones appended, then
     // the instance's own value's.
@@ -171,7 +172,9 @@ fn app_answers_answer_as_before() {
         "app": "a2", "version": "1.0.0", "inRange": true });
     let gone = json!({ "name": "old", "package": null, "range": null, "mode": null,
         "app": "a3", "version": null, "inRange": null });
-    writes_as_before::<super::apps::AppLinkList>(&json!({ "app": "a1", "links": [link, gone] }));
+    writes_as_before::<super::apps::AppLinkList>(
+        &json!({ "app": "a1", "items": [link, gone], "next": null }),
+    );
     writes_as_before::<crate::system::AppMoved>(&json!({
         "appId": "a1", "from": "o1", "org": "o2", "grants": [{ "kind": "org" }],
         "created": true, "added": ["b"], "revokedInvites": 0,
@@ -287,7 +290,8 @@ fn ops_answers_answer_as_before() {
     writes_as_before::<super::ops::BackupWritten>(&json!({ "written": 3 }));
     writes_as_before::<super::origins::ServedOrigins>(&json!({
         "fresh": true,
-        "origins": [{ "origin": "https://a.b", "host": "a.b", "label": "p", "addedAt": "2026-11-25T00:00:00Z" }],
+        "items": [{ "origin": "https://a.b", "host": "a.b", "label": "p", "addedAt": "2026-11-25T00:00:00Z" }],
+        "next": null,
     }));
     writes_as_before::<super::account_proof::ReceiptKey>(
         &json!({ "node": 2, "key": "ab", "release": null, "attestedAt": 5 }),
@@ -346,8 +350,10 @@ fn outbound_log_answers_as_before() {
     writes_as_before::<calimero_outbound::AuditEntry>(&refused);
     for partial in [false, true] {
         writes_as_before::<crate::node::OutboundLog>(
-            &json!({ "entries": [refused.clone(), sent.clone()], "partial": partial }),
+            &json!({ "items": [refused.clone(), sent.clone()], "next": null, "partial": partial }),
         );
-        writes_as_before::<crate::node::OutboundLog>(&json!({ "entries": [], "partial": partial }));
+        writes_as_before::<crate::node::OutboundLog>(
+            &json!({ "items": [], "next": null, "partial": partial }),
+        );
     }
 }

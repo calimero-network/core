@@ -5659,7 +5659,12 @@ impl Node {
     /// this node, newest first, at most [`calimero_outbound::MAX_AUDIT_ENTRIES`].
     /// Each node keeps the requests its own runs made, so a leader change splits
     /// an instance's requests across nodes; `partial` says a replica did not answer.
-    pub async fn outbound_log(&self, app: &AppRecord) -> OutboundLog {
+    pub async fn outbound_log(
+        &self,
+        app: &AppRecord,
+        after: Option<&str>,
+        limit: usize,
+    ) -> OutboundLog {
         let mut entries = self.outbound_audit.entries(&app.app_id);
         let mut partial = false;
         let body = json!({ "app": app.app_id });
@@ -5689,7 +5694,24 @@ impl Node {
         }
         entries.sort_by_key(|e| core::cmp::Reverse(e.at_ms));
         entries.truncate(calimero_outbound::MAX_AUDIT_ENTRIES);
-        OutboundLog { entries, partial }
+        // Entries of one millisecond are told apart by their place among them.
+        let mut keyed = Vec::with_capacity(entries.len());
+        let mut tie = (u64::MAX, 0_u64);
+        for e in entries {
+            tie = if tie.0 == e.at_ms {
+                (tie.0, tie.1 + 1)
+            } else {
+                (e.at_ms, 0)
+            };
+            keyed.push((format!("{:020}:{:020}", u64::MAX - e.at_ms, tie.1), e));
+        }
+        let (page, next) = crate::report::page_of(keyed, after, limit, |(k, _)| k.clone());
+        let items = page.into_iter().map(|(_, e)| e).collect();
+        OutboundLog {
+            items,
+            next,
+            partial,
+        }
     }
 
     /// This node as the `Arc` it lives in, for work that outlives a borrowed request.
@@ -7567,8 +7589,9 @@ mod group_progress_tests {
 /// newest first, merged from this node and each replica (`partial`: one did not answer).
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub struct OutboundLog {
-    /// At most `MAX_AUDIT_ENTRIES`, newest first.
-    pub entries: Vec<calimero_outbound::AuditEntry>,
+    /// A page of the newest `MAX_AUDIT_ENTRIES`, newest first.
+    pub items: Vec<calimero_outbound::AuditEntry>,
+    pub next: Option<String>,
     /// A replica did not answer, so some of its runs' requests may be missing.
     pub partial: bool,
 }

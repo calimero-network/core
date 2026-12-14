@@ -510,7 +510,15 @@ pub async fn release(a: &crate::make::ReleaseArgs, env: &Env) -> eyre::Result<Va
 async fn origins(cmd: OriginsCmd, env: &Env) -> eyre::Result<Value> {
     let packages = env.client.packages();
     Ok(match cmd {
-        OriginsCmd::List { package } => to_json(&packages.origins_list(&package).await?)?,
+        OriginsCmd::List { package } => {
+            let mut whole = packages.origins_list(&package, None, None).await?;
+            while let Some(next) = whole.next.take() {
+                let page = packages.origins_list(&package, Some(&next), None).await?;
+                whole.items.extend(page.items);
+                whole.next = page.next;
+            }
+            to_json(&whole)?
+        }
         OriginsCmd::Add {
             package,
             origin,

@@ -1489,12 +1489,15 @@ impl AppMachine {
             .collect()
     }
 
-    /// The app's xcalls as `GET /apps/{app}/xcalls` answers them: the messages
-    /// waiting in its outbox and its dead letters, oldest first.
+    /// The app's xcalls as `GET /apps/{app}/xcalls` reads them from a replica: the
+    /// messages waiting in its outbox and its dead letters, oldest first, the first
+    /// numbered `dead_first`.
     #[must_use]
     pub fn xcalls_report(&self) -> Value {
-        json!(XcallsReport {
-            pending: self.state.component.head.xcall.pending(),
+        let head = &self.state.component.head.xcall;
+        json!(ReplicaXcalls {
+            pending: head.pending(),
+            dead_first: head.dead_first,
             dead_letters: self.dead_letters(),
         })
     }
@@ -2618,12 +2621,37 @@ pub fn embedded_abi(component: &[u8]) -> Option<Value> {
     None
 }
 
-/// `GET /apps/{app}/xcalls`: messages waiting, and those never delivered.
+/// What a replica answers `internal/xcalls`: messages waiting, and those never delivered.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplicaXcalls {
+    pending: u64,
+    #[serde(default)]
+    dead_first: u64,
+    dead_letters: Vec<xcall::DeadLetter>,
+}
+
+/// `GET /apps/{app}/xcalls`: messages waiting, and a page of those never delivered, oldest first.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct XcallsReport {
     pending: u64,
-    dead_letters: Vec<xcall::DeadLetter>,
+    items: Vec<xcall::DeadLetter>,
+    next: Option<String>,
+}
+
+impl ReplicaXcalls {
+    /// The page of dead letters after the cursor key `after`.
+    pub fn page(self, after: Option<&str>, limit: usize) -> XcallsReport {
+        let numbered = (self.dead_first..).zip(self.dead_letters);
+        let (page, next) =
+            crate::report::page_of(numbered, after, limit, |(n, _)| format!("{n:020}"));
+        XcallsReport {
+            pending: self.pending,
+            items: page.into_iter().map(|(_, d)| d).collect(),
+            next,
+        }
+    }
 }
 
 #[cfg(test)]

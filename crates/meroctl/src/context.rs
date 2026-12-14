@@ -549,11 +549,25 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
             to_json(&apps.storage(&env.app(&context).await?).await?)?
         }
         ContextCmd::OutboundLog { context } => {
-            to_json(&apps.outbound_log(&env.app(&context).await?).await?)?
+            let app = env.app(&context).await?;
+            let mut whole = apps.outbound_log(&app, None, None).await?;
+            while let Some(next) = whole.next.take() {
+                let page = apps.outbound_log(&app, Some(&next), None).await?;
+                whole.items.extend(page.items);
+                whole.next = page.next;
+            }
+            to_json(&whole)?
         }
         ContextCmd::Abi { context } => to_json(&apps.abi(&env.app(&context).await?).await?)?,
         ContextCmd::Origins(InstanceOriginsCmd::List { context }) => {
-            to_json(&apps.origins(&env.app(&context).await?).await?)?
+            let app = env.app(&context).await?;
+            let mut whole = apps.origins(&app, None, None).await?;
+            while let Some(next) = whole.next.take() {
+                let page = apps.origins(&app, Some(&next), None).await?;
+                whole.items.extend(page.items);
+                whole.next = page.next;
+            }
+            to_json(&whole)?
         }
         ContextCmd::Origins(InstanceOriginsCmd::Add {
             context,

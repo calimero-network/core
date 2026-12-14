@@ -291,7 +291,9 @@ async fn deployer_revoke(
 async fn deployer_list(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<DeployerList>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     if operator(&node, &headers).is_err() {
         let p = signed_in(&node, &headers).await?;
         p.beyond_instance(&node)?;
@@ -314,24 +316,28 @@ async fn deployer_list(
     }
     Ok(Json(node.sys(|s| {
         let g = s.governance();
-        let grants = s
-            .deployments
-            .deployers
-            .iter()
-            .map(|(key, grant)| DeployerGrantView {
-                key: key.clone(),
-                deployer: Deployer::from_key(key),
-                until: grant.until.map(crate::system::rfc3339),
-                until_secs: grant.until,
-                granted_at: crate::system::rfc3339(grant.granted_at),
-                granted_by: grant.granted_by.clone(),
-            })
-            .collect();
+        let (items, next) = report::page_of(
+            s.deployments
+                .deployers
+                .iter()
+                .map(|(key, grant)| DeployerGrantView {
+                    key: key.clone(),
+                    deployer: Deployer::from_key(key),
+                    until: grant.until.map(crate::system::rfc3339),
+                    until_secs: grant.until,
+                    granted_at: crate::system::rfc3339(grant.granted_at),
+                    granted_by: grant.granted_by.clone(),
+                }),
+            after.as_deref(),
+            limit,
+            |g: &DeployerGrantView| g.key.clone(),
+        );
         DeployerList {
             deployments: g.deployments,
             deployers: g.deployers,
             owner: s.deployments.cluster_owner.clone(),
-            grants,
+            items,
+            next,
         }
     })))
 }
@@ -461,7 +467,8 @@ pub(super) struct DeployerList {
     deployments: crate::system::Deployments,
     deployers: crate::system::Deployers,
     owner: Option<Deployer>,
-    grants: Vec<DeployerGrantView>,
+    items: Vec<DeployerGrantView>,
+    next: Option<String>,
 }
 
 /// One grant of [`DeployerList`]: `until` RFC 3339, `untilSecs` Unix seconds.
@@ -622,7 +629,8 @@ pub(super) struct SecretDeclarer {
 #[serde(rename_all = "camelCase")]
 pub(super) struct DeploymentOrgs {
     deployment: String,
-    orgs: Vec<DeploymentCustomer>,
+    items: Vec<DeploymentCustomer>,
+    next: Option<String>,
     outside_orgs: u64,
 }
 
@@ -1306,7 +1314,9 @@ async fn deployment_orgs(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(id): Path<String>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<DeploymentOrgs>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     let p = signed_in(&node, &headers).await?;
     p.unbound()?;
     let d = managed_deployment(&node, &p, &id).await?;
@@ -1336,7 +1346,9 @@ async fn deployment_orgs(
                 }
             }
         }
-        let orgs = orgs
+        let (page, next) =
+            crate::report::page_of(orgs, after.as_deref(), limit, |(org, _)| (*org).to_owned());
+        let items = page
             .into_iter()
             .map(|(org, c)| {
                 // Counts only: how many people, and how many were active in
@@ -1367,7 +1379,8 @@ async fn deployment_orgs(
             .collect();
         DeploymentOrgs {
             deployment: id.clone(),
-            orgs,
+            items,
+            next,
             outside_orgs: 0,
         }
     })))
@@ -1438,7 +1451,7 @@ mod answer_tests {
                 deployments: crate::system::Deployments::Granted,
                 deployers: crate::system::Deployers::Owner,
                 owner: None,
-                grants: vec![DeployerGrantView {
+                items: vec![DeployerGrantView {
                     key: "account:alice".to_owned(),
                     deployer: Deployer::from_key("account:alice"),
                     until: until.map(crate::system::rfc3339),
@@ -1446,6 +1459,7 @@ mod answer_tests {
                     granted_at: crate::system::rfc3339(7),
                     granted_by: "operator".to_owned(),
                 }],
+                next: None,
             };
             let grant = json!({
                 "key": "account:alice",
@@ -1459,7 +1473,8 @@ mod answer_tests {
                 "deployments": crate::system::Deployments::Granted,
                 "deployers": crate::system::Deployers::Owner,
                 "owner": Option::<Deployer>::None,
-                "grants": [grant],
+                "items": [grant],
+                "next": null,
             });
             same(&typed, &before);
         }
@@ -1657,7 +1672,7 @@ mod answer_tests {
         same(
             &DeploymentOrgs {
                 deployment: "d1".to_owned(),
-                orgs: vec![DeploymentCustomer {
+                items: vec![DeploymentCustomer {
                     org_id: "o2".to_owned(),
                     name: Some("Customer".to_owned()),
                     member_count: count,
@@ -1669,9 +1684,10 @@ mod answer_tests {
                     }],
                     first_created_at: crate::system::rfc3339(4),
                 }],
+                next: None,
                 outside_orgs: 1,
             },
-            &json!({ "deployment": "d1", "orgs": [json!({
+            &json!({ "deployment": "d1", "items": [json!({
                 "orgId": "o2",
                 "name": Some("Customer"),
                 "memberCount": count,
@@ -1679,7 +1695,7 @@ mod answer_tests {
                 "instances": instances,
                 "apps": [json!({ "app": "kv", "version": "1.0.0" })],
                 "firstCreatedAt": crate::system::rfc3339(4),
-            })], "outsideOrgs": 1_u64 }),
+            })], "next": null, "outsideOrgs": 1_u64 }),
         );
     }
 }

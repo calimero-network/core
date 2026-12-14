@@ -559,7 +559,8 @@ pub struct AppInviteView {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppLinkList {
     pub app: String,
-    pub links: Vec<LinkRow>,
+    pub items: Vec<LinkRow>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -849,11 +850,21 @@ pub struct DelegationMade {
     pub extra: Map<String, Value>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DelegationsItemsItem {
+    pub target: String,
+    pub methods: Vec<String>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// `GET /apps/{app}/delegations`: what the caller lets `source` do as them, by target.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Delegations {
     pub source: String,
-    pub delegations: BTreeMap<String, Vec<String>>,
+    pub items: Vec<DelegationsItemsItem>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1275,10 +1286,11 @@ pub struct OpsPools {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /ops/secrets`: the operator's secrets by name, never a value.
+/// `GET /ops/secrets`: a page of the operator's secrets by name, never a value.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OperatorSecretList {
-    pub secrets: BTreeMap<String, OperatorSecretView>,
+    pub items: Vec<OperatorSecretView>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1337,7 +1349,8 @@ pub struct OperatorSecretUsageTotal {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct OperatorSecretUsageGranteesValue {
+pub struct OperatorSecretUsageItemsItem {
+    pub grantee: String,
     pub requests: u64,
     pub units: BTreeMap<String, u64>,
     /// The fields this client does not name, as the node sent them.
@@ -1345,22 +1358,24 @@ pub struct OperatorSecretUsageGranteesValue {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /ops/secrets/{name}/usage`: the UTC month (`yyyymm`), the secret's limits, what every run that carried it spent that month (`total`) and what each grantee spent, as the system log holds them.
+/// `GET /ops/secrets/{name}/usage`: the UTC month (`yyyymm`), the secret's limits, what every run that carried it spent that month (`total`) and a page of what each grantee spent, as the system log holds them.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OperatorSecretUsage {
     pub month: u64,
     pub limits: SecretLimits,
     pub total: OperatorSecretUsageTotal,
-    pub grantees: BTreeMap<String, OperatorSecretUsageGranteesValue>,
+    pub items: Vec<OperatorSecretUsageItemsItem>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
-/// `GET /ops/secrets/{name}/grants`: the instances, organizations and deployments it is granted to (`app:<id>`, `org:<id>`, `deployment:<id>`).
+/// `GET /ops/secrets/{name}/grants`: a page of the instances, organizations and deployments it is granted to (`app:<id>`, `org:<id>`, `deployment:<id>`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OperatorSecretGrants {
-    pub grants: Vec<String>,
+    pub items: Vec<String>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1626,7 +1641,7 @@ pub struct SecretSet {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct ServedOriginsOriginsItem {
+pub struct ServedOriginsItemsItem {
     pub origin: String,
     pub host: String,
     pub label: String,
@@ -1637,11 +1652,12 @@ pub struct ServedOriginsOriginsItem {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /ops/served-origins`: the origins the operator serves frontends on, each with its host, its package's label and when it was added (RFC 3339).
+/// `GET /ops/served-origins`: a page of the origins the operator serves frontends on, each with its host, its package's label and when it was added (RFC 3339).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ServedOrigins {
     pub fresh: bool,
-    pub origins: Vec<ServedOriginsOriginsItem>,
+    pub items: Vec<ServedOriginsItemsItem>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2091,12 +2107,12 @@ pub struct WatchAdded {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /apps/{app}/xcalls`: messages waiting, and those never delivered.
+/// `GET /apps/{app}/xcalls`: messages waiting, and a page of those never delivered, oldest first.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct XcallsReport {
     pub pending: u64,
-    #[serde(rename = "deadLetters")]
-    pub dead_letters: Vec<DeadLetter>,
+    pub items: Vec<DeadLetter>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2130,7 +2146,7 @@ pub struct BytesEgress {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct BytesEgressLogRowsItem {
+pub struct BytesEgressLogItemsItem {
     pub seq: u64,
     pub refs: Vec<String>,
     #[serde(rename = "refCount")]
@@ -2156,10 +2172,11 @@ pub struct BytesEgressLogTotals {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the instance (neither the owner, a member, nor a caller its grants admit), oldest first (`GET /apps/{app}/export/log` answers the same shape for the exports of the owner and members, each row one export, with `whole` set on a whole-app export's): `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower.
+/// `GET /apps/{app}/egress/bytes/log`: a page of the last 1,000 rows of streams to callers outside the instance (neither the owner, a member, nor a caller its grants admit), oldest first (`GET /apps/{app}/export/log` answers the same shape for the exports of the owner and members, each row one export, with `whole` set on a whole-app export's): `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of the rows does not lower.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BytesEgressLog {
-    pub rows: Vec<BytesEgressLogRowsItem>,
+    pub items: Vec<BytesEgressLogItemsItem>,
+    pub next: Option<String>,
     pub totals: BytesEgressLogTotals,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
@@ -2474,7 +2491,8 @@ pub struct InviteRedeemed {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OriginList {
     pub package: String,
-    pub origins: Vec<PackageOrigin>,
+    pub items: Vec<PackageOrigin>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2484,7 +2502,8 @@ pub struct OriginList {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppOriginList {
     pub app: String,
-    pub origins: Vec<PackageOrigin>,
+    pub items: Vec<PackageOrigin>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2582,7 +2601,8 @@ pub struct SignUpInviteList {
     pub sign_up: SignUpState,
     #[serde(rename = "runBy")]
     pub run_by: SignUpInviteListRunBy,
-    pub invites: Vec<SignUpInvite>,
+    pub items: Vec<SignUpInvite>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -3020,8 +3040,8 @@ impl<'de> Deserialize<'de> for AppTeamListMode {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AppTeamList {
     pub mode: AppTeamListMode,
-    #[serde(rename = "appTeams")]
-    pub app_teams: Vec<AppTeamRow>,
+    pub items: Vec<AppTeamRow>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -3176,13 +3196,14 @@ impl<'de> Deserialize<'de> for DeployerListDeployers {
     }
 }
 
-/// `GET /deployers`: the cluster's deployment rules, its owner and every grant.
+/// `GET /deployers`: the cluster's deployment rules, its owner and a page of its grants.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeployerList {
     pub deployments: DeployerListDeployments,
     pub deployers: DeployerListDeployers,
     pub owner: Option<Deployer>,
-    pub grants: Vec<DeployerGrantView>,
+    pub items: Vec<DeployerGrantView>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -3342,7 +3363,8 @@ pub struct DeploymentList {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DeploymentOrgs {
     pub deployment: String,
-    pub orgs: Vec<DeploymentCustomer>,
+    pub items: Vec<DeploymentCustomer>,
+    pub next: Option<String>,
     #[serde(rename = "outsideOrgs")]
     pub outside_orgs: u64,
     /// The fields this client does not name, as the node sent them.
@@ -3445,7 +3467,8 @@ pub struct OrgDeleted {
 pub struct MemberSecurityList {
     #[serde(rename = "orgId")]
     pub org_id: String,
-    pub members: Vec<MemberSecurity>,
+    pub items: Vec<MemberSecurity>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -5142,10 +5165,11 @@ pub struct OutboundAuditEntry {
     pub extra: Map<String, Value>,
 }
 
-/// An instance's outbound requests, newest first (`entries`), merged from every replica; `partial`: a replica did not answer, so its runs' requests may be missing.
+/// An instance's outbound requests, newest first (`items`), merged from every replica; `partial`: a replica did not answer, so its runs' requests may be missing.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OutboundLog {
-    pub entries: Vec<OutboundAuditEntry>,
+    pub items: Vec<OutboundAuditEntry>,
+    pub next: Option<String>,
     pub partial: bool,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
@@ -5593,11 +5617,30 @@ pub struct OutboundApproved {
     pub extra: Map<String, Value>,
 }
 
-/// The packages the operator manages, by name, with the signer (`did:key`) it manages each as.
+/// What `POST /ops/managed-packages` answers: the packages the operator manages, by name, with the signer (`did:key`) it manages each as.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ManagedPackages {
     #[serde(rename = "managedPackages")]
     pub managed_packages: BTreeMap<String, String>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ManagedPackageListItemsItem {
+    pub package: String,
+    pub signer: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /ops/managed-packages`: a page of the packages the operator manages, by name, with the signer (`did:key`) it manages each as.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ManagedPackageList {
+    pub items: Vec<ManagedPackageListItemsItem>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -6359,20 +6402,12 @@ pub struct Org {
         with = "crate::route::present"
     )]
     pub new_work_stopped: Option<Option<OrgNewWorkStopped>>,
-    #[serde(rename = "nextTeamsAfter")]
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         with = "crate::route::present"
     )]
-    pub next_teams_after: Option<Option<String>>,
-    #[serde(rename = "nextMembersAfter")]
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        with = "crate::route::present"
-    )]
-    pub next_members_after: Option<Option<String>>,
+    pub next: Option<Option<String>>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

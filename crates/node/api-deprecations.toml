@@ -385,3 +385,48 @@ why = "GET /orgs/{org}/updates answers { org, policy, items, next }; its list wa
 field = "invites"
 pr = 6093
 why = "GET /orgs/{org}/invites and GET /apps/{app}/invites answer { items, next }; their list was `invites`"
+
+[[cutover]]
+field = "grantees"
+pr = 6093
+why = "GET /ops/secrets/{name}/usage answers { month, limits, total, items, next }; its per-grantee map was `grantees`"
+
+[[cutover]]
+field = "origins"
+pr = 6093
+why = "GET /ops/served-origins answers { fresh, items, next }; its list was `origins`"
+
+[[cutover]]
+field = "appTeams"
+pr = 6093
+why = "GET /orgs/{org}/app-teams answers { mode, items, next }; its list was `appTeams`"
+
+[[cutover]]
+field = "deadLetters"
+pr = 6093
+why = "GET /apps/{app}/xcalls answers { pending, items, next }; its list was `deadLetters`"
+
+[[cutover]]
+field = "teamsAfter"
+pr = 6093
+why = "GET /orgs/{org} pages its members by `cursor` and `limit`; the `teamsAfter` parameter is gone, as every page holds all the teams"
+
+[[cutover]]
+field = "membersAfter"
+pr = 6093
+why = "GET /orgs/{org} pages its members by `cursor` and `limit`; the `membersAfter` parameter is gone"
+
+[[cutover]]
+field = "nextTeamsAfter"
+pr = 6093
+why = "GET /orgs/{org} names the next page of its members as `next`; `nextTeamsAfter` is gone, as every page holds all the teams"
+
+[[cutover]]
+field = "nextMembersAfter"
+pr = 6093
+why = "GET /orgs/{org} names the next page of its members as `next`; its `nextMembersAfter` is gone"
+
+[[cutover]]
+field = "delegations"
+pr = 6093
+why = "GET /apps/{app}/delegations answers { source, items, next }, each item { target, methods }; its map was `delegations`"
