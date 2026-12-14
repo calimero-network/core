@@ -27,7 +27,7 @@ which version it is, and how a change that cannot keep it is declared.
 | Surface | Version now | Where it is declared | Who reads it |
 | --- | --- | --- | --- |
 | Node release (`merod`, `meroctl`, the SDK) | `1.0.0`, cut `1.0.0-rc.46` | the release `X.Y.Z` in `[workspace.metadata.workspaces] version` in `Cargo.toml`; each cut is named `X.Y.Z-rc.N` by `release.yml` ([RELEASING.md](https://github.com/calimero-network/core/blob/master/RELEASING.md#how-a-release-is-cut)); `--version` prints the cut as build metadata, `1.0.0+rc.46` | mdma (`release_compat`), the attestation (`--min-release`), a bundle's `minRuntimeVersion` |
-| App world (WIT) | `calimero:app@1.0.8` | `crates/app-wit/wit/calimero-app.wit` | The engine: a component importing `calimero:app/*@1.0.z` with `z` up to the world's links; anything else is refused at install |
+| App world (WIT) | `calimero:app@1.1.0` | `crates/app-wit/wit/calimero-app.wit` | The engine: a component importing `calimero:app/*@1.1.z` with `z` up to the world's links; anything else is refused at install |
 | App ABI | `abiVersion` 1 | the SDK's `ABI_VERSION` (`crates/sdk-macros`), the host's `SUPPORTED_ABI_VERSIONS` (`crates/app-host`) | The host, when it loads a component's ABI |
 | App package (`.mpk`) | manifest `version` `1.0`, `minRuntimeVersion` | the bundle's `manifest.json` (`crates/bundle`) | The node at install: it refuses a package whose `minRuntimeVersion` is above its release |
 | Node API | none in the path | the routes of `crates/node/src/api.rs` and `api/`; deprecations in `crates/node/api-deprecations.toml` | mero-js, calimero-client-py, `meroctl`, app frontends |
@@ -40,7 +40,7 @@ which version it is, and how a change that cannot keep it is declared.
 ## Guarantees
 
 **Apps.** A component built with release `x`'s SDK (its WIT and ABI) installs
-and runs on every later node release with the same WIT minor (`1.0.*` today)
+and runs on every later node release with the same WIT minor (`1.1.*` today)
 and an ABI version the host still supports. A WIT minor bump or a dropped ABI
 version is a hard cutover, deprecated at least **3 releases** before it ships
 (proposal). CI runs the previous release's own app bundle on every PR.
@@ -110,7 +110,7 @@ place (`compat.yaml` `breaks`, `.github/upgrade-from`, mdma's `CUTOVERS`):
   over, so a job node of an earlier release does not match an rc.46 leader. A
   job id is drawn at its entry, and ended jobs carry signed receipts that a
   verifier of an earlier release refuses when they hold resumed or inherited runs.
-- **Apps.** The WIT world is `calimero:app@1.0.8` (`jobs.resume`, step input
+- **Apps.** The WIT world is `calimero:app@1.1.0` (`jobs.resume`, step input
   selectors, a job's delivered files reaching the app as its own); an app built
   against it does not load on a node that knows only an earlier minor. Pipelines
   run outside the node (above): rebuild apps with the rc.46 SDK and move
