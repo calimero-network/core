@@ -350,8 +350,9 @@ The rules are in [the compatibility page](docs/src/content/docs/operate/compatib
 - A deprecated route or field lasts at least 3 releases and at least 90 days, whichever is longer.
   `scripts/check-api-compat.py` refuses a removal before both (`MIN_DEPRECATION_RELEASES`, `MIN_DEPRECATION_DAYS`).
 - A hard cutover ships only in a major release once 1.0.0 is promoted.
-  `compat.py check` refuses a break after `baseline` on a version that does not move the major.
-- `Upgrade path` fails, rather than warns, on a pin behind the newest published tag, and on a `hard-cutover:` pin once `compat.yaml` names a `baseline` (unless that line moves the major).
+  `compat.py check` refuses a break after `baseline` on a version that does not move the major, and `scripts/check-api-compat.py` refuses a new `[[cutover]]` entry there.
+- A route under a version prefix (`/v1/...`) is refused by `scripts/check-api-compat.py`.
+- `Upgrade path` fails, rather than warns, on a pin behind the newest published tag, and on a `hard-cutover:` pin once `compat.yaml` names a `baseline` (unless that line moves the major), and on one whose cut is already published (the pin must put a version back).
 
 The cut that promotes 1.0.0 turns the last two on:
 

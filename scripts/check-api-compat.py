@@ -18,6 +18,9 @@ origin/master) and fails on:
 - **an ABI version dropped**: `SUPPORTED_ABI_VERSIONS` (`crates/app-host/src/abi.rs`)
   losing a version, or not holding the SDK's `ABI_VERSION` (`crates/sdk-macros/src/logic.rs`).
 
+A route under a version prefix (`/v1/...`) is refused, and so is a new `[[cutover]]` entry once
+compat.yaml names a `baseline` and the version has not moved the major.
+
 A removal passes when `crates/node/api-deprecations.toml` allows it: a `[[deprecated]]`
 entry whose `remove_after` release is this tree's version or earlier and whose `date` is
 at least 90 days before the change, or a `[[cutover]]` entry naming it. Entries are read from both trees, so the change that removes a route
@@ -39,6 +42,8 @@ import sys
 import tomllib
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parent.parent
 ROUTE_DIR = "crates/node/src"
 API_FILES = ("crates/node/src/api.rs", "crates/node/src/api/")
@@ -47,6 +52,7 @@ ABI_HOST = "crates/app-host/src/abi.rs"
 ABI_SDK = "crates/sdk-macros/src/logic.rs"
 DEPRECATIONS = "crates/node/api-deprecations.toml"
 WORKSPACE_MANIFEST = "Cargo.toml"
+COMPAT = "compat.yaml"
 # A deprecated route or field stays at least this many releases and this many days, whichever is longer.
 MIN_DEPRECATION_RELEASES = 3
 MIN_DEPRECATION_DAYS = 90
@@ -57,6 +63,7 @@ STRING_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
 KEY_RE = re.compile(r'"([A-Za-z_][A-Za-z0-9_]*)"\s*:(?!:)')
 TEST_MOD_RE = re.compile(r"#\[cfg\(test\)\]\s*(?:pub(?:\([a-z]+\))?\s+)?mod\s+\w+\s*\{")
 WIT_PACKAGE_RE = re.compile(r"^\s*package\s+calimero:app@(\d+)\.(\d+)\.(\d+)\s*;", re.MULTILINE)
+VERSIONED_ROUTE_RE = re.compile(r"[A-Z]+ /v\d+(/|$)")  # the API has no version prefix
 SEMVER_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?")
 
 
@@ -362,6 +369,17 @@ def workspace_version(tree: Tree) -> str:
     return str(doc.get("workspace", {}).get("metadata", {}).get("workspaces", {}).get("version", ""))
 
 
+def new_cutovers_in_a_minor(base: Tree, head: Tree, current: str) -> list[str]:
+    """A cutover entry the change adds, once compat.yaml names a baseline and this version has not moved the major."""
+    baseline = (yaml.safe_load(head.read(COMPAT) or "") or {}).get("baseline")
+    old = load_entries(base.read(DEPRECATIONS))[1]
+    added = [c for c in load_entries(head.read(DEPRECATIONS))[1] if c not in old]
+    now, then = version_key(current), version_key(str(baseline)) if baseline else None
+    if not added or then is None or now is None or now[0] != then[0]:
+        return []
+    return [f"a new cutover ships only in a major release: compat.yaml's baseline is {baseline}, and {current} does not move the major"]
+
+
 def compare(base: Tree, head: Tree, released: Tree | None = None, removed_on: datetime.date | None = None) -> list[str]:
     head_entries = head.read(DEPRECATIONS)
     problems = check_entries(head_entries)
@@ -379,6 +397,11 @@ def compare(base: Tree, head: Tree, released: Tree | None = None, removed_on: da
     for f in sorted(fields(base) - fields(head)):
         if not allowed("field", f, current, deprecated, cutovers, removed_on):
             problems.append(f"JSON field no longer in the API: {f!r}: {how}")
+
+    for r in sorted(routes(head) - routes(base)):
+        if VERSIONED_ROUTE_RE.match(r):
+            problems.append(f"versioned route: {r}: the API has no version prefix; it changes additively (docs: operate/compatibility)")
+    problems += new_cutovers_in_a_minor(base, head, current)
 
     old_wit, new_wit = base.read(WIT), head.read(WIT)
     if old_wit and new_wit:
