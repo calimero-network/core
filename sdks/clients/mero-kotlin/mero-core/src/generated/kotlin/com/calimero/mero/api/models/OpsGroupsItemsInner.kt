@@ -47,7 +47,7 @@ import kotlinx.serialization.Contextual
  */
 @Serializable
 
-data class OpsGroupsGroupsInner (
+data class OpsGroupsItemsInner (
 
     @SerialName(value = "family")
     val family: kotlin.String,

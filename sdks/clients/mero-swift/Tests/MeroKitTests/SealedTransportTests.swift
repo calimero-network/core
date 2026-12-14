@@ -492,7 +492,7 @@ final class SealedTransportTests: XCTestCase {
             seen.headers.contains { $0.0 == "authorization" }
                 ? SealedStandInAnswer(
                     status: 403, headers: [("content-type", "application/json")],
-                    chunks: [#"{"error":{"code":"sealed_route_unguarded","message":"no forward_auth"}}"#])
+                    chunks: [#"{"status":403,"error":"sealed_route_unguarded","message":"no forward_auth"}"#])
                 : .ok()
         }
         node.install()
@@ -684,7 +684,7 @@ final class SealedStandInNode: @unchecked Sendable {
     static func refusal(_ status: Int, _ code: String, headers: [String: String] = [:]) -> MockURLProtocol.Stub {
         var all = headers
         all["Content-Type"] = "application/json"
-        let body = #"{"error":{"code":"\#(code)","message":"\#(code)"}}"#
+        let body = #"{"status":\#(status),"error":"\#(code)","message":"\#(code)"}"#
         return .init(status: status, headers: all, body: Data(body.utf8))
     }
 

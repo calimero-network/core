@@ -9,11 +9,11 @@ from ..types import UNSET, Unset
 from typing import cast
 from typing import cast, Union
 
-T = TypeVar("T", bound="OpsOrgsOrgsItem")
+T = TypeVar("T", bound="OpsOrgsItemsItem")
 
 
 @_attrs_define
-class OpsOrgsOrgsItem:
+class OpsOrgsItemsItem:
     """
     Attributes:
         org (str):
@@ -65,13 +65,13 @@ class OpsOrgsOrgsItem:
 
         approved_releases = _parse_approved_releases(d.pop("approvedReleases"))
 
-        ops_orgs_orgs_item = cls(
+        ops_orgs_items_item = cls(
             org=org,
             approved_releases=approved_releases,
         )
 
-        ops_orgs_orgs_item.additional_properties = d
-        return ops_orgs_orgs_item
+        ops_orgs_items_item.additional_properties = d
+        return ops_orgs_items_item
 
     @property
     def additional_keys(self) -> list[str]:

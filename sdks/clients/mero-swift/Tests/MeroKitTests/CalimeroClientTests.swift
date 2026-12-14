@@ -654,7 +654,7 @@ final class CalimeroClientTests: XCTestCase {
                 ])
             case ("GET", "/deployments"):
                 return .json([
-                    "deployments": [
+                    "items": [
                         [
                             "id": "dep1", "name": "Shop", "owner": ["org": "o1"], "createdBy": "acc",
                             "createdAt": "2026-01-01T00:00:00Z",
@@ -743,7 +743,7 @@ final class CalimeroClientTests: XCTestCase {
         XCTAssertEqual(grant["until"], "1970-01-01T00:00:00Z")
 
         let mine = try await cloud.answer(as: DeploymentListing.self) { try await cloud.deployments.list() }
-            .deployments
+            .items
         XCTAssertEqual(mine.first?.owner, .org("o1"))
         let shown = try await cloud.answer(as: PublicDeployment.self) { try await cloud.deployments.get(id: "dep1") }
         XCTAssertEqual(shown.owner.name, "Acme")
@@ -803,5 +803,5 @@ final class CalimeroClientTests: XCTestCase {
 
 /// `GET /deployments`' answer, read as ``DeploymentInfo``s.
 private struct DeploymentListing: Decodable {
-    let deployments: [DeploymentInfo]
+    let items: [DeploymentInfo]
 }

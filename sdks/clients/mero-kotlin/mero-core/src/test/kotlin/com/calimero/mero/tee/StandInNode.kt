@@ -201,4 +201,4 @@ internal fun refusal(
     request: Request,
     status: Int,
     code: String,
-): Response = FakeNet.respond(request, status, """{"error":{"code":"$code","message":"$code"}}""")
+): Response = FakeNet.respond(request, status, """{"status":$status,"error":"$code","message":"$code"}""")

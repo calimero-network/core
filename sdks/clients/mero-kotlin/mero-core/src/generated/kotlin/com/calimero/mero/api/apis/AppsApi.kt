@@ -1039,6 +1039,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * An instance&#39;s invites
      * For whoever may change its access: keys, terms and scope, never a token.  **Who:** a passkey session (an API key is refused).
      * @param app 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return AppInviteList
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -1048,8 +1050,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun appInviteList(app: kotlin.String) : AppInviteList = withContext(Dispatchers.IO) {
-        val localVarResponse = appInviteListWithHttpInfo(app = app)
+    suspend fun appInviteList(app: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : AppInviteList = withContext(Dispatchers.IO) {
+        val localVarResponse = appInviteListWithHttpInfo(app = app, cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as AppInviteList
@@ -1071,14 +1073,16 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * An instance&#39;s invites
      * For whoever may change its access: keys, terms and scope, never a token.  **Who:** a passkey session (an API key is refused).
      * @param app 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<AppInviteList?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun appInviteListWithHttpInfo(app: kotlin.String) : ApiResponse<AppInviteList?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = appInviteListRequestConfig(app = app)
+    suspend fun appInviteListWithHttpInfo(app: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<AppInviteList?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = appInviteListRequestConfig(app = app, cursor = cursor, limit = limit)
 
         return@withContext request<Unit, AppInviteList>(
             localVariableConfig
@@ -1089,11 +1093,21 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * To obtain the request config of the operation appInviteList
      *
      * @param app 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun appInviteListRequestConfig(app: kotlin.String) : RequestConfig<Unit> {
+    fun appInviteListRequestConfig(app: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 
@@ -1346,6 +1360,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * The instances the caller reaches; one an &#x60;anyone&#x60; grant admits is listed only to its owner.  **Who:** signed in (a session or an API key).
      * @param `package`  (optional)
      * @param bundle  (optional)
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return AppList
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -1355,8 +1371,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun appList(`package`: kotlin.String? = null, bundle: kotlin.String? = null) : AppList = withContext(Dispatchers.IO) {
-        val localVarResponse = appListWithHttpInfo(`package` = `package`, bundle = bundle)
+    suspend fun appList(`package`: kotlin.String? = null, bundle: kotlin.String? = null, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : AppList = withContext(Dispatchers.IO) {
+        val localVarResponse = appListWithHttpInfo(`package` = `package`, bundle = bundle, cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as AppList
@@ -1379,14 +1395,16 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * The instances the caller reaches; one an &#x60;anyone&#x60; grant admits is listed only to its owner.  **Who:** signed in (a session or an API key).
      * @param `package`  (optional)
      * @param bundle  (optional)
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<AppList?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun appListWithHttpInfo(`package`: kotlin.String?, bundle: kotlin.String?) : ApiResponse<AppList?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = appListRequestConfig(`package` = `package`, bundle = bundle)
+    suspend fun appListWithHttpInfo(`package`: kotlin.String?, bundle: kotlin.String?, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<AppList?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = appListRequestConfig(`package` = `package`, bundle = bundle, cursor = cursor, limit = limit)
 
         return@withContext request<Unit, AppList>(
             localVariableConfig
@@ -1398,9 +1416,11 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      *
      * @param `package`  (optional)
      * @param bundle  (optional)
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun appListRequestConfig(`package`: kotlin.String?, bundle: kotlin.String?) : RequestConfig<Unit> {
+    fun appListRequestConfig(`package`: kotlin.String?, bundle: kotlin.String?, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
         val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
             .apply {
@@ -1409,6 +1429,12 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
                 }
                 if (bundle != null) {
                     put("bundle", listOf(bundle.toString()))
+                }
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
                 }
             }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
@@ -2268,10 +2294,10 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/runs
      * An app&#39;s compute runs
-     * Newest first, &#x60;limit&#x60; (1 to 100, default 20) at a time; &#x60;next&#x60; is the &#x60;before&#x60; of the next page, &#x60;null&#x60; on the last.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * Newest first.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
+     * @param cursor  (optional)
      * @param limit  (optional)
-     * @param before  (optional)
      * @return RunList
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -2281,8 +2307,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun appRuns(app: kotlin.String, limit: kotlin.String? = null, before: kotlin.String? = null) : RunList = withContext(Dispatchers.IO) {
-        val localVarResponse = appRunsWithHttpInfo(app = app, limit = limit, before = before)
+    suspend fun appRuns(app: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : RunList = withContext(Dispatchers.IO) {
+        val localVarResponse = appRunsWithHttpInfo(app = app, cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as RunList
@@ -2302,18 +2328,18 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/runs
      * An app&#39;s compute runs
-     * Newest first, &#x60;limit&#x60; (1 to 100, default 20) at a time; &#x60;next&#x60; is the &#x60;before&#x60; of the next page, &#x60;null&#x60; on the last.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * Newest first.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
+     * @param cursor  (optional)
      * @param limit  (optional)
-     * @param before  (optional)
      * @return ApiResponse<RunList?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun appRunsWithHttpInfo(app: kotlin.String, limit: kotlin.String?, before: kotlin.String?) : ApiResponse<RunList?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = appRunsRequestConfig(app = app, limit = limit, before = before)
+    suspend fun appRunsWithHttpInfo(app: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<RunList?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = appRunsRequestConfig(app = app, cursor = cursor, limit = limit)
 
         return@withContext request<Unit, RunList>(
             localVariableConfig
@@ -2324,19 +2350,19 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * To obtain the request config of the operation appRuns
      *
      * @param app 
+     * @param cursor  (optional)
      * @param limit  (optional)
-     * @param before  (optional)
      * @return RequestConfig
      */
-    fun appRunsRequestConfig(app: kotlin.String, limit: kotlin.String?, before: kotlin.String?) : RequestConfig<Unit> {
+    fun appRunsRequestConfig(app: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
         val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
             .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
                 if (limit != null) {
                     put("limit", listOf(limit.toString()))
-                }
-                if (before != null) {
-                    put("before", listOf(before.toString()))
                 }
             }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
@@ -4579,6 +4605,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * An instance&#39;s public links
      * For whoever may change its access: each link&#39;s key, terms and creator, never a token.  **Who:** a passkey session (an API key is refused).
      * @param app 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return PublicLinks
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -4588,8 +4616,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun publicLinkList(app: kotlin.String) : PublicLinks = withContext(Dispatchers.IO) {
-        val localVarResponse = publicLinkListWithHttpInfo(app = app)
+    suspend fun publicLinkList(app: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : PublicLinks = withContext(Dispatchers.IO) {
+        val localVarResponse = publicLinkListWithHttpInfo(app = app, cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as PublicLinks
@@ -4611,14 +4639,16 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * An instance&#39;s public links
      * For whoever may change its access: each link&#39;s key, terms and creator, never a token.  **Who:** a passkey session (an API key is refused).
      * @param app 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<PublicLinks?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun publicLinkListWithHttpInfo(app: kotlin.String) : ApiResponse<PublicLinks?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = publicLinkListRequestConfig(app = app)
+    suspend fun publicLinkListWithHttpInfo(app: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<PublicLinks?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = publicLinkListRequestConfig(app = app, cursor = cursor, limit = limit)
 
         return@withContext request<Unit, PublicLinks>(
             localVariableConfig
@@ -4629,11 +4659,21 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * To obtain the request config of the operation publicLinkList
      *
      * @param app 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun publicLinkListRequestConfig(app: kotlin.String) : RequestConfig<Unit> {
+    fun publicLinkListRequestConfig(app: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 

@@ -19,7 +19,6 @@ from .activity_view import ActivityView
 from .activity_view_kind import ActivityViewKind
 from .alias_delete_response_200 import AliasDeleteResponse200
 from .alias_list import AliasList
-from .alias_list_aliases import AliasListAliases
 from .alias_set_body import AliasSetBody
 from .alias_set_response_200 import AliasSetResponse200
 from .alias_view import AliasView
@@ -417,10 +416,10 @@ from .ops_deployment import OpsDeployment
 from .ops_deployment_owner import OpsDeploymentOwner
 from .ops_deployment_owner_kind import OpsDeploymentOwnerKind
 from .ops_groups import OpsGroups
-from .ops_groups_groups_item import OpsGroupsGroupsItem
+from .ops_groups_items_item import OpsGroupsItemsItem
 from .ops_managed_package_set_body import OpsManagedPackageSetBody
 from .ops_orgs import OpsOrgs
-from .ops_orgs_orgs_item import OpsOrgsOrgsItem
+from .ops_orgs_items_item import OpsOrgsItemsItem
 from .ops_outbound_body import OpsOutboundBody
 from .ops_package_install_body import OpsPackageInstallBody
 from .ops_pools import OpsPools
@@ -649,8 +648,6 @@ from .runtime_too_old_nodes_item_runtime_type_1 import (
 from .scope_apps_body import ScopeAppsBody
 from .scope_apps_body_apps_item import ScopeAppsBodyAppsItem
 from .scoped_team import ScopedTeam
-from .sealed_refusal import SealedRefusal
-from .sealed_refusal_error import SealedRefusalError
 from .secret_cleared import SecretCleared
 from .secret_declarer import SecretDeclarer
 from .secret_limits import SecretLimits
@@ -794,7 +791,6 @@ __all__ = (
     "ActivityViewKind",
     "AliasDeleteResponse200",
     "AliasList",
-    "AliasListAliases",
     "AliasSetBody",
     "AliasSetResponse200",
     "AliasView",
@@ -1160,10 +1156,10 @@ __all__ = (
     "OpsDeploymentOwner",
     "OpsDeploymentOwnerKind",
     "OpsGroups",
-    "OpsGroupsGroupsItem",
+    "OpsGroupsItemsItem",
     "OpsManagedPackageSetBody",
     "OpsOrgs",
-    "OpsOrgsOrgsItem",
+    "OpsOrgsItemsItem",
     "OpsOutboundBody",
     "OpsPackageInstallBody",
     "OpsPools",
@@ -1374,8 +1370,6 @@ __all__ = (
     "ScopeAppsBody",
     "ScopeAppsBodyAppsItem",
     "ScopedTeam",
-    "SealedRefusal",
-    "SealedRefusalError",
     "SecretCleared",
     "SecretDeclarer",
     "SecretLimits",

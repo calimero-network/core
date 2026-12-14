@@ -13,7 +13,7 @@ T = TypeVar("T", bound="Page")
 
 @_attrs_define
 class Page:
-    """A page of a list: `next` is the `after` of the next page, `null` on the last.
+    """A page of a list: `next` is the `cursor` of the next page, `null` on the last.
 
     Attributes:
         next_ (Union[None, str]):

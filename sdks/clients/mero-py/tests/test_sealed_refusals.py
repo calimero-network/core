@@ -39,7 +39,9 @@ class StandInNode(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlparse(self.path)
         if url.path != "/attestation":
-            return self.answer(404, {"error": {"code": "not_found"}})
+            return self.answer(
+                404, {"status": 404, "error": "not_found", "message": "no route"}
+            )
         nonce = bytes.fromhex(parse_qs(url.query)["nonce"][0])
         app_hash = bytes(32)
         binding = hashlib.sha256(
@@ -63,7 +65,7 @@ class StandInNode(BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("content-length") or 0)
         self.rfile.read(length)
-        self.answer(413, {"error": {"code": "too_large", "message": TOO_LARGE}})
+        self.answer(413, {"status": 413, "error": "too_large", "message": TOO_LARGE})
 
 
 @pytest.fixture

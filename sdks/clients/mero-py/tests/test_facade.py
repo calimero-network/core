@@ -215,9 +215,9 @@ def test_a_call_with_an_idempotency_key_is_retried():
 
 
 def test_packages_is_a_group():
-    native = Native(answer(200, {"packages": [{"name": "p"}]}))
+    native = Native(answer(200, {"items": [{"name": "p"}], "next": None}))
     client = client_on(native)
-    assert client.json.packages.list()["packages"] == [{"name": "p"}]
+    assert client.json.packages.list()["items"] == [{"name": "p"}]
     assert callable(client.packages.get)
 
 
@@ -247,11 +247,11 @@ CASES = [
     (lambda c: c.json.auth.logout(), "POST", "/auth/logout", None, {}, {}),
     (lambda c: c.json.auth.logout_all(), "POST", "/auth/logout-all", None, {}, {}),
     (
-        lambda c: c.json.auth.sessions_list()["sessions"],
+        lambda c: c.json.auth.sessions_list()["items"],
         "GET",
         "/auth/sessions",
         None,
-        {"sessions": [1]},
+        {"items": [1]},
         [1],
     ),
     (
@@ -263,19 +263,19 @@ CASES = [
         {},
     ),
     (
-        lambda c: c.json.auth.activity_list(after=5)["activity"],
+        lambda c: c.json.auth.activity_list(cursor="c1", limit=5)["items"],
         "GET",
-        "/auth/activity?after=5",
+        "/auth/activity?cursor=c1&limit=5",
         None,
-        {"activity": []},
+        {"items": []},
         [],
     ),
     (
-        lambda c: c.json.auth.activity_list()["activity"],
+        lambda c: c.json.auth.activity_list()["items"],
         "GET",
         "/auth/activity",
         None,
-        {"activity": [1]},
+        {"items": [1]},
         [1],
     ),
     (
@@ -287,11 +287,11 @@ CASES = [
         {},
     ),
     (
-        lambda c: c.json.auth.apikey_list()["keys"],
+        lambda c: c.json.auth.apikey_list()["items"],
         "GET",
         "/auth/apikeys",
         None,
-        {"keys": []},
+        {"items": []},
         [],
     ),
     (
@@ -328,12 +328,12 @@ CASES = [
         {"alias": "kv", "appId": "a"},
     ),
     (
-        lambda c: c.json.auth.alias_list()["aliases"],
+        lambda c: c.json.auth.alias_list()["items"],
         "GET",
         "/auth/aliases",
         None,
-        {"aliases": {"kv": "a"}},
-        {"kv": "a"},
+        {"items": [{"alias": "kv", "appId": "a"}]},
+        [{"alias": "kv", "appId": "a"}],
     ),
     (
         lambda c: c.json.auth.alias_delete(alias="kv"),
@@ -466,7 +466,7 @@ CASES = [
         {"index": 4, "result": "v"},
         {"index": 4, "result": "v"},
     ),
-    (lambda c: c.json.apps.list()["apps"], "GET", "/apps", None, {"apps": [1]}, [1]),
+    (lambda c: c.json.apps.list()["items"], "GET", "/apps", None, {"items": [1]}, [1]),
     (
         lambda c: c.json.apps.get(app="a1"),
         "GET",
@@ -955,8 +955,8 @@ CASES = [
         "GET",
         "/ops/packages",
         None,
-        {"packages": []},
-        {"packages": []},
+        {"items": []},
+        {"items": []},
     ),
     (
         lambda c: c.json.ops.package_install(package="com.x", version="1"),

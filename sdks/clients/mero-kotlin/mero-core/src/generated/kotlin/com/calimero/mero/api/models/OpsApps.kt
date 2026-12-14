@@ -35,7 +35,7 @@ import kotlinx.serialization.Contextual
  *
  * @param fresh 
  * @param governance 
- * @param apps 
+ * @param items 
  * @param next 
  */
 @Serializable
@@ -48,8 +48,8 @@ data class OpsApps (
     @SerialName(value = "governance")
     val governance: Governance,
 
-    @SerialName(value = "apps")
-    val apps: kotlin.collections.List<ReportApp>,
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<ReportApp>,
 
     @SerialName(value = "next")
     val next: kotlin.String?

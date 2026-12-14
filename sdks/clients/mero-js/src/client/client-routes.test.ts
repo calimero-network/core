@@ -597,8 +597,8 @@ describe('app teams, the invite list and team default capabilities', () => {
       },
       { inviteKey: 'k-0', role: 'guest', teams: [], usesLeft: 2, expiresAt: 1, expired: true, createdBy: null, createdAt: null },
     ];
-    node.answer = () => ({ status: 200, json: { invites } });
-    expect(await (await client().orgs.inviteList({ org: 'org-1' })).invites).toEqual(invites);
+    node.answer = () => ({ status: 200, json: { items: invites, next: null } });
+    expect(await (await client().orgs.inviteList({ org: 'org-1' })).items).toEqual(invites);
     expect(sent()).toEqual([['GET', '/orgs/org-1/invites']]);
   });
 
@@ -759,7 +759,7 @@ describe('the rest of the node API', () => {
           },
         };
       }
-      if (head.path === '/auth/sessions') return { status: 200, json: { sessions: SESSIONS } };
+      if (head.path === '/auth/sessions') return { status: 200, json: { items: SESSIONS, next: null } };
       if (head.path === '/auth/sessions/gone') return { status: 404, json: { error: 'NOT_FOUND', message: 'no such session' } };
       return { status: 200, json: {} };
     };
@@ -770,7 +770,7 @@ describe('the rest of the node API', () => {
       ['cred', 10, 30],
       ['old', null, null],
     ]);
-    const sessions = await (await c.auth.sessionsList()).sessions;
+    const sessions = await (await c.auth.sessionsList()).items;
     expect(sessions).toEqual(SESSIONS);
     expect(sessions.find((s) => s.current)?.session).toBe('s-2');
     await c.auth.sessionRevoke({ session: 's/1' });
@@ -869,12 +869,12 @@ describe('the rest of the node API', () => {
       { at: 10, passkey: 'cred', kind: 'signIn', app: 'com.example.kv', origin: 'https://kv.example', method: null, subject: null },
     ];
     node.answer = (head) =>
-      head.path.startsWith('/auth/activity') ? { status: 200, json: { activity: ACTIVITY } } : { status: 200, json: {} };
-    expect(await (await c.auth.activityList({})).activity).toEqual(ACTIVITY);
-    await (await c.auth.activityList({ after: 20 })).activity;
+      head.path.startsWith('/auth/activity') ? { status: 200, json: { items: ACTIVITY, next: null } } : { status: 200, json: {} };
+    expect(await (await c.auth.activityList({})).items).toEqual(ACTIVITY);
+    await c.auth.activityList({ cursor: 'c-1', limit: 20 });
     expect(sent()).toEqual([
       ['GET', '/auth/activity'],
-      ['GET', '/auth/activity?after=20'],
+      ['GET', '/auth/activity?cursor=c-1&limit=20'],
     ]);
   });
 
@@ -1025,11 +1025,11 @@ describe('core 1.0.0-rc.7+ routes', () => {
     await c.deployments.withdraw({ id: 'd-1', app: 'notes' }, { confirm: passkeyConfirm(passkey) });
     await c.deployments.delete({ id: 'd-1' }, { confirm: passkeyConfirm(passkey) });
     node.answer = (head) => {
-      if (head.path === '/deployments') return { status: 200, json: { deployments: [{ id: 'd-1' }] } };
+      if (head.path === '/deployments') return { status: 200, json: { items: [{ id: 'd-1' }], next: null, offered: [] } };
       if (head.path.endsWith('/orgs')) return { status: 200, json: { deployment: 'd-1', orgs: [], outsideOrgs: 1 } };
       return { status: 200, json: { id: 'd-1', name: 'Acme Labs', owner: { kind: 'org', name: 'Acme' }, apps: [] } };
     };
-    expect((await c.deployments.list()).deployments).toEqual([{ id: 'd-1' }]);
+    expect((await c.deployments.list()).items).toEqual([{ id: 'd-1' }]);
     expect((await c.deployments.get({ id: 'd-1' })).owner).toEqual({ kind: 'org', name: 'Acme' });
     expect((await c.deployments.orgs({ id: 'd-1' })).outsideOrgs).toBe(1);
     expect(sent()).toEqual([

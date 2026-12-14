@@ -32,14 +32,18 @@ import kotlinx.serialization.Contextual
 /**
  * The packages the caller may see.
  *
- * @param packages 
+ * @param items 
+ * @param next 
  */
 @Serializable
 
 data class PackageList (
 
-    @SerialName(value = "packages")
-    val packages: kotlin.collections.List<Package>
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<Package>,
+
+    @SerialName(value = "next")
+    val next: kotlin.String?
 
 ) {
 

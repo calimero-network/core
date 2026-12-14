@@ -536,6 +536,8 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
      * GET /deployments
      * Deployments
      * The deployments the caller manages, and in &#x60;offered&#x60; those offered to an owner it acts for, waiting for its acceptance (&#x60;POST /deployments/{id}/transfer/accept&#x60;).  **Who:** signed in (a session or an API key).
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return DeploymentList
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -545,8 +547,8 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun deploymentList() : DeploymentList = withContext(Dispatchers.IO) {
-        val localVarResponse = deploymentListWithHttpInfo()
+    suspend fun deploymentList(cursor: kotlin.String? = null, limit: kotlin.Long? = null) : DeploymentList = withContext(Dispatchers.IO) {
+        val localVarResponse = deploymentListWithHttpInfo(cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as DeploymentList
@@ -567,14 +569,16 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
      * GET /deployments
      * Deployments
      * The deployments the caller manages, and in &#x60;offered&#x60; those offered to an owner it acts for, waiting for its acceptance (&#x60;POST /deployments/{id}/transfer/accept&#x60;).  **Who:** signed in (a session or an API key).
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<DeploymentList?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun deploymentListWithHttpInfo() : ApiResponse<DeploymentList?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = deploymentListRequestConfig()
+    suspend fun deploymentListWithHttpInfo(cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<DeploymentList?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = deploymentListRequestConfig(cursor = cursor, limit = limit)
 
         return@withContext request<Unit, DeploymentList>(
             localVariableConfig
@@ -584,11 +588,21 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
     /**
      * To obtain the request config of the operation deploymentList
      *
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun deploymentListRequestConfig() : RequestConfig<Unit> {
+    fun deploymentListRequestConfig(cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 

@@ -293,7 +293,7 @@ class StandInNode {
 }
 
 function refusal(status: number, code: string): Response {
-  return new Response(JSON.stringify({ error: { code, message: code } }), {
+  return new Response(JSON.stringify({ status, error: code, message: code }), {
     status,
     headers: { 'content-type': 'application/json' },
   });

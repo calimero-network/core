@@ -9,11 +9,11 @@ from ..types import UNSET, Unset
 from typing import cast
 from typing import cast, Union
 
-T = TypeVar("T", bound="OpsGroupsGroupsItem")
+T = TypeVar("T", bound="OpsGroupsItemsItem")
 
 
 @_attrs_define
-class OpsGroupsGroupsItem:
+class OpsGroupsItemsItem:
     """
     Attributes:
         family (str):
@@ -142,7 +142,7 @@ class OpsGroupsGroupsItem:
 
         stopped = d.pop("stopped")
 
-        ops_groups_groups_item = cls(
+        ops_groups_items_item = cls(
             family=family,
             key=key,
             group=group,
@@ -158,8 +158,8 @@ class OpsGroupsGroupsItem:
             stopped=stopped,
         )
 
-        ops_groups_groups_item.additional_properties = d
-        return ops_groups_groups_item
+        ops_groups_items_item.additional_properties = d
+        return ops_groups_items_item
 
     @property
     def additional_keys(self) -> list[str]:

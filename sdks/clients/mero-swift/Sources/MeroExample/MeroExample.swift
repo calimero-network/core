@@ -54,7 +54,7 @@ struct MeroExample {
         do {
             let session = try await client.signUp(passkey, name: env("MERO_NAME") ?? "example")
             print("signed up as", session.accountId)
-            let apps = try await client.apps.list().apps
+            let apps = try await client.apps.list().items
             print("apps:", apps.map(\.name))
             if let app = env("MERO_APP") {
                 let answer = try await client.view(app, env("MERO_METHOD") ?? "get", [:])

@@ -250,8 +250,10 @@ class AppsFacade internal constructor(
      */
     suspend fun inviteList(
         app: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): AppInviteList =
-        api(null, null, emptySet()).apps.appInviteList(app = app)
+        api(null, null, emptySet()).apps.appInviteList(app = app, cursor = cursor, limit = limit)
 
     /**
      * Revoke an instance invite
@@ -324,8 +326,10 @@ class AppsFacade internal constructor(
     suspend fun list(
         `package`: kotlin.String? = null,
         bundle: kotlin.String? = null,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): AppList =
-        api(null, null, emptySet()).apps.appList(`package` = `package`, bundle = bundle)
+        api(null, null, emptySet()).apps.appList(`package` = `package`, bundle = bundle, cursor = cursor, limit = limit)
 
     /**
      * Set an app's metadata
@@ -535,7 +539,7 @@ class AppsFacade internal constructor(
     /**
      * An app's compute runs
      *
-     * Newest first, `limit` (1 to 100, default 20) at a time; `next` is the `before` of the next page, `null` on the last.
+     * Newest first.
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
      *
@@ -545,10 +549,10 @@ class AppsFacade internal constructor(
      */
     suspend fun runs(
         app: kotlin.String,
-        limit: kotlin.String? = null,
-        before: kotlin.String? = null,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): RunList =
-        api(null, null, emptySet()).apps.appRuns(app = app, limit = limit, before = before)
+        api(null, null, emptySet()).apps.appRuns(app = app, cursor = cursor, limit = limit)
 
     /**
      * Remove an app's own value of a secret
@@ -1092,8 +1096,10 @@ class AppsFacade internal constructor(
      */
     suspend fun publicLinkList(
         app: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): PublicLinks =
-        api(null, null, emptySet()).apps.publicLinkList(app = app)
+        api(null, null, emptySet()).apps.publicLinkList(app = app, cursor = cursor, limit = limit)
 
     /**
      * Revoke a public link

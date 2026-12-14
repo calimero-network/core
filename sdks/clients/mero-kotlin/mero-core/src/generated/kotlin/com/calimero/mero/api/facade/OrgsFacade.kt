@@ -92,8 +92,10 @@ class OrgsFacade internal constructor(
      */
     suspend fun inviteList(
         org: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): InviteList =
-        api(null, null, emptySet()).organizations.inviteList(org = org)
+        api(null, null, emptySet()).organizations.inviteList(org = org, cursor = cursor, limit = limit)
 
     /**
      * Join with an invite
@@ -223,10 +225,10 @@ class OrgsFacade internal constructor(
      */
     suspend fun apps(
         org: kotlin.String,
-        after: kotlin.String? = null,
+        cursor: kotlin.String? = null,
         limit: kotlin.Long? = null,
     ): AppsReport =
-        api(null, null, emptySet()).organizations.orgApps(org = org, after = after, limit = limit)
+        api(null, null, emptySet()).organizations.orgApps(org = org, cursor = cursor, limit = limit)
 
     /**
      * The organization's backup key
@@ -582,7 +584,7 @@ class OrgsFacade internal constructor(
     /**
      * Updates waiting across an organization's apps
      *
-     * For its owner and admins (`403` to other members, `404` to anyone else): its apps, by id, at most 50 read per page, that have an update available or a first approval waiting, each as `GET /apps/{app}/update` answers it with the app's `name`; `policy` is the organization's; `next` is the `after` of the next page, `null` at the end.
+     * For its owner and admins (`403` to other members, `404` to anyone else): its apps, by id, at most 50 read per page, that have an update available or a first approval waiting, each as `GET /apps/{app}/update` answers it with the app's `name`; `policy` is the organization's; a page ends at `limit` updates or the apps read, so it may hold fewer than `limit` with a `next`.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend).
      *
@@ -592,9 +594,10 @@ class OrgsFacade internal constructor(
      */
     suspend fun updates(
         org: kotlin.String,
-        after: kotlin.String? = null,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): OrgUpdates =
-        api(null, null, emptySet()).organizations.orgUpdates(org = org, after = after)
+        api(null, null, emptySet()).organizations.orgUpdates(org = org, cursor = cursor, limit = limit)
 
     /**
      * Start an upgrade run

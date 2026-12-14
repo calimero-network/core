@@ -237,7 +237,7 @@ internal class FakeOrgCluster {
                     200,
                     buildJsonObject {
                         put(
-                            "apps",
+                            "items",
                             JsonArray(
                                 apps.filter { it.value.org == s[1] }.map { (id, a) ->
                                     buildJsonObject {

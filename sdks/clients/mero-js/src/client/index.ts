@@ -120,9 +120,9 @@ export type {
   PasskeyUserVerification,
   RegistrationJSON,
 } from '../runtime/passkey.js';
+export { MAX_PAGE, MAX_REPORT_PAGE, allPages, pageParams, pageQuery, type PageOptions } from './paging.js';
 export {
   CONSENT_STORAGE_KEY,
-  MAX_REPORT_PAGE,
   RELEASE_VERIFIER,
   acceptInviteConsent,
   compareVersions,
@@ -142,7 +142,6 @@ export {
   setCapabilitiesConsent,
   setMemberRoleConsent,
   setMemberTeamsConsent,
-  pageQuery,
   pendingApprovalsFrom,
   publisherBindingBytes,
   publisherBindingMessage,
@@ -177,7 +176,6 @@ export type {
   ResumeConsentOptions,
   Governance,
   LatestBlocked,
-  PageOptions,
   PendingApprovals,
   PendingRelease,
   PendingUpgrade,

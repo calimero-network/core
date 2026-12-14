@@ -118,7 +118,7 @@ data class AppsReport(
     val governance: Governance = Governance(),
     val approvedReleases: List<String>? = null,
     val clusterReleases: List<ClusterRelease> = emptyList(),
-    val apps: List<ReportedApp> = emptyList(),
+    val items: List<ReportedApp> = emptyList(),
     val next: String? = null,
 )
 
@@ -126,7 +126,7 @@ data class AppsReport(
 data class OpsAppsReport(
     val fresh: Boolean = false,
     val governance: Governance = Governance(),
-    val apps: List<ReportedApp> = emptyList(),
+    val items: List<ReportedApp> = emptyList(),
     val next: String? = null,
 )
 
@@ -140,27 +140,39 @@ data class OpsOrgReport(
 data class OpsOrgsReport(
     val fresh: Boolean = false,
     val governance: Governance = Governance(),
-    val orgs: List<OpsOrgReport> = emptyList(),
+    val items: List<OpsOrgReport> = emptyList(),
     val next: String? = null,
 )
 
-/** A page of a report: after the cursor a previous page gave, at most [limit] (1 to [MAX_REPORT_PAGE]). */
+/** A page of a report: from the cursor a previous page gave, at most [limit] (1 to [MAX_REPORT_PAGE]). */
 data class PageOptions(
-    val after: String? = null,
+    val cursor: String? = null,
     val limit: Int? = null,
 )
 
 const val MAX_REPORT_PAGE: Int = 100
 
-/** The query string for [page] (`""`, or `?after=…&limit=…`). */
+/** The query string for [page] (`""`, or `?cursor=…&limit=…`). */
 fun pageQuery(page: PageOptions = PageOptions()): String {
     val parts = mutableListOf<String>()
-    page.after?.let { parts += "after=${URLEncoder.encode(it, "UTF-8")}" }
+    page.cursor?.let { parts += "cursor=${URLEncoder.encode(it, "UTF-8")}" }
     page.limit?.let {
         require(it in 1..MAX_REPORT_PAGE) { "limit is 1 to $MAX_REPORT_PAGE" }
         parts += "limit=$it"
     }
     return if (parts.isEmpty()) "" else parts.joinToString("&", prefix = "?")
+}
+
+/** Every item of a list route: [fetch] one page from its cursor, following `next` until it is null. */
+suspend fun <T> allPages(fetch: suspend (cursor: String?) -> Pair<List<T>, String?>): List<T> {
+    val items = mutableListOf<T>()
+    var cursor: String? = null
+    do {
+        val (page, next) = fetch(cursor)
+        items += page
+        cursor = next
+    } while (cursor != null)
+    return items
 }
 
 /** A release's deadline: from [after] (RFC 3339; [afterSecs] Unix seconds) a scope that has not approved it starts no new work. */
@@ -974,7 +986,7 @@ data class PendingApprovals(
     val actionable: Boolean,
 )
 
-/** The pending list from a scope's report pages (every page's apps in `report.apps`) and the cluster's release rules. */
+/** The pending list from a scope's report pages (every page's apps in `report.items`) and the cluster's release rules. */
 fun pendingApprovalsFrom(
     report: AppsReport,
     rules: ReleaseRules,
@@ -997,7 +1009,7 @@ fun pendingApprovalsFrom(
                 )
             }
     val upgrades =
-        report.apps.mapNotNull { a ->
+        report.items.mapNotNull { a ->
             val available = a.availableVersions.orEmpty()
             val pkg = a.`package` ?: return@mapNotNull null
             if (available.isEmpty()) return@mapNotNull null

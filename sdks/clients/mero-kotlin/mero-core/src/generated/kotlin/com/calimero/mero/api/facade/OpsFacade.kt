@@ -29,10 +29,10 @@ class OpsFacade internal constructor(
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
     suspend fun apps(
-        after: kotlin.String? = null,
+        cursor: kotlin.String? = null,
         limit: kotlin.Long? = null,
     ): OpsApps =
-        api(null, null, emptySet()).ops.opsApps(after = after, limit = limit)
+        api(null, null, emptySet()).ops.opsApps(cursor = cursor, limit = limit)
 
     /**
      * Snapshot the apps this node leads
@@ -199,10 +199,10 @@ class OpsFacade internal constructor(
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
     suspend fun groups(
-        after: kotlin.String? = null,
+        cursor: kotlin.String? = null,
         limit: kotlin.Long? = null,
     ): OpsGroups =
-        api(null, null, emptySet()).ops.opsGroups(after = after, limit = limit)
+        api(null, null, emptySet()).ops.opsGroups(cursor = cursor, limit = limit)
 
     /**
      * Whether the cluster accepts a job node
@@ -301,10 +301,10 @@ class OpsFacade internal constructor(
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
     suspend fun orgs(
-        after: kotlin.String? = null,
+        cursor: kotlin.String? = null,
         limit: kotlin.Long? = null,
     ): OpsOrgs =
-        api(null, null, emptySet()).ops.opsOrgs(after = after, limit = limit)
+        api(null, null, emptySet()).ops.opsOrgs(cursor = cursor, limit = limit)
 
     /**
      * Approve outbound prefixes
@@ -351,8 +351,11 @@ class OpsFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun packageList(): PackageList =
-        api(null, null, emptySet()).ops.opsPackageList()
+    suspend fun packageList(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): PackageList =
+        api(null, null, emptySet()).ops.opsPackageList(cursor = cursor, limit = limit)
 
     /**
      * Uninstall what the operator installed

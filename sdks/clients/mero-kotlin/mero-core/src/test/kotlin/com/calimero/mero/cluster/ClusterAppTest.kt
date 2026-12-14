@@ -197,10 +197,10 @@ class ClusterAppTest {
             val org = alice.orgs.create(name = "Approvals Co").orgId
             val app = deployKv(alice, "approvals-kv", org = org)
             val report = alice.appsReportAll(org)
-            assertTrue(report.apps.any { it.app == app })
+            assertTrue(report.items.any { it.app == app })
             val pending = alice.pendingApprovals(org)
             assertNotNull(pending.governance)
-            val mine = alice.auth.accountApps().apps
+            val mine = alice.auth.accountApps().items
             assertNotNull(mine)
 
             val activity = alice.auth.activityList().activity

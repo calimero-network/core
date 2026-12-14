@@ -169,8 +169,11 @@ class PackagesFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun list(): PackageList =
-        api(null, null, emptySet()).packages.packageList()
+    suspend fun list(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): PackageList =
+        api(null, null, emptySet()).packages.packageList(cursor = cursor, limit = limit)
 
     /**
      * A release's recipes

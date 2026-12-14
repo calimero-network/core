@@ -803,7 +803,7 @@ export interface paths {
         };
         /**
          * An app's compute runs
-         * @description Newest first, `limit` (1 to 100, default 20) at a time; `next` is the `before` of the next page, `null` on the last.
+         * @description Newest first.
          *
          *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
          */
@@ -1239,7 +1239,7 @@ export interface paths {
         };
         /**
          * What the account's passkeys did
-         * @description Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `after` keeps the entries after that Unix second.
+         * @description Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend).
          */
@@ -3907,7 +3907,7 @@ export interface paths {
         };
         /**
          * Updates waiting across an organization's apps
-         * @description For its owner and admins (`403` to other members, `404` to anyone else): its apps, by id, at most 50 read per page, that have an update available or a first approval waiting, each as `GET /apps/{app}/update` answers it with the app's `name`; `policy` is the organization's; `next` is the `after` of the next page, `null` at the end.
+         * @description For its owner and admins (`403` to other members, `404` to anyone else): its apps, by id, at most 50 read per page, that have an update available or a first approval waiting, each as `GET /apps/{app}/update` answers it with the app's `name`; `policy` is the organization's; a page ends at `limit` updates or the apps read, so it may hold fewer than `limit` with a `next`.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend).
          */
@@ -4611,7 +4611,8 @@ export interface components {
         };
         /** @description `GET /apps/{app}/invites`: the instance's invites. */
         AppInviteList: {
-            invites: components["schemas"]["AppInviteView"][];
+            items: components["schemas"]["AppInviteView"][];
+            next: string | null;
         };
         /** @description What `POST /apps/{app}/invites` answers: the invite's token, shown once. */
         AppInviteMade: {
@@ -4637,7 +4638,8 @@ export interface components {
         };
         /** @description `GET /apps`: the instances the caller reaches. */
         AppList: {
-            apps: components["schemas"]["AppEntry"][];
+            items: components["schemas"]["AppEntry"][];
+            next: string | null;
         };
         /** @description What `POST /apps/{app}/move` answers: where the app went, its access there, whether an app team was made, the accounts brought in and the invites revoked. */
         AppMoved: {
@@ -4721,7 +4723,7 @@ export interface components {
             governance: components["schemas"]["Governance"];
             approvedReleases: string[] | null;
             clusterReleases: components["schemas"]["ClusterRelease"][];
-            apps: components["schemas"]["ReportApp"][];
+            items: components["schemas"]["ReportApp"][];
             next: string | null;
         };
         /** @description What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups the node stopped holding while the backup ran and so skipped (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three. */
@@ -4873,14 +4875,14 @@ export interface components {
         OpsApps: {
             fresh: boolean;
             governance: components["schemas"]["Governance"];
-            apps: components["schemas"]["ReportApp"][];
+            items: components["schemas"]["ReportApp"][];
             next: string | null;
         };
         /** @description `GET /ops/orgs`: a page of organizations and the releases approved to hold their apps. */
         OpsOrgs: {
             fresh: boolean;
             governance: components["schemas"]["Governance"];
-            orgs: {
+            items: {
                 org: string;
                 approvedReleases: string[] | null;
             }[];
@@ -4899,7 +4901,7 @@ export interface components {
         OpsGroups: {
             /** Format: int64 */
             node: number;
-            groups: {
+            items: {
                 family: string;
                 key: string;
                 /** Format: int64 */
@@ -5085,7 +5087,8 @@ export interface components {
         };
         /** @description `GET /apps/{app}/public-links`. */
         PublicLinks: {
-            links: components["schemas"]["LinkView"][];
+            items: components["schemas"]["LinkView"][];
+            next: string | null;
         };
         /** @description `GET /ops/nodes/{id}/receipt-key`: the receipt key this node holds for node `id`, the release it attested (`null`: unknown) and when. */
         ReceiptKey: {
@@ -5132,7 +5135,7 @@ export interface components {
         };
         /** @description `GET /apps/{app}/runs`: a page of the app's compute runs, newest first, and the cursor of the next page (`null`: none). */
         RunList: {
-            runs: components["schemas"]["Run"][];
+            items: components["schemas"]["Run"][];
             next: string | null;
         };
         /** @description What `DELETE /apps/{app}/secrets/{name}` answers: the app log's entry. */
@@ -5411,7 +5414,8 @@ export interface components {
         };
         /** @description The packages the caller may see. */
         PackageList: {
-            packages: components["schemas"]["Package"][];
+            items: components["schemas"]["Package"][];
+            next: string | null;
         };
         /** @description Which organization publishes the packages a signing key signs. */
         PublisherBinding: {
@@ -5525,7 +5529,8 @@ export interface components {
         };
         /** @description `GET /auth/activity`: what the account's passkeys did, newest first. */
         ActivityList: {
-            activity: components["schemas"]["ActivityView"][];
+            items: components["schemas"]["ActivityView"][];
+            next: string | null;
         };
         /** @description One activity entry: a sign-in (its package and origin) or an approval (its method and subject), every key present, those its kind does not have `null`. */
         ActivityView: {
@@ -5541,9 +5546,8 @@ export interface components {
         };
         /** @description `GET /auth/aliases`: the account's names for apps. */
         AliasList: {
-            aliases: {
-                [key: string]: string;
-            };
+            items: components["schemas"]["AliasView"][];
+            next: string | null;
         };
         /** @description `GET /auth/aliases/{alias}`. */
         AliasView: {
@@ -5552,7 +5556,8 @@ export interface components {
         };
         /** @description `GET /auth/apikeys`: the account's keys, never a key itself. */
         ApiKeyList: {
-            keys: components["schemas"]["ApiKey"][];
+            items: components["schemas"]["ApiKey"][];
+            next: string | null;
         };
         /** @description `POST /auth/apikeys`: the key, answered once, and what the calls made with it answered. */
         ApiKeyMade: {
@@ -5582,7 +5587,8 @@ export interface components {
         };
         /** @description `GET /auth/sessions`: the account's live sessions, latest active first. */
         SessionList: {
-            sessions: components["schemas"]["SessionView"][];
+            items: components["schemas"]["SessionView"][];
+            next: string | null;
         };
         /** @description One live session: its passkey, the package and origin it is bound to, when it opened (`null`: before the node kept it), when it was last active and whether it is the caller's. */
         SessionView: {
@@ -5676,7 +5682,8 @@ export interface components {
         };
         /** @description `GET /deployments`. */
         DeploymentList: {
-            deployments: components["schemas"]["Deployment"][];
+            items: components["schemas"]["Deployment"][];
+            next: string | null;
             offered: {
                 id: string;
                 name: string;
@@ -5730,7 +5737,8 @@ export interface components {
         };
         /** @description `GET /orgs/{org}/invites`. */
         InviteList: {
-            invites: components["schemas"]["InviteView"][];
+            items: components["schemas"]["InviteView"][];
+            next: string | null;
         };
         /** @description `POST /orgs/{org}/invites`: the invite's token, answered once. */
         InviteMade: {
@@ -5765,7 +5773,7 @@ export interface components {
         OrgUpdates: {
             org: string;
             policy: components["schemas"]["UpgradePolicy"];
-            updates: unknown[];
+            items: unknown[];
             next: string | null;
         };
         /** @description `GET /orgs/{org}/usage`: the apps billed to it, its developer usage today (decimal strings) and the cluster's quotas. */
@@ -6143,13 +6151,6 @@ export interface components {
             service: string;
             compute?: boolean;
         };
-        /** @description The sealed channel's own refusal, outside the envelope and in the clear: not an `Error`. `busy` (`503`, with `Retry-After: 1`): too many sealed requests or sessions at once, send it again; `resent_request_may_have_run` (`409`): a resend after `unknown_session` whose original request this node may already have run, so it is not run again; the other codes (`400`, `malformed` and the like) say the envelope could not be opened. */
-        SealedRefusal: {
-            error: {
-                code: string;
-                message: string;
-            };
-        };
         /** @description The answering node's signature (receipt key, hex) over `(app, index, SHA-256(JCS(result)), node)`. */
         Receipt: {
             app: string;
@@ -6222,7 +6223,7 @@ export interface components {
          * @enum {string}
          */
         SignUp: "open" | "invite" | "closed";
-        /** @description A page of a list: `next` is the `after` of the next page, `null` on the last. */
+        /** @description A page of a list: `next` is the `cursor` of the next page, `null` on the last. */
         Page: {
             next: string | null;
         };
@@ -7358,6 +7359,8 @@ export interface operations {
             query?: {
                 package?: string;
                 bundle?: string;
+                cursor?: string;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -9065,7 +9068,10 @@ export interface operations {
     };
     app_invite_list: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path: {
                 app: string;
@@ -10752,7 +10758,10 @@ export interface operations {
     };
     public_link_list: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path: {
                 app: string;
@@ -11114,8 +11123,8 @@ export interface operations {
     app_runs: {
         parameters: {
             query?: {
-                limit?: string;
-                before?: string;
+                cursor?: string;
+                limit?: number;
             };
             header?: never;
             path: {
@@ -12964,7 +12973,8 @@ export interface operations {
     activity_list: {
         parameters: {
             query?: {
-                after?: number;
+                cursor?: string;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -13021,7 +13031,10 @@ export interface operations {
     };
     alias_list: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -13035,6 +13048,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AliasList"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -13248,7 +13270,10 @@ export interface operations {
     };
     apikey_list: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -13262,6 +13287,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiKeyList"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -13519,7 +13553,7 @@ export interface operations {
     account_apps: {
         parameters: {
             query?: {
-                after?: string;
+                cursor?: string;
                 limit?: number;
             };
             header?: never;
@@ -14958,7 +14992,10 @@ export interface operations {
     };
     sessions_list: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -14972,6 +15009,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionList"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -15831,7 +15877,10 @@ export interface operations {
     };
     deployment_list: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -15845,6 +15894,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DeploymentList"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -17078,7 +17136,7 @@ export interface operations {
     ops_apps: {
         parameters: {
             query?: {
-                after?: string;
+                cursor?: string;
                 limit?: number;
             };
             header?: never;
@@ -18103,7 +18161,7 @@ export interface operations {
     ops_groups: {
         parameters: {
             query?: {
-                after?: string;
+                cursor?: string;
                 limit?: number;
             };
             header?: never;
@@ -18121,7 +18179,7 @@ export interface operations {
                     "application/json": components["schemas"]["OpsGroups"];
                 };
             };
-            /** @description `BAD_REQUEST`: the request is malformed */
+            /** @description `BAD_CURSOR`; `BAD_REQUEST`: the request is malformed */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -18632,7 +18690,7 @@ export interface operations {
     ops_orgs: {
         parameters: {
             query?: {
-                after?: string;
+                cursor?: string;
                 limit?: number;
             };
             header?: never;
@@ -18853,7 +18911,10 @@ export interface operations {
     };
     ops_package_list: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -18867,6 +18928,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PackageList"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -21536,7 +21606,7 @@ export interface operations {
     org_apps: {
         parameters: {
             query?: {
-                after?: string;
+                cursor?: string;
                 limit?: number;
             };
             header?: never;
@@ -21951,7 +22021,10 @@ export interface operations {
     };
     invite_list: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path: {
                 org: string;
@@ -24346,7 +24419,8 @@ export interface operations {
     org_updates: {
         parameters: {
             query?: {
-                after?: string;
+                cursor?: string;
+                limit?: number;
             };
             header?: never;
             path: {
@@ -25186,7 +25260,10 @@ export interface operations {
     };
     package_list: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -25200,6 +25277,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PackageList"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */

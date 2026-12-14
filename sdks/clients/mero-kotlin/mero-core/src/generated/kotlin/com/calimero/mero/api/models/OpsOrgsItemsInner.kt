@@ -36,7 +36,7 @@ import kotlinx.serialization.Contextual
  */
 @Serializable
 
-data class OpsOrgsOrgsInner (
+data class OpsOrgsItemsInner (
 
     @SerialName(value = "org")
     val org: kotlin.String,

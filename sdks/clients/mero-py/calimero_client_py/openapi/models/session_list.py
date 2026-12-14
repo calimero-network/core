@@ -7,6 +7,7 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from typing import cast
+from typing import cast, Union
 
 if TYPE_CHECKING:
     from ..models.session_view import SessionView
@@ -20,25 +21,31 @@ class SessionList:
     """`GET /auth/sessions`: the account's live sessions, latest active first.
 
     Attributes:
-        sessions (list['SessionView']):
+        items (list['SessionView']):
+        next_ (Union[None, str]):
     """
 
-    sessions: list["SessionView"]
+    items: list["SessionView"]
+    next_: Union[None, str]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.session_view import SessionView
 
-        sessions = []
-        for sessions_item_data in self.sessions:
-            sessions_item = sessions_item_data.to_dict()
-            sessions.append(sessions_item)
+        items = []
+        for items_item_data in self.items:
+            items_item = items_item_data.to_dict()
+            items.append(items_item)
+
+        next_: Union[None, str]
+        next_ = self.next_
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
-                "sessions": sessions,
+                "items": items,
+                "next": next_,
             }
         )
 
@@ -49,15 +56,23 @@ class SessionList:
         from ..models.session_view import SessionView
 
         d = dict(src_dict)
-        sessions = []
-        _sessions = d.pop("sessions")
-        for sessions_item_data in _sessions:
-            sessions_item = SessionView.from_dict(sessions_item_data)
+        items = []
+        _items = d.pop("items")
+        for items_item_data in _items:
+            items_item = SessionView.from_dict(items_item_data)
 
-            sessions.append(sessions_item)
+            items.append(items_item)
+
+        def _parse_next_(data: object) -> Union[None, str]:
+            if data is None:
+                return data
+            return cast(Union[None, str], data)
+
+        next_ = _parse_next_(d.pop("next"))
 
         session_list = cls(
-            sessions=sessions,
+            items=items,
+            next_=next_,
         )
 
         session_list.additional_properties = d

@@ -32,14 +32,18 @@ import kotlinx.serialization.Contextual
 /**
  * `GET /auth/sessions`: the account's live sessions, latest active first.
  *
- * @param sessions 
+ * @param items 
+ * @param next 
  */
 @Serializable
 
 data class SessionList (
 
-    @SerialName(value = "sessions")
-    val sessions: kotlin.collections.List<SessionView>
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<SessionView>,
+
+    @SerialName(value = "next")
+    val next: kotlin.String?
 
 ) {
 

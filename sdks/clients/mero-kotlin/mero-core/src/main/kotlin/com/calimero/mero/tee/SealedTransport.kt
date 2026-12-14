@@ -674,9 +674,9 @@ private fun envelopeRefusal(response: Response): IOException =
             // a refusal ever is, so it cannot make the client buffer an unbounded body.
             val source = response.body?.source()
             val text = source?.let { if (it.request(MAX_REFUSAL_BYTES + 1)) null else it.readUtf8() }.orEmpty()
-            val error = (sealedJson.parseToJsonElement(text) as JsonObject)["error"] as? JsonObject
-            code = error.string("code")
-            error.string("message")?.let { message = "Sealed request refused: $it" }
+            val refusal = sealedJson.parseToJsonElement(text) as JsonObject
+            code = refusal.string("error")
+            refusal.string("message")?.let { message = "Sealed request refused: $it" }
         }
         // Not the node's JSON refusal — a proxy's page, most likely: the status is all that can
         // honestly be reported.

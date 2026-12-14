@@ -1122,7 +1122,7 @@ class Apps(Group):
             confirm=confirm,
         )
 
-    def invite_list(self, *, app):
+    def invite_list(self, *, app, cursor=UNSET, limit=UNSET):
         """An instance's invites (`GET /apps/{app}/invites`, `app_invite_list`).
 
         For whoever may change its access: keys, terms and scope, never a token.
@@ -1131,10 +1131,14 @@ class Apps(Group):
 
         Args:
             app: path
+            cursor: query
+            limit: query
 
         Returns: AppInviteList
         """
-        return self._run(_APP_INVITE_LIST, (app,), {}, None)
+        return self._run(
+            _APP_INVITE_LIST, (app,), {"cursor": cursor, "limit": limit}, None
+        )
 
     def invite_revoke(self, *, app, key, confirm=None):
         """Revoke an instance invite (`DELETE /apps/{app}/invites/{key}`, `app_invite_revoke`).
@@ -1248,7 +1252,7 @@ class Apps(Group):
         """
         return self._run(_APP_LINKS, (app,), {}, None)
 
-    def list(self, *, package=UNSET, bundle=UNSET):
+    def list(self, *, package=UNSET, bundle=UNSET, cursor=UNSET, limit=UNSET):
         """Apps the caller reaches (`GET /apps`, `app_list`).
 
         The instances the caller reaches; one an `anyone` grant admits is listed only to its owner.
@@ -1258,10 +1262,17 @@ class Apps(Group):
         Args:
             package: query
             bundle: query
+            cursor: query
+            limit: query
 
         Returns: AppList
         """
-        return self._run(_APP_LIST, (), {"package": package, "bundle": bundle}, None)
+        return self._run(
+            _APP_LIST,
+            (),
+            {"package": package, "bundle": bundle, "cursor": cursor, "limit": limit},
+            None,
+        )
 
     def metadata(self, *, app, metadata):
         """Set an app's metadata (`POST /apps/{app}/metadata`, `app_metadata`).
@@ -1519,7 +1530,7 @@ class Apps(Group):
             confirm=confirm,
         )
 
-    def public_link_list(self, *, app):
+    def public_link_list(self, *, app, cursor=UNSET, limit=UNSET):
         """An instance's public links (`GET /apps/{app}/public-links`, `public_link_list`).
 
         For whoever may change its access: each link's key, terms and creator, never a token.
@@ -1528,10 +1539,14 @@ class Apps(Group):
 
         Args:
             app: path
+            cursor: query
+            limit: query
 
         Returns: PublicLinks
         """
-        return self._run(_PUBLIC_LINK_LIST, (app,), {}, None)
+        return self._run(
+            _PUBLIC_LINK_LIST, (app,), {"cursor": cursor, "limit": limit}, None
+        )
 
     def public_link_revoke(self, *, app, link, confirm=None):
         """Revoke a public link (`DELETE /apps/{app}/public-links/{link}`, `public_link_revoke`).
@@ -1606,21 +1621,21 @@ class Apps(Group):
             None,
         )
 
-    def runs(self, *, app, limit=UNSET, before=UNSET):
+    def runs(self, *, app, cursor=UNSET, limit=UNSET):
         """An app's compute runs (`GET /apps/{app}/runs`, `app_runs`).
 
-        Newest first, `limit` (1 to 100, default 20) at a time; `next` is the `before` of the next page, `null` on the last.
+        Newest first.
 
         **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
         Args:
             app: path
+            cursor: query
             limit: query
-            before: query
 
         Returns: RunList
         """
-        return self._run(_APP_RUNS, (app,), {"limit": limit, "before": before}, None)
+        return self._run(_APP_RUNS, (app,), {"cursor": cursor, "limit": limit}, None)
 
     def secret_clear(self, *, app, name, confirm=None):
         """Remove an app's own value of a secret (`DELETE /apps/{app}/secrets/{name}`, `app_secret_clear`).
@@ -2165,7 +2180,7 @@ _USAGE = Operation(
 class Auth(Group):
     """`client.auth`: the operations core's document groups as `auth`."""
 
-    def account_apps(self, *, after=UNSET, limit=UNSET):
+    def account_apps(self, *, cursor=UNSET, limit=UNSET):
         """The account's own apps (`GET /auth/apps`, `account_apps`).
 
         The apps the account owns, in any organization (a package-bound session: its package's), with its only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to, its last upgrade, its replicas' releases and `lastWriteAt`.
@@ -2173,12 +2188,12 @@ class Auth(Group):
         **Who:** signed in (a session or an API key).
 
         Args:
-            after: query
+            cursor: query
             limit: query
 
         Returns: AppsReport
         """
-        return self._run(_ACCOUNT_APPS, (), {"after": after, "limit": limit}, None)
+        return self._run(_ACCOUNT_APPS, (), {"cursor": cursor, "limit": limit}, None)
 
     def account_proof_prove(self, *, nonce, audience, org=UNSET, confirm=None):
         """Prove the account to another party (`POST /auth/account-proof`, `account_proof_prove`).
@@ -2269,19 +2284,20 @@ class Auth(Group):
             {"challengeId": challenge_id, "code": code, "registration": registration},
         )
 
-    def activity_list(self, *, after=UNSET):
+    def activity_list(self, *, cursor=UNSET, limit=UNSET):
         """What the account's passkeys did (`GET /auth/activity`, `activity_list`).
 
-        Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `after` keeps the entries after that Unix second.
+        Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend).
 
         Args:
-            after: query
+            cursor: query
+            limit: query
 
         Returns: ActivityList
         """
-        return self._run(_ACTIVITY_LIST, (), {"after": after}, None)
+        return self._run(_ACTIVITY_LIST, (), {"cursor": cursor, "limit": limit}, None)
 
     def alias_delete(self, *, alias):
         """Remove an alias (`DELETE /auth/aliases/{alias}`, `alias_delete`).
@@ -2307,14 +2323,18 @@ class Auth(Group):
         """
         return self._run(_ALIAS_GET, (alias,), {}, None)
 
-    def alias_list(self):
+    def alias_list(self, *, cursor=UNSET, limit=UNSET):
         """The account's aliases (`GET /auth/aliases`, `alias_list`).
 
         **Who:** signed in (a session or an API key).
 
+        Args:
+            cursor: query
+            limit: query
+
         Returns: AliasList
         """
-        return self._run(_ALIAS_LIST, (), {}, None)
+        return self._run(_ALIAS_LIST, (), {"cursor": cursor, "limit": limit}, None)
 
     def alias_set(self, *, alias, app):
         """Set an alias (`PUT /auth/aliases/{alias}`, `alias_set`).
@@ -2378,14 +2398,18 @@ class Auth(Group):
             confirm=confirm,
         )
 
-    def apikey_list(self):
+    def apikey_list(self, *, cursor=UNSET, limit=UNSET):
         """The account's API keys (`GET /auth/apikeys`, `apikey_list`).
 
         **Who:** an account holder (a passkey session not bound to an app's frontend).
 
+        Args:
+            cursor: query
+            limit: query
+
         Returns: ApiKeyList
         """
-        return self._run(_APIKEY_LIST, (), {}, None)
+        return self._run(_APIKEY_LIST, (), {"cursor": cursor, "limit": limit}, None)
 
     def apikey_revoke(self, *, key, confirm=None):
         """Revoke an API key (`DELETE /auth/apikeys/{key}`, `apikey_revoke`).
@@ -2643,16 +2667,20 @@ class Auth(Group):
         """
         return self._run(_SESSION_REVOKE, (session,), {}, None)
 
-    def sessions_list(self):
+    def sessions_list(self, *, cursor=UNSET, limit=UNSET):
         """The account's live sessions (`GET /auth/sessions`, `sessions_list`).
 
         Latest active first, at most 256. `openedAt` (Unix seconds) is `null` for a session opened before the node kept it.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend).
 
+        Args:
+            cursor: query
+            limit: query
+
         Returns: SessionList
         """
-        return self._run(_SESSIONS_LIST, (), {}, None)
+        return self._run(_SESSIONS_LIST, (), {"cursor": cursor, "limit": limit}, None)
 
     def usage(self):
         """The account's usage against its quotas (`GET /auth/usage`, `usage`).
@@ -2958,16 +2986,20 @@ class Deployments(Group):
         """
         return self._run(_DEPLOYMENT_GET, (id,), {}, None)
 
-    def list(self):
+    def list(self, *, cursor=UNSET, limit=UNSET):
         """Deployments (`GET /deployments`, `deployment_list`).
 
         The deployments the caller manages, and in `offered` those offered to an owner it acts for, waiting for its acceptance (`POST /deployments/{id}/transfer/accept`).
 
         **Who:** signed in (a session or an API key).
 
+        Args:
+            cursor: query
+            limit: query
+
         Returns: DeploymentList
         """
-        return self._run(_DEPLOYMENT_LIST, (), {}, None)
+        return self._run(_DEPLOYMENT_LIST, (), {"cursor": cursor, "limit": limit}, None)
 
     def offer(self, *, id, app, package, version, confirm=None):
         """Offer a release in a deployment (`POST /deployments/{id}/apps`, `deployment_offer`).
@@ -3566,7 +3598,7 @@ _OPS_UPGRADE = Operation(
 class Ops(Group):
     """`client.ops`: the operations core's document groups as `ops`."""
 
-    def apps(self, *, after=UNSET, limit=UNSET):
+    def apps(self, *, cursor=UNSET, limit=UNSET):
         """What each app runs (`GET /ops/apps`, `ops_apps`).
 
         Each app's bundle, package, publisher, who holds its upgrades and release approvals, its last upgrade, approved releases, replicas' releases and `lastWriteAt`.
@@ -3574,12 +3606,12 @@ class Ops(Group):
         **Who:** the ops token.
 
         Args:
-            after: query
+            cursor: query
             limit: query
 
         Returns: OpsApps
         """
-        return self._run(_OPS_APPS, (), {"after": after, "limit": limit}, None)
+        return self._run(_OPS_APPS, (), {"cursor": cursor, "limit": limit}, None)
 
     def backup(self, *, all_=UNSET):
         """Snapshot the apps this node leads (`POST /ops/backup`, `ops_backup`).
@@ -3718,7 +3750,7 @@ class Ops(Group):
             _OPS_DEPLOYMENTS_GRANTED, (), {}, {}, operator_proof=operator_proof
         )
 
-    def groups(self, *, after=UNSET, limit=UNSET):
+    def groups(self, *, cursor=UNSET, limit=UNSET):
         """The control-plane groups on this node (`GET /ops/groups`, `ops_groups`).
 
         Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (as last checkpointed here). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.
@@ -3726,12 +3758,12 @@ class Ops(Group):
         **Who:** the ops token.
 
         Args:
-            after: query
+            cursor: query
             limit: query
 
         Returns: OpsGroups
         """
-        return self._run(_OPS_GROUPS, (), {"after": after, "limit": limit}, None)
+        return self._run(_OPS_GROUPS, (), {"cursor": cursor, "limit": limit}, None)
 
     def job_node_attestation(self, *, id):
         """Whether the cluster accepts a job node (`GET /ops/job-nodes/{id}/attestation`, `ops_job_node_attestation`).
@@ -3834,18 +3866,18 @@ class Ops(Group):
             operator_proof=operator_proof,
         )
 
-    def orgs(self, *, after=UNSET, limit=UNSET):
+    def orgs(self, *, cursor=UNSET, limit=UNSET):
         """Each organization's approved releases (`GET /ops/orgs`, `ops_orgs`).
 
         **Who:** the ops token.
 
         Args:
-            after: query
+            cursor: query
             limit: query
 
         Returns: OpsOrgs
         """
-        return self._run(_OPS_ORGS, (), {"after": after, "limit": limit}, None)
+        return self._run(_OPS_ORGS, (), {"cursor": cursor, "limit": limit}, None)
 
     def outbound(self, *, package, prefixes=UNSET, replace=UNSET, operator_proof=None):
         """Approve outbound prefixes (`POST /ops/outbound`, `ops_outbound`).
@@ -3885,14 +3917,20 @@ class Ops(Group):
             _OPS_PACKAGE_INSTALL, (), {}, {"package": package, "version": version}
         )
 
-    def package_list(self):
+    def package_list(self, *, cursor=UNSET, limit=UNSET):
         """The releases the operator installed (`GET /ops/packages`, `ops_package_list`).
 
         **Who:** the ops token.
 
+        Args:
+            cursor: query
+            limit: query
+
         Returns: PackageList
         """
-        return self._run(_OPS_PACKAGE_LIST, (), {}, None)
+        return self._run(
+            _OPS_PACKAGE_LIST, (), {"cursor": cursor, "limit": limit}, None
+        )
 
     def package_uninstall(self, *, package):
         """Uninstall what the operator installed (`DELETE /ops/packages/{package}`, `ops_package_uninstall`).
@@ -4961,7 +4999,7 @@ class Orgs(Group):
             confirm=confirm,
         )
 
-    def apps(self, *, org, after=UNSET, limit=UNSET):
+    def apps(self, *, org, cursor=UNSET, limit=UNSET):
         """The organization's apps (`GET /orgs/{org}/apps`, `org_apps`).
 
         As `GET /auth/apps`, for the apps the caller reaches or manages; `404` to a non-member.
@@ -4970,12 +5008,12 @@ class Orgs(Group):
 
         Args:
             org: path
-            after: query
+            cursor: query
             limit: query
 
         Returns: AppsReport
         """
-        return self._run(_ORG_APPS, (org,), {"after": after, "limit": limit}, None)
+        return self._run(_ORG_APPS, (org,), {"cursor": cursor, "limit": limit}, None)
 
     def backup_key(self, *, org):
         """The organization's backup key (`GET /orgs/{org}/backup-key`, `org_backup_key`).
@@ -5140,7 +5178,7 @@ class Orgs(Group):
             confirm=confirm,
         )
 
-    def invite_list(self, *, org):
+    def invite_list(self, *, org, cursor=UNSET, limit=UNSET):
         """The organization's invites (`GET /orgs/{org}/invites`, `invite_list`).
 
         Their keys and terms, never a token: `expiresAt` Unix seconds; `createdBy` and `createdAt` are `null` on an invite from before they were kept.
@@ -5149,10 +5187,12 @@ class Orgs(Group):
 
         Args:
             org: path
+            cursor: query
+            limit: query
 
         Returns: InviteList
         """
-        return self._run(_INVITE_LIST, (org,), {}, None)
+        return self._run(_INVITE_LIST, (org,), {"cursor": cursor, "limit": limit}, None)
 
     def invite_redeem(self, *, token):
         """Join with an invite (`POST /invites/{token}/redeem`, `invite_redeem`).
@@ -5773,20 +5813,21 @@ class Orgs(Group):
             {"name": name, "join": join, "parent": parent, "metadata": metadata},
         )
 
-    def updates(self, *, org, after=UNSET):
+    def updates(self, *, org, cursor=UNSET, limit=UNSET):
         """Updates waiting across an organization's apps (`GET /orgs/{org}/updates`, `org_updates`).
 
-        For its owner and admins (`403` to other members, `404` to anyone else): its apps, by id, at most 50 read per page, that have an update available or a first approval waiting, each as `GET /apps/{app}/update` answers it with the app's `name`; `policy` is the organization's; `next` is the `after` of the next page, `null` at the end.
+        For its owner and admins (`403` to other members, `404` to anyone else): its apps, by id, at most 50 read per page, that have an update available or a first approval waiting, each as `GET /apps/{app}/update` answers it with the app's `name`; `policy` is the organization's; a page ends at `limit` updates or the apps read, so it may hold fewer than `limit` with a `next`.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend).
 
         Args:
             org: path
-            after: query
+            cursor: query
+            limit: query
 
         Returns: OrgUpdates
         """
-        return self._run(_ORG_UPDATES, (org,), {"after": after}, None)
+        return self._run(_ORG_UPDATES, (org,), {"cursor": cursor, "limit": limit}, None)
 
     def upgrade(
         self,
@@ -6072,16 +6113,20 @@ class Packages(Group):
             {"package": package, "version": version, "org": org},
         )
 
-    def list(self):
+    def list(self, *, cursor=UNSET, limit=UNSET):
         """Installed packages (`GET /packages`, `package_list`).
 
         Only the releases the caller may see.
 
         **Who:** signed in (a session or an API key).
 
+        Args:
+            cursor: query
+            limit: query
+
         Returns: PackageList
         """
-        return self._run(_PACKAGE_LIST, (), {}, None)
+        return self._run(_PACKAGE_LIST, (), {"cursor": cursor, "limit": limit}, None)
 
     def origins_add(self, *, package, origin, rp_id=UNSET, served=UNSET, confirm=None):
         """Register a frontend origin (`POST /package-origins/{package}`, `origins_add`).

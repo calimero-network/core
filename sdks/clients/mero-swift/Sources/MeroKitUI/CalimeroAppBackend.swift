@@ -84,7 +84,10 @@ public final class CalimeroAppBackend: MeroAppBackend, Sendable {
     }
 
     func fetchApps(package: String? = nil) async throws -> [AppInfo] {
-        let apps = try await client.apps.list(package: package).apps
+        let apps = try await allPages { page in
+            let listed = try await client.apps.list(package: package, cursor: page.cursor)
+            return (listed.items, listed.next)
+        }
         return try MeroJSON.convert(apps, to: [AppInfo].self)
     }
 

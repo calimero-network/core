@@ -5,7 +5,7 @@
  */
 
 import { useCallback } from 'react';
-import type { ApiComponents, AppInfo, PackageInfo } from '@calimero-network/mero-js';
+import { allPages, type ApiComponents, type AppInfo, type PackageInfo } from '@calimero-network/mero-js';
 import { useMero } from '../context';
 import { confirmWith, NotConnectedError, useAppId, useAsyncAction, useResource, useSignedInClient, type MutationOptions } from './internal';
 
@@ -24,8 +24,7 @@ export function useApps(filter: { package?: string; bundle?: string } = {}) {
   const { package: pkg, bundle } = filter;
   return useResource<AppInfo[]>(
     client
-      ? async () =>
-          (await client.apps.list({ package: pkg || undefined, bundle: bundle || undefined })).apps
+      ? () => allPages((page) => client.apps.list({ package: pkg || undefined, bundle: bundle || undefined, ...page }))
       : null,
     [],
     [client, pkg, bundle],
@@ -134,7 +133,7 @@ export function useUpgradeApp(appId?: string | null, options?: MutationOptions) 
 export function usePackages() {
   const client = useSignedInClient();
   return useResource<PackageInfo[]>(
-    client ? async () => (await client.packages.list()).packages : null,
+    client ? () => allPages((page) => client.packages.list(page)) : null,
     [],
     [client],
   );

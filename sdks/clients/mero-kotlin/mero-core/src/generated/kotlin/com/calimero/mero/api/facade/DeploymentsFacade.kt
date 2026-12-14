@@ -132,8 +132,11 @@ class DeploymentsFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun list(): DeploymentList =
-        api(null, null, emptySet()).signUpAndDeployments.deploymentList()
+    suspend fun list(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): DeploymentList =
+        api(null, null, emptySet()).signUpAndDeployments.deploymentList(cursor = cursor, limit = limit)
 
     /**
      * Offer a release in a deployment

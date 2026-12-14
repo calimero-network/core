@@ -17,15 +17,15 @@ from typing import Union
 def _get_kwargs(
     app: str,
     *,
-    limit: Union[Unset, str] = UNSET,
-    before: Union[Unset, str] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> dict[str, Any]:
 
     params: dict[str, Any] = {}
 
-    params["limit"] = limit
+    params["cursor"] = cursor
 
-    params["before"] = before
+    params["limit"] = limit
 
     params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
@@ -89,20 +89,19 @@ def sync_detailed(
     app: str,
     *,
     client: AuthenticatedClient,
-    limit: Union[Unset, str] = UNSET,
-    before: Union[Unset, str] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> Response[Union[Error, RunList]]:
     """An app's compute runs
 
-     Newest first, `limit` (1 to 100, default 20) at a time; `next` is the `before` of the next page,
-    `null` on the last.
+     Newest first.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
     Args:
         app (str):
-        limit (Union[Unset, str]):
-        before (Union[Unset, str]):
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -114,8 +113,8 @@ def sync_detailed(
 
     kwargs = _get_kwargs(
         app=app,
+        cursor=cursor,
         limit=limit,
-        before=before,
     )
 
     response = client.get_httpx_client().request(
@@ -129,20 +128,19 @@ def sync(
     app: str,
     *,
     client: AuthenticatedClient,
-    limit: Union[Unset, str] = UNSET,
-    before: Union[Unset, str] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> Optional[Union[Error, RunList]]:
     """An app's compute runs
 
-     Newest first, `limit` (1 to 100, default 20) at a time; `next` is the `before` of the next page,
-    `null` on the last.
+     Newest first.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
     Args:
         app (str):
-        limit (Union[Unset, str]):
-        before (Union[Unset, str]):
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -155,8 +153,8 @@ def sync(
     return sync_detailed(
         app=app,
         client=client,
+        cursor=cursor,
         limit=limit,
-        before=before,
     ).parsed
 
 
@@ -164,20 +162,19 @@ async def asyncio_detailed(
     app: str,
     *,
     client: AuthenticatedClient,
-    limit: Union[Unset, str] = UNSET,
-    before: Union[Unset, str] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> Response[Union[Error, RunList]]:
     """An app's compute runs
 
-     Newest first, `limit` (1 to 100, default 20) at a time; `next` is the `before` of the next page,
-    `null` on the last.
+     Newest first.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
     Args:
         app (str):
-        limit (Union[Unset, str]):
-        before (Union[Unset, str]):
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -189,8 +186,8 @@ async def asyncio_detailed(
 
     kwargs = _get_kwargs(
         app=app,
+        cursor=cursor,
         limit=limit,
-        before=before,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -202,20 +199,19 @@ async def asyncio(
     app: str,
     *,
     client: AuthenticatedClient,
-    limit: Union[Unset, str] = UNSET,
-    before: Union[Unset, str] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> Optional[Union[Error, RunList]]:
     """An app's compute runs
 
-     Newest first, `limit` (1 to 100, default 20) at a time; `next` is the `before` of the next page,
-    `null` on the last.
+     Newest first.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
     Args:
         app (str):
-        limit (Union[Unset, str]):
-        before (Union[Unset, str]):
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -229,7 +225,7 @@ async def asyncio(
         await asyncio_detailed(
             app=app,
             client=client,
+            cursor=cursor,
             limit=limit,
-            before=before,
         )
     ).parsed

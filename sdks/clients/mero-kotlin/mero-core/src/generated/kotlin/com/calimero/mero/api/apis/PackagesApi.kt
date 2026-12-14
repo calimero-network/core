@@ -682,6 +682,8 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      * GET /packages
      * Installed packages
      * Only the releases the caller may see.  **Who:** signed in (a session or an API key).
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return PackageList
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -691,8 +693,8 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun packageList() : PackageList = withContext(Dispatchers.IO) {
-        val localVarResponse = packageListWithHttpInfo()
+    suspend fun packageList(cursor: kotlin.String? = null, limit: kotlin.Long? = null) : PackageList = withContext(Dispatchers.IO) {
+        val localVarResponse = packageListWithHttpInfo(cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as PackageList
@@ -713,14 +715,16 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      * GET /packages
      * Installed packages
      * Only the releases the caller may see.  **Who:** signed in (a session or an API key).
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<PackageList?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun packageListWithHttpInfo() : ApiResponse<PackageList?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = packageListRequestConfig()
+    suspend fun packageListWithHttpInfo(cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<PackageList?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = packageListRequestConfig(cursor = cursor, limit = limit)
 
         return@withContext request<Unit, PackageList>(
             localVariableConfig
@@ -730,11 +734,21 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * To obtain the request config of the operation packageList
      *
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun packageListRequestConfig() : RequestConfig<Unit> {
+    fun packageListRequestConfig(cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 

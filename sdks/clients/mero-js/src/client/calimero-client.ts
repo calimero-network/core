@@ -40,11 +40,11 @@ import { viewStream, type StreamedView, type ViewStreamOptions } from './view-st
 import { signRecovery } from './recovery-key.js';
 import { Updates } from './updates.js';
 import { ViewWatches, type WatchHandle, type WatchHost, type WatchViewOptions } from './watches.js';
+import { allPages, pageParams, type PageOptions } from './paging.js';
 import { verifyAppCluster, type AttestedCluster } from './receipts.js';
 import {
   CONSENT_STORAGE_KEY,
   confirmationCode,
-  pageQuery,
   pendingApprovalsFrom,
   withoutConsentReturn,
   type AppsReport,
@@ -52,10 +52,8 @@ import {
   type ConsentResult,
   type ConsentStarted,
   type OpenConsentOptions,
-  type PageOptions,
   type ResumeConsentOptions,
   type PendingApprovals,
-  type ReportedApp,
 } from './approvals.js';
 import type { ApiAnswer, ApiSchema } from '../routes/types.js';
 
@@ -139,7 +137,7 @@ export type ScopedAppTeam = ApiAnswer<'app_teams_scope'>['teams'][number];
 export type ScopeAppsResult = ApiAnswer<'app_teams_scope'>;
 
 /** A pending organization invite, as `GET /orgs/{org}/invites` lists it (never its token). */
-export type OrgInvite = ApiAnswer<'invite_list'>['invites'][number];
+export type OrgInvite = ApiAnswer<'invite_list'>['items'][number];
 
 /** `GET /orgs/{org}/teams/{team}` (`client.orgs.teamGet`). */
 export type TeamInfo = ApiSchema<'TeamView'>;
@@ -267,12 +265,6 @@ export interface SignUpOptions extends SignInOptions {
  * any passkey prompt.
  */
 export type SignUpPolicy = ApiAnswer<'sign_up_public'>;
-
-/** {@link PageOptions} as a generated route's query, checked as {@link pageQuery} checks them. */
-function pageParams(page: PageOptions): { after?: string; limit?: number } {
-  pageQuery(page);
-  return { after: page.after, limit: page.limit };
-}
 
 /** Bytes as lower-case hex. */
 function toHex(bytes: Uint8Array): string {
@@ -941,17 +933,15 @@ export class CalimeroClient {
 
   /** The report of a scope's apps (`GET /orgs/{org}/apps`, or with `org` `null` the account's own, `GET /auth/apps`), every page, with the apps of all of them in `apps`. */
   async appsReportAll(org: string | null): Promise<AppsReport> {
-    const report = (page: PageOptions = {}) =>
+    const fetchPage = (page: PageOptions) =>
       org === null ? this.auth.accountApps(pageParams(page)) : this.orgs.apps({ org, ...pageParams(page) });
-    const first = await report();
-    const apps: ReportedApp[] = [...first.apps];
-    let next = first.next;
-    while (next !== null) {
-      const page = await report({ after: next });
-      apps.push(...page.apps);
-      next = page.next;
-    }
-    return { ...first, apps, next: null };
+    let head: AppsReport | undefined;
+    const items = await allPages(async (page) => {
+      const answer = await fetchPage(page);
+      head ??= answer;
+      return answer;
+    });
+    return { ...(head as AppsReport), items, next: null };
   }
 
   /**
