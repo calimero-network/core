@@ -7,6 +7,7 @@ removal it invents blocks a change that broke nothing. Each case pins one rule.
     python3 scripts/tests/check-api-compat-test.py
 """
 
+import datetime
 import importlib.util
 import sys
 from pathlib import Path
@@ -137,7 +138,7 @@ DEPRECATED = """
 [[deprecated]]
 route = "GET /health"
 since = "1.0.0-rc.13"
-date = 2026-10-01
+date = 2026-01-01
 remove_after = "1.0.0-rc.16"
 replacement = "GET /healthz"
 """
@@ -150,6 +151,28 @@ case(
     "not before",
     len(c.compare(tree(deprecations=DEPRECATED), tree(router=removed('.route("/health", get(health))'), version="1.0.0-rc.15"))),
     1,
+)
+DAY_89, DAY_90 = datetime.date(2026, 12, 29), datetime.date(2026, 12, 30)  # DEPRECATED_DAYS' date, 2026-10-01, plus 89 and 90 days
+DEPRECATED_DAYS = DEPRECATED.replace("2026-01-01", "2026-10-01")
+GONE = removed('.route("/health", get(health))')
+case(
+    "a removal 89 days after the deprecation is refused",
+    [p.split(":")[0] for p in c.compare(tree(deprecations=DEPRECATED_DAYS), tree(router=GONE), removed_on=DAY_89)],
+    ["route removed"],
+)
+case(
+    "a removal 90 days after the deprecation passes",
+    c.compare(tree(deprecations=DEPRECATED_DAYS), tree(router=GONE), removed_on=DAY_90),
+    [],
+)
+case(
+    "a field removal waits its days too",
+    [p.split(":")[0] for p in c.compare(
+        tree(deprecations='[[deprecated]]\nfield = "innerKey"\n' + DEPRECATED_DAYS.split("\n", 3)[3]),
+        tree(api=API.replace('"innerKey"', '"inner"')),
+        removed_on=DAY_89,
+    )],
+    ["JSON field no longer in the API"],
 )
 case(
     "a deprecation kept for fewer releases than the policy is refused",

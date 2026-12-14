@@ -19,8 +19,8 @@ origin/master) and fails on:
   losing a version, or not holding the SDK's `ABI_VERSION` (`crates/sdk-macros/src/logic.rs`).
 
 A removal passes when `crates/node/api-deprecations.toml` allows it: a `[[deprecated]]`
-entry whose `remove_after` release is this tree's version or earlier, or a `[[cutover]]`
-entry naming it. Entries are read from both trees, so the change that removes a route
+entry whose `remove_after` release is this tree's version or earlier and whose `date` is
+at least 90 days before the change, or a `[[cutover]]` entry naming it. Entries are read from both trees, so the change that removes a route
 may drop its entry. The policy: docs/src/content/docs/operate/compatibility.mdx.
 
     python3 scripts/check-api-compat.py                  # against the merge base with origin/master
@@ -47,8 +47,9 @@ ABI_HOST = "crates/app-host/src/abi.rs"
 ABI_SDK = "crates/sdk-macros/src/logic.rs"
 DEPRECATIONS = "crates/node/api-deprecations.toml"
 WORKSPACE_MANIFEST = "Cargo.toml"
-# Proposed: a deprecated route or field stays at least this many releases (docs: compatibility).
+# A deprecated route or field stays at least this many releases and this many days, whichever is longer.
 MIN_DEPRECATION_RELEASES = 3
+MIN_DEPRECATION_DAYS = 90
 
 METHODS = ("get", "post", "put", "delete", "patch")
 METHOD_RE = re.compile(r"\b(" + "|".join(METHODS) + r")\s*\(")
@@ -333,12 +334,25 @@ def check_entries(text: str | None) -> list[str]:
     return problems
 
 
-def allowed(kind: str, name: object, current: str, deprecated: list[dict], cutovers: list[dict]) -> bool:
+def aged(d: dict, removed_on: datetime.date) -> bool:
+    """Whether the entry's deprecation has run its minimum days by `removed_on`."""
+    day = d.get("date")
+    return isinstance(day, datetime.date) and day + datetime.timedelta(days=MIN_DEPRECATION_DAYS) <= removed_on
+
+
+def allowed(
+    kind: str, name: object, current: str, deprecated: list[dict], cutovers: list[dict], removed_on: datetime.date | None = None
+) -> bool:
     if any(c.get(kind) == name for c in cutovers):
         return True
     now = version_key(current)
+    removed_on = removed_on or datetime.date.today()
     return any(
-        d.get(kind) == name and now is not None and (v := version_key(str(d.get("remove_after", "")))) is not None and now >= v
+        d.get(kind) == name
+        and now is not None
+        and (v := version_key(str(d.get("remove_after", "")))) is not None
+        and now >= v
+        and aged(d, removed_on)
         for d in deprecated
     )
 
@@ -348,22 +362,22 @@ def workspace_version(tree: Tree) -> str:
     return str(doc.get("workspace", {}).get("metadata", {}).get("workspaces", {}).get("version", ""))
 
 
-def compare(base: Tree, head: Tree, released: Tree | None = None) -> list[str]:
+def compare(base: Tree, head: Tree, released: Tree | None = None, removed_on: datetime.date | None = None) -> list[str]:
     head_entries = head.read(DEPRECATIONS)
     problems = check_entries(head_entries)
     deprecated, cutovers = load_entries(base.read(DEPRECATIONS), head_entries)
     current = workspace_version(head)
     how = (
         f"deprecate it first (a `[[deprecated]]` entry in {DEPRECATIONS}, removable "
-        f"{MIN_DEPRECATION_RELEASES} releases later) or declare a hard cutover (`[[cutover]]`, "
+        f"{MIN_DEPRECATION_RELEASES} releases and {MIN_DEPRECATION_DAYS} days later) or declare a hard cutover (`[[cutover]]`, "
         "`!` in the PR title, mdma CUTOVERS); docs: operate/compatibility"
     )
 
     for r in sorted(routes(base) - routes(head)):
-        if not allowed("route", r, current, deprecated, cutovers):
+        if not allowed("route", r, current, deprecated, cutovers, removed_on):
             problems.append(f"route removed: {r}: {how}")
     for f in sorted(fields(base) - fields(head)):
-        if not allowed("field", f, current, deprecated, cutovers):
+        if not allowed("field", f, current, deprecated, cutovers, removed_on):
             problems.append(f"JSON field no longer in the API: {f!r}: {how}")
 
     old_wit, new_wit = base.read(WIT), head.read(WIT)
@@ -407,6 +421,11 @@ def default_base() -> str:
         return "HEAD^1"
 
 
+def head_date() -> datetime.date:
+    """The day of the change being checked: HEAD's commit (in CI the merge commit)."""
+    return datetime.date.fromisoformat(git("log", "-1", "--format=%cs", "HEAD").strip())
+
+
 def release_tree(version: str) -> Tree | None:
     """The tree of release `version` (its tag), fetched when a shallow CI checkout lacks it."""
     tag = f"refs/tags/{version}"
@@ -440,7 +459,7 @@ def main() -> int:
     base = Tree(args.base or default_base())
     # The base names the release: a head that lowers its own version cannot choose an older one.
     released = release_tree(workspace_version(base)) if base.read(WIT) != head.read(WIT) else None
-    problems = compare(base, head, released)
+    problems = compare(base, head, released, head_date())
     for p in problems:
         print(f"::error::{p}" if "GITHUB_ACTIONS" in os.environ else p, file=sys.stderr)
     if not problems:

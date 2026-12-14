@@ -12,7 +12,8 @@
 #   since        = "1.0.0-rc.16"          # the first release that deprecates it
 #   date         = 2026-11-12             # the day the deprecation merged (the header's date)
 #   remove_after = "1.0.0-rc.19"          # the first release that may ship without it,
-#                                         # at least 3 releases after `since`
+#                                         # at least 3 releases after `since`, and not
+#                                         # removed before `date` + 90 days
 #   replacement  = "POST /auth/new"       # what to use instead, or "nothing"
 #
 # [[cutover]]: removed at once, which breaks earlier clients, apps or nodes; also marked
