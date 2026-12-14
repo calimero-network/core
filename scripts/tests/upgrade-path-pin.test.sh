@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+#
+# Tests the pin rules of scripts/upgrade-path.sh: a pin behind the newest published tag is
+# an error, and a `hard-cutover:` pin is an error once compat.yaml names a baseline unless
+# the line moves the major. GitHub is a local bare repository (git's url.insteadOf).
+#
+#   bash scripts/tests/upgrade-path-pin.test.sh
+
+set -uo pipefail
+
+REPO="$(cd "$(dirname "$0")/../.." && pwd -P)"
+PASS=0
+FAIL=0
+ROOT=$(mktemp -d)
+trap 'rm -rf "$ROOT"' EXIT
+
+check() { # name, condition exit status
+  if [ "$2" -eq 0 ]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); echo "FAIL: $1"; fi
+}
+
+# A remote tagged 1.0.0-rc.1 and 1.0.0-rc.2.
+GH="$ROOT/gh/calimero-network/core.git"
+git init -q --bare "$GH"
+git init -q "$ROOT/src"
+git -C "$ROOT/src" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q --allow-empty -m x
+for t in 1.0.0-rc.1 1.0.0-rc.2; do git -C "$ROOT/src" -c tag.gpgsign=false tag "$t"; done
+git -C "$ROOT/src" push -q "$GH" --tags
+
+compat() { # file, baseline, version, breaks (YAML list items, may be empty)
+  cat >"$1" <<YAML
+schema: 1
+version: "$3"
+baseline: $2
+support_window_days: 90
+upgrade_from: []
+downgrade_to: null
+breaks: [$4]
+YAML
+}
+compat "$ROOT/before.yaml" null 1.0.0 ""
+compat "$ROOT/minor.yaml" '"1.0.0"' 1.1.0 ""
+compat "$ROOT/major.yaml" '"1.0.0"' 2.0.0 '{since: "1.1.0-rc.1", kind: hard-cutover, ref: "", why: "x"}'
+
+run() { # pin line, compat file, extra env...; the script's output lands in $ROOT/out
+  local pin="$1" compat_file="$2"
+  shift 2
+  echo "$pin" >"$ROOT/pin"
+  env -u FROM GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$ROOT/gh/.insteadOf" GIT_CONFIG_VALUE_0="https://github.com/" \
+    UPGRADE_FROM_FILE="$ROOT/pin" COMPAT_FILE="$compat_file" CARGO_TARGET_DIR="$ROOT/target" \
+    GITHUB_STEP_SUMMARY="$ROOT/summary" "$@" bash "$REPO/scripts/upgrade-path.sh" >"$ROOT/out" 2>&1
+}
+
+run "1.0.0-rc.1" "$ROOT/before.yaml"
+rc=$?
+[ "$rc" -eq 1 ] && grep -q "1.0.0-rc.2 is tagged" "$ROOT/out" && ! grep -q "fetch-release" "$ROOT/out"
+check "a pin behind the newest tag fails" $?
+
+# A pin ahead of every tag is not behind: it goes on to the fetch, which finds no such tag.
+run "1.0.0-rc.9" "$ROOT/before.yaml"
+rc=$?
+[ "$rc" -eq 0 ] && ! grep -q "is tagged" "$ROOT/out" && grep -q "not tagged yet" "$ROOT/summary"
+check "a pin that is not behind is not an error" $?
+
+run "1.0.0-rc.1" "$ROOT/before.yaml" FROM=1.0.0-rc.9
+rc=$?
+[ "$rc" -eq 0 ] && ! grep -q "is tagged" "$ROOT/out"
+check "an explicit FROM is not held to the pin rule" $?
+
+run "hard-cutover: 1 x" "$ROOT/before.yaml"
+check "a cutover pin passes before a baseline" $?
+
+run "hard-cutover: 1 x" "$ROOT/minor.yaml"
+rc=$?
+[ "$rc" -eq 1 ] && grep -q "hard-cutover pin is refused" "$ROOT/out"
+check "a cutover pin fails after a baseline on a minor" $?
+
+run "hard-cutover: 1 x" "$ROOT/major.yaml"
+check "a cutover pin passes on a line that moves the major" $?
+
+echo "$PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]

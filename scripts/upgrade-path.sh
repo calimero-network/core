@@ -9,7 +9,9 @@
 #   NODES=5 scripts/upgrade-path.sh         # five nodes, rolled onto five: organizations held by some nodes only,
 #                                           # every request about one sent first to a node holding no copy (relayed)
 #
-# Steps: read the pinned release (a `hard-cutover:` line reports the cutover and stops);
+# Steps: read the pinned release (a `hard-cutover:` line reports the cutover and stops, and
+# is an error once compat.yaml names a baseline unless the line moves the major; a pin behind
+# the newest tag is an error);
 # fetch its merod, meroctl (and mero-sign, for a release that shipped it) and kv fixture (scripts/fetch-release.sh) and build
 # its compute fixture from its tag (scripts/build-release-fixtures.sh); build this tree's
 # merod and meroctl, and kv with that meroctl (signed as kv 2.0.0, the app upgrade) and the compute
@@ -52,28 +54,41 @@ SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
 python3 -I crates/node/tests/fault/upgrade_deep.py --matrix >/dev/null
 python3 -I crates/node/tests/fault/upgrade_runner_test.py
 
-pinned=$(grep -v '^[[:space:]]*#' .github/upgrade-from | grep -v '^[[:space:]]*$' | head -n 1)
+PIN_FILE="${UPGRADE_FROM_FILE:-.github/upgrade-from}"
+COMPAT_FILE="${COMPAT_FILE:-compat.yaml}"
+pinned=$(grep -v '^[[:space:]]*#' "$PIN_FILE" | grep -v '^[[:space:]]*$' | head -n 1)
+FROM_SET="${FROM:-}"
 FROM="${FROM:-$pinned}"
 case "$FROM" in
   hard-cutover:*)
-    msg="The upgrade path is not run: .github/upgrade-from declares ${FROM}. Existing clusters are recreated, not rolled; the next release puts a version back."
+    # Before the first promoted release a cutover is reported; once compat.yaml names a
+    # baseline only a line that moves the major may declare one.
+    python3 -I scripts/release/compat.py --compat "$COMPAT_FILE" cutover-pin
+    msg="The upgrade path is not run: $PIN_FILE declares ${FROM}. Existing clusters are recreated, not rolled; the next release puts a version back."
     echo "::warning::$msg"
     echo "$msg" >>"$SUMMARY"
     exit 0
     ;;
 esac
 
-# The newest published version tag, to say when the pin is behind.
-newest=$(git ls-remote --tags --refs "https://github.com/${REPO:-calimero-network/core}.git" | awk -F/ '{print $3}' |
-  python3 -I -c '
+# The pin (not an explicit FROM, which runs another build on purpose) must be the newest
+# published version tag.
+newer=""
+if [ -z "$FROM_SET" ]; then
+  newer=$(git ls-remote --tags --refs "https://github.com/${REPO:-calimero-network/core}.git" | awk -F/ '{print $3}' |
+    python3 -I -c '
 import re, sys
 def key(v):
     m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?", v)
     return None if not m else (int(m[1]), int(m[2]), int(m[3]), 1 if m[4] is None else 0, int(m[4] or 0))
 tags = [t.strip() for t in sys.stdin if key(t.strip())]
-print(max(tags, key=key) if tags else "")') || newest=""
-if [ -n "$newest" ] && [ "$newest" != "$FROM" ]; then
-  echo "::warning::.github/upgrade-from pins $FROM, and $newest is tagged: once its release is published, set the pin to it (CONTRIBUTING.md, Cutting a release)."
+newest = max(tags, key=key) if tags else ""
+pin = key(sys.argv[1])
+print(newest if newest and pin and key(newest) > pin else "")' "$pinned") || newer=""
+fi
+if [ -n "$newer" ]; then
+  echo "::error::$PIN_FILE pins $pinned, and $newer is tagged: set the pin to it (RELEASING.md, \"The upgrade path pin\")."
+  exit 1
 fi
 
 rc=0
