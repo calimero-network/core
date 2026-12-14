@@ -80,6 +80,14 @@ class Check(unittest.TestCase):
         self.assertEqual(compat.check(dict(after, version="2.0.0"), "1.0.0", "2.0.0"), [])
         self.assertTrue(compat.check(dict(after, version="3.0.0"), "1.0.0", "3.0.0"))
 
+    def test_a_hard_cutover_after_the_baseline_is_refused_on_a_minor_or_patch(self):
+        cut = {"since": "1.0.1-rc.2", "kind": "hard-cutover", "ref": "core#1", "why": "z"}
+        for version in ("1.0.1", "1.1.0"):
+            line = data(baseline="1.0.0", version=version, upgrade_from=[], breaks=[cut])
+            problems = compat.check(line, "hard-cutover: 1 why", version)
+            self.assertTrue(any("moves the major once" in p for p in problems), (version, problems))
+        self.assertEqual(compat.check(data(baseline="1.0.0", version="2.0.0", upgrade_from=[], breaks=[cut]), "hard-cutover: 1 why", "2.0.0"), [])
+
     def test_no_break_no_major(self):
         quiet = data(baseline="1.0.0", version="2.0.0", upgrade_from=["1.0.0"])
         self.assertEqual(compat.part(quiet), "minor or patch")
@@ -90,6 +98,16 @@ class Check(unittest.TestCase):
         dep = data(baseline="1.0.0", version="1.1.0", upgrade_from=["1.0.0"], breaks=[
             {"since": "1.1.0-rc.50", "kind": "deprecation", "ref": "", "why": "w"}])
         self.assertEqual(compat.check(dep, "1.0.0", "1.1.0"), [])
+
+
+class CutoverPin(unittest.TestCase):
+    def test_a_cutover_pin_is_free_before_the_baseline(self):
+        self.assertTrue(compat.cutover_pin_allowed(data()))
+
+    def test_after_the_baseline_only_a_line_moving_the_major_may_pin_one(self):
+        cut = {"since": "1.1.0-rc.1", "kind": "hard-cutover", "ref": "core#1", "why": "z"}
+        self.assertFalse(compat.cutover_pin_allowed(data(baseline="1.0.0", version="1.1.0")))
+        self.assertTrue(compat.cutover_pin_allowed(data(baseline="1.0.0", version="2.0.0", breaks=[cut])))
 
 
 class Crossed(unittest.TestCase):
@@ -123,6 +141,14 @@ class Load(unittest.TestCase):
         bad = dict(BASE, breaks=list(reversed(BASE["breaks"])))
         with self.assertRaises(compat.CompatError):
             compat.load(self.write(yaml.safe_dump(bad)))
+
+    def test_cutover_pin_exits_1_once_a_baseline_is_set(self):
+        import yaml
+
+        free = str(self.write(yaml.safe_dump(BASE)))
+        held = str(self.write(yaml.safe_dump(dict(BASE, baseline="1.0.0", version="1.1.0"))))
+        self.assertEqual(compat.main(["--compat", free, "cutover-pin"]), 0)
+        self.assertEqual(compat.main(["--compat", held, "cutover-pin"]), 1)
 
     def test_cutovers_exit_4_on_a_flag_day(self):
         import yaml

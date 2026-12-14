@@ -16,6 +16,10 @@
         Which part of the version this line moves from `baseline`: major, or `minor
         or patch` (the branch decides: a freeze moves the minor, a hotfix the patch).
 
+    compat.py cutover-pin
+        Exit 1 when `baseline` is set and this line does not move the major: a
+        `hard-cutover:` pin in .github/upgrade-from is then refused.
+
     compat.py cutovers FROM TO
         The hard-cutover breaks a move from build FROM to build TO crosses, one per
         line. Exit 4 when there is at least one (a flag day), 0 when there is none.
@@ -136,6 +140,11 @@ def part(data: dict) -> str:
     return "major" if after else "minor or patch"
 
 
+def cutover_pin_allowed(data: dict) -> bool:
+    """A `hard-cutover:` pin is for before the first promoted release, or a line that moves the major."""
+    return data["baseline"] is None or part(data) == "major"
+
+
 def check(data: dict, upgrade_from: str, workspace: str) -> list[str]:
     problems = []
     if clean(workspace) != data["version"]:
@@ -181,6 +190,7 @@ def main(argv: list[str]) -> int:
     up = sub.add_parser("upgrade-from")
     up.add_argument("--json", action="store_true")
     sub.add_parser("part")
+    sub.add_parser("cutover-pin")
     for name in ("cutovers", "notes"):
         p = sub.add_parser(name)
         p.add_argument("start")
@@ -204,6 +214,14 @@ def main(argv: list[str]) -> int:
         if args.cmd == "part":
             print(part(data))
             return 0
+        if args.cmd == "cutover-pin":
+            if cutover_pin_allowed(data):
+                return 0
+            print(
+                f"::error file=.github/upgrade-from::a hard-cutover pin is refused after baseline {data['baseline']}"
+                " unless the line moves the major: roll in place from a release, or declare the break and move the major"
+            )
+            return 1
         if args.cmd == "cutovers":
             found = crossed(data, args.start, args.end)
             for b in found:
