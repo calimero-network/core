@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { concat, fromHex, fromHexUnsized, hex } from '../crypto/internal.js';
 import { SymmetricState, dh, initiate, x25519KeyPair, type X25519KeyPair } from './noise.js';
 import {
+  HANDSHAKE_COOKIE_HEADER,
   HANDSHAKE_PATH,
   RESEND_OF_HEADER,
   SEALED_CONTENT_TYPE,
@@ -440,6 +441,66 @@ describe('createSealedFetch', () => {
     const response = await sealedFetch(`${baseUrl}/admin-api/health`);
     expect(response.status).toBe(200);
     expect(node.handshakes).toBe(1);
+  });
+
+  describe('handshake cookie', () => {
+    const cookieRefusal = (cookie?: string) => {
+      const busy = refusal(503, 'busy');
+      busy.headers.set('retry-after', '0.01');
+      if (cookie) busy.headers.set(HANDSHAKE_COOKIE_HEADER, cookie);
+      return busy;
+    };
+    const handshakeCalls = (carrier: ReturnType<typeof vi.fn>) =>
+      carrier.mock.calls.filter(([url]) => (url as string).endsWith(HANDSHAKE_PATH)) as Array<[string, RequestInit]>;
+    const headerOf = (init: RequestInit) => new Headers(init.headers).get(HANDSHAKE_COOKIE_HEADER);
+
+    it('resends the same handshake with the cookie the node sent', async () => {
+      const node = await StandInNode.start(() => ok());
+      const carrier = vi.fn(async (url: string, init: RequestInit) => {
+        if (url.endsWith(HANDSHAKE_PATH) && node.handshakes === 0 && !headerOf(init)) return cookieRefusal('opaque-cookie');
+        return node.fetch(url, init);
+      });
+      const sealedFetch = createSealedFetch({ baseUrl, transportPublicKey: node.transportKey, fetch: carrier as never });
+      expect((await sealedFetch(`${baseUrl}/admin-api/health`)).status).toBe(200);
+      const [first, second] = handshakeCalls(carrier);
+      expect(handshakeCalls(carrier)).toHaveLength(2);
+      expect(headerOf(first[1])).toBeNull();
+      expect(headerOf(second[1])).toBe('opaque-cookie');
+      expect(hex(second[1].body as Uint8Array)).toBe(hex(first[1].body as Uint8Array));
+      expect(node.handshakes).toBe(1);
+    });
+
+    it('falls to the busy retry when the node refuses the cookie resend', async () => {
+      const node = await StandInNode.start(() => ok());
+      let refused = 0;
+      const carrier = vi.fn(async (url: string, init: RequestInit) => {
+        if (url.endsWith(HANDSHAKE_PATH) && refused < 2) {
+          refused += 1;
+          return cookieRefusal(refused === 1 ? 'first' : 'second');
+        }
+        return node.fetch(url, init);
+      });
+      const sealedFetch = createSealedFetch({ baseUrl, transportPublicKey: node.transportKey, fetch: carrier as never });
+      expect((await sealedFetch(`${baseUrl}/admin-api/health`)).status).toBe(200);
+      const calls = handshakeCalls(carrier);
+      expect(calls.map(([, init]) => headerOf(init))).toEqual([null, 'first', null]);
+      expect(node.handshakes).toBe(1);
+    });
+
+    it('sends no cookie header when the node sent none', async () => {
+      const node = await StandInNode.start(() => ok());
+      const carrier = vi.fn(async (url: string, init: RequestInit) => {
+        if (url.endsWith(HANDSHAKE_PATH) && node.handshakes === 0 && !refusedOnce.done) {
+          refusedOnce.done = true;
+          return cookieRefusal();
+        }
+        return node.fetch(url, init);
+      });
+      const refusedOnce = { done: false };
+      const sealedFetch = createSealedFetch({ baseUrl, transportPublicKey: node.transportKey, fetch: carrier as never });
+      expect((await sealedFetch(`${baseUrl}/admin-api/health`)).status).toBe(200);
+      expect(handshakeCalls(carrier).map(([, init]) => headerOf(init))).toEqual([null, null]);
+    });
   });
 
   it('opens the session at /sealed/handshake and sends requests to /sealed', async () => {

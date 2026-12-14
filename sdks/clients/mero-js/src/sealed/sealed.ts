@@ -49,6 +49,8 @@ import type { DcapCollateral } from './verify.js';
 export const HANDSHAKE_PATH = '/sealed/handshake';
 /** Where sealed requests are posted, relative to the node's base URL (nodes from 1.0.0-rc.25 on). */
 export const SEALED_PATH = '/sealed';
+/** Carries the cookie a loaded node hands out with its busy refusal, and back with the resend. */
+export const HANDSHAKE_COOKIE_HEADER = 'x-calimero-handshake-cookie';
 /** Content type of every sealed body. */
 export const SEALED_CONTENT_TYPE = 'application/vnd.calimero.sealed';
 
@@ -319,11 +321,20 @@ async function handshakeOnce(
 ): Promise<Session> {
   const noise = await initiate(transportKey, PROLOGUE);
   const sentAt = Date.now();
-  const response = await baseFetch(`${nodeUrl}${HANDSHAKE_PATH}`, {
-    method: 'POST',
-    headers: { 'content-type': SEALED_CONTENT_TYPE },
-    body: concat(new Uint8Array([VERSION]), transportKey, noise.message1),
-  });
+  const body = concat(new Uint8Array([VERSION]), transportKey, noise.message1);
+  const post = (cookie?: string) =>
+    baseFetch(`${nodeUrl}${HANDSHAKE_PATH}`, {
+      method: 'POST',
+      headers: { 'content-type': SEALED_CONTENT_TYPE, ...(cookie ? { [HANDSHAKE_COOKIE_HEADER]: cookie } : {}) },
+      body,
+    });
+  let response = await post();
+  const cookie = response.status === 503 ? response.headers.get(HANDSHAKE_COOKIE_HEADER) : null;
+  if (cookie) {
+    // The same bytes, at once: the node binds the cookie to this message.
+    await response.body?.cancel();
+    response = await post(cookie);
+  }
   if (response.headers.get('content-type') !== SEALED_CONTENT_TYPE) {
     throw await envelopeRefusal(response);
   }
