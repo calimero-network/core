@@ -1043,7 +1043,8 @@ public actor CalimeroClient {
         _ = try page.query()
         if let org {
             return try Self.reading(
-                AppsReport.self, try await orgs.apps(org: org, cursor: page.cursor, limit: page.limit.map { Int64($0) }))
+                AppsReport.self, try await orgs.apps(org: org, cursor: page.cursor, limit: page.limit.map { Int64($0) })
+            )
         }
         return try Self.reading(
             AppsReport.self, try await auth.apps(cursor: page.cursor, limit: page.limit.map { Int64($0) }))

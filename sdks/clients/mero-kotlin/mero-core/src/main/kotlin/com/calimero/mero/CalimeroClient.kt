@@ -1262,11 +1262,12 @@ class CalimeroClient(
     /** [appsReport], every page, with the apps of all of them in `items`. */
     suspend fun appsReportAll(org: String?): AppsReport {
         var first: AppsReport? = null
-        val items = allPages { cursor ->
-            val page = appsReport(org, PageOptions(cursor = cursor))
-            if (first == null) first = page
-            page.items to page.next
-        }
+        val items =
+            allPages { cursor ->
+                val page = appsReport(org, PageOptions(cursor = cursor))
+                if (first == null) first = page
+                page.items to page.next
+            }
         return first!!.copy(items = items, next = null)
     }
 
