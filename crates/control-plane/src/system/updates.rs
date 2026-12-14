@@ -40,10 +40,10 @@ use crate::types::{
 const NO_SUCH_APP_IN_ORG: Rejection =
     Rejection::new(RejectionKind::Rejected, "no such app in that organization");
 /// An approval of a release that is not installed.
-const RELEASE_NOT_INSTALLED: Rejection =
+pub(super) const RELEASE_NOT_INSTALLED: Rejection =
     Rejection::new(RejectionKind::Rejected, "that release is not installed");
 /// An approval to another package than the app runs.
-const RUNS_ANOTHER_PACKAGE: Rejection =
+pub(super) const RUNS_ANOTHER_PACKAGE: Rejection =
     Rejection::new(RejectionKind::Rejected, "the app runs another package");
 /// An approval naming a target outside the app's unit, or off its package.
 const TARGET_OUTSIDE_UNIT: Rejection = Rejection::new(
@@ -252,7 +252,14 @@ fn approve_upgrade(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rej
         .running(app)
         .is_some_and(|running| running.package != package)
     {
-        return Err(RUNS_ANOTHER_PACKAGE);
+        // A pinned instance's move off its lineage is approved for its target package, once
+        // the cluster version brings it; anything else runs another package.
+        if !state.leaves_lineage(app, Some(&to)) {
+            return Err(RUNS_ANOTHER_PACKAGE);
+        }
+        if !state.cluster_brings(super::cluster_version::Feature::LineageMove) {
+            return Err(super::OUTSIDE_LINEAGE);
+        }
     }
     check_unit_targets(state, app, &targets)?;
     state.check_class(app, (&package, &version), &targets, &class)?;

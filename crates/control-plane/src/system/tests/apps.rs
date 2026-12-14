@@ -3721,3 +3721,131 @@ fn an_approval_of_a_lineage_move_needs_the_feature_the_move_does() {
     };
     assert!(plain.features().is_empty());
 }
+
+/// Where the app's policy asks for a second approver, a move off a lineage is approved first
+/// for the exact target package and version (its class names both signers), and then applied by
+/// another admin; an approval for another package than the pin leaves, below the cluster
+/// version, or for a class that does not say the move is refused.
+#[test]
+fn a_move_under_a_second_approver_policy_is_approved_then_applied() {
+    use super::{ONE_APPROVAL, SECOND_APPROVAL_REQUIRED};
+    use crate::system::updates::{RELEASE_NOT_INSTALLED, RUNS_ANOTHER_PACKAGE};
+    let (mut m, _alice) = moving_lineage_fixture();
+    let _ok = m.run_unproven(account("eve")).unwrap();
+    if let Some(o) = m.state.orgs.records.get_mut("org") {
+        let _prev = o.members.insert("eve".into(), crate::types::OrgRole::Admin);
+        let _prev = o.app_upgrade_policies.insert(
+            "kv".into(),
+            crate::types::UpgradePolicy {
+                second_approver: true,
+                ..crate::types::UpgradePolicy::default()
+            },
+        );
+    }
+    let approve = |actor: &str, package: &str, version: &str, class| SystemCmd::ApproveUpgrade {
+        app_id: "kv".into(),
+        package: package.into(),
+        version: version.into(),
+        targets: std::collections::BTreeMap::new(),
+        class,
+        actor: actor.into(),
+        at: 5,
+        consent: Value::Null,
+        standing: None,
+    };
+    assert_eq!(
+        m.run_unproven(move_kv_to_q("alice", "1.2.0")).unwrap_err(),
+        SECOND_APPROVAL_REQUIRED,
+        "no approval yet"
+    );
+    assert_eq!(
+        m.run_unproven(approve("alice", "q", "1.2.0", red(&["https://x.example/"])))
+            .unwrap_err(),
+        UPGRADE_CLASS_MISMATCH,
+        "a class that does not say the move"
+    );
+    assert_eq!(
+        m.run_unproven(approve("alice", "q", "1.2.0", green()))
+            .unwrap_err(),
+        ONE_APPROVAL
+    );
+    *m.state.cluster_version = Some("1.0.0".into());
+    assert!(
+        m.run_unproven(approve("alice", "q", "1.2.0", moves_class()))
+            .is_err(),
+        "below the cluster version"
+    );
+    *m.state.cluster_version = Some("1.0.2".into());
+    assert_eq!(
+        m.run_unproven(approve("alice", "plain-other", "1.0.0", moves_class()))
+            .unwrap_err(),
+        RELEASE_NOT_INSTALLED
+    );
+
+    let pending = m
+        .run_unproven(approve("alice", "q", "1.2.0", moves_class()))
+        .unwrap();
+    assert_eq!(pending["by"], "alice", "{pending}");
+    assert_eq!(
+        m.run_unproven(move_kv_to_q("alice", "1.2.0")).unwrap_err(),
+        SECOND_APPROVAL_REQUIRED,
+        "not by the first approver"
+    );
+    assert_eq!(
+        m.run_unproven(move_kv_to_q("eve", "1.3.0")).unwrap_err(),
+        SECOND_APPROVAL_REQUIRED,
+        "another version than the approved one"
+    );
+    let _ok = m.run_unproven(move_kv_to_q("eve", "1.2.0")).unwrap();
+    let kv = &m.state.apps.records["kv"];
+    assert_eq!(kv.lineage.as_ref().unwrap().package, "q");
+    let last = kv.last_upgrade.as_ref().unwrap();
+    assert_eq!(
+        (last.by.as_str(), last.approved_by.as_deref()),
+        ("eve", Some("alice"))
+    );
+
+    // An instance that is not pinned has no move to approve for another package.
+    let _ok = m.run_unproven(install_q("2.0.0")).unwrap();
+    if let Some(o) = m.state.orgs.records.get_mut("org") {
+        let _prev = o.app_upgrade_policies.insert(
+            "plain".into(),
+            crate::types::UpgradePolicy {
+                second_approver: true,
+                ..crate::types::UpgradePolicy::default()
+            },
+        );
+    }
+    assert_eq!(
+        m.run_unproven(SystemCmd::ApproveUpgrade {
+            app_id: "plain".into(),
+            package: "p".into(),
+            version: "1.2.0".into(),
+            targets: std::collections::BTreeMap::new(),
+            class: moves_class(),
+            actor: "alice".into(),
+            at: 5,
+            consent: Value::Null,
+            standing: None,
+        })
+        .unwrap_err(),
+        RUNS_ANOTHER_PACKAGE
+    );
+}
+
+/// A move lands the new lineage on a floor that parses: a target whose version is not semver
+/// is refused, and the instance stays pinned where it was.
+#[test]
+fn a_move_to_a_version_that_is_not_semver_is_refused() {
+    let (mut m, _alice) = moving_lineage_fixture();
+    let _ok = m.run_unproven(install_q("nightly")).unwrap();
+    assert_eq!(
+        m.run_unproven(move_kv_to_q("alice", "nightly"))
+            .unwrap_err(),
+        super::OUTSIDE_LINEAGE
+    );
+    assert_eq!(
+        m.state.apps.records["kv"].lineage.as_ref().unwrap().package,
+        "p"
+    );
+}

@@ -4430,6 +4430,9 @@ impl SystemState {
         ) else {
             return Err(OUTSIDE_LINEAGE);
         };
+        if semver::Version::parse(&to.version).is_err() {
+            return Err(OUTSIDE_LINEAGE);
+        }
         Ok(Some(AppLineage {
             package: to.package.clone(),
             signer_id: signer.clone(),
