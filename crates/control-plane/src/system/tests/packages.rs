@@ -2020,11 +2020,16 @@ fn a_handover_is_refused_unless_the_current_key_signs_it_once_for_this_package()
         "another cluster",
         handover("elsewhere", ("p", &ia, &ib, 0), &a, "alice"),
     );
+    let mut other_package = handover(&here, ("p", &ia, &ib, 0), &a, "alice");
+    if let SystemCmd::HandOverPackage { package, .. } = &mut other_package {
+        *package = "q2".into();
+    }
     refuse(
         &mut m,
-        "a package it names falsely",
-        handover(&here, ("q2", &ia, &ib, 0), &a, "alice"),
+        "p's statement applied to q2, which the same key signs",
+        other_package,
     );
+    assert_eq!(m.state.packages.records["q2"].signer_id, ia);
     refuse(
         &mut m,
         "no account",
@@ -2069,4 +2074,91 @@ fn install_package_of(name: &str, signer: &ed25519_dalek::SigningKey) -> SystemC
         }))
         .unwrap(),
     }
+}
+
+/// A handover applies alike on every replica, and survives the rows a snapshot carries: a
+/// replica restored from them still follows the chain and refuses the old key.
+#[test]
+fn a_handover_replays_the_same_and_survives_a_snapshot() {
+    use crate::system::packages::OTHER_PUBLISHER_KEY;
+    let (a, b) = (key(1), key(2));
+    let run = || {
+        let mut m = handover_fixture();
+        let here = m.cluster.clone();
+        let _ok = m
+            .run_unproven(handover(&here, ("p", &did(&a), &did(&b), 0), &a, "alice"))
+            .unwrap();
+        m
+    };
+    let (x, y) = (run(), run());
+    let rows = x.state.to_rows().unwrap();
+    assert_eq!(rows, y.state.to_rows().unwrap());
+
+    let restored =
+        SystemState::from_rows(rows.iter().map(|(k, v)| (k.as_slice(), v.as_slice()))).unwrap();
+    let p = &restored.packages.records["p"];
+    assert_eq!(
+        (&p.signer_id, &p.previous_signers),
+        (&did(&b), &vec![did(&a)])
+    );
+    let kv = &restored.apps.records["kv"];
+    let to = PackageRef {
+        package: "p".into(),
+        version: "1.3.0".into(),
+        service: None,
+        compute: false,
+    };
+    assert_eq!(restored.within_lineage(kv, Some(&to)), Ok(()));
+    let mut y = y;
+    assert_eq!(
+        y.run_unproven(install_signed(&a, "1.3.0")).unwrap_err(),
+        OTHER_PUBLISHER_KEY
+    );
+}
+
+/// A package is handed only to the `did:key` of an Ed25519 key, never to the development key
+/// anyone can sign with, and a package that was handed over often enough is not handed again.
+#[test]
+fn a_handover_target_must_be_a_signing_key_and_the_chain_is_bounded() {
+    let mut m = handover_fixture();
+    let a = key(1);
+    let here = m.cluster.clone();
+    for (why, to) in [
+        ("not a did:key", "did:key:z".to_owned()),
+        (
+            "the development key",
+            calimero_bundle::DEV_SIGNER_ID.to_owned(),
+        ),
+    ] {
+        assert!(
+            m.run_unproven(handover(&here, ("p", &did(&a), &to, 0), &a, "alice"))
+                .is_err(),
+            "{why}"
+        );
+    }
+    assert_eq!(m.state.packages.records["p"].signer_id, did(&a));
+
+    let mut keys = vec![a];
+    for n in 0..16_u8 {
+        let (from, to) = (keys[usize::from(n)].clone(), key(10 + n));
+        let _ok = m
+            .run_unproven(handover(
+                &here,
+                ("p", &did(&from), &did(&to), u64::from(n)),
+                &from,
+                "alice",
+            ))
+            .unwrap();
+        keys.push(to);
+    }
+    let (last, next) = (keys[16].clone(), key(99));
+    assert!(m
+        .run_unproven(handover(
+            &here,
+            ("p", &did(&last), &did(&next), 16),
+            &last,
+            "alice"
+        ))
+        .is_err());
+    assert_eq!(m.state.packages.records["p"].previous_signers.len(), 16);
 }

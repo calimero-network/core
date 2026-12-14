@@ -32,6 +32,8 @@
 //!   by another key: the code is no longer from whoever was trusted with it.
 //! - **`egressAdded`**: a destination after the update is covered by none before (members
 //!   counted): data may go somewhere it could not.
+//! - **`movesLineage`**: a pinned instance moves to a release of another package or signer (the
+//!   owner's move off a lineage whose key is lost): from then on it stays on the new one.
 //! - **`stateVersionChanged`**: the app or a member declares another state version
 //!   (`#[app::state(version = N)]`; a side whose component embeds no ABI counts as a
 //!   version of its own): an update runs no migration, so the new code reads data the old
@@ -309,6 +311,16 @@ pub enum Reason {
         member: Option<String>,
         package: String,
     },
+    /// A pinned instance moves off its lineage, to a release of another package or signer: the
+    /// owner's explicit move, never an update. From then on it stays on `to_package` and its signer.
+    #[serde(rename_all = "camelCase")]
+    MovesLineage {
+        member: Option<String>,
+        from_package: String,
+        from_signer: String,
+        to_package: String,
+        to_signer: String,
+    },
     /// It moves into a release declaring `bytes.egress` from one that does not: its views may
     /// then stream bytes to callers outside the owner and the organization's members, once the
     /// owner turns it on.
@@ -387,6 +399,18 @@ pub fn classify(before: &Unit, after: &Unit) -> Classification {
             reasons.push(Reason::BytesEgress {
                 member: at.clone(),
                 package: to.package.clone(),
+            });
+        }
+        if let Some(from) = was
+            .get(path)
+            .filter(|f| f.pinned && (f.package != to.package || f.signer != to.signer))
+        {
+            reasons.push(Reason::MovesLineage {
+                member: at.clone(),
+                from_package: from.package.clone(),
+                from_signer: from.signer.clone(),
+                to_package: to.package.clone(),
+                to_signer: to.signer.clone(),
             });
         }
         let Some(from) = was.get(path).filter(|f| f.package == to.package) else {

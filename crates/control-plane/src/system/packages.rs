@@ -90,6 +90,9 @@ pub struct Uninstalled {
     pub removed: Vec<String>,
 }
 
+/// The most times a package is handed to another key; bounds the chain a pinned instance follows.
+const MAX_HANDOVERS: usize = 16;
+
 // This area's refusals. Each is `400 REJECTED`, the kind the bare message it
 // names was answered with; the message is what a client reads.
 
@@ -140,6 +143,35 @@ const BINDING_FIELD_TOO_LONG: Rejection = Rejection::new(
 /// A binding signed for another cluster.
 const OTHER_CLUSTER: Rejection =
     Rejection::new(RejectionKind::Rejected, "the binding names another cluster");
+/// A handover naming a package this cluster does not hold.
+const HANDOVER_NO_SUCH_PACKAGE: Rejection =
+    Rejection::new(RejectionKind::Rejected, "no such package to hand over");
+/// A handover whose `from` is not the key signing the package now.
+const NOT_THE_CURRENT_KEY: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "only the key that signs the package now may hand it over",
+);
+/// A handover to the key already signing the package.
+const HANDOVER_TO_SAME_KEY: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "the package is already signed by that key",
+);
+/// A handover to something no release could be signed by: not an Ed25519 `did:key`, or the
+/// public development key anyone signs with.
+const BAD_HANDOVER_TARGET: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a package is handed to the did:key of an Ed25519 key, not the development key",
+);
+/// A package handed over [`MAX_HANDOVERS`] times.
+const TOO_MANY_HANDOVERS: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "that package has been handed over too often",
+);
+/// A handover whose proof is not the current key's signature over it.
+const BAD_HANDOVER_PROOF: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "the proof is not the current key's signature over this handover",
+);
 /// A binding by someone without `APPROVE_RELEASES` in the organization.
 const NEEDS_APPROVE_RELEASES: Rejection = Rejection::new(
     RejectionKind::Rejected,
@@ -641,13 +673,67 @@ fn bind_publisher(state: &mut SystemState, here: &str, cmd: SystemCmd) -> Result
     }))
 }
 
-/// Hand a package to a new signing key.
+/// Hand a package to a new signing key: its current key's signature over the terms, at the
+/// package's next generation, on this cluster. Releases signed by the old key are refused from
+/// then on; the pinned instances of the package follow ([`SystemState::on_lineage`]).
 fn hand_over_package(
-    _state: &mut SystemState,
-    _here: &str,
-    _cmd: SystemCmd,
+    state: &mut SystemState,
+    here: &str,
+    cmd: SystemCmd,
 ) -> Result<Value, Rejection> {
-    Ok(Value::Null)
+    let SystemCmd::HandOverPackage {
+        package,
+        from,
+        to,
+        cluster,
+        proof,
+        actor,
+    } = cmd
+    else {
+        // SAFETY: `apply` sends only a `HandOverPackage` here.
+        unreachable!("hand_over_package applies a HandOverPackage")
+    };
+    if [&package, &from, &to, &cluster]
+        .iter()
+        .any(|f| f.len() > MAX_BINDING_FIELD_BYTES)
+    {
+        return Err(BINDING_FIELD_TOO_LONG);
+    }
+    if cluster != here {
+        return Err(OTHER_CLUSTER);
+    }
+    if !state.accounts.records.contains_key(&actor) {
+        return Err(UNKNOWN_ACCOUNT);
+    }
+    let record = state
+        .packages
+        .records
+        .get(&package)
+        .ok_or(HANDOVER_NO_SUCH_PACKAGE)?;
+    if record.signer_id != from {
+        return Err(NOT_THE_CURRENT_KEY);
+    }
+    if to == from {
+        return Err(HANDOVER_TO_SAME_KEY);
+    }
+    if !calimero_bundle::is_signer_id_did_key(&to) || to == calimero_bundle::DEV_SIGNER_ID {
+        return Err(BAD_HANDOVER_TARGET);
+    }
+    let generation = record.previous_signers.len();
+    if generation >= MAX_HANDOVERS {
+        return Err(TOO_MANY_HANDOVERS);
+    }
+    let message = package_handover_message(here, &package, &from, &to, generation as u64);
+    if !proof.proves(&from, &message) {
+        return Err(BAD_HANDOVER_PROOF);
+    }
+    let Some(record) = state.packages.records.get_mut(&package) else {
+        // SAFETY: the record was read above and nothing removed it.
+        unreachable!("a package checked above is still held")
+    };
+    record.previous_signers.push(from);
+    record.signer_id = to.clone();
+    Ok(json!({ "package": package, "signer": to, "generation": generation + 1 }))
 }
 
 impl SystemState {

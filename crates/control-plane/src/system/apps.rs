@@ -1226,6 +1226,10 @@ fn upgrade_app(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
         .get(&app_id)
         .and_then(|app| state.transferred_at(app));
     let declares_egress = state.declares_bytes_egress(release.as_ref());
+    let signer_now = release
+        .as_ref()
+        .and_then(|r| state.packages.records.get(&r.package))
+        .map(|p| p.signer_id.clone());
     if let Some(app) = state.apps.records.get_mut(&app_id) {
         if person_saw && handed_over.is_some() {
             app.owner_seen_at = Some(at);
@@ -1265,6 +1269,10 @@ fn upgrade_app(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
         });
         if let (Some(l), Some(to)) = (app.lineage.as_mut(), release.as_ref()) {
             l.raise_floor(&to.version);
+            // A move along a handed-over package pins its current signer from here on.
+            if let Some(signer) = signer_now {
+                l.signer_id = signer;
+            }
         }
         app.bundle = bundle;
         app.compute_bundle = compute_bundle;

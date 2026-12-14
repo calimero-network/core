@@ -4463,7 +4463,7 @@ impl SystemState {
         self.packages
             .records
             .get(&lineage.package)
-            .is_some_and(|p| p.signer_id == lineage.signer_id)
+            .is_some_and(|p| p.signed_by(&lineage.signer_id))
     }
 
     /// The secret values of the deployment `app_id` was created from, by name,
