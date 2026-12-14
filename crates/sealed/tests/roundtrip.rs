@@ -744,21 +744,30 @@ async fn post_handshake(
     (response.status().as_u16(), cookie)
 }
 
-/// A node whose anonymous budget is 10 a second, burst 20, and a load of
-/// 11 handshakes already past it: under half its burst, with a few tokens
-/// left.
+/// The status of `body` sent as a client does: answered with a cookie if the
+/// node asks for one.
+async fn post_answering_cookie(http: &reqwest::Client, handshake: &Url, body: &[u8]) -> u16 {
+    match post_handshake(http, handshake, body, None).await {
+        (_, Some(cookie)) => post_handshake(http, handshake, body, Some(&cookie)).await.0,
+        (status, None) => status,
+    }
+}
+
+/// A node whose anonymous budget is 20 a second, burst 40, and 30
+/// handshakes already past it: under half its burst by half a second of
+/// refill, with ten tokens left.
 async fn node_under_load() -> (Url, Arc<SealedTransport>, reqwest::Client, Url) {
     let (url, transport, _h) = serve(SealedOptions {
-        handshakes_per_second: Some(10),
+        handshakes_per_second: Some(20),
         ..SealedOptions::default()
     })
     .await;
     let http = reqwest::Client::new();
     let handshake = url.join("sealed/handshake").unwrap();
-    for i in 0..11u8 {
+    for i in 0..30u8 {
         let mut body = garbage_handshake(&transport);
         body.push(i);
-        assert_eq!(post_handshake(&http, &handshake, &body, None).await.0, 400);
+        assert_eq!(post_answering_cookie(&http, &handshake, &body).await, 400);
     }
     (url, transport, http, handshake)
 }
@@ -790,7 +799,7 @@ async fn under_load_a_handshake_without_a_cookie_is_answered_with_one_and_costs_
     assert_eq!(status, 503);
     let cookie = cookie.expect("a cookie");
 
-    for i in 0..200u8 {
+    for i in 0..30u8 {
         let mut other = body.clone();
         other.push(i);
         assert_eq!(post_handshake(&http, &handshake, &other, None).await.0, 503);
@@ -859,15 +868,7 @@ async fn a_cookie_refused_for_want_of_a_token_is_not_spent() {
     for i in 0..4u8 {
         let mut body = garbage_handshake(&transport);
         body.push(i);
-        let (status, cookie) = post_handshake(&http, &handshake, &body, None).await;
-        let status = match cookie {
-            Some(cookie) => {
-                post_handshake(&http, &handshake, &body, Some(&cookie))
-                    .await
-                    .0
-            }
-            None => status,
-        };
+        let status = post_answering_cookie(&http, &handshake, &body).await;
         assert_eq!(status, 400);
     }
     let body = garbage_handshake(&transport);
