@@ -42,12 +42,14 @@ use bytes::Bytes;
 use eyre::{bail, eyre, Result, WrapErr};
 use futures_util::{Stream, StreamExt};
 use reqwest::header::{HeaderValue, CONTENT_TYPE, RETRY_AFTER};
+use reqwest::StatusCode;
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use url::Url;
 use zeroize::Zeroizing;
 
+use crate::cookie::HANDSHAKE_COOKIE_HEADER;
 use crate::identity::{unix_secs, PeerProofKey, StaticKey, IDENTIFIED_VERSION, PEER_PROOF_HEADER};
 
 /// How many times a handshake refused `busy` is tried again before the
@@ -459,18 +461,12 @@ impl SealedTransport {
         let len = noise.write_message(&[], &mut message_1).map_err(start)?;
         let body = [&[version][..], transport_key, &message_1[..len]].concat();
 
-        let mut request = self
-            .http
-            .post(resolve_path(&self.api_url, HANDSHAKE_PATH)?)
-            .header(CONTENT_TYPE, SEALED_CONTENT_TYPE);
-        if let Some((_, proof)) = &self.identity {
-            request = request.header(PEER_PROOF_HEADER, proof.prove(unix_secs(), &body));
+        let mut response = self.send_handshake(&body, None).await?;
+        // A node under load asks for its cookie before it does the work: send
+        // the same handshake again with it, once.
+        if let Some(cookie) = handshake_cookie(&response) {
+            response = self.send_handshake(&body, Some(&cookie)).await?;
         }
-        let response = request
-            .body(body)
-            .send()
-            .await
-            .wrap_err("the node did not answer the handshake")?;
         if !is_sealed(&response) {
             return Err(refusal(response).await);
         }
@@ -478,6 +474,24 @@ impl SealedTransport {
             .await
             .wrap_err("the handshake reply is malformed")?;
         finish(&mut noise, version, &reply, sent)
+    }
+
+    async fn send_handshake(&self, body: &[u8], cookie: Option<&str>) -> Result<reqwest::Response> {
+        let mut request = self
+            .http
+            .post(resolve_path(&self.api_url, HANDSHAKE_PATH)?)
+            .header(CONTENT_TYPE, SEALED_CONTENT_TYPE);
+        if let Some((_, proof)) = &self.identity {
+            request = request.header(PEER_PROOF_HEADER, proof.prove(unix_secs(), body));
+        }
+        if let Some(cookie) = cookie {
+            request = request.header(HANDSHAKE_COOKIE_HEADER, cookie);
+        }
+        request
+            .body(body.to_vec())
+            .send()
+            .await
+            .wrap_err("the node did not answer the handshake")
     }
 
     /// Send the request in `session`: the request id it was sealed under, if
@@ -762,6 +776,15 @@ impl Frames {
             Some((item, next))
         })
     }
+}
+
+/// The cookie a `503` handshake answer asks to be sent back with the handshake.
+fn handshake_cookie(response: &reqwest::Response) -> Option<String> {
+    if response.status() != StatusCode::SERVICE_UNAVAILABLE {
+        return None;
+    }
+    let value = response.headers().get(HANDSHAKE_COOKIE_HEADER)?;
+    value.to_str().ok().map(str::to_owned)
 }
 
 fn is_sealed(response: &reqwest::Response) -> bool {

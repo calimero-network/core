@@ -100,7 +100,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::debug;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::cookie::{CookieKey, HANDSHAKE_COOKIE_HEADER};
+use crate::cookie::{CookieKey, COOKIE_WINDOW_SECS, HANDSHAKE_COOKIE_HEADER};
 use crate::identity::{
     unix_secs, PeerKey, PeerProofKey, StaticKey, IDENTIFIED_VERSION, PEER_PROOF_HEADER,
 };
@@ -275,6 +275,8 @@ pub struct SealedTransport {
     cookie_key: CookieKey,
     /// Cookies already spent, each with the second it expires.
     seen_cookies: Mutex<HashMap<[u8; 32], u64>>,
+    /// The most cookies a node admits in the span one is good for, and so most it remembers.
+    seen_cookies_cap: usize,
     /// Bytes of [`MAX_SEALED_IN_FLIGHT`] not held by a request.
     in_flight: Arc<Semaphore>,
     /// Where the envelope is served: the root, and the path prefix if any.
@@ -332,6 +334,7 @@ impl SealedTransport {
             seen_peer_proofs: Mutex::default(),
             cookie_key: CookieKey::random(),
             seen_cookies: Mutex::default(),
+            seen_cookies_cap: cookie_cap(options),
             in_flight: Arc::new(Semaphore::new(MAX_SEALED_IN_FLIGHT)),
             mounts: vec![String::new()],
             unsealed_allowed,
@@ -431,7 +434,7 @@ impl SealedTransport {
         let Some((mac, expires)) = key.verify(proof, body, now) else {
             return false;
         };
-        spend(&self.seen_peer_proofs, mac, expires, now)
+        spend(&self.seen_peer_proofs, mac, expires, now, MAX_SEEN_MACS)
     }
 
     /// Charges an anonymous handshake to the anonymous bucket. Under load it
@@ -445,24 +448,52 @@ impl SealedTransport {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
-        if limit.under_load(now) {
-            let spent = valid
-                .is_some_and(|(mac, expires)| spend(&self.seen_cookies, mac, expires, now_secs));
-            if !spent {
-                return Err(Admission::Cookie(self.cookie_key.issue(now_secs, body)));
-            }
+        let under_load = limit.under_load(now);
+        let fresh = valid.filter(|(mac, _)| !self.cookie_seen(mac));
+        if under_load && fresh.is_none() {
+            return Err(Admission::Cookie(self.cookie_key.issue(now_secs, body)));
         }
-        if limit.admit(now) {
-            Ok(())
-        } else {
-            Err(Admission::Busy)
+        if !limit.admit(now) {
+            return Err(Admission::Busy);
         }
+        // Remembered only once it has cost a token, so the set holds at most
+        // `seen_cookies_cap` entries however many cookies a flood collects.
+        if let Some((mac, expires)) = fresh.filter(|_| under_load) {
+            spend(
+                &self.seen_cookies,
+                mac,
+                expires,
+                now_secs,
+                self.seen_cookies_cap,
+            );
+        }
+        Ok(())
+    }
+
+    fn cookie_seen(&self, mac: &[u8; 32]) -> bool {
+        self.seen_cookies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(mac)
     }
 
     fn refuse(&self, refusal: &Refusal) {
         debug!(code = refusal.code, "refused a sealed request");
         let _previous = self.metrics.refusals.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+/// Handshakes the anonymous bucket admits in the span a cookie is remembered.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn cookie_cap(options: &SealedOptions) -> usize {
+    let rate = options
+        .handshakes_per_second
+        .map_or(HANDSHAKES_PER_SECOND, f64::from);
+    let span = (2 * COOKIE_WINDOW_SECS) as f64;
+    let burst = options
+        .handshakes_per_second
+        .map_or(HANDSHAKE_BURST, |r| 2.0 * f64::from(r));
+    (rate.mul_add(span, burst) as usize).max(1) + 1
 }
 
 /// Why an anonymous handshake was not admitted.
@@ -474,14 +505,20 @@ enum Admission {
 }
 
 /// Remembers the MAC until `expires` in `seen`, and whether it was new. Past
-/// [`MAX_SEEN_MACS`] entries a new one is not remembered and counts as
-/// not new, rather than displace one.
-fn spend(seen: &Mutex<HashMap<[u8; 32], u64>>, mac: [u8; 32], expires: u64, now: u64) -> bool {
+/// `cap` entries a new one is not remembered and counts as not new, rather
+/// than displace one.
+fn spend(
+    seen: &Mutex<HashMap<[u8; 32], u64>>,
+    mac: [u8; 32],
+    expires: u64,
+    now: u64,
+    cap: usize,
+) -> bool {
     let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
-    if seen.len() >= MAX_SEEN_MACS {
+    if seen.len() >= cap {
         seen.retain(|_, expires| *expires >= now);
     }
-    if seen.len() >= MAX_SEEN_MACS {
+    if seen.len() >= cap {
         return false;
     }
     seen.insert(mac, expires).is_none()

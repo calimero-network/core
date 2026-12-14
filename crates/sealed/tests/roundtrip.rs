@@ -832,6 +832,61 @@ async fn a_cookie_is_bound_to_its_handshake_and_spent_by_it() {
     );
 }
 
+/// A client that is asked for a cookie sends it at once with the same
+/// handshake, so it opens its session without the pause a `busy` costs.
+#[tokio::test]
+async fn a_client_answers_a_cookie_at_once() {
+    let (url, transport, http, _handshake) = node_under_load().await;
+    let client = Client::with_key(url.clone(), http.clone(), transport.public_key());
+    let req = http.get(url.join("caller").unwrap()).build().unwrap();
+    let outcome = tokio::time::timeout(std::time::Duration::from_millis(900), client.execute(req))
+        .await
+        .expect("opened without waiting out a busy");
+    assert_eq!(outcome.unwrap().status(), 200);
+}
+
+/// A cookie is spent by a handshake the node admits, not by one it refuses
+/// `busy` for want of a token: sent again once a token is back it still works.
+#[tokio::test]
+async fn a_cookie_refused_for_want_of_a_token_is_not_spent() {
+    let (url, transport, _h) = serve(SealedOptions {
+        handshakes_per_second: Some(2),
+        ..SealedOptions::default()
+    })
+    .await;
+    let http = reqwest::Client::new();
+    let handshake = url.join("sealed/handshake").unwrap();
+    for i in 0..4u8 {
+        let mut body = garbage_handshake(&transport);
+        body.push(i);
+        let (status, cookie) = post_handshake(&http, &handshake, &body, None).await;
+        let status = match cookie {
+            Some(cookie) => {
+                post_handshake(&http, &handshake, &body, Some(&cookie))
+                    .await
+                    .0
+            }
+            None => status,
+        };
+        assert_eq!(status, 400);
+    }
+    let body = garbage_handshake(&transport);
+    let cookie = post_handshake(&http, &handshake, &body, None)
+        .await
+        .1
+        .unwrap();
+    let (status, fresh) = post_handshake(&http, &handshake, &body, Some(&cookie)).await;
+    assert_eq!((status, fresh), (503, None), "no token left");
+
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    assert_eq!(
+        post_handshake(&http, &handshake, &body, Some(&cookie))
+            .await
+            .0,
+        400
+    );
+}
+
 /// A cookie from a window gone by, or one that is no cookie at all, is
 /// answered with a fresh one.
 #[tokio::test]
