@@ -7,7 +7,9 @@ removal it invents blocks a change that broke nothing. Each case pins one rule.
     python3 scripts/tests/check-api-compat-test.py
 """
 
+import contextlib
 import datetime
+import io
 import importlib.util
 import sys
 from pathlib import Path
@@ -176,6 +178,32 @@ case(
     ["JSON field no longer in the API"],
 )
 case(
+    "a date rewritten in the same change does not age a deprecation",
+    [p.split(":")[0] for p in c.compare(
+        tree(deprecations=DEPRECATED_DAYS),
+        tree(router=GONE, deprecations=DEPRECATED_DAYS.replace("2026-10-01", "2026-01-01")),
+        removed_on=DAY_89,
+    )],
+    ["route removed"],
+)
+case(
+    "a remove_after rewritten in the same change does not release a deprecation",
+    [p.split(":")[0] for p in c.compare(
+        tree(deprecations=DEPRECATED_DAYS.replace("rc.16", "rc.19")),
+        tree(router=GONE, deprecations=DEPRECATED_DAYS),
+        removed_on=DAY_90,
+    )],
+    ["route removed"],
+)
+case(
+    "a deprecation entered in the same change as the removal allows nothing",
+    [p.split(":")[0] for p in c.compare(tree(), tree(router=GONE, deprecations=DEPRECATED), removed_on=DAY_90)],
+    ["route removed"],
+)
+TIMED = DEPRECATED.replace("2026-01-01", "2026-01-01T00:00:00")
+case("a deprecation date with a time is refused", any("TOML date" in p for p in c.check_entries(TIMED)), True)
+case("a datetime date never ages a deprecation", c.aged(c.load_entries(TIMED)[0][0], DAY_90), False)
+case(
     "a deprecation kept for fewer releases than the policy is refused",
     any("at least 3" in p for p in c.check_entries(DEPRECATED.replace("rc.13", "rc.14"))),
     True,
@@ -276,6 +304,21 @@ case("the SDK's ABI must be one the host supports", len(c.compare(tree(), tree(s
 case("rc releases count by rc number", c.releases_between("1.0.0-rc.15", "1.0.0-rc.18"), 3)
 case("final releases count by minor", c.releases_between("1.0.0", "1.3.0"), 3)
 case("an rc sorts before its release", c.version_key("1.0.0-rc.9") < c.version_key("1.0.0-rc.10") < c.version_key("1.0.0"), True)
+
+# main hands compare the day of HEAD's commit.
+git_day = datetime.date.fromisoformat(c.git("log", "-1", "--format=%cs", "HEAD").strip())
+case("head_date is the day of HEAD's commit", c.head_date(), git_day)
+seen = []
+real_compare, real_head_date, real_release_tree, real_argv = c.compare, c.head_date, c.release_tree, sys.argv
+sentinel = datetime.date(2001, 2, 3)
+c.compare = lambda *a, **k: seen.append((a, k)) or []
+c.head_date = lambda: sentinel
+c.release_tree = lambda v: None
+sys.argv = ["check-api-compat.py", "--base", "HEAD"]
+with contextlib.redirect_stdout(io.StringIO()):
+    c.main()
+c.compare, c.head_date, c.release_tree, sys.argv = real_compare, real_head_date, real_release_tree, real_argv
+case("main passes head_date to compare", sentinel in [*seen[0][0], *seen[0][1].values()], True)
 
 # The real tree: something to compare, and nothing a test module declares.
 real = c.Tree(None)

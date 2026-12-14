@@ -150,8 +150,8 @@ def cutover_pin_problems(data: dict, newest: str) -> list[str]:
             "roll in place from a release, or declare the break and move the major"
         )
     cuts = [b["since"] for b in data["breaks"] if b["kind"] == "hard-cutover"]
-    if newest and cuts and key(newest) >= key(cuts[-1]):
-        problems.append(f"{newest} is published and carries the cutover since {cuts[-1]}: pin a version (RELEASING.md, \"The upgrade path pin\")")
+    if newest and cuts and key(newest) >= key(latest := max(cuts, key=key)):
+        problems.append(f"{newest} is published and carries the cutover since {latest}: pin a version (RELEASING.md, \"The upgrade path pin\")")
     return problems
 
 

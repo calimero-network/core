@@ -119,6 +119,12 @@ class PublishedCutoverPin(unittest.TestCase):
         self.assertTrue(compat.cutover_pin_problems(d, "1.0.0"))
 
 
+    def test_the_newest_cutover_is_by_version_not_by_position(self):
+        late = dict(BASE["breaks"][0], since="1.0.0-rc.47")
+        early = dict(BASE["breaks"][0], since="1.0.0-rc.40")
+        self.assertEqual(compat.cutover_pin_problems(data(breaks=[late, early]), "1.0.0-rc.45"), [])
+
+
 class Crossed(unittest.TestCase):
     def test_only_hard_cutovers_inside_the_move_count(self):
         d = data()

@@ -64,6 +64,10 @@ rc=$?
 [ "$rc" -eq 0 ] && ! grep -q "is tagged" "$ROOT/out" && grep -q "not tagged yet" "$ROOT/summary"
 check "a pin that is not behind is not an error" $?
 
+run "1.0.0-rc.1" "$ROOT/before.yaml" GIT_CONFIG_KEY_0="url.$ROOT/nowhere/.insteadOf"
+grep -q "::warning::.*newest-release lookup failed" "$ROOT/out" && ! grep -q "is tagged" "$ROOT/out"
+check "an unreachable remote skips the behind-pin check with a warning" $?
+
 run "1.0.0-rc.1" "$ROOT/before.yaml" FROM=1.0.0-rc.9
 rc=$?
 [ "$rc" -eq 0 ] && ! grep -q "is tagged" "$ROOT/out"

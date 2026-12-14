@@ -72,7 +72,8 @@ tags = [t.strip() for t in sys.stdin if key(t.strip())]
 newest = max(tags, key=key) if tags else ""
 pin = key(sys.argv[1])
 print(newest)
-print("behind" if newest and pin and key(newest) > pin else "")' "$pinned" || printf '\n\n')
+print("behind" if newest and pin and key(newest) > pin else "")' "$pinned" ||
+  { echo "::warning::The newest-release lookup failed, so the check that the pin is not behind it is skipped." >&2; printf '\n\n'; })
 
 case "$FROM" in
   hard-cutover:*)

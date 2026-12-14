@@ -316,8 +316,8 @@ def check_entries(text: str | None) -> list[str]:
         for key in ("since", "remove_after"):
             if version_key(str(d.get(key, ""))) is None:
                 problems.append(f"{name}: `{key}` must be a release version")
-        if not isinstance(d.get("date"), datetime.date):
-            problems.append(f"{name}: `date` must be a TOML date (the day the deprecation merged)")
+        if type(d.get("date")) is not datetime.date:
+            problems.append(f"{name}: `date` must be a TOML date, without a time (the day the deprecation merged)")
         if not d.get("replacement"):
             problems.append(f"{name}: say what replaces it (`replacement`), or \"nothing\"")
         gap = releases_between(str(d.get("since", "")), str(d.get("remove_after", "")))
@@ -344,7 +344,7 @@ def check_entries(text: str | None) -> list[str]:
 def aged(d: dict, removed_on: datetime.date) -> bool:
     """Whether the entry's deprecation has run its minimum days by `removed_on`."""
     day = d.get("date")
-    return isinstance(day, datetime.date) and day + datetime.timedelta(days=MIN_DEPRECATION_DAYS) <= removed_on
+    return type(day) is datetime.date and day + datetime.timedelta(days=MIN_DEPRECATION_DAYS) <= removed_on
 
 
 def allowed(
@@ -383,7 +383,9 @@ def new_cutovers_in_a_minor(base: Tree, head: Tree, current: str) -> list[str]:
 def compare(base: Tree, head: Tree, released: Tree | None = None, removed_on: datetime.date | None = None) -> list[str]:
     head_entries = head.read(DEPRECATIONS)
     problems = check_entries(head_entries)
-    deprecated, cutovers = load_entries(base.read(DEPRECATIONS), head_entries)
+    # Only the base's deprecations allow a removal: an entry the change writes or edits cannot age itself.
+    deprecated = load_entries(base.read(DEPRECATIONS))[0]
+    cutovers = load_entries(base.read(DEPRECATIONS), head_entries)[1]
     current = workspace_version(head)
     how = (
         f"deprecate it first (a `[[deprecated]]` entry in {DEPRECATIONS}, removable "
