@@ -186,6 +186,10 @@ impl Quotas {
 }
 
 // Omitted at the default so a row an older release wrote keeps its bytes.
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
+}
+
 fn is_default_export_streams(n: &u32) -> bool {
     *n == byte_caps::DEFAULT_EXPORT_STREAMS_PER_NODE
 }
@@ -590,6 +594,14 @@ pub struct PackageRecord {
     /// the one before `signer_id`'s predecessor's. Left out when none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub previous_signers: Vec<String>,
+    /// How many handovers the package has had, the generation the next one signs. Never
+    /// lowered, so trimming `previous_signers` cannot make an old statement valid again.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub handovers: u64,
+    /// The key that signed each release a handover left behind, by version: a release
+    /// not listed is signed by `signer_id`. Left out when none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub version_signers: BTreeMap<String, String>,
     /// Who installed the first release; may uninstall releases.
     pub owner: AccountId,
     pub versions: BTreeMap<String, PackageVersion>,
@@ -794,6 +806,14 @@ impl PackageVersion {
 }
 
 impl PackageRecord {
+    /// The key that signed `version`.
+    #[must_use]
+    pub fn signer_of(&self, version: &str) -> &str {
+        self.version_signers
+            .get(version)
+            .map_or(self.signer_id.as_str(), String::as_str)
+    }
+
     /// Whether `signer` signs this package now or did before a handover.
     #[must_use]
     pub fn signed_by(&self, signer: &str) -> bool {
@@ -7436,6 +7456,9 @@ pub enum SystemCmd {
         /// The cluster's name, as the signature binds it.
         cluster: String,
         proof: PublisherProof,
+        /// `to`'s signature over the same statement: the key that takes the package holds
+        /// its private half.
+        to_proof: PublisherProof,
         actor: AccountId,
     },
     /// The operator sets (`Some`, Unix seconds) or lifts (`None`) the

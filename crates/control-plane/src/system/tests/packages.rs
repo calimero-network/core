@@ -1866,7 +1866,7 @@ fn did(key: &ed25519_dalek::SigningKey) -> String {
 }
 
 /// A handover of `package` from `from` to `to` at `generation`, signed by `signer` over those
-/// terms for `cluster`, carried by `actor`.
+/// terms for `cluster`, and by the test key `to` names, carried by `actor`.
 fn handover(
     cluster: &str,
     (package, from, to, generation): (&str, &str, &str, u64),
@@ -1875,15 +1875,18 @@ fn handover(
 ) -> SystemCmd {
     use ed25519_dalek::Signer as _;
     let message = crate::system::package_handover_message(cluster, package, from, to, generation);
+    let proof = |k: &ed25519_dalek::SigningKey| crate::system::PublisherProof {
+        public_key: calimero_identity::b64url(&k.verifying_key().to_bytes()),
+        signature: calimero_identity::b64url(&k.sign(&message).to_bytes()),
+    };
+    let taker = (0..=255_u8).map(key).find(|k| did(k) == to);
     SystemCmd::HandOverPackage {
         package: package.into(),
         from: from.into(),
         to: to.into(),
         cluster: cluster.into(),
-        proof: crate::system::PublisherProof {
-            public_key: calimero_identity::b64url(&signer.verifying_key().to_bytes()),
-            signature: calimero_identity::b64url(&signer.sign(&message).to_bytes()),
-        },
+        proof: proof(signer),
+        to_proof: proof(taker.as_ref().unwrap_or(signer)),
         actor: actor.into(),
     }
 }
@@ -2116,13 +2119,19 @@ fn a_handover_replays_the_same_and_survives_a_snapshot() {
     );
 }
 
-/// A package is handed only to the `did:key` of an Ed25519 key, never to the development key
-/// anyone can sign with, and a package that was handed over often enough is not handed again.
+/// A package is handed only to the `did:key` of an Ed25519 key that signs the statement too:
+/// never the development key, a point no signature verifies under, or a key whose holder did
+/// not take it.
 #[test]
-fn a_handover_target_must_be_a_signing_key_and_the_chain_is_bounded() {
+fn a_handover_target_must_be_a_signing_key_that_takes_it() {
+    use ed25519_dalek::Signer as _;
     let mut m = handover_fixture();
-    let a = key(1);
+    let (a, b) = (key(1), key(2));
     let here = m.cluster.clone();
+    let refuse = |m: &mut SystemMachine, why: &str, cmd: SystemCmd| {
+        assert!(m.run_unproven(cmd).is_err(), "{why}");
+        assert_eq!(m.state.packages.records["p"].signer_id, did(&a), "{why}");
+    };
     for (why, to) in [
         ("not a did:key", "did:key:z".to_owned()),
         (
@@ -2130,16 +2139,62 @@ fn a_handover_target_must_be_a_signing_key_and_the_chain_is_bounded() {
             calimero_bundle::DEV_SIGNER_ID.to_owned(),
         ),
     ] {
-        assert!(
-            m.run_unproven(handover(&here, ("p", &did(&a), &to, 0), &a, "alice"))
-                .is_err(),
-            "{why}"
+        refuse(
+            &mut m,
+            why,
+            handover(&here, ("p", &did(&a), &to, 0), &a, "alice"),
         );
     }
-    assert_eq!(m.state.packages.records["p"].signer_id, did(&a));
 
-    let mut keys = vec![a];
-    for n in 0..16_u8 {
+    // A small-order point is a did:key no signature is made under.
+    let mut identity = [0_u8; 32];
+    identity[0] = 1;
+    let weak = calimero_bundle::derive_signer_id_did_key(&identity);
+    let mut cmd = handover(&here, ("p", &did(&a), &weak, 0), &a, "alice");
+    if let SystemCmd::HandOverPackage { to_proof, .. } = &mut cmd {
+        to_proof.public_key = calimero_identity::b64url(&identity);
+    }
+    refuse(&mut m, "a small-order key", cmd);
+
+    // A key nobody asked: the old key signs for it, or a third key does.
+    let message = crate::system::package_handover_message(&here, "p", &did(&a), &did(&b), 0);
+    for (why, by) in [
+        ("the old key signs for it", key(1)),
+        ("a third key signs", key(7)),
+    ] {
+        let mut cmd = handover(&here, ("p", &did(&a), &did(&b), 0), &a, "alice");
+        if let SystemCmd::HandOverPackage { to_proof, .. } = &mut cmd {
+            to_proof.public_key = calimero_identity::b64url(&by.verifying_key().to_bytes());
+            to_proof.signature = calimero_identity::b64url(&by.sign(&message).to_bytes());
+        }
+        refuse(&mut m, why, cmd);
+    }
+    let mut cmd = handover(&here, ("p", &did(&a), &did(&b), 0), &a, "alice");
+    if let SystemCmd::HandOverPackage { to_proof, .. } = &mut cmd {
+        to_proof.signature = calimero_identity::b64url(&[0_u8; 64]);
+    }
+    refuse(&mut m, "a signature that is not the key's", cmd);
+
+    let _ok = m
+        .run_unproven(handover(&here, ("p", &did(&a), &did(&b), 0), &a, "alice"))
+        .unwrap();
+    assert_eq!(m.state.packages.records["p"].signer_id, did(&b));
+}
+
+/// A package is handed over as often as its keys rotate: only the history kept for pinned
+/// instances is bounded, never the count, and an old statement stays spent.
+#[test]
+fn a_package_is_handed_over_past_the_history_it_keeps() {
+    let mut m = handover_fixture();
+    let here = m.cluster.clone();
+    let first = handover(
+        &here,
+        ("p", &did(&key(1)), &did(&key(10)), 0),
+        &key(1),
+        "alice",
+    );
+    let mut keys = vec![key(1)];
+    for n in 0..20_u8 {
         let (from, to) = (keys[usize::from(n)].clone(), key(10 + n));
         let _ok = m
             .run_unproven(handover(
@@ -2148,17 +2203,42 @@ fn a_handover_target_must_be_a_signing_key_and_the_chain_is_bounded() {
                 &from,
                 "alice",
             ))
-            .unwrap();
+            .unwrap_or_else(|e| panic!("handover {n}: {e:?}"));
         keys.push(to);
     }
-    let (last, next) = (keys[16].clone(), key(99));
-    assert!(m
-        .run_unproven(handover(
-            &here,
-            ("p", &did(&last), &did(&next), 16),
-            &last,
-            "alice"
-        ))
-        .is_err());
-    assert_eq!(m.state.packages.records["p"].previous_signers.len(), 16);
+    let p = &m.state.packages.records["p"];
+    assert_eq!(p.handovers, 20);
+    assert_eq!(p.signer_id, did(&keys[20]));
+    assert!(p.previous_signers.len() < 20, "the history is bounded");
+    assert_eq!(p.previous_signers.last(), Some(&did(&keys[19])));
+    assert!(
+        m.run_unproven(first).is_err(),
+        "the first statement stays spent"
+    );
+}
+
+/// A package removed at its last uninstall keeps its handover count: the key that left it
+/// cannot install it again and replay an old statement.
+#[test]
+fn a_handover_statement_stays_spent_after_the_package_is_removed() {
+    let (a, b) = (key(1), key(2));
+    let mut m = handover_fixture();
+    let here = m.cluster.clone();
+    let _ok = m.run_unproven(install_package_of("q2", &a)).unwrap();
+    let a_to_b = handover(&here, ("q2", &did(&a), &did(&b), 0), &a, "alice");
+    let _ok = m.run_unproven(a_to_b.clone()).unwrap();
+    let _ok = m
+        .run_unproven(SystemCmd::UninstallPackage {
+            package: "q2".into(),
+            version: None,
+            actor: "alice".into(),
+        })
+        .unwrap();
+    assert!(!m.state.packages.records.contains_key("q2"));
+    let _ok = m.run_unproven(install_package_of("q2", &a)).unwrap();
+    assert_eq!(m.state.packages.records["q2"].handovers, 1);
+    assert!(
+        m.run_unproven(a_to_b).is_err(),
+        "the statement signed before the removal is not valid again"
+    );
 }

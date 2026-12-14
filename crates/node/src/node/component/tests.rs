@@ -99,6 +99,8 @@ fn sending_state(declares: &[&str]) -> crate::system::SystemState {
             signer_id: String::new(),
             owner: "alice".into(),
             previous_signers: Vec::new(),
+            handovers: 0,
+            version_signers: Default::default(),
             versions: [("1.0.0".to_owned(), version)].into(),
         };
         let _prev = s.packages.records.insert(id.into(), package);

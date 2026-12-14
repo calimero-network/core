@@ -47,6 +47,11 @@ pub struct Packages {
     /// empty, so state from before reads and writes as it did.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub package_origins: TrackedMap<String, crate::origins::PackageOrigin>,
+    /// Packages removed at their last uninstall after a handover, and how many handovers
+    /// each had: the generation the package starts at if it is installed again, so a
+    /// statement signed before is never valid twice. Left out when empty.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub retired_handovers: TrackedMap<String, u64>,
 }
 
 impl Packages {
@@ -57,6 +62,7 @@ impl Packages {
         self.publishers = TrackedMap::load(store, "publishers");
         self.unbound_publishers = TrackedMap::load(store, "unbound_publishers");
         self.package_origins = TrackedMap::load(store, "package_origins");
+        self.retired_handovers = TrackedMap::load(store, "retired_handovers");
     }
 
     /// Hand what changed to `store` ([`SystemState::flush`]).
@@ -66,6 +72,7 @@ impl Packages {
         self.publishers.flush("publishers", store);
         self.unbound_publishers.flush("unbound_publishers", store);
         self.package_origins.flush("package_origins", store);
+        self.retired_handovers.flush("retired_handovers", store);
     }
 
     /// Every row of these fields, into `out` ([`SystemState::to_rows`]).
@@ -75,6 +82,7 @@ impl Packages {
         self.publishers.write_all("publishers", out);
         self.unbound_publishers.write_all("unbound_publishers", out);
         self.package_origins.write_all("package_origins", out);
+        self.retired_handovers.write_all("retired_handovers", out);
     }
 }
 
@@ -90,8 +98,8 @@ pub struct Uninstalled {
     pub removed: Vec<String>,
 }
 
-/// The most times a package is handed to another key; bounds the chain a pinned instance follows.
-const MAX_HANDOVERS: usize = 16;
+/// The newest earlier keys a package keeps for its pinned instances to follow.
+const MAX_PREVIOUS_SIGNERS: usize = 16;
 
 // This area's refusals. Each is `400 REJECTED`, the kind the bare message it
 // names was answered with; the message is what a client reads.
@@ -161,11 +169,6 @@ const HANDOVER_TO_SAME_KEY: Rejection = Rejection::new(
 const BAD_HANDOVER_TARGET: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "a package is handed to the did:key of an Ed25519 key, not the development key",
-);
-/// A package handed over [`MAX_HANDOVERS`] times.
-const TOO_MANY_HANDOVERS: Rejection = Rejection::new(
-    RejectionKind::Rejected,
-    "that package has been handed over too often",
 );
 /// A handover whose proof is not the current key's signature over it.
 const BAD_HANDOVER_PROOF: Rejection = Rejection::new(
@@ -454,6 +457,7 @@ fn install_package(
         }
     }
     let version = release.version.clone();
+    let retired = state.packages.retired_handovers.remove(&package);
     let _prev = state
         .packages
         .records
@@ -462,6 +466,8 @@ fn install_package(
             name: package.clone(),
             signer_id,
             previous_signers: Vec::new(),
+            handovers: retired.unwrap_or(0),
+            version_signers: BTreeMap::new(),
             owner: actor,
             versions: BTreeMap::new(),
         })
@@ -602,7 +608,16 @@ fn uninstall_package(
     for version in &gone {
         let _prev = record.versions.remove(version);
     }
+    record
+        .version_signers
+        .retain(|v, _| record.versions.contains_key(v));
     if record.versions.is_empty() {
+        if record.handovers > 0 {
+            let _prev = state
+                .packages
+                .retired_handovers
+                .insert(package.to_owned(), record.handovers);
+        }
         let _prev = state.packages.records.remove(package);
         state.forget_origins(package);
     }
@@ -687,6 +702,7 @@ fn hand_over_package(
         to,
         cluster,
         proof,
+        to_proof,
         actor,
     } = cmd
     else {
@@ -719,19 +735,26 @@ fn hand_over_package(
     if !calimero_bundle::is_signer_id_did_key(&to) || to == calimero_bundle::DEV_SIGNER_ID {
         return Err(BAD_HANDOVER_TARGET);
     }
-    let generation = record.previous_signers.len();
-    if generation >= MAX_HANDOVERS {
-        return Err(TOO_MANY_HANDOVERS);
-    }
+    let generation = record.handovers as usize;
     let message = package_handover_message(here, &package, &from, &to, generation as u64);
-    if !proof.proves(&from, &message) {
+    if !proof.proves(&from, &message) || !to_proof.proves(&to, &message) {
         return Err(BAD_HANDOVER_PROOF);
     }
     let Some(record) = state.packages.records.get_mut(&package) else {
         // SAFETY: the record was read above and nothing removed it.
         unreachable!("a package checked above is still held")
     };
+    for version in record.versions.keys() {
+        let _kept = record
+            .version_signers
+            .entry(version.clone())
+            .or_insert_with(|| from.clone());
+    }
     record.previous_signers.push(from);
+    if record.previous_signers.len() > MAX_PREVIOUS_SIGNERS {
+        let _oldest = record.previous_signers.remove(0);
+    }
+    record.handovers += 1;
     record.signer_id = to.clone();
     Ok(json!({ "package": package, "signer": to, "generation": generation + 1 }))
 }
