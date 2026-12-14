@@ -3,7 +3,7 @@
 Everything about a Calimero app package that is not the node: the `manifest.json` schema, its RFC 8785 (JCS) canonical bytes, the Ed25519 signature and `did:key` signer id, reading the archive so that only digest-checked bytes ever come out, and the rules a node enforces on what a manifest declares (frontend, outbound, secrets, uses, policies).
 It is the one place both sides agree on: `meroctl app pack`/`sign` writes packages through it, and `calimero-node` installs them through it.
 
-Spec: [What a release carries](https://calimero-network.github.io/core/protocol/applications/#what-a-release-carries), [Packaging & signing](https://calimero-network.github.io/core/build/packaging-signing/), [Frontends](https://calimero-network.github.io/core/protocol/applications/#frontends).
+Spec: [What a release carries](https://calimero-network.github.io/core/protocol/packages/#what-a-release-carries), [Packaging & signing](https://calimero-network.github.io/core/build/packaging-signing/), [Frontends](https://calimero-network.github.io/core/protocol/packages/#frontends).
 
 ```bash
 cargo build -p calimero-bundle

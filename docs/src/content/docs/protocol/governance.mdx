@@ -79,7 +79,7 @@ trust it with data ([Attestation & receipts](/protocol/tee-attestation/#verifyin
 
 A package is identified by its name and its **pinned signer**, the publisher
 key (`did:key`) that signed its first release
-([Packages](/protocol/applications/#installing-a-release)). Who installed a
+([Packages](/protocol/packages/#installing-a-release)). Who installed a
 package first says nothing about who publishes it: anyone may install a
 registry package, and the first installer (`PackageRecord::owner`) is never
 the publisher. An organization becomes the **publisher** of every package a
@@ -733,7 +733,7 @@ customer who wants a deployer's offer creates an instance from it.
 Frontends open at a deployment's release with `/d/{deployment}/`, or on the
 deployment's own host, `{dlabel}.{apps-domain}`, which `POST /deployments` and
 the reads above return as `host`
-([Deployment hosts](/protocol/applications/#deployment-hosts)).
+([Deployment hosts](/protocol/packages/#deployment-hosts)).
 
 ## Reading the approvals
 

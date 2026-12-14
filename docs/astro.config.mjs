@@ -39,6 +39,10 @@ export default defineConfig({
     '/build/permissioned-storage/': '/core/build/guides/access-control/',
     '/build/guides/securing-state/': '/core/build/guides/access-control/',
     '/build/guides/collections/': '/core/build/collections/',
+    // Slugs that named a retired word.
+    '/protocol/applications/': '/core/protocol/packages/',
+    '/protocol/context-lifecycle/': '/core/protocol/instance-lifecycle/',
+    '/build/guides/cross-context/': '/core/build/guides/cross-instance/',
   },
   integrations: [
     starlight({
@@ -112,7 +116,7 @@ export default defineConfig({
                 'build/guides/events',
                 'build/guides/live-views',
                 'build/guides/presence',
-                'build/guides/cross-context',
+                'build/guides/cross-instance',
                 'build/guides/blobs',
                 'build/guides/outbound',
                 'build/guides/connectors',
@@ -270,9 +274,9 @@ export default defineConfig({
             {
               label: 'Apps',
               items: [
-                'protocol/applications',
+                'protocol/packages',
                 'protocol/mpk-format',
-                'protocol/context-lifecycle',
+                'protocol/instance-lifecycle',
                 'protocol/upgrades',
                 'protocol/xcall',
                 'protocol/blobs',

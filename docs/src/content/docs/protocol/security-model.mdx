@@ -156,7 +156,7 @@ code, and app code beyond what its owner approved.
   loss of a minority of an app's replicas, and a session outlives the node that
   issued it: every node holds every peer's attested signing key
   ([Failover](/protocol/identities/#failover)). A new app's replicas are spread
-  across the zones the operator registered ([placement](/protocol/context-lifecycle/#create));
+  across the zones the operator registered ([placement](/protocol/instance-lifecycle/#create));
   moving existing apps between zones is the operator's (`ops placement`, `ops move`).
 - **Side channels** on the TD and timing of requests are outside this model.
 - **The consent page under TLS.** The node's consent page and its model travel
@@ -175,7 +175,7 @@ code, and app code beyond what its owner approved.
   extension that checks every file against the publisher-signed manifest is
   the way past TLS: it checks each file against
   `GET /packages/{package}/{version}/frontend` from the attested node
-  ([Levels of frontend trust](/protocol/applications/#levels-of-frontend-trust)).
+  ([Levels of frontend trust](/protocol/packages/#levels-of-frontend-trust)).
 - **A debug image.** A debug TD exposes its memory to the host. Clients refuse
   debug profiles unless told otherwise, and nodes trust debug peers only when
   they are debug themselves; a cluster on a debug image protects nothing.

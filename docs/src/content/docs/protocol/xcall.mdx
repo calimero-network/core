@@ -9,7 +9,7 @@ import SeqDiagram from '../../../components/SeqDiagram.astro';
 
 A run may send messages to other apps (`env::xcall(app, method, &args)`). The
 message is a **follow-up**: it runs after the sending entry commits. The guest
-API is in [Cross-app calls](/build/guides/cross-context/); this page is how the
+API is in [Cross-app calls](/build/guides/cross-instance/); this page is how the
 cluster runs them (`crates/node/src/component/xcall.rs`).
 
 ```rust

@@ -419,7 +419,7 @@ package and 64 per cluster; adding one needs every node on this release
 at `GET /ops/served-origins`. A custom
 domain's sessions are only as safe as its DNS: whoever controls the name can
 serve their own page there and use its passkeys for that package
-([custom domains](/protocol/applications/#custom-domains)).
+([custom domains](/protocol/packages/#custom-domains)).
 
 Registering an origin proves nothing about controlling it: a manager who
 registers another developer's origin denies them its use on this cluster, but
@@ -667,7 +667,7 @@ Code: `origins.rs`, `api/origins.rs`.
 
 #### Served origins
 
-The design is [custom domains](/protocol/applications/#custom-domains).
+The design is [custom domains](/protocol/packages/#custom-domains).
 
 - `PackageOrigin::served` and `AddPackageOrigin::served` are left out when false; `origins::add_args` builds the consent for both the API and `authorize`.
 - `app_host::layer` serves the site when `served_origin_of` names a served origin (`Node::served_site`, after `app_host_site`); `app_origin_package` stays apps-domain only.

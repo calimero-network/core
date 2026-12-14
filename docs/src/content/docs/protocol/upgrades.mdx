@@ -12,7 +12,7 @@ An **upgrade** moves an app instance to another bundle, usually another release
 of its package, and keeps its state: the new code reads what the old code
 stored ([Upgrades & state](/build/migrations/)). This page is about what the
 cluster does with it. How a release is parsed, verified and trusted when it is installed is
-in [Packages & frontends](/protocol/applications/#installing-a-release).
+in [Packages & frontends](/protocol/packages/#installing-a-release).
 
 ## Who may upgrade
 
@@ -218,7 +218,7 @@ offered the newest one it can reach (below).
 A release's signed manifest names the oldest runtime it runs on
 (`minRuntimeVersion`): the merod release a node was built as. The node that
 installs a release checks it against its own runtime
-([Installing a release](/protocol/applications/#installing-a-release)), and
+([Installing a release](/protocol/packages/#installing-a-release)), and
 records it with the release (`PackageVersion::min_runtime_version`). The
 other nodes take the release's WASM without verifying the `.mpk`, and a
 cluster runs several releases while its nodes move to a new one, so the
