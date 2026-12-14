@@ -19,6 +19,7 @@ use harness::{kv_wasm, signed_up, typed, wire, Cluster};
 const SEALED: &str = "com.test.sealed";
 const OTHER: &str = "com.test.other";
 const CATALOG: &str = "com.test.catalog";
+const SIGNER: u8 = 6;
 
 /// A signed single-service `.mpk` of `package@version`, its WASM tagged so each release ships
 /// its own, declaring `lineage: pinned` when `pinned`.
@@ -29,7 +30,13 @@ fn release(package: &str, version: &str, pinned: bool) -> Vec<u8> {
 /// [`release`] whose manifest declares `uses`, when not null.
 fn release_using(package: &str, version: &str, pinned: bool, uses: &Value) -> Vec<u8> {
     let wasm = tagged(&format!("{package}@{version}"));
-    release_parts(package, version, pinned, uses, wasm, None)
+    release_parts(package, version, pinned, uses, wasm, None, SIGNER)
+}
+
+/// [`release`] signed by the key `seed` names.
+fn release_by(package: &str, version: &str, pinned: bool, seed: u8) -> Vec<u8> {
+    let wasm = tagged(&format!("{package}@{version}"));
+    release_parts(package, version, pinned, &Value::Null, wasm, None, seed)
 }
 
 /// A pinning release of `package@version` shipping `wasm` and, when given, `compute`.
@@ -40,9 +47,10 @@ fn release_parts(
     uses: &Value,
     wasm: Vec<u8>,
     compute: Option<Vec<u8>>,
+    seed: u8,
 ) -> Vec<u8> {
     use sha2::Digest;
-    let key = ed25519_dalek::SigningKey::from_bytes(&[6; 32]);
+    let key = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
     let artifact = |path: &str, bytes: &[u8]| json!({ "path": path, "hash": hex::encode(sha2::Sha256::digest(bytes)), "size": bytes.len() });
     let mut manifest = json!({
         "version": "1.0",
@@ -544,6 +552,7 @@ async fn compute_lineage() -> (Cluster, String) {
             &Value::Null,
             both.app.clone(),
             Some(with_section(compute.clone(), version)),
+            SIGNER,
         );
         let _ok = ops.ops().package_upload(mpk).await.unwrap();
     }
@@ -698,4 +707,186 @@ async fn a_pinned_instance_is_not_shown_a_new_pin() {
         .map(wire)
         .unwrap();
     assert_eq!(up["status"], "ok", "{up}");
+}
+
+const MOVED: &str = "com.test.moved";
+
+/// The `did:key` of the key `seed` names.
+fn did(seed: u8) -> String {
+    let key = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+    calimero_bundle::derive_signer_id_did_key(key.verifying_key().as_bytes())
+}
+
+/// The package's handover to the key `to`, signed by the key `by` names.
+async fn hand_over(
+    c: &Cluster,
+    owner: &Client,
+    (from, to, by): (u8, u8, u8),
+) -> Result<Value, String> {
+    use ed25519_dalek::Signer;
+    let state = owner
+        .packages()
+        .handover_state(SEALED)
+        .await
+        .map(wire)
+        .unwrap();
+    let key = ed25519_dalek::SigningKey::from_bytes(&[by; 32]);
+    let message = calimero_node::system::package_handover_message(
+        &c.name,
+        SEALED,
+        &did(from),
+        &did(to),
+        state["generation"].as_u64().unwrap(),
+    );
+    owner
+        .packages()
+        .handover(
+            SEALED,
+            &did(to),
+            &calimero_identity::b64url(&key.verifying_key().to_bytes()),
+            &calimero_identity::b64url(&key.sign(&message).to_bytes()),
+        )
+        .await
+        .map(wire)
+        .map_err(|e| e.code().unwrap_or("?").to_owned())
+}
+
+/// A signed handover moves the package to the new key: its releases are accepted and the old
+/// key's are not, and the pinned instance follows with no owner action. A statement the
+/// current key did not sign, one that names the current key, and a replay are refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_signed_handover_moves_a_pinned_instance_to_the_new_key() {
+    let c = Cluster::start(3).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let org = s(&alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]);
+    for version in ["1.0.0", "1.1.0"] {
+        let _ok = alice
+            .packages()
+            .upload(release(SEALED, version, true), Some(&org))
+            .await
+            .unwrap();
+    }
+    let app = create(&alice, "1.0.0", Some(&org)).await;
+
+    for (what, args) in [
+        ("another key signs", (6, 8, 9)),
+        ("the key names itself", (6, 6, 6)),
+    ] {
+        let refused = hand_over(&c, &alice, args).await;
+        assert!(refused.is_err(), "{what}: {refused:?}");
+    }
+    let state = alice
+        .packages()
+        .handover_state(SEALED)
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(state["signerId"], json!(did(SIGNER)), "{state}");
+
+    let done = hand_over(&c, &alice, (6, 8, 6)).await.unwrap();
+    assert_eq!(done["signerId"], json!(did(8)), "{done}");
+    assert_eq!(done["generation"], json!(1), "{done}");
+
+    let old = alice
+        .packages()
+        .upload(release_by(SEALED, "1.2.0", true, 6), Some(&org))
+        .await;
+    assert!(old.is_err(), "the old key still publishes");
+    let _ok = alice
+        .packages()
+        .upload(release_by(SEALED, "1.3.0", true, 8), Some(&org))
+        .await
+        .unwrap();
+
+    let up = alice
+        .apps()
+        .upgrade(&app, typed(json!({ "version": "1.3.0" })), Some(&mut pk))
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(up["status"], "ok", "{up}");
+    let record = alice.apps().get(&app).await.map(wire).unwrap();
+    assert_eq!(record["lineage"]["signerId"], json!(did(8)), "{record}");
+
+    let replay = hand_over(&c, &alice, (6, 8, 6)).await;
+    assert!(replay.is_err(), "a replayed handover: {replay:?}");
+}
+
+/// The owner moves a pinned instance to a release of another package signed by another key,
+/// with their passkey; without `moveLineage` the same upgrade stays `OUTSIDE_LINEAGE`, and
+/// afterwards the instance is pinned to the new package and never goes back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_owner_moves_a_pinned_instance_to_a_new_lineage_with_a_passkey() {
+    let c = Cluster::start(3).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let org = s(&alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]);
+    for (package, version, seed) in [
+        (SEALED, "1.0.0", 6),
+        (MOVED, "1.0.0", 8),
+        (MOVED, "0.5.0", 8),
+        (SEALED, "0.9.0", 6),
+    ] {
+        let _ok = alice
+            .packages()
+            .upload(release_by(package, version, true, seed), Some(&org))
+            .await
+            .unwrap();
+    }
+    let app = create(&alice, "1.0.0", Some(&org)).await;
+    let target = json!({ "package": MOVED, "version": "1.0.0" });
+
+    let before = (group_bundle(&c, &app), assertions(&pk));
+    let e = alice
+        .apps()
+        .upgrade(&app, typed(target.clone()), Some(&mut pk))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("OUTSIDE_LINEAGE"), "{e}");
+    assert_eq!((group_bundle(&c, &app), assertions(&pk)), before);
+
+    let older = alice
+        .apps()
+        .upgrade(
+            &app,
+            typed(json!({ "package": MOVED, "version": "0.5.0", "moveLineage": true })),
+            Some(&mut pk),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(older.code(), Some("LINEAGE_OLDER_RELEASE"), "{older}");
+
+    let mut body = target;
+    body["moveLineage"] = json!(true);
+    let up = alice
+        .apps()
+        .upgrade(&app, typed(body), Some(&mut pk))
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(up["status"], "ok", "{up}");
+    assert!(assertions(&pk) > before.1, "the move asked for the passkey");
+    let record = alice.apps().get(&app).await.map(wire).unwrap();
+    assert_eq!(record["lineage"]["package"], json!(MOVED), "{record}");
+    assert_eq!(record["lineage"]["signerId"], json!(did(8)), "{record}");
+
+    let back = alice
+        .apps()
+        .upgrade(
+            &app,
+            typed(json!({ "package": SEALED, "version": "0.9.0", "moveLineage": true })),
+            Some(&mut pk),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(back.code(), Some("LINEAGE_OLDER_RELEASE"), "{back}");
 }
