@@ -1085,7 +1085,7 @@ describe('ORG_CAPABILITIES', () => {
       INVITE_MEMBERS: 2,
       JOIN_OPEN_TEAMS: 4,
       MANAGE_MEMBERS: 8,
-      MANAGE_APPLICATION: 16,
+      MANAGE_PACKAGE: 16,
       CREATE_TEAM: 32,
       DELETE_TEAM: 64,
       MANAGE_VISIBILITY: 128,
@@ -1093,6 +1093,6 @@ describe('ORG_CAPABILITIES', () => {
       APPROVE_RELEASES: 1024,
       CREATE_CHILD_TEAM: 2048,
     });
-    expect(orgCapabilities('CREATE_APP', 'MANAGE_APPLICATION')).toBe(17);
+    expect(orgCapabilities('CREATE_APP', 'MANAGE_PACKAGE')).toBe(17);
   });
 });

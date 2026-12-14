@@ -13,7 +13,7 @@ export const ORG_CAPABILITIES = {
   /** Add and remove a team's members. */
   MANAGE_MEMBERS: 1 << 3,
   /** Upgrade the organization's apps (and, as a publisher, every instance of its `publisher` packages), start org upgrade runs, approve outbound hosts (org-wide). */
-  MANAGE_APPLICATION: 1 << 4,
+  MANAGE_PACKAGE: 1 << 4,
   /** Create a top-level team without being an admin. */
   CREATE_TEAM: 1 << 5,
   /** Delete a team, and what it holds, without being an admin. */
