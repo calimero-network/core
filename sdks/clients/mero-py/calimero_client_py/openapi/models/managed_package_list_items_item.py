@@ -6,42 +6,32 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
-T = TypeVar("T", bound="ServedOriginsOriginsItem")
+T = TypeVar("T", bound="ManagedPackageListItemsItem")
 
 
 @_attrs_define
-class ServedOriginsOriginsItem:
+class ManagedPackageListItemsItem:
     """
     Attributes:
-        origin (str):
-        host (str):
-        label (str):
-        added_at (str):
+        package (str):
+        signer (str):
     """
 
-    origin: str
-    host: str
-    label: str
-    added_at: str
+    package: str
+    signer: str
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        origin = self.origin
+        package = self.package
 
-        host = self.host
-
-        label = self.label
-
-        added_at = self.added_at
+        signer = self.signer
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
-                "origin": origin,
-                "host": host,
-                "label": label,
-                "addedAt": added_at,
+                "package": package,
+                "signer": signer,
             }
         )
 
@@ -50,23 +40,17 @@ class ServedOriginsOriginsItem:
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
         d = dict(src_dict)
-        origin = d.pop("origin")
+        package = d.pop("package")
 
-        host = d.pop("host")
+        signer = d.pop("signer")
 
-        label = d.pop("label")
-
-        added_at = d.pop("addedAt")
-
-        served_origins_origins_item = cls(
-            origin=origin,
-            host=host,
-            label=label,
-            added_at=added_at,
+        managed_package_list_items_item = cls(
+            package=package,
+            signer=signer,
         )
 
-        served_origins_origins_item.additional_properties = d
-        return served_origins_origins_item
+        managed_package_list_items_item.additional_properties = d
+        return managed_package_list_items_item
 
     @property
     def additional_keys(self) -> list[str]:

@@ -179,7 +179,7 @@ final class CoreRc10ParityTests: XCTestCase {
             "addedBy": "acc_1", "addedAt": "2026-11-05T00:00:00Z",
         ]
         let node = FakeCloudNode { request in
-            if request.method == "GET" { return .json(["package": "com.example.chat", "origins": [row]]) }
+            if request.method == "GET" { return .json(["package": "com.example.chat", "items": [row]]) }
             if request.json?["confirm"] == nil { return .error(412, "CONFIRM_REQUIRED", details: Self.stepUp) }
             if request.method == "DELETE" {
                 return .json(["package": "com.example.chat", "origin": "https://chat.example.com", "removed": true])
@@ -198,7 +198,7 @@ final class CoreRc10ParityTests: XCTestCase {
         XCTAssertEqual(added.package, "com.example.chat")
         let listed = try await cloud.answer(as: OriginListing.self) {
             try await cloud.packages.originsList(package: "com.example.chat")
-        }.origins
+        }.items
         XCTAssertEqual(listed, [added])
         _ = try await cloud.answerJSON {
             try await cloud.packages.originsRemove(
@@ -328,5 +328,5 @@ final class CoreRc10ParityTests: XCTestCase {
 
 /// `GET /package-origins/{package}`'s answer, read as ``PackageOrigin``s.
 private struct OriginListing: Decodable {
-    let origins: [PackageOrigin]
+    let items: [PackageOrigin]
 }

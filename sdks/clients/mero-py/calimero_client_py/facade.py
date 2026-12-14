@@ -825,7 +825,7 @@ class Apps(Group):
         """
         return self._run(_APP_ATTESTATION, (app,), {"nonce": nonce}, None)
 
-    def bytes_egress_log(self, *, app):
+    def bytes_egress_log(self, *, app, cursor=UNSET, limit=UNSET):
         """An app's bytes egress log (`GET /apps/{app}/egress/bytes/log`, `bytes_egress_log`).
 
         Every stream that started to a caller outside the instance, as core logged it (the app cannot write or drop a row), the last 1,000; the app's owner or an admin of its organization.
@@ -834,10 +834,14 @@ class Apps(Group):
 
         Args:
             app: path
+            cursor: query
+            limit: query
 
         Returns: BytesEgressLog
         """
-        return self._run(_BYTES_EGRESS_LOG, (app,), {}, None)
+        return self._run(
+            _BYTES_EGRESS_LOG, (app,), {"cursor": cursor, "limit": limit}, None
+        )
 
     def bytes_egress_read(self, *, app):
         """Whether an app allows public file links (`GET /apps/{app}/egress/bytes`, `bytes_egress_read`).
@@ -988,7 +992,7 @@ class Apps(Group):
             confirm=confirm,
         )
 
-    def delegations(self, *, app):
+    def delegations(self, *, app, cursor=UNSET, limit=UNSET):
         """What you let an app do as you (`GET /apps/{app}/delegations`, `app_delegations`).
 
         The apps you let this app call as you, each with the methods (`SetDelegation`). A session bound to an app's frontend reads its own app's only.
@@ -997,10 +1001,14 @@ class Apps(Group):
 
         Args:
             app: path
+            cursor: query
+            limit: query
 
         Returns: Delegations
         """
-        return self._run(_APP_DELEGATIONS, (app,), {}, None)
+        return self._run(
+            _APP_DELEGATIONS, (app,), {"cursor": cursor, "limit": limit}, None
+        )
 
     def delete(self, *, app):
         """Delete an app (`DELETE /apps/{app}`, `app_delete`).
@@ -1045,7 +1053,7 @@ class Apps(Group):
         """
         return self._run(_EXPORT_APP, (app,), {}, {}, confirm=confirm)
 
-    def export_log(self, *, app):
+    def export_log(self, *, app, cursor=UNSET, limit=UNSET):
         """An app's export log (`GET /apps/{app}/export/log`, `export_log`).
 
         Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization.
@@ -1054,10 +1062,12 @@ class Apps(Group):
 
         Args:
             app: path
+            cursor: query
+            limit: query
 
         Returns: BytesEgressLog
         """
-        return self._run(_EXPORT_LOG, (app,), {}, None)
+        return self._run(_EXPORT_LOG, (app,), {"cursor": cursor, "limit": limit}, None)
 
     def export_ref(self, *, app, reference):
         """Export one file of the app (`POST /apps/{app}/export/{reference}`, `export_ref`).
@@ -1238,7 +1248,7 @@ class Apps(Group):
             confirm=confirm,
         )
 
-    def links(self, *, app):
+    def links(self, *, app, cursor=UNSET, limit=UNSET):
         """List an app's links to the apps its release uses (`GET /apps/{app}/links`, `app_links`).
 
         One row per reference (`uses`) of the release the app runs, with the app linked under it: a member made with the instance (`mode: create`) or an app its owner attached (`mode: attach`), `null` when none. `version` is the release that app runs and `inRange` whether it is inside the reference's range (`null` with nothing linked). A link the release no longer names is listed with `package`, `range` and `mode` `null`.
@@ -1247,10 +1257,12 @@ class Apps(Group):
 
         Args:
             app: path
+            cursor: query
+            limit: query
 
         Returns: AppLinkList
         """
-        return self._run(_APP_LINKS, (app,), {}, None)
+        return self._run(_APP_LINKS, (app,), {"cursor": cursor, "limit": limit}, None)
 
     def list(self, *, package=UNSET, bundle=UNSET, cursor=UNSET, limit=UNSET):
         """Apps the caller reaches (`GET /apps`, `app_list`).
@@ -1414,7 +1426,7 @@ class Apps(Group):
             _APP_ORIGIN_REMOVE, (app,), {}, {"origin": origin}, confirm=confirm
         )
 
-    def origins(self, *, app):
+    def origins(self, *, app, cursor=UNSET, limit=UNSET):
         """An instance's web origins (`GET /apps/{app}/origins`, `app_origins`).
 
         The web origins its managers registered for the instance: a site of their own whose people sign in there, with passkeys of its own rp-id, and reach this instance alone.
@@ -1423,12 +1435,14 @@ class Apps(Group):
 
         Args:
             app: path
+            cursor: query
+            limit: query
 
         Returns: AppOriginList
         """
-        return self._run(_APP_ORIGINS, (app,), {}, None)
+        return self._run(_APP_ORIGINS, (app,), {"cursor": cursor, "limit": limit}, None)
 
-    def outbound_log(self, *, app):
+    def outbound_log(self, *, app, cursor=UNSET, limit=UNSET):
         """An app's outbound requests (`GET /apps/{app}/outbound-log`, `app_outbound_log`).
 
         The owner or an organization admin: the outbound HTTPS requests the instance's runs made, sent or refused, newest first, at most 100 (`MAX_AUDIT_ENTRIES`) and none older than 7 days (`AUDIT_RETENTION_MS`). Each replica keeps those its own runs made, in memory, until it restarts; `partial` says a replica did not answer. An entry holds no secret value, body, query string or header.
@@ -1437,10 +1451,14 @@ class Apps(Group):
 
         Args:
             app: path
+            cursor: query
+            limit: query
 
         Returns: OutboundLog
         """
-        return self._run(_APP_OUTBOUND_LOG, (app,), {}, None)
+        return self._run(
+            _APP_OUTBOUND_LOG, (app,), {"cursor": cursor, "limit": limit}, None
+        )
 
     def policy(self, *, app):
         """The update policy an app follows (`GET /apps/{app}/upgrade-policy`, `app_policy`).
@@ -1989,7 +2007,7 @@ class Apps(Group):
             None,
         )
 
-    def xcalls(self, *, app):
+    def xcalls(self, *, app, cursor=UNSET, limit=UNSET):
         """An app's cross-app calls (`GET /apps/{app}/xcalls`, `app_xcalls`).
 
         The owner or an organization admin: how many calls wait in its outbox for delivery (`pending`, a count), and its dead letters, oldest first (`atMs`: the entry time it was dead-lettered at, Unix milliseconds).
@@ -1998,10 +2016,12 @@ class Apps(Group):
 
         Args:
             app: path
+            cursor: query
+            limit: query
 
         Returns: XcallsReport
         """
-        return self._run(_APP_XCALLS, (app,), {}, None)
+        return self._run(_APP_XCALLS, (app,), {"cursor": cursor, "limit": limit}, None)
 
 
 _ACCOUNT_APPS = Operation(
@@ -2948,16 +2968,20 @@ class Deployments(Group):
             confirm=confirm,
         )
 
-    def deployer_list(self):
+    def deployer_list(self, *, cursor=UNSET, limit=UNSET):
         """The deployers (`GET /deployers`, `deployer_list`).
 
         The operator, or the cluster's owner: the deployments and deployers governance, the owner (`null` until named), and every grant (`until` RFC 3339 and `untilSecs`, `null` for none; `grantedAt` RFC 3339; `deployer` `null` for a key it cannot read).
 
         **Who:** an account holder (a passkey session not bound to an app's frontend).
 
+        Args:
+            cursor: query
+            limit: query
+
         Returns: DeployerList
         """
-        return self._run(_DEPLOYER_LIST, (), {}, None)
+        return self._run(_DEPLOYER_LIST, (), {"cursor": cursor, "limit": limit}, None)
 
     def deployer_revoke(self, *, key, confirm=None):
         """Revoke a deployer (`DELETE /deployers/{key}`, `deployer_revoke`).
@@ -3023,7 +3047,7 @@ class Deployments(Group):
             confirm=confirm,
         )
 
-    def orgs(self, *, id):
+    def orgs(self, *, id, cursor=UNSET, limit=UNSET):
         """The organizations a deployment serves (`GET /deployments/{id}/orgs`, `deployment_orgs`).
 
         For its managers: each organization with instances from it, its name (`null` when unknown), member counts (`activeMembers30d`: active in the last 30 days), its instances and the releases they run, and when its first was created (RFC 3339); instances outside an organization are only counted (`outsideOrgs`). Never who the members are.
@@ -3032,10 +3056,14 @@ class Deployments(Group):
 
         Args:
             id: path
+            cursor: query
+            limit: query
 
         Returns: DeploymentOrgs
         """
-        return self._run(_DEPLOYMENT_ORGS, (id,), {}, None)
+        return self._run(
+            _DEPLOYMENT_ORGS, (id,), {"cursor": cursor, "limit": limit}, None
+        )
 
     def secret_clear(self, *, id, name, confirm=None):
         """Remove a deployment's value of a secret (`DELETE /deployments/{id}/secrets/{name}`, `deployment_secret_clear`).
@@ -3122,14 +3150,20 @@ class Deployments(Group):
             confirm=confirm,
         )
 
-    def sign_up_invite_list(self):
+    def sign_up_invite_list(self, *, cursor=UNSET, limit=UNSET):
         """Cluster sign-up invites (`GET /sign-up/invites`, `sign_up_invite_list`).
 
         **Who:** an account holder (a passkey session not bound to an app's frontend).
 
+        Args:
+            cursor: query
+            limit: query
+
         Returns: SignUpInviteList
         """
-        return self._run(_SIGN_UP_INVITE_LIST, (), {}, None)
+        return self._run(
+            _SIGN_UP_INVITE_LIST, (), {"cursor": cursor, "limit": limit}, None
+        )
 
     def sign_up_invite_revoke(self, *, key, confirm=None):
         """Withdraw a cluster sign-up invite (`DELETE /sign-up/invites/{key}`, `sign_up_invite_revoke`).
@@ -3804,16 +3838,22 @@ class Ops(Group):
             operator_proof=operator_proof,
         )
 
-    def managed_packages(self):
+    def managed_packages(self, *, cursor=UNSET, limit=UNSET):
         """The packages the operator manages (`GET /ops/managed-packages`, `ops_managed_packages`).
 
         On fresh state: each package the operator manages, with the signer it manages it as.
 
         **Who:** the ops token.
 
-        Returns: ManagedPackages
+        Args:
+            cursor: query
+            limit: query
+
+        Returns: ManagedPackageList
         """
-        return self._run(_OPS_MANAGED_PACKAGES, (), {}, None)
+        return self._run(
+            _OPS_MANAGED_PACKAGES, (), {"cursor": cursor, "limit": limit}, None
+        )
 
     def metrics(self):
         """Prometheus metrics (`GET /ops/metrics`, `ops_metrics`).
@@ -4389,7 +4429,7 @@ class Ops(Group):
             operator_proof=operator_proof,
         )
 
-    def secret_grants(self, *, name):
+    def secret_grants(self, *, name, cursor=UNSET, limit=UNSET):
         """Whom an operator's secret is granted to (`GET /ops/secrets/{name}/grants`, `ops_secret_grants`).
 
         On fresh state; `404` when the operator holds none of that name.
@@ -4398,10 +4438,14 @@ class Ops(Group):
 
         Args:
             name: path
+            cursor: query
+            limit: query
 
         Returns: OperatorSecretGrants
         """
-        return self._run(_OPS_SECRET_GRANTS, (name,), {}, None)
+        return self._run(
+            _OPS_SECRET_GRANTS, (name,), {"cursor": cursor, "limit": limit}, None
+        )
 
     def secret_revoke(self, *, name, grantee, version=UNSET, operator_proof=None):
         """Revoke a grant of an operator's secret (`DELETE /ops/secrets/{name}/grants/{grantee}`, `ops_secret_revoke`).
@@ -4474,7 +4518,7 @@ class Ops(Group):
             operator_proof=operator_proof,
         )
 
-    def secret_usage(self, *, name):
+    def secret_usage(self, *, name, cursor=UNSET, limit=UNSET):
         """What each grantee spent with an operator's secret this month (`GET /ops/secrets/{name}/usage`, `ops_secret_usage`).
 
         On fresh state: in all (`total`) and for each grantee, the requests sent carrying the secret and the units its runs reported, under each pattern of its limits, this UTC month, as the system log holds them (each node logs its runs' use every 10 s); `404` when the operator holds none of that name.
@@ -4483,32 +4527,44 @@ class Ops(Group):
 
         Args:
             name: path
+            cursor: query
+            limit: query
 
         Returns: OperatorSecretUsage
         """
-        return self._run(_OPS_SECRET_USAGE, (name,), {}, None)
+        return self._run(
+            _OPS_SECRET_USAGE, (name,), {"cursor": cursor, "limit": limit}, None
+        )
 
-    def secrets(self):
+    def secrets(self, *, cursor=UNSET, limit=UNSET):
         """The operator's secrets (`GET /ops/secrets`, `ops_secrets`).
 
         On fresh state: each secret's fingerprint, scope and grants; never a value.
 
         **Who:** the ops token.
 
+        Args:
+            cursor: query
+            limit: query
+
         Returns: OperatorSecretList
         """
-        return self._run(_OPS_SECRETS, (), {}, None)
+        return self._run(_OPS_SECRETS, (), {"cursor": cursor, "limit": limit}, None)
 
-    def served(self):
+    def served(self, *, cursor=UNSET, limit=UNSET):
         """Custom domains to serve (`GET /ops/served-origins`, `ops_served`).
 
         Every served origin a package's manager registered, by the package's label, never its name; `addedAt` is RFC 3339.
 
         **Who:** the ops token.
 
+        Args:
+            cursor: query
+            limit: query
+
         Returns: ServedOrigins
         """
-        return self._run(_OPS_SERVED, (), {}, None)
+        return self._run(_OPS_SERVED, (), {"cursor": cursor, "limit": limit}, None)
 
     def set_backup_key(self, *, public_key, operator_proof=None):
         """Set the operator's backup key (`POST /ops/backup-key`, `ops_set_backup_key`).
@@ -4576,14 +4632,20 @@ class Ops(Group):
             operator_proof=operator_proof,
         )
 
-    def sign_up_invite_list(self):
+    def sign_up_invite_list(self, *, cursor=UNSET, limit=UNSET):
         """Cluster sign-up invites (`GET /ops/sign-up/invites`, `ops_sign_up_invite_list`).
 
         **Who:** the ops token.
 
+        Args:
+            cursor: query
+            limit: query
+
         Returns: SignUpInviteList
         """
-        return self._run(_OPS_SIGN_UP_INVITE_LIST, (), {}, None)
+        return self._run(
+            _OPS_SIGN_UP_INVITE_LIST, (), {"cursor": cursor, "limit": limit}, None
+        )
 
     def sign_up_invite_revoke_delete(self, *, key, operator_proof=None):
         """Withdraw a cluster sign-up invite (`DELETE /ops/sign-up/invites/{key}`, `ops_sign_up_invite_revoke_delete`).
@@ -4962,7 +5024,7 @@ class Orgs(Group):
             confirm=confirm,
         )
 
-    def app_team_list(self, *, org):
+    def app_team_list(self, *, org, cursor=UNSET, limit=UNSET):
         """The organization's app teams (`GET /orgs/{org}/app-teams`, `app_team_list`).
 
         A member: each app team's package, id, name, `join`, member count, default capabilities, and whether the caller is in it or manages it (a guest: only their own).
@@ -4971,10 +5033,14 @@ class Orgs(Group):
 
         Args:
             org: path
+            cursor: query
+            limit: query
 
         Returns: AppTeamList
         """
-        return self._run(_APP_TEAM_LIST, (org,), {}, None)
+        return self._run(
+            _APP_TEAM_LIST, (org,), {"cursor": cursor, "limit": limit}, None
+        )
 
     def app_teams_scope(self, *, org, apps=UNSET, shared=UNSET, confirm=None):
         """Give apps app teams, or open or close one (`POST /orgs/{org}/app-teams`, `app_teams_scope`).
@@ -5107,31 +5173,21 @@ class Orgs(Group):
         """
         return self._run(_ORG_EGRESS, (org,), {}, {"egress": egress}, confirm=confirm)
 
-    def get(self, *, org, limit=UNSET, teams_after=UNSET, members_after=UNSET):
+    def get(self, *, org, cursor=UNSET, limit=UNSET):
         """One organization (`GET /orgs/{org}`, `org_get`).
 
-        As the directory records it, with only the teams the caller reaches or manages and the people they see; and its `mode` (from its app teams), the accounts that may approve its releases (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. Teams and members come in pages of `limit` (1 to 1000, default 1000), by id after `teamsAfter` and by account after `membersAfter`; `nextTeamsAfter` and `nextMembersAfter` are the cursors of the next pages, `null` on the last.
+        As the directory records it, with only the teams the caller reaches or manages and the people they see; and its `mode` (from its app teams), the accounts that may approve its releases (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. All its teams (at most `MAX_TEAMS_PER_ORG`) are in every page; its people (`members`, `capabilities`, `memberMetadata`, `allApps`) come `limit` at a time, by account, and `next` is the `cursor` of the next page, `null` on the last.
 
         **Who:** signed in (a session or an API key).
 
         Args:
             org: path
+            cursor: query
             limit: query
-            teams_after: query
-            members_after: query
 
         Returns: Org
         """
-        return self._run(
-            _ORG_GET,
-            (org,),
-            {
-                "limit": limit,
-                "teams_after": teams_after,
-                "members_after": members_after,
-            },
-            None,
-        )
+        return self._run(_ORG_GET, (org,), {"cursor": cursor, "limit": limit}, None)
 
     def invite_create(
         self,
@@ -5307,7 +5363,7 @@ class Orgs(Group):
             confirm=confirm,
         )
 
-    def members(self, *, org, detail=UNSET):
+    def members(self, *, org, detail=UNSET, cursor=UNSET, limit=UNSET):
         """Members' lockout risk (`GET /orgs/{org}/members`, `org_members`).
 
         `detail=security` (the only listing: without it, or with another value, `400 BAD_REQUEST`), the owner or an admin: each member's passkeys (`1`, `2` or `"3+"`), recovery code, last active UTC day and sessions. `403` below admin, `404` outside the organization.
@@ -5317,13 +5373,19 @@ class Orgs(Group):
         Args:
             org: path
             detail: query
+            cursor: query
+            limit: query
 
         Returns: MemberSecurityList
         """
         return self._run(
             _ORG_MEMBERS,
             (org,),
-            {"detail": Operation.enum(OrgMembersDetail, detail)},
+            {
+                "detail": Operation.enum(OrgMembersDetail, detail),
+                "cursor": cursor,
+                "limit": limit,
+            },
             None,
         )
 
@@ -6152,7 +6214,7 @@ class Packages(Group):
             confirm=confirm,
         )
 
-    def origins_list(self, *, package):
+    def origins_list(self, *, package, cursor=UNSET, limit=UNSET):
         """A package's frontend origins (`GET /package-origins/{package}`, `origins_list`).
 
         The custom origins (and rp-ids) the package's manager registered for its frontend.
@@ -6161,10 +6223,14 @@ class Packages(Group):
 
         Args:
             package: path
+            cursor: query
+            limit: query
 
         Returns: OriginList
         """
-        return self._run(_ORIGINS_LIST, (package,), {}, None)
+        return self._run(
+            _ORIGINS_LIST, (package,), {"cursor": cursor, "limit": limit}, None
+        )
 
     def origins_remove(self, *, package, origin, confirm=None):
         """Remove a frontend origin (`DELETE /package-origins/{package}`, `origins_remove`).

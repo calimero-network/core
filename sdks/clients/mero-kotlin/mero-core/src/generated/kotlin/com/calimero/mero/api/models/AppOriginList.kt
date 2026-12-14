@@ -33,7 +33,8 @@ import kotlinx.serialization.Contextual
  * `GET /apps/{app}/origins`: the origins registered for an instance.
  *
  * @param app 
- * @param origins 
+ * @param items 
+ * @param next 
  */
 @Serializable
 
@@ -42,8 +43,11 @@ data class AppOriginList (
     @SerialName(value = "app")
     val app: kotlin.String,
 
-    @SerialName(value = "origins")
-    val origins: kotlin.collections.List<PackageOrigin>
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<PackageOrigin>,
+
+    @SerialName(value = "next")
+    val next: kotlin.String?
 
 ) {
 

@@ -68,8 +68,10 @@ class PackagesFacade internal constructor(
      */
     suspend fun originsList(
         `package`: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): OriginList =
-        api(null, null, emptySet()).packages.originsList(`package` = `package`)
+        api(null, null, emptySet()).packages.originsList(`package` = `package`, cursor = cursor, limit = limit)
 
     /**
      * Remove a frontend origin

@@ -525,7 +525,8 @@ describe('app teams, the invite list and team default capabilities', () => {
   it('lists the app teams and the mode, with no approval', async () => {
     const listed = {
       mode: 'shared',
-      appTeams: [
+      next: null,
+      items: [
         {
           package: 'com.example.chat',
           teamId: 't-1',
@@ -857,8 +858,8 @@ describe('the rest of the node API', () => {
       { account: 'acc-2', name: null, role: 'guest', teams: [], passkeys: 1, recoveryCode: false, lastActiveDay: null, sessions: 0 },
     ];
     node.answer = (head) =>
-      head.path.startsWith('/orgs/o%2F1/members') ? { status: 200, json: { orgId: 'o/1', members: MEMBERS } } : { status: 200, json: {} };
-    expect(await (await c.orgs.members({ org: 'o/1', detail: 'security' })).members).toEqual(MEMBERS);
+      head.path.startsWith('/orgs/o%2F1/members') ? { status: 200, json: { orgId: 'o/1', items: MEMBERS, next: null } } : { status: 200, json: {} };
+    expect(await (await c.orgs.members({ org: 'o/1', detail: 'security' })).items).toEqual(MEMBERS);
     expect(sent()).toEqual([['GET', '/orgs/o%2F1/members?detail=security']]);
   });
 

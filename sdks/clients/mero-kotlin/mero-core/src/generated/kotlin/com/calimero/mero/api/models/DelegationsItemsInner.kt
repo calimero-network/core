@@ -31,18 +31,18 @@ import kotlinx.serialization.Contextual
 /**
  * 
  *
- * @param requests 
- * @param units 
+ * @param target 
+ * @param methods 
  */
 @Serializable
 
-data class OperatorSecretUsageGranteesValue (
+data class DelegationsItemsInner (
 
-    @SerialName(value = "requests")
-    val requests: kotlin.Long,
+    @SerialName(value = "target")
+    val target: kotlin.String,
 
-    @SerialName(value = "units")
-    val units: kotlin.collections.Map<kotlin.String, kotlin.Long>
+    @SerialName(value = "methods")
+    val methods: kotlin.collections.List<kotlin.String>
 
 ) {
 

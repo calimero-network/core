@@ -33,7 +33,8 @@ import kotlinx.serialization.Contextual
  * `GET /apps/{app}/links`: each reference of the release the instance runs and what is linked.
  *
  * @param app 
- * @param links 
+ * @param items 
+ * @param next 
  */
 @Serializable
 
@@ -42,8 +43,11 @@ data class AppLinkList (
     @SerialName(value = "app")
     val app: kotlin.String,
 
-    @SerialName(value = "links")
-    val links: kotlin.collections.List<LinkRow>
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<LinkRow>,
+
+    @SerialName(value = "next")
+    val next: kotlin.String?
 
 ) {
 

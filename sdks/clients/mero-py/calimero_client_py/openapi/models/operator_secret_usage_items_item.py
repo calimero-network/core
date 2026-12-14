@@ -9,30 +9,34 @@ from ..types import UNSET, Unset
 from typing import cast
 
 if TYPE_CHECKING:
-    from ..models.operator_secret_usage_grantees_additional_property_units import (
-        OperatorSecretUsageGranteesAdditionalPropertyUnits,
+    from ..models.operator_secret_usage_items_item_units import (
+        OperatorSecretUsageItemsItemUnits,
     )
 
 
-T = TypeVar("T", bound="OperatorSecretUsageGranteesAdditionalProperty")
+T = TypeVar("T", bound="OperatorSecretUsageItemsItem")
 
 
 @_attrs_define
-class OperatorSecretUsageGranteesAdditionalProperty:
+class OperatorSecretUsageItemsItem:
     """
     Attributes:
+        grantee (str):
         requests (int):
-        units (OperatorSecretUsageGranteesAdditionalPropertyUnits):
+        units (OperatorSecretUsageItemsItemUnits):
     """
 
+    grantee: str
     requests: int
-    units: "OperatorSecretUsageGranteesAdditionalPropertyUnits"
+    units: "OperatorSecretUsageItemsItemUnits"
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        from ..models.operator_secret_usage_grantees_additional_property_units import (
-            OperatorSecretUsageGranteesAdditionalPropertyUnits,
+        from ..models.operator_secret_usage_items_item_units import (
+            OperatorSecretUsageItemsItemUnits,
         )
+
+        grantee = self.grantee
 
         requests = self.requests
 
@@ -42,6 +46,7 @@ class OperatorSecretUsageGranteesAdditionalProperty:
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
+                "grantee": grantee,
                 "requests": requests,
                 "units": units,
             }
@@ -51,24 +56,25 @@ class OperatorSecretUsageGranteesAdditionalProperty:
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
-        from ..models.operator_secret_usage_grantees_additional_property_units import (
-            OperatorSecretUsageGranteesAdditionalPropertyUnits,
+        from ..models.operator_secret_usage_items_item_units import (
+            OperatorSecretUsageItemsItemUnits,
         )
 
         d = dict(src_dict)
+        grantee = d.pop("grantee")
+
         requests = d.pop("requests")
 
-        units = OperatorSecretUsageGranteesAdditionalPropertyUnits.from_dict(
-            d.pop("units")
-        )
+        units = OperatorSecretUsageItemsItemUnits.from_dict(d.pop("units"))
 
-        operator_secret_usage_grantees_additional_property = cls(
+        operator_secret_usage_items_item = cls(
+            grantee=grantee,
             requests=requests,
             units=units,
         )
 
-        operator_secret_usage_grantees_additional_property.additional_properties = d
-        return operator_secret_usage_grantees_additional_property
+        operator_secret_usage_items_item.additional_properties = d
+        return operator_secret_usage_items_item
 
     @property
     def additional_keys(self) -> list[str]:

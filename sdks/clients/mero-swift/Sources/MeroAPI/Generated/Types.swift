@@ -1081,7 +1081,7 @@ public protocol APIProtocol: Sendable {
     func orgCreate(_ input: Operations.OrgCreate.Input) async throws -> Operations.OrgCreate.Output
     /// One organization
     ///
-    /// As the directory records it, with only the teams the caller reaches or manages and the people they see; and its `mode` (from its app teams), the accounts that may approve its releases (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. Teams and members come in pages of `limit` (1 to 1000, default 1000), by id after `teamsAfter` and by account after `membersAfter`; `nextTeamsAfter` and `nextMembersAfter` are the cursors of the next pages, `null` on the last.
+    /// As the directory records it, with only the teams the caller reaches or manages and the people they see; and its `mode` (from its app teams), the accounts that may approve its releases (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. All its teams (at most `MAX_TEAMS_PER_ORG`) are in every page; its people (`members`, `capabilities`, `memberMetadata`, `allApps`) come `limit` at a time, by account, and `next` is the `cursor` of the next page, `null` on the last.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -1786,10 +1786,12 @@ extension APIProtocol {
     /// - Remark: Generated from `#/paths//apps/{app}/delegations/get(app_delegations)`.
     public func appDelegations(
         path: Operations.AppDelegations.Input.Path,
+        query: Operations.AppDelegations.Input.Query = .init(),
         headers: Operations.AppDelegations.Input.Headers = .init()
     ) async throws -> Operations.AppDelegations.Output {
         try await appDelegations(Operations.AppDelegations.Input(
             path: path,
+            query: query,
             headers: headers
         ))
     }
@@ -1911,10 +1913,12 @@ extension APIProtocol {
     /// - Remark: Generated from `#/paths//apps/{app}/egress/bytes/log/get(bytes_egress_log)`.
     public func bytesEgressLog(
         path: Operations.BytesEgressLog.Input.Path,
+        query: Operations.BytesEgressLog.Input.Query = .init(),
         headers: Operations.BytesEgressLog.Input.Headers = .init()
     ) async throws -> Operations.BytesEgressLog.Output {
         try await bytesEgressLog(Operations.BytesEgressLog.Input(
             path: path,
+            query: query,
             headers: headers
         ))
     }
@@ -1966,10 +1970,12 @@ extension APIProtocol {
     /// - Remark: Generated from `#/paths//apps/{app}/export/log/get(export_log)`.
     public func exportLog(
         path: Operations.ExportLog.Input.Path,
+        query: Operations.ExportLog.Input.Query = .init(),
         headers: Operations.ExportLog.Input.Headers = .init()
     ) async throws -> Operations.ExportLog.Output {
         try await exportLog(Operations.ExportLog.Input(
             path: path,
+            query: query,
             headers: headers
         ))
     }
@@ -2112,10 +2118,12 @@ extension APIProtocol {
     /// - Remark: Generated from `#/paths//apps/{app}/links/get(app_links)`.
     public func appLinks(
         path: Operations.AppLinks.Input.Path,
+        query: Operations.AppLinks.Input.Query = .init(),
         headers: Operations.AppLinks.Input.Headers = .init()
     ) async throws -> Operations.AppLinks.Output {
         try await appLinks(Operations.AppLinks.Input(
             path: path,
+            query: query,
             headers: headers
         ))
     }
@@ -2241,10 +2249,12 @@ extension APIProtocol {
     /// - Remark: Generated from `#/paths//apps/{app}/origins/get(app_origins)`.
     public func appOrigins(
         path: Operations.AppOrigins.Input.Path,
+        query: Operations.AppOrigins.Input.Query = .init(),
         headers: Operations.AppOrigins.Input.Headers = .init()
     ) async throws -> Operations.AppOrigins.Output {
         try await appOrigins(Operations.AppOrigins.Input(
             path: path,
+            query: query,
             headers: headers
         ))
     }
@@ -2296,10 +2306,12 @@ extension APIProtocol {
     /// - Remark: Generated from `#/paths//apps/{app}/outbound-log/get(app_outbound_log)`.
     public func appOutboundLog(
         path: Operations.AppOutboundLog.Input.Path,
+        query: Operations.AppOutboundLog.Input.Query = .init(),
         headers: Operations.AppOutboundLog.Input.Headers = .init()
     ) async throws -> Operations.AppOutboundLog.Output {
         try await appOutboundLog(Operations.AppOutboundLog.Input(
             path: path,
+            query: query,
             headers: headers
         ))
     }
@@ -2783,10 +2795,12 @@ extension APIProtocol {
     /// - Remark: Generated from `#/paths//apps/{app}/xcalls/get(app_xcalls)`.
     public func appXcalls(
         path: Operations.AppXcalls.Input.Path,
+        query: Operations.AppXcalls.Input.Query = .init(),
         headers: Operations.AppXcalls.Input.Headers = .init()
     ) async throws -> Operations.AppXcalls.Output {
         try await appXcalls(Operations.AppXcalls.Input(
             path: path,
+            query: query,
             headers: headers
         ))
     }
@@ -3351,8 +3365,14 @@ extension APIProtocol {
     ///
     /// - Remark: HTTP `GET /deployers`.
     /// - Remark: Generated from `#/paths//deployers/get(deployer_list)`.
-    public func deployerList(headers: Operations.DeployerList.Input.Headers = .init()) async throws -> Operations.DeployerList.Output {
-        try await deployerList(Operations.DeployerList.Input(headers: headers))
+    public func deployerList(
+        query: Operations.DeployerList.Input.Query = .init(),
+        headers: Operations.DeployerList.Input.Headers = .init()
+    ) async throws -> Operations.DeployerList.Output {
+        try await deployerList(Operations.DeployerList.Input(
+            query: query,
+            headers: headers
+        ))
     }
     /// Grant a deployer
     ///
@@ -3500,10 +3520,12 @@ extension APIProtocol {
     /// - Remark: Generated from `#/paths//deployments/{id}/orgs/get(deployment_orgs)`.
     public func deploymentOrgs(
         path: Operations.DeploymentOrgs.Input.Path,
+        query: Operations.DeploymentOrgs.Input.Query = .init(),
         headers: Operations.DeploymentOrgs.Input.Headers = .init()
     ) async throws -> Operations.DeploymentOrgs.Output {
         try await deploymentOrgs(Operations.DeploymentOrgs.Input(
             path: path,
+            query: query,
             headers: headers
         ))
     }
@@ -3734,7 +3756,7 @@ extension APIProtocol {
     }
     /// One organization
     ///
-    /// As the directory records it, with only the teams the caller reaches or manages and the people they see; and its `mode` (from its app teams), the accounts that may approve its releases (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. Teams and members come in pages of `limit` (1 to 1000, default 1000), by id after `teamsAfter` and by account after `membersAfter`; `nextTeamsAfter` and `nextMembersAfter` are the cursors of the next pages, `null` on the last.
+    /// As the directory records it, with only the teams the caller reaches or manages and the people they see; and its `mode` (from its app teams), the accounts that may approve its releases (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. All its teams (at most `MAX_TEAMS_PER_ORG`) are in every page; its people (`members`, `capabilities`, `memberMetadata`, `allApps`) come `limit` at a time, by account, and `next` is the `cursor` of the next page, `null` on the last.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -3799,10 +3821,12 @@ extension APIProtocol {
     /// - Remark: Generated from `#/paths//orgs/{org}/app-teams/get(app_team_list)`.
     public func appTeamList(
         path: Operations.AppTeamList.Input.Path,
+        query: Operations.AppTeamList.Input.Query = .init(),
         headers: Operations.AppTeamList.Input.Headers = .init()
     ) async throws -> Operations.AppTeamList.Output {
         try await appTeamList(Operations.AppTeamList.Input(
             path: path,
+            query: query,
             headers: headers
         ))
     }
@@ -4543,10 +4567,12 @@ extension APIProtocol {
     /// - Remark: Generated from `#/paths//package-origins/{package}/get(origins_list)`.
     public func originsList(
         path: Operations.OriginsList.Input.Path,
+        query: Operations.OriginsList.Input.Query = .init(),
         headers: Operations.OriginsList.Input.Headers = .init()
     ) async throws -> Operations.OriginsList.Output {
         try await originsList(Operations.OriginsList.Input(
             path: path,
+            query: query,
             headers: headers
         ))
     }
@@ -4820,8 +4846,14 @@ extension APIProtocol {
     ///
     /// - Remark: HTTP `GET /sign-up/invites`.
     /// - Remark: Generated from `#/paths//sign-up/invites/get(sign_up_invite_list)`.
-    public func signUpInviteList(headers: Operations.SignUpInviteList.Input.Headers = .init()) async throws -> Operations.SignUpInviteList.Output {
-        try await signUpInviteList(Operations.SignUpInviteList.Input(headers: headers))
+    public func signUpInviteList(
+        query: Operations.SignUpInviteList.Input.Query = .init(),
+        headers: Operations.SignUpInviteList.Input.Headers = .init()
+    ) async throws -> Operations.SignUpInviteList.Output {
+        try await signUpInviteList(Operations.SignUpInviteList.Input(
+            query: query,
+            headers: headers
+        ))
     }
     /// Issue a cluster sign-up invite
     ///
@@ -6527,23 +6559,29 @@ public enum Components {
         public struct AppLinkList: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/AppLinkList/app`.
             public var app: Swift.String
-            /// - Remark: Generated from `#/components/schemas/AppLinkList/links`.
-            public var links: [Components.Schemas.LinkRow]
+            /// - Remark: Generated from `#/components/schemas/AppLinkList/items`.
+            public var items: [Components.Schemas.LinkRow]
+            /// - Remark: Generated from `#/components/schemas/AppLinkList/next`.
+            public var next: Swift.String?
             /// Creates a new `AppLinkList`.
             ///
             /// - Parameters:
             ///   - app:
-            ///   - links:
+            ///   - items:
+            ///   - next:
             public init(
                 app: Swift.String,
-                links: [Components.Schemas.LinkRow]
+                items: [Components.Schemas.LinkRow],
+                next: Swift.String? = nil
             ) {
                 self.app = app
-                self.links = links
+                self.items = items
+                self.next = next
             }
             public enum CodingKeys: String, CodingKey {
                 case app
-                case links
+                case items
+                case next
             }
         }
         /// `GET /apps`: the instances the caller reaches.
@@ -7185,41 +7223,54 @@ public enum Components {
         public struct Delegations: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/Delegations/source`.
             public var source: Swift.String
-            /// - Remark: Generated from `#/components/schemas/Delegations/delegations`.
-            public struct DelegationsPayload: Codable, Hashable, Sendable {
-                /// A container of undocumented properties.
-                public var additionalProperties: [String: [Swift.String]]
-                /// Creates a new `DelegationsPayload`.
+            /// - Remark: Generated from `#/components/schemas/Delegations/ItemsPayload`.
+            public struct ItemsPayloadPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/Delegations/ItemsPayload/target`.
+                public var target: Swift.String
+                /// - Remark: Generated from `#/components/schemas/Delegations/ItemsPayload/methods`.
+                public var methods: [Swift.String]
+                /// Creates a new `ItemsPayloadPayload`.
                 ///
                 /// - Parameters:
-                ///   - additionalProperties: A container of undocumented properties.
-                public init(additionalProperties: [String: [Swift.String]] = .init()) {
-                    self.additionalProperties = additionalProperties
+                ///   - target:
+                ///   - methods:
+                public init(
+                    target: Swift.String,
+                    methods: [Swift.String]
+                ) {
+                    self.target = target
+                    self.methods = methods
                 }
-                public init(from decoder: any Decoder) throws {
-                    additionalProperties = try decoder.decodeAdditionalProperties(knownKeys: [])
-                }
-                public func encode(to encoder: any Encoder) throws {
-                    try encoder.encodeAdditionalProperties(additionalProperties)
+                public enum CodingKeys: String, CodingKey {
+                    case target
+                    case methods
                 }
             }
-            /// - Remark: Generated from `#/components/schemas/Delegations/delegations`.
-            public var delegations: Components.Schemas.Delegations.DelegationsPayload
+            /// - Remark: Generated from `#/components/schemas/Delegations/items`.
+            public typealias ItemsPayload = [Components.Schemas.Delegations.ItemsPayloadPayload]
+            /// - Remark: Generated from `#/components/schemas/Delegations/items`.
+            public var items: Components.Schemas.Delegations.ItemsPayload
+            /// - Remark: Generated from `#/components/schemas/Delegations/next`.
+            public var next: Swift.String?
             /// Creates a new `Delegations`.
             ///
             /// - Parameters:
             ///   - source:
-            ///   - delegations:
+            ///   - items:
+            ///   - next:
             public init(
                 source: Swift.String,
-                delegations: Components.Schemas.Delegations.DelegationsPayload
+                items: Components.Schemas.Delegations.ItemsPayload,
+                next: Swift.String? = nil
             ) {
                 self.source = source
-                self.delegations = delegations
+                self.items = items
+                self.next = next
             }
             public enum CodingKeys: String, CodingKey {
                 case source
-                case delegations
+                case items
+                case next
             }
         }
         /// `GET /apps/{app}/egress`: where the instance's unit may send data now (`destinations`, `members`), and whether its egress switch is on.
@@ -8385,29 +8436,35 @@ public enum Components {
                 case answer
             }
         }
-        /// `GET /apps/{app}/xcalls`: messages waiting, and those never delivered.
+        /// `GET /apps/{app}/xcalls`: messages waiting, and a page of those never delivered, oldest first.
         ///
         /// - Remark: Generated from `#/components/schemas/XcallsReport`.
         public struct XcallsReport: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/XcallsReport/pending`.
             public var pending: Swift.Int64
-            /// - Remark: Generated from `#/components/schemas/XcallsReport/deadLetters`.
-            public var deadLetters: [Components.Schemas.DeadLetter]
+            /// - Remark: Generated from `#/components/schemas/XcallsReport/items`.
+            public var items: [Components.Schemas.DeadLetter]
+            /// - Remark: Generated from `#/components/schemas/XcallsReport/next`.
+            public var next: Swift.String?
             /// Creates a new `XcallsReport`.
             ///
             /// - Parameters:
             ///   - pending:
-            ///   - deadLetters:
+            ///   - items:
+            ///   - next:
             public init(
                 pending: Swift.Int64,
-                deadLetters: [Components.Schemas.DeadLetter]
+                items: [Components.Schemas.DeadLetter],
+                next: Swift.String? = nil
             ) {
                 self.pending = pending
-                self.deadLetters = deadLetters
+                self.items = items
+                self.next = next
             }
             public enum CodingKeys: String, CodingKey {
                 case pending
-                case deadLetters
+                case items
+                case next
             }
         }
         /// `GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress` and whether "Allow public file links" is on: whether callers outside the instance's grants may receive the app's bytes (declared and switched on; callers its grants admit stream regardless), and the switch as last set (absent while it never was: off, and for a member), and `canChange`: whether the caller may change it (the owner or an admin), which `switch` cannot say while it never was set.
@@ -8482,29 +8539,29 @@ public enum Components {
                 case canChange
             }
         }
-        /// `GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the instance (neither the owner, a member, nor a caller its grants admit), oldest first (`GET /apps/{app}/export/log` answers the same shape for the exports of the owner and members, each row one export, with `whole` set on a whole-app export's): `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower.
+        /// `GET /apps/{app}/egress/bytes/log`: a page of the last 1,000 rows of streams to callers outside the instance (neither the owner, a member, nor a caller its grants admit), oldest first (`GET /apps/{app}/export/log` answers the same shape for the exports of the owner and members, each row one export, with `whole` set on a whole-app export's): `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of the rows does not lower.
         ///
         /// - Remark: Generated from `#/components/schemas/BytesEgressLog`.
         public struct BytesEgressLog: Codable, Hashable, Sendable {
-            /// - Remark: Generated from `#/components/schemas/BytesEgressLog/RowsPayload`.
-            public struct RowsPayloadPayload: Codable, Hashable, Sendable {
-                /// - Remark: Generated from `#/components/schemas/BytesEgressLog/RowsPayload/seq`.
+            /// - Remark: Generated from `#/components/schemas/BytesEgressLog/ItemsPayload`.
+            public struct ItemsPayloadPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/BytesEgressLog/ItemsPayload/seq`.
                 public var seq: Swift.Int64
-                /// - Remark: Generated from `#/components/schemas/BytesEgressLog/RowsPayload/refs`.
+                /// - Remark: Generated from `#/components/schemas/BytesEgressLog/ItemsPayload/refs`.
                 public var refs: [Swift.String]
-                /// - Remark: Generated from `#/components/schemas/BytesEgressLog/RowsPayload/refCount`.
+                /// - Remark: Generated from `#/components/schemas/BytesEgressLog/ItemsPayload/refCount`.
                 public var refCount: Swift.Int64
-                /// - Remark: Generated from `#/components/schemas/BytesEgressLog/RowsPayload/by`.
+                /// - Remark: Generated from `#/components/schemas/BytesEgressLog/ItemsPayload/by`.
                 public var by: Swift.String
-                /// - Remark: Generated from `#/components/schemas/BytesEgressLog/RowsPayload/bytes`.
+                /// - Remark: Generated from `#/components/schemas/BytesEgressLog/ItemsPayload/bytes`.
                 public var bytes: Swift.Int64
-                /// - Remark: Generated from `#/components/schemas/BytesEgressLog/RowsPayload/atMs`.
+                /// - Remark: Generated from `#/components/schemas/BytesEgressLog/ItemsPayload/atMs`.
                 public var atMs: Swift.Int64
-                /// - Remark: Generated from `#/components/schemas/BytesEgressLog/RowsPayload/count`.
+                /// - Remark: Generated from `#/components/schemas/BytesEgressLog/ItemsPayload/count`.
                 public var count: Swift.Int64
-                /// - Remark: Generated from `#/components/schemas/BytesEgressLog/RowsPayload/whole`.
+                /// - Remark: Generated from `#/components/schemas/BytesEgressLog/ItemsPayload/whole`.
                 public var whole: Swift.Bool?
-                /// Creates a new `RowsPayloadPayload`.
+                /// Creates a new `ItemsPayloadPayload`.
                 ///
                 /// - Parameters:
                 ///   - seq:
@@ -8545,10 +8602,12 @@ public enum Components {
                     case whole
                 }
             }
-            /// - Remark: Generated from `#/components/schemas/BytesEgressLog/rows`.
-            public typealias RowsPayload = [Components.Schemas.BytesEgressLog.RowsPayloadPayload]
-            /// - Remark: Generated from `#/components/schemas/BytesEgressLog/rows`.
-            public var rows: Components.Schemas.BytesEgressLog.RowsPayload
+            /// - Remark: Generated from `#/components/schemas/BytesEgressLog/items`.
+            public typealias ItemsPayload = [Components.Schemas.BytesEgressLog.ItemsPayloadPayload]
+            /// - Remark: Generated from `#/components/schemas/BytesEgressLog/items`.
+            public var items: Components.Schemas.BytesEgressLog.ItemsPayload
+            /// - Remark: Generated from `#/components/schemas/BytesEgressLog/next`.
+            public var next: Swift.String?
             /// - Remark: Generated from `#/components/schemas/BytesEgressLog/totals`.
             public struct TotalsPayload: Codable, Hashable, Sendable {
                 /// - Remark: Generated from `#/components/schemas/BytesEgressLog/totals/rows`.
@@ -8577,17 +8636,21 @@ public enum Components {
             /// Creates a new `BytesEgressLog`.
             ///
             /// - Parameters:
-            ///   - rows:
+            ///   - items:
+            ///   - next:
             ///   - totals:
             public init(
-                rows: Components.Schemas.BytesEgressLog.RowsPayload,
+                items: Components.Schemas.BytesEgressLog.ItemsPayload,
+                next: Swift.String? = nil,
                 totals: Components.Schemas.BytesEgressLog.TotalsPayload
             ) {
-                self.rows = rows
+                self.items = items
+                self.next = next
                 self.totals = totals
             }
             public enum CodingKeys: String, CodingKey {
-                case rows
+                case items
+                case next
                 case totals
             }
         }
@@ -8976,23 +9039,29 @@ public enum Components {
         public struct OriginList: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/OriginList/package`.
             public var package: Swift.String
-            /// - Remark: Generated from `#/components/schemas/OriginList/origins`.
-            public var origins: [Components.Schemas.PackageOrigin]
+            /// - Remark: Generated from `#/components/schemas/OriginList/items`.
+            public var items: [Components.Schemas.PackageOrigin]
+            /// - Remark: Generated from `#/components/schemas/OriginList/next`.
+            public var next: Swift.String?
             /// Creates a new `OriginList`.
             ///
             /// - Parameters:
             ///   - package:
-            ///   - origins:
+            ///   - items:
+            ///   - next:
             public init(
                 package: Swift.String,
-                origins: [Components.Schemas.PackageOrigin]
+                items: [Components.Schemas.PackageOrigin],
+                next: Swift.String? = nil
             ) {
                 self.package = package
-                self.origins = origins
+                self.items = items
+                self.next = next
             }
             public enum CodingKeys: String, CodingKey {
                 case package
-                case origins
+                case items
+                case next
             }
         }
         /// `GET /apps/{app}/origins`: the origins registered for an instance.
@@ -9001,23 +9070,29 @@ public enum Components {
         public struct AppOriginList: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/AppOriginList/app`.
             public var app: Swift.String
-            /// - Remark: Generated from `#/components/schemas/AppOriginList/origins`.
-            public var origins: [Components.Schemas.PackageOrigin]
+            /// - Remark: Generated from `#/components/schemas/AppOriginList/items`.
+            public var items: [Components.Schemas.PackageOrigin]
+            /// - Remark: Generated from `#/components/schemas/AppOriginList/next`.
+            public var next: Swift.String?
             /// Creates a new `AppOriginList`.
             ///
             /// - Parameters:
             ///   - app:
-            ///   - origins:
+            ///   - items:
+            ///   - next:
             public init(
                 app: Swift.String,
-                origins: [Components.Schemas.PackageOrigin]
+                items: [Components.Schemas.PackageOrigin],
+                next: Swift.String? = nil
             ) {
                 self.app = app
-                self.origins = origins
+                self.items = items
+                self.next = next
             }
             public enum CodingKeys: String, CodingKey {
                 case app
-                case origins
+                case items
+                case next
             }
         }
         /// What removing an origin answers.
@@ -9181,27 +9256,33 @@ public enum Components {
             }
             /// - Remark: Generated from `#/components/schemas/SignUpInviteList/runBy`.
             public var runBy: Components.Schemas.SignUpInviteList.RunByPayload
-            /// - Remark: Generated from `#/components/schemas/SignUpInviteList/invites`.
-            public var invites: [Components.Schemas.SignUpInvite]
+            /// - Remark: Generated from `#/components/schemas/SignUpInviteList/items`.
+            public var items: [Components.Schemas.SignUpInvite]
+            /// - Remark: Generated from `#/components/schemas/SignUpInviteList/next`.
+            public var next: Swift.String?
             /// Creates a new `SignUpInviteList`.
             ///
             /// - Parameters:
             ///   - signUp:
             ///   - runBy:
-            ///   - invites:
+            ///   - items:
+            ///   - next:
             public init(
                 signUp: Components.Schemas.SignUpState,
                 runBy: Components.Schemas.SignUpInviteList.RunByPayload,
-                invites: [Components.Schemas.SignUpInvite]
+                items: [Components.Schemas.SignUpInvite],
+                next: Swift.String? = nil
             ) {
                 self.signUp = signUp
                 self.runBy = runBy
-                self.invites = invites
+                self.items = items
+                self.next = next
             }
             public enum CodingKeys: String, CodingKey {
                 case signUp
                 case runBy
-                case invites
+                case items
+                case next
             }
         }
         /// A sign-up invite the owner just made: its terms, then its token, answered this once.
@@ -10081,23 +10162,29 @@ public enum Components {
             }
             /// - Remark: Generated from `#/components/schemas/AppTeamList/mode`.
             public var mode: Components.Schemas.AppTeamList.ModePayload
-            /// - Remark: Generated from `#/components/schemas/AppTeamList/appTeams`.
-            public var appTeams: [Components.Schemas.AppTeamRow]
+            /// - Remark: Generated from `#/components/schemas/AppTeamList/items`.
+            public var items: [Components.Schemas.AppTeamRow]
+            /// - Remark: Generated from `#/components/schemas/AppTeamList/next`.
+            public var next: Swift.String?
             /// Creates a new `AppTeamList`.
             ///
             /// - Parameters:
             ///   - mode:
-            ///   - appTeams:
+            ///   - items:
+            ///   - next:
             public init(
                 mode: Components.Schemas.AppTeamList.ModePayload,
-                appTeams: [Components.Schemas.AppTeamRow]
+                items: [Components.Schemas.AppTeamRow],
+                next: Swift.String? = nil
             ) {
                 self.mode = mode
-                self.appTeams = appTeams
+                self.items = items
+                self.next = next
             }
             public enum CodingKeys: String, CodingKey {
                 case mode
-                case appTeams
+                case items
+                case next
             }
         }
         /// What `ScopeApps` answers: the organization's mode after, and each package's app team.
@@ -10187,7 +10274,7 @@ public enum Components {
                 case grant
             }
         }
-        /// `GET /deployers`: the cluster's deployment rules, its owner and every grant.
+        /// `GET /deployers`: the cluster's deployment rules, its owner and a page of its grants.
         ///
         /// - Remark: Generated from `#/components/schemas/DeployerList`.
         public struct DeployerList: Codable, Hashable, Sendable {
@@ -10207,31 +10294,37 @@ public enum Components {
             public var deployers: Components.Schemas.DeployerList.DeployersPayload
             /// - Remark: Generated from `#/components/schemas/DeployerList/owner`.
             public var owner: Components.Schemas.Deployer?
-            /// - Remark: Generated from `#/components/schemas/DeployerList/grants`.
-            public var grants: [Components.Schemas.DeployerGrantView]
+            /// - Remark: Generated from `#/components/schemas/DeployerList/items`.
+            public var items: [Components.Schemas.DeployerGrantView]
+            /// - Remark: Generated from `#/components/schemas/DeployerList/next`.
+            public var next: Swift.String?
             /// Creates a new `DeployerList`.
             ///
             /// - Parameters:
             ///   - deployments:
             ///   - deployers:
             ///   - owner:
-            ///   - grants:
+            ///   - items:
+            ///   - next:
             public init(
                 deployments: Components.Schemas.DeployerList.DeploymentsPayload,
                 deployers: Components.Schemas.DeployerList.DeployersPayload,
                 owner: Components.Schemas.Deployer? = nil,
-                grants: [Components.Schemas.DeployerGrantView]
+                items: [Components.Schemas.DeployerGrantView],
+                next: Swift.String? = nil
             ) {
                 self.deployments = deployments
                 self.deployers = deployers
                 self.owner = owner
-                self.grants = grants
+                self.items = items
+                self.next = next
             }
             public enum CodingKeys: String, CodingKey {
                 case deployments
                 case deployers
                 case owner
-                case grants
+                case items
+                case next
             }
         }
         /// What `RevokeDeployer` answers: the key of the grant withdrawn.
@@ -10541,28 +10634,34 @@ public enum Components {
         public struct DeploymentOrgs: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/DeploymentOrgs/deployment`.
             public var deployment: Swift.String
-            /// - Remark: Generated from `#/components/schemas/DeploymentOrgs/orgs`.
-            public var orgs: [Components.Schemas.DeploymentCustomer]
+            /// - Remark: Generated from `#/components/schemas/DeploymentOrgs/items`.
+            public var items: [Components.Schemas.DeploymentCustomer]
+            /// - Remark: Generated from `#/components/schemas/DeploymentOrgs/next`.
+            public var next: Swift.String?
             /// - Remark: Generated from `#/components/schemas/DeploymentOrgs/outsideOrgs`.
             public var outsideOrgs: Swift.Int64
             /// Creates a new `DeploymentOrgs`.
             ///
             /// - Parameters:
             ///   - deployment:
-            ///   - orgs:
+            ///   - items:
+            ///   - next:
             ///   - outsideOrgs:
             public init(
                 deployment: Swift.String,
-                orgs: [Components.Schemas.DeploymentCustomer],
+                items: [Components.Schemas.DeploymentCustomer],
+                next: Swift.String? = nil,
                 outsideOrgs: Swift.Int64
             ) {
                 self.deployment = deployment
-                self.orgs = orgs
+                self.items = items
+                self.next = next
                 self.outsideOrgs = outsideOrgs
             }
             public enum CodingKeys: String, CodingKey {
                 case deployment
-                case orgs
+                case items
+                case next
                 case outsideOrgs
             }
         }
@@ -10804,23 +10903,29 @@ public enum Components {
         public struct MemberSecurityList: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/MemberSecurityList/orgId`.
             public var orgId: Swift.String
-            /// - Remark: Generated from `#/components/schemas/MemberSecurityList/members`.
-            public var members: [Components.Schemas.MemberSecurity]
+            /// - Remark: Generated from `#/components/schemas/MemberSecurityList/items`.
+            public var items: [Components.Schemas.MemberSecurity]
+            /// - Remark: Generated from `#/components/schemas/MemberSecurityList/next`.
+            public var next: Swift.String?
             /// Creates a new `MemberSecurityList`.
             ///
             /// - Parameters:
             ///   - orgId:
-            ///   - members:
+            ///   - items:
+            ///   - next:
             public init(
                 orgId: Swift.String,
-                members: [Components.Schemas.MemberSecurity]
+                items: [Components.Schemas.MemberSecurity],
+                next: Swift.String? = nil
             ) {
                 self.orgId = orgId
-                self.members = members
+                self.items = items
+                self.next = next
             }
             public enum CodingKeys: String, CodingKey {
                 case orgId
-                case members
+                case items
+                case next
             }
         }
         /// What `RenameOrg` answers.
@@ -13892,28 +13997,34 @@ public enum Components {
                 case responseBytes
             }
         }
-        /// An instance's outbound requests, newest first (`entries`), merged from every replica; `partial`: a replica did not answer, so its runs' requests may be missing.
+        /// An instance's outbound requests, newest first (`items`), merged from every replica; `partial`: a replica did not answer, so its runs' requests may be missing.
         ///
         /// - Remark: Generated from `#/components/schemas/OutboundLog`.
         public struct OutboundLog: Codable, Hashable, Sendable {
-            /// - Remark: Generated from `#/components/schemas/OutboundLog/entries`.
-            public var entries: [Components.Schemas.OutboundAuditEntry]
+            /// - Remark: Generated from `#/components/schemas/OutboundLog/items`.
+            public var items: [Components.Schemas.OutboundAuditEntry]
+            /// - Remark: Generated from `#/components/schemas/OutboundLog/next`.
+            public var next: Swift.String?
             /// - Remark: Generated from `#/components/schemas/OutboundLog/partial`.
             public var partial: Swift.Bool
             /// Creates a new `OutboundLog`.
             ///
             /// - Parameters:
-            ///   - entries:
+            ///   - items:
+            ///   - next:
             ///   - partial:
             public init(
-                entries: [Components.Schemas.OutboundAuditEntry],
+                items: [Components.Schemas.OutboundAuditEntry],
+                next: Swift.String? = nil,
                 partial: Swift.Bool
             ) {
-                self.entries = entries
+                self.items = items
+                self.next = next
                 self.partial = partial
             }
             public enum CodingKeys: String, CodingKey {
-                case entries
+                case items
+                case next
                 case partial
             }
         }
@@ -15990,10 +16101,8 @@ public enum Components {
             }
             /// - Remark: Generated from `#/components/schemas/Org/newWorkStopped`.
             public var newWorkStopped: Components.Schemas.Org.NewWorkStoppedPayload?
-            /// - Remark: Generated from `#/components/schemas/Org/nextTeamsAfter`.
-            public var nextTeamsAfter: Swift.String?
-            /// - Remark: Generated from `#/components/schemas/Org/nextMembersAfter`.
-            public var nextMembersAfter: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/Org/next`.
+            public var next: Swift.String?
             /// Creates a new `Org`.
             ///
             /// - Parameters:
@@ -16021,8 +16130,7 @@ public enum Components {
             ///   - releaseApprovers:
             ///   - publishes:
             ///   - newWorkStopped:
-            ///   - nextTeamsAfter:
-            ///   - nextMembersAfter:
+            ///   - next:
             public init(
                 orgId: Swift.String,
                 name: Swift.String,
@@ -16048,8 +16156,7 @@ public enum Components {
                 releaseApprovers: [Swift.String]? = nil,
                 publishes: [Swift.String]? = nil,
                 newWorkStopped: Components.Schemas.Org.NewWorkStoppedPayload? = nil,
-                nextTeamsAfter: Swift.String? = nil,
-                nextMembersAfter: Swift.String? = nil
+                next: Swift.String? = nil
             ) {
                 self.orgId = orgId
                 self.name = name
@@ -16075,8 +16182,7 @@ public enum Components {
                 self.releaseApprovers = releaseApprovers
                 self.publishes = publishes
                 self.newWorkStopped = newWorkStopped
-                self.nextTeamsAfter = nextTeamsAfter
-                self.nextMembersAfter = nextMembersAfter
+                self.next = next
             }
             public enum CodingKeys: String, CodingKey {
                 case orgId
@@ -16103,8 +16209,7 @@ public enum Components {
                 case releaseApprovers
                 case publishes
                 case newWorkStopped
-                case nextTeamsAfter
-                case nextMembersAfter
+                case next
             }
         }
         /// A team as its organization records it: `members` maps each direct row to whether it is a lead; `capabilities` are capability bits per row; `defaultCapabilities` is absent when unset.
@@ -21305,6 +21410,26 @@ public enum Operations {
                 }
             }
             public var path: Operations.AppDelegations.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/delegations/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/delegations/GET/query/cursor`.
+                public var cursor: Swift.String?
+                /// - Remark: Generated from `#/paths/apps/{app}/delegations/GET/query/limit`.
+                public var limit: Swift.Int64?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - cursor:
+                ///   - limit:
+                public init(
+                    cursor: Swift.String? = nil,
+                    limit: Swift.Int64? = nil
+                ) {
+                    self.cursor = cursor
+                    self.limit = limit
+                }
+            }
+            public var query: Operations.AppDelegations.Input.Query
             /// - Remark: Generated from `#/paths/apps/{app}/delegations/GET/header`.
             public struct Headers: Sendable, Hashable {
                 public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AppDelegations.AcceptableContentType>]
@@ -21321,12 +21446,15 @@ public enum Operations {
             ///
             /// - Parameters:
             ///   - path:
+            ///   - query:
             ///   - headers:
             public init(
                 path: Operations.AppDelegations.Input.Path,
+                query: Operations.AppDelegations.Input.Query = .init(),
                 headers: Operations.AppDelegations.Input.Headers = .init()
             ) {
                 self.path = path
+                self.query = query
                 self.headers = headers
             }
         }
@@ -22371,6 +22499,26 @@ public enum Operations {
                 }
             }
             public var path: Operations.BytesEgressLog.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/egress/bytes/log/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/egress/bytes/log/GET/query/cursor`.
+                public var cursor: Swift.String?
+                /// - Remark: Generated from `#/paths/apps/{app}/egress/bytes/log/GET/query/limit`.
+                public var limit: Swift.Int64?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - cursor:
+                ///   - limit:
+                public init(
+                    cursor: Swift.String? = nil,
+                    limit: Swift.Int64? = nil
+                ) {
+                    self.cursor = cursor
+                    self.limit = limit
+                }
+            }
+            public var query: Operations.BytesEgressLog.Input.Query
             /// - Remark: Generated from `#/paths/apps/{app}/egress/bytes/log/GET/header`.
             public struct Headers: Sendable, Hashable {
                 public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.BytesEgressLog.AcceptableContentType>]
@@ -22387,12 +22535,15 @@ public enum Operations {
             ///
             /// - Parameters:
             ///   - path:
+            ///   - query:
             ///   - headers:
             public init(
                 path: Operations.BytesEgressLog.Input.Path,
+                query: Operations.BytesEgressLog.Input.Query = .init(),
                 headers: Operations.BytesEgressLog.Input.Headers = .init()
             ) {
                 self.path = path
+                self.query = query
                 self.headers = headers
             }
         }
@@ -22834,6 +22985,26 @@ public enum Operations {
                 }
             }
             public var path: Operations.ExportLog.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/export/log/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/export/log/GET/query/cursor`.
+                public var cursor: Swift.String?
+                /// - Remark: Generated from `#/paths/apps/{app}/export/log/GET/query/limit`.
+                public var limit: Swift.Int64?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - cursor:
+                ///   - limit:
+                public init(
+                    cursor: Swift.String? = nil,
+                    limit: Swift.Int64? = nil
+                ) {
+                    self.cursor = cursor
+                    self.limit = limit
+                }
+            }
+            public var query: Operations.ExportLog.Input.Query
             /// - Remark: Generated from `#/paths/apps/{app}/export/log/GET/header`.
             public struct Headers: Sendable, Hashable {
                 public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExportLog.AcceptableContentType>]
@@ -22850,12 +23021,15 @@ public enum Operations {
             ///
             /// - Parameters:
             ///   - path:
+            ///   - query:
             ///   - headers:
             public init(
                 path: Operations.ExportLog.Input.Path,
+                query: Operations.ExportLog.Input.Query = .init(),
                 headers: Operations.ExportLog.Input.Headers = .init()
             ) {
                 self.path = path
+                self.query = query
                 self.headers = headers
             }
         }
@@ -24116,6 +24290,26 @@ public enum Operations {
                 }
             }
             public var path: Operations.AppLinks.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/links/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/links/GET/query/cursor`.
+                public var cursor: Swift.String?
+                /// - Remark: Generated from `#/paths/apps/{app}/links/GET/query/limit`.
+                public var limit: Swift.Int64?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - cursor:
+                ///   - limit:
+                public init(
+                    cursor: Swift.String? = nil,
+                    limit: Swift.Int64? = nil
+                ) {
+                    self.cursor = cursor
+                    self.limit = limit
+                }
+            }
+            public var query: Operations.AppLinks.Input.Query
             /// - Remark: Generated from `#/paths/apps/{app}/links/GET/header`.
             public struct Headers: Sendable, Hashable {
                 public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AppLinks.AcceptableContentType>]
@@ -24132,12 +24326,15 @@ public enum Operations {
             ///
             /// - Parameters:
             ///   - path:
+            ///   - query:
             ///   - headers:
             public init(
                 path: Operations.AppLinks.Input.Path,
+                query: Operations.AppLinks.Input.Query = .init(),
                 headers: Operations.AppLinks.Input.Headers = .init()
             ) {
                 self.path = path
+                self.query = query
                 self.headers = headers
             }
         }
@@ -25382,6 +25579,26 @@ public enum Operations {
                 }
             }
             public var path: Operations.AppOrigins.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/origins/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/origins/GET/query/cursor`.
+                public var cursor: Swift.String?
+                /// - Remark: Generated from `#/paths/apps/{app}/origins/GET/query/limit`.
+                public var limit: Swift.Int64?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - cursor:
+                ///   - limit:
+                public init(
+                    cursor: Swift.String? = nil,
+                    limit: Swift.Int64? = nil
+                ) {
+                    self.cursor = cursor
+                    self.limit = limit
+                }
+            }
+            public var query: Operations.AppOrigins.Input.Query
             /// - Remark: Generated from `#/paths/apps/{app}/origins/GET/header`.
             public struct Headers: Sendable, Hashable {
                 public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AppOrigins.AcceptableContentType>]
@@ -25398,12 +25615,15 @@ public enum Operations {
             ///
             /// - Parameters:
             ///   - path:
+            ///   - query:
             ///   - headers:
             public init(
                 path: Operations.AppOrigins.Input.Path,
+                query: Operations.AppOrigins.Input.Query = .init(),
                 headers: Operations.AppOrigins.Input.Headers = .init()
             ) {
                 self.path = path
+                self.query = query
                 self.headers = headers
             }
         }
@@ -25883,6 +26103,26 @@ public enum Operations {
                 }
             }
             public var path: Operations.AppOutboundLog.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/outbound-log/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/outbound-log/GET/query/cursor`.
+                public var cursor: Swift.String?
+                /// - Remark: Generated from `#/paths/apps/{app}/outbound-log/GET/query/limit`.
+                public var limit: Swift.Int64?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - cursor:
+                ///   - limit:
+                public init(
+                    cursor: Swift.String? = nil,
+                    limit: Swift.Int64? = nil
+                ) {
+                    self.cursor = cursor
+                    self.limit = limit
+                }
+            }
+            public var query: Operations.AppOutboundLog.Input.Query
             /// - Remark: Generated from `#/paths/apps/{app}/outbound-log/GET/header`.
             public struct Headers: Sendable, Hashable {
                 public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AppOutboundLog.AcceptableContentType>]
@@ -25899,12 +26139,15 @@ public enum Operations {
             ///
             /// - Parameters:
             ///   - path:
+            ///   - query:
             ///   - headers:
             public init(
                 path: Operations.AppOutboundLog.Input.Path,
+                query: Operations.AppOutboundLog.Input.Query = .init(),
                 headers: Operations.AppOutboundLog.Input.Headers = .init()
             ) {
                 self.path = path
+                self.query = query
                 self.headers = headers
             }
         }
@@ -30024,6 +30267,26 @@ public enum Operations {
                 }
             }
             public var path: Operations.AppXcalls.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/xcalls/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/xcalls/GET/query/cursor`.
+                public var cursor: Swift.String?
+                /// - Remark: Generated from `#/paths/apps/{app}/xcalls/GET/query/limit`.
+                public var limit: Swift.Int64?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - cursor:
+                ///   - limit:
+                public init(
+                    cursor: Swift.String? = nil,
+                    limit: Swift.Int64? = nil
+                ) {
+                    self.cursor = cursor
+                    self.limit = limit
+                }
+            }
+            public var query: Operations.AppXcalls.Input.Query
             /// - Remark: Generated from `#/paths/apps/{app}/xcalls/GET/header`.
             public struct Headers: Sendable, Hashable {
                 public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AppXcalls.AcceptableContentType>]
@@ -30040,12 +30303,15 @@ public enum Operations {
             ///
             /// - Parameters:
             ///   - path:
+            ///   - query:
             ///   - headers:
             public init(
                 path: Operations.AppXcalls.Input.Path,
+                query: Operations.AppXcalls.Input.Query = .init(),
                 headers: Operations.AppXcalls.Input.Headers = .init()
             ) {
                 self.path = path
+                self.query = query
                 self.headers = headers
             }
         }
@@ -35447,6 +35713,26 @@ public enum Operations {
     public enum DeployerList {
         public static let id: Swift.String = "deployer_list"
         public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/deployers/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/deployers/GET/query/cursor`.
+                public var cursor: Swift.String?
+                /// - Remark: Generated from `#/paths/deployers/GET/query/limit`.
+                public var limit: Swift.Int64?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - cursor:
+                ///   - limit:
+                public init(
+                    cursor: Swift.String? = nil,
+                    limit: Swift.Int64? = nil
+                ) {
+                    self.cursor = cursor
+                    self.limit = limit
+                }
+            }
+            public var query: Operations.DeployerList.Input.Query
             /// - Remark: Generated from `#/paths/deployers/GET/header`.
             public struct Headers: Sendable, Hashable {
                 public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.DeployerList.AcceptableContentType>]
@@ -35462,8 +35748,13 @@ public enum Operations {
             /// Creates a new `Input`.
             ///
             /// - Parameters:
+            ///   - query:
             ///   - headers:
-            public init(headers: Operations.DeployerList.Input.Headers = .init()) {
+            public init(
+                query: Operations.DeployerList.Input.Query = .init(),
+                headers: Operations.DeployerList.Input.Headers = .init()
+            ) {
+                self.query = query
                 self.headers = headers
             }
         }
@@ -36658,6 +36949,26 @@ public enum Operations {
                 }
             }
             public var path: Operations.DeploymentOrgs.Input.Path
+            /// - Remark: Generated from `#/paths/deployments/{id}/orgs/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/deployments/{id}/orgs/GET/query/cursor`.
+                public var cursor: Swift.String?
+                /// - Remark: Generated from `#/paths/deployments/{id}/orgs/GET/query/limit`.
+                public var limit: Swift.Int64?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - cursor:
+                ///   - limit:
+                public init(
+                    cursor: Swift.String? = nil,
+                    limit: Swift.Int64? = nil
+                ) {
+                    self.cursor = cursor
+                    self.limit = limit
+                }
+            }
+            public var query: Operations.DeploymentOrgs.Input.Query
             /// - Remark: Generated from `#/paths/deployments/{id}/orgs/GET/header`.
             public struct Headers: Sendable, Hashable {
                 public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.DeploymentOrgs.AcceptableContentType>]
@@ -36674,12 +36985,15 @@ public enum Operations {
             ///
             /// - Parameters:
             ///   - path:
+            ///   - query:
             ///   - headers:
             public init(
                 path: Operations.DeploymentOrgs.Input.Path,
+                query: Operations.DeploymentOrgs.Input.Query = .init(),
                 headers: Operations.DeploymentOrgs.Input.Headers = .init()
             ) {
                 self.path = path
+                self.query = query
                 self.headers = headers
             }
         }
@@ -38660,7 +38974,7 @@ public enum Operations {
     }
     /// One organization
     ///
-    /// As the directory records it, with only the teams the caller reaches or manages and the people they see; and its `mode` (from its app teams), the accounts that may approve its releases (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. Teams and members come in pages of `limit` (1 to 1000, default 1000), by id after `teamsAfter` and by account after `membersAfter`; `nextTeamsAfter` and `nextMembersAfter` are the cursors of the next pages, `null` on the last.
+    /// As the directory records it, with only the teams the caller reaches or manages and the people they see; and its `mode` (from its app teams), the accounts that may approve its releases (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. All its teams (at most `MAX_TEAMS_PER_ORG`) are in every page; its people (`members`, `capabilities`, `memberMetadata`, `allApps`) come `limit` at a time, by account, and `next` is the `cursor` of the next page, `null` on the last.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -38684,26 +38998,21 @@ public enum Operations {
             public var path: Operations.OrgGet.Input.Path
             /// - Remark: Generated from `#/paths/orgs/{org}/GET/query`.
             public struct Query: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/orgs/{org}/GET/query/cursor`.
+                public var cursor: Swift.String?
                 /// - Remark: Generated from `#/paths/orgs/{org}/GET/query/limit`.
                 public var limit: Swift.Int64?
-                /// - Remark: Generated from `#/paths/orgs/{org}/GET/query/teamsAfter`.
-                public var teamsAfter: Swift.String?
-                /// - Remark: Generated from `#/paths/orgs/{org}/GET/query/membersAfter`.
-                public var membersAfter: Swift.String?
                 /// Creates a new `Query`.
                 ///
                 /// - Parameters:
+                ///   - cursor:
                 ///   - limit:
-                ///   - teamsAfter:
-                ///   - membersAfter:
                 public init(
-                    limit: Swift.Int64? = nil,
-                    teamsAfter: Swift.String? = nil,
-                    membersAfter: Swift.String? = nil
+                    cursor: Swift.String? = nil,
+                    limit: Swift.Int64? = nil
                 ) {
+                    self.cursor = cursor
                     self.limit = limit
-                    self.teamsAfter = teamsAfter
-                    self.membersAfter = membersAfter
                 }
             }
             public var query: Operations.OrgGet.Input.Query
@@ -39124,6 +39433,26 @@ public enum Operations {
                 }
             }
             public var path: Operations.AppTeamList.Input.Path
+            /// - Remark: Generated from `#/paths/orgs/{org}/app-teams/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/orgs/{org}/app-teams/GET/query/cursor`.
+                public var cursor: Swift.String?
+                /// - Remark: Generated from `#/paths/orgs/{org}/app-teams/GET/query/limit`.
+                public var limit: Swift.Int64?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - cursor:
+                ///   - limit:
+                public init(
+                    cursor: Swift.String? = nil,
+                    limit: Swift.Int64? = nil
+                ) {
+                    self.cursor = cursor
+                    self.limit = limit
+                }
+            }
+            public var query: Operations.AppTeamList.Input.Query
             /// - Remark: Generated from `#/paths/orgs/{org}/app-teams/GET/header`.
             public struct Headers: Sendable, Hashable {
                 public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AppTeamList.AcceptableContentType>]
@@ -39140,12 +39469,15 @@ public enum Operations {
             ///
             /// - Parameters:
             ///   - path:
+            ///   - query:
             ///   - headers:
             public init(
                 path: Operations.AppTeamList.Input.Path,
+                query: Operations.AppTeamList.Input.Query = .init(),
                 headers: Operations.AppTeamList.Input.Headers = .init()
             ) {
                 self.path = path
+                self.query = query
                 self.headers = headers
             }
         }
@@ -40595,12 +40927,24 @@ public enum Operations {
                 }
                 /// - Remark: Generated from `#/paths/orgs/{org}/members/GET/query/detail`.
                 public var detail: Operations.OrgMembers.Input.Query.DetailPayload?
+                /// - Remark: Generated from `#/paths/orgs/{org}/members/GET/query/cursor`.
+                public var cursor: Swift.String?
+                /// - Remark: Generated from `#/paths/orgs/{org}/members/GET/query/limit`.
+                public var limit: Swift.Int64?
                 /// Creates a new `Query`.
                 ///
                 /// - Parameters:
                 ///   - detail:
-                public init(detail: Operations.OrgMembers.Input.Query.DetailPayload? = nil) {
+                ///   - cursor:
+                ///   - limit:
+                public init(
+                    detail: Operations.OrgMembers.Input.Query.DetailPayload? = nil,
+                    cursor: Swift.String? = nil,
+                    limit: Swift.Int64? = nil
+                ) {
                     self.detail = detail
+                    self.cursor = cursor
+                    self.limit = limit
                 }
             }
             public var query: Operations.OrgMembers.Input.Query
@@ -44980,6 +45324,26 @@ public enum Operations {
                 }
             }
             public var path: Operations.OriginsList.Input.Path
+            /// - Remark: Generated from `#/paths/package-origins/{package}/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/package-origins/{package}/GET/query/cursor`.
+                public var cursor: Swift.String?
+                /// - Remark: Generated from `#/paths/package-origins/{package}/GET/query/limit`.
+                public var limit: Swift.Int64?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - cursor:
+                ///   - limit:
+                public init(
+                    cursor: Swift.String? = nil,
+                    limit: Swift.Int64? = nil
+                ) {
+                    self.cursor = cursor
+                    self.limit = limit
+                }
+            }
+            public var query: Operations.OriginsList.Input.Query
             /// - Remark: Generated from `#/paths/package-origins/{package}/GET/header`.
             public struct Headers: Sendable, Hashable {
                 public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.OriginsList.AcceptableContentType>]
@@ -44996,12 +45360,15 @@ public enum Operations {
             ///
             /// - Parameters:
             ///   - path:
+            ///   - query:
             ///   - headers:
             public init(
                 path: Operations.OriginsList.Input.Path,
+                query: Operations.OriginsList.Input.Query = .init(),
                 headers: Operations.OriginsList.Input.Headers = .init()
             ) {
                 self.path = path
+                self.query = query
                 self.headers = headers
             }
         }
@@ -47546,6 +47913,26 @@ public enum Operations {
     public enum SignUpInviteList {
         public static let id: Swift.String = "sign_up_invite_list"
         public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/sign-up/invites/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/sign-up/invites/GET/query/cursor`.
+                public var cursor: Swift.String?
+                /// - Remark: Generated from `#/paths/sign-up/invites/GET/query/limit`.
+                public var limit: Swift.Int64?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - cursor:
+                ///   - limit:
+                public init(
+                    cursor: Swift.String? = nil,
+                    limit: Swift.Int64? = nil
+                ) {
+                    self.cursor = cursor
+                    self.limit = limit
+                }
+            }
+            public var query: Operations.SignUpInviteList.Input.Query
             /// - Remark: Generated from `#/paths/sign-up/invites/GET/header`.
             public struct Headers: Sendable, Hashable {
                 public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.SignUpInviteList.AcceptableContentType>]
@@ -47561,8 +47948,13 @@ public enum Operations {
             /// Creates a new `Input`.
             ///
             /// - Parameters:
+            ///   - query:
             ///   - headers:
-            public init(headers: Operations.SignUpInviteList.Input.Headers = .init()) {
+            public init(
+                query: Operations.SignUpInviteList.Input.Query = .init(),
+                headers: Operations.SignUpInviteList.Input.Headers = .init()
+            ) {
+                self.query = query
                 self.headers = headers
             }
         }

@@ -7,6 +7,7 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from typing import cast
+from typing import cast, Union
 
 if TYPE_CHECKING:
     from ..models.outbound_audit_entry import OutboundAuditEntry
@@ -17,25 +18,30 @@ T = TypeVar("T", bound="OutboundLog")
 
 @_attrs_define
 class OutboundLog:
-    """An instance's outbound requests, newest first (`entries`), merged from every replica; `partial`: a replica did not
+    """An instance's outbound requests, newest first (`items`), merged from every replica; `partial`: a replica did not
     answer, so its runs' requests may be missing.
 
         Attributes:
-            entries (list['OutboundAuditEntry']):
+            items (list['OutboundAuditEntry']):
+            next_ (Union[None, str]):
             partial (bool):
     """
 
-    entries: list["OutboundAuditEntry"]
+    items: list["OutboundAuditEntry"]
+    next_: Union[None, str]
     partial: bool
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.outbound_audit_entry import OutboundAuditEntry
 
-        entries = []
-        for entries_item_data in self.entries:
-            entries_item = entries_item_data.to_dict()
-            entries.append(entries_item)
+        items = []
+        for items_item_data in self.items:
+            items_item = items_item_data.to_dict()
+            items.append(items_item)
+
+        next_: Union[None, str]
+        next_ = self.next_
 
         partial = self.partial
 
@@ -43,7 +49,8 @@ class OutboundLog:
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
-                "entries": entries,
+                "items": items,
+                "next": next_,
                 "partial": partial,
             }
         )
@@ -55,17 +62,25 @@ class OutboundLog:
         from ..models.outbound_audit_entry import OutboundAuditEntry
 
         d = dict(src_dict)
-        entries = []
-        _entries = d.pop("entries")
-        for entries_item_data in _entries:
-            entries_item = OutboundAuditEntry.from_dict(entries_item_data)
+        items = []
+        _items = d.pop("items")
+        for items_item_data in _items:
+            items_item = OutboundAuditEntry.from_dict(items_item_data)
 
-            entries.append(entries_item)
+            items.append(items_item)
+
+        def _parse_next_(data: object) -> Union[None, str]:
+            if data is None:
+                return data
+            return cast(Union[None, str], data)
+
+        next_ = _parse_next_(d.pop("next"))
 
         partial = d.pop("partial")
 
         outbound_log = cls(
-            entries=entries,
+            items=items,
+            next_=next_,
             partial=partial,
         )
 

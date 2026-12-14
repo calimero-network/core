@@ -8,15 +8,30 @@ from ...types import Response, UNSET
 from ... import errors
 
 from ...models.error import Error
-from ...models.managed_packages import ManagedPackages
+from ...models.managed_package_list import ManagedPackageList
+from ...types import UNSET, Unset
 from typing import cast
+from typing import Union
 
 
-def _get_kwargs() -> dict[str, Any]:
+def _get_kwargs(
+    *,
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
+) -> dict[str, Any]:
+
+    params: dict[str, Any] = {}
+
+    params["cursor"] = cursor
+
+    params["limit"] = limit
+
+    params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
     _kwargs: dict[str, Any] = {
         "method": "get",
         "url": "/ops/managed-packages",
+        "params": params,
     }
 
     return _kwargs
@@ -24,11 +39,16 @@ def _get_kwargs() -> dict[str, Any]:
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[Error, ManagedPackages]]:
+) -> Optional[Union[Error, ManagedPackageList]]:
     if response.status_code == 200:
-        response_200 = ManagedPackages.from_dict(response.json())
+        response_200 = ManagedPackageList.from_dict(response.json())
 
         return response_200
+
+    if response.status_code == 400:
+        response_400 = Error.from_dict(response.json())
+
+        return response_400
 
     if response.status_code == 401:
         response_401 = Error.from_dict(response.json())
@@ -48,7 +68,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[Error, ManagedPackages]]:
+) -> Response[Union[Error, ManagedPackageList]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -60,22 +80,31 @@ def _build_response(
 def sync_detailed(
     *,
     client: AuthenticatedClient,
-) -> Response[Union[Error, ManagedPackages]]:
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
+) -> Response[Union[Error, ManagedPackageList]]:
     """The packages the operator manages
 
      On fresh state: each package the operator manages, with the signer it manages it as.
 
     **Who:** the ops token.
 
+    Args:
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
+
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, ManagedPackages]]
+        Response[Union[Error, ManagedPackageList]]
     """
 
-    kwargs = _get_kwargs()
+    kwargs = _get_kwargs(
+        cursor=cursor,
+        limit=limit,
+    )
 
     response = client.get_httpx_client().request(
         **kwargs,
@@ -87,45 +116,62 @@ def sync_detailed(
 def sync(
     *,
     client: AuthenticatedClient,
-) -> Optional[Union[Error, ManagedPackages]]:
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
+) -> Optional[Union[Error, ManagedPackageList]]:
     """The packages the operator manages
 
      On fresh state: each package the operator manages, with the signer it manages it as.
 
     **Who:** the ops token.
 
+    Args:
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
+
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, ManagedPackages]
+        Union[Error, ManagedPackageList]
     """
 
     return sync_detailed(
         client=client,
+        cursor=cursor,
+        limit=limit,
     ).parsed
 
 
 async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
-) -> Response[Union[Error, ManagedPackages]]:
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
+) -> Response[Union[Error, ManagedPackageList]]:
     """The packages the operator manages
 
      On fresh state: each package the operator manages, with the signer it manages it as.
 
     **Who:** the ops token.
 
+    Args:
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
+
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, ManagedPackages]]
+        Response[Union[Error, ManagedPackageList]]
     """
 
-    kwargs = _get_kwargs()
+    kwargs = _get_kwargs(
+        cursor=cursor,
+        limit=limit,
+    )
 
     response = await client.get_async_httpx_client().request(**kwargs)
 
@@ -135,23 +181,31 @@ async def asyncio_detailed(
 async def asyncio(
     *,
     client: AuthenticatedClient,
-) -> Optional[Union[Error, ManagedPackages]]:
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
+) -> Optional[Union[Error, ManagedPackageList]]:
     """The packages the operator manages
 
      On fresh state: each package the operator manages, with the signer it manages it as.
 
     **Who:** the ops token.
 
+    Args:
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
+
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, ManagedPackages]
+        Union[Error, ManagedPackageList]
     """
 
     return (
         await asyncio_detailed(
             client=client,
+            cursor=cursor,
+            limit=limit,
         )
     ).parsed

@@ -111,8 +111,8 @@ extension CalimeroClient {
         ///
         /// **Who:** signed in (a session or an API key).
         @discardableResult
-        public func delegations(app: Swift.String) async throws -> Components.Schemas.Delegations {
-            let input = Operations.AppDelegations.Input(path: .init(app: app))
+        public func delegations(app: Swift.String, cursor: Swift.String? = nil, limit: Swift.Int64? = nil) async throws -> Components.Schemas.Delegations {
+            let input = Operations.AppDelegations.Input(path: .init(app: app), query: .init(cursor: cursor, limit: limit))
             return try await client.perform { api in
                 try await api.appDelegations(input).ok.body.json
             }
@@ -215,8 +215,8 @@ extension CalimeroClient {
         ///
         /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
         @discardableResult
-        public func links(app: Swift.String) async throws -> Components.Schemas.AppLinkList {
-            let input = Operations.AppLinks.Input(path: .init(app: app))
+        public func links(app: Swift.String, cursor: Swift.String? = nil, limit: Swift.Int64? = nil) async throws -> Components.Schemas.AppLinkList {
+            let input = Operations.AppLinks.Input(path: .init(app: app), query: .init(cursor: cursor, limit: limit))
             return try await client.perform { api in
                 try await api.appLinks(input).ok.body.json
             }
@@ -319,8 +319,8 @@ extension CalimeroClient {
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend).
         @discardableResult
-        public func origins(app: Swift.String) async throws -> Components.Schemas.AppOriginList {
-            let input = Operations.AppOrigins.Input(path: .init(app: app))
+        public func origins(app: Swift.String, cursor: Swift.String? = nil, limit: Swift.Int64? = nil) async throws -> Components.Schemas.AppOriginList {
+            let input = Operations.AppOrigins.Input(path: .init(app: app), query: .init(cursor: cursor, limit: limit))
             return try await client.perform { api in
                 try await api.appOrigins(input).ok.body.json
             }
@@ -332,8 +332,8 @@ extension CalimeroClient {
         ///
         /// **Who:** signed in (a session or an API key).
         @discardableResult
-        public func outboundLog(app: Swift.String) async throws -> Components.Schemas.OutboundLog {
-            let input = Operations.AppOutboundLog.Input(path: .init(app: app))
+        public func outboundLog(app: Swift.String, cursor: Swift.String? = nil, limit: Swift.Int64? = nil) async throws -> Components.Schemas.OutboundLog {
+            let input = Operations.AppOutboundLog.Input(path: .init(app: app), query: .init(cursor: cursor, limit: limit))
             return try await client.perform { api in
                 try await api.appOutboundLog(input).ok.body.json
             }
@@ -580,8 +580,8 @@ extension CalimeroClient {
         ///
         /// **Who:** signed in (a session or an API key).
         @discardableResult
-        public func xcalls(app: Swift.String) async throws -> Components.Schemas.XcallsReport {
-            let input = Operations.AppXcalls.Input(path: .init(app: app))
+        public func xcalls(app: Swift.String, cursor: Swift.String? = nil, limit: Swift.Int64? = nil) async throws -> Components.Schemas.XcallsReport {
+            let input = Operations.AppXcalls.Input(path: .init(app: app), query: .init(cursor: cursor, limit: limit))
             return try await client.perform { api in
                 try await api.appXcalls(input).ok.body.json
             }
@@ -593,8 +593,8 @@ extension CalimeroClient {
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend).
         @discardableResult
-        public func bytesEgressLog(app: Swift.String) async throws -> Components.Schemas.BytesEgressLog {
-            let input = Operations.BytesEgressLog.Input(path: .init(app: app))
+        public func bytesEgressLog(app: Swift.String, cursor: Swift.String? = nil, limit: Swift.Int64? = nil) async throws -> Components.Schemas.BytesEgressLog {
+            let input = Operations.BytesEgressLog.Input(path: .init(app: app), query: .init(cursor: cursor, limit: limit))
             return try await client.perform { api in
                 try await api.bytesEgressLog(input).ok.body.json
             }
@@ -658,8 +658,8 @@ extension CalimeroClient {
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend).
         @discardableResult
-        public func exportLog(app: Swift.String) async throws -> Components.Schemas.BytesEgressLog {
-            let input = Operations.ExportLog.Input(path: .init(app: app))
+        public func exportLog(app: Swift.String, cursor: Swift.String? = nil, limit: Swift.Int64? = nil) async throws -> Components.Schemas.BytesEgressLog {
+            let input = Operations.ExportLog.Input(path: .init(app: app), query: .init(cursor: cursor, limit: limit))
             return try await client.perform { api in
                 try await api.exportLog(input).ok.body.json
             }
@@ -1305,8 +1305,8 @@ extension CalimeroClient {
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend).
         @discardableResult
-        public func deployerList() async throws -> Components.Schemas.DeployerList {
-            let input = Operations.DeployerList.Input()
+        public func deployerList(cursor: Swift.String? = nil, limit: Swift.Int64? = nil) async throws -> Components.Schemas.DeployerList {
+            let input = Operations.DeployerList.Input(query: .init(cursor: cursor, limit: limit))
             return try await client.perform { api in
                 try await api.deployerList(input).ok.body.json
             }
@@ -1390,8 +1390,8 @@ extension CalimeroClient {
         ///
         /// **Who:** signed in (a session or an API key).
         @discardableResult
-        public func orgs(id: Swift.String) async throws -> Components.Schemas.DeploymentOrgs {
-            let input = Operations.DeploymentOrgs.Input(path: .init(id: id))
+        public func orgs(id: Swift.String, cursor: Swift.String? = nil, limit: Swift.Int64? = nil) async throws -> Components.Schemas.DeploymentOrgs {
+            let input = Operations.DeploymentOrgs.Input(path: .init(id: id), query: .init(cursor: cursor, limit: limit))
             return try await client.perform { api in
                 try await api.deploymentOrgs(input).ok.body.json
             }
@@ -1501,8 +1501,8 @@ extension CalimeroClient {
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend).
         @discardableResult
-        public func signUpInviteList() async throws -> Components.Schemas.SignUpInviteList {
-            let input = Operations.SignUpInviteList.Input()
+        public func signUpInviteList(cursor: Swift.String? = nil, limit: Swift.Int64? = nil) async throws -> Components.Schemas.SignUpInviteList {
+            let input = Operations.SignUpInviteList.Input(query: .init(cursor: cursor, limit: limit))
             return try await client.perform { api in
                 try await api.signUpInviteList(input).ok.body.json
             }
@@ -1619,8 +1619,8 @@ extension CalimeroClient {
         ///
         /// **Who:** signed in (a session or an API key).
         @discardableResult
-        public func appTeamList(org: Swift.String) async throws -> Components.Schemas.AppTeamList {
-            let input = Operations.AppTeamList.Input(path: .init(org: org))
+        public func appTeamList(org: Swift.String, cursor: Swift.String? = nil, limit: Swift.Int64? = nil) async throws -> Components.Schemas.AppTeamList {
+            let input = Operations.AppTeamList.Input(path: .init(org: org), query: .init(cursor: cursor, limit: limit))
             return try await client.perform { api in
                 try await api.appTeamList(input).ok.body.json
             }
@@ -1821,12 +1821,12 @@ extension CalimeroClient {
 
         /// One organization: `GET /orgs/{org}` (`org_get`).
         ///
-        /// As the directory records it, with only the teams the caller reaches or manages and the people they see; and its `mode` (from its app teams), the accounts that may approve its releases (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. Teams and members come in pages of `limit` (1 to 1000, default 1000), by id after `teamsAfter` and by account after `membersAfter`; `nextTeamsAfter` and `nextMembersAfter` are the cursors of the next pages, `null` on the last.
+        /// As the directory records it, with only the teams the caller reaches or manages and the people they see; and its `mode` (from its app teams), the accounts that may approve its releases (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. All its teams (at most `MAX_TEAMS_PER_ORG`) are in every page; its people (`members`, `capabilities`, `memberMetadata`, `allApps`) come `limit` at a time, by account, and `next` is the `cursor` of the next page, `null` on the last.
         ///
         /// **Who:** signed in (a session or an API key).
         @discardableResult
-        public func get(org: Swift.String, limit: Swift.Int64? = nil, teamsAfter: Swift.String? = nil, membersAfter: Swift.String? = nil) async throws -> Components.Schemas.Org {
-            let input = Operations.OrgGet.Input(path: .init(org: org), query: .init(limit: limit, teamsAfter: teamsAfter, membersAfter: membersAfter))
+        public func get(org: Swift.String, cursor: Swift.String? = nil, limit: Swift.Int64? = nil) async throws -> Components.Schemas.Org {
+            let input = Operations.OrgGet.Input(path: .init(org: org), query: .init(cursor: cursor, limit: limit))
             return try await client.perform { api in
                 try await api.orgGet(input).ok.body.json
             }
@@ -1838,8 +1838,8 @@ extension CalimeroClient {
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend).
         @discardableResult
-        public func members(org: Swift.String, detail: Operations.OrgMembers.Input.Query.DetailPayload? = nil) async throws -> Components.Schemas.MemberSecurityList {
-            let input = Operations.OrgMembers.Input(path: .init(org: org), query: .init(detail: detail))
+        public func members(org: Swift.String, detail: Operations.OrgMembers.Input.Query.DetailPayload? = nil, cursor: Swift.String? = nil, limit: Swift.Int64? = nil) async throws -> Components.Schemas.MemberSecurityList {
+            let input = Operations.OrgMembers.Input(path: .init(org: org), query: .init(detail: detail, cursor: cursor, limit: limit))
             return try await client.perform { api in
                 try await api.orgMembers(input).ok.body.json
             }
@@ -2242,8 +2242,8 @@ extension CalimeroClient {
         ///
         /// **Who:** signed in (a session or an API key).
         @discardableResult
-        public func originsList(package: Swift.String) async throws -> Components.Schemas.OriginList {
-            let input = Operations.OriginsList.Input(path: .init(package: package))
+        public func originsList(package: Swift.String, cursor: Swift.String? = nil, limit: Swift.Int64? = nil) async throws -> Components.Schemas.OriginList {
+            let input = Operations.OriginsList.Input(path: .init(package: package), query: .init(cursor: cursor, limit: limit))
             return try await client.perform { api in
                 try await api.originsList(input).ok.body.json
             }

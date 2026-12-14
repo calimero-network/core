@@ -126,7 +126,7 @@ from .bundle_release import BundleRelease
 from .bundle_stored import BundleStored
 from .bytes_egress import BytesEgress
 from .bytes_egress_log import BytesEgressLog
-from .bytes_egress_log_rows_item import BytesEgressLogRowsItem
+from .bytes_egress_log_items_item import BytesEgressLogItemsItem
 from .bytes_egress_log_totals import BytesEgressLogTotals
 from .bytes_egress_set_body import BytesEgressSetBody
 from .bytes_egress_switch_type_0 import BytesEgressSwitchType0
@@ -260,7 +260,7 @@ from .dead_letter import DeadLetter
 from .deadlines import Deadlines
 from .delegation_made import DelegationMade
 from .delegations import Delegations
-from .delegations_delegations import DelegationsDelegations
+from .delegations_items_item import DelegationsItemsItem
 from .deployer_body import DeployerBody
 from .deployer_grant import DeployerGrant
 from .deployer_grant_view import DeployerGrantView
@@ -375,6 +375,8 @@ from .login_begin_body_then_item_approve_outbound import (
 )
 from .login_finish_body import LoginFinishBody
 from .logout_response_200 import LogoutResponse200
+from .managed_package_list import ManagedPackageList
+from .managed_package_list_items_item import ManagedPackageListItemsItem
 from .managed_packages import ManagedPackages
 from .managed_packages_managed_packages import ManagedPackagesManagedPackages
 from .member_body import MemberBody
@@ -397,15 +399,9 @@ from .operator_secret_change import OperatorSecretChange
 from .operator_secret_cleared import OperatorSecretCleared
 from .operator_secret_grants import OperatorSecretGrants
 from .operator_secret_list import OperatorSecretList
-from .operator_secret_list_secrets import OperatorSecretListSecrets
 from .operator_secret_usage import OperatorSecretUsage
-from .operator_secret_usage_grantees import OperatorSecretUsageGrantees
-from .operator_secret_usage_grantees_additional_property import (
-    OperatorSecretUsageGranteesAdditionalProperty,
-)
-from .operator_secret_usage_grantees_additional_property_units import (
-    OperatorSecretUsageGranteesAdditionalPropertyUnits,
-)
+from .operator_secret_usage_items_item import OperatorSecretUsageItemsItem
+from .operator_secret_usage_items_item_units import OperatorSecretUsageItemsItemUnits
 from .operator_secret_usage_total import OperatorSecretUsageTotal
 from .operator_secret_usage_total_units import OperatorSecretUsageTotalUnits
 from .operator_secret_view import OperatorSecretView
@@ -656,7 +652,7 @@ from .secret_limits_total_units import SecretLimitsTotalUnits
 from .secret_limits_units import SecretLimitsUnits
 from .secret_set import SecretSet
 from .served_origins import ServedOrigins
-from .served_origins_origins_item import ServedOriginsOriginsItem
+from .served_origins_items_item import ServedOriginsItemsItem
 from .service_refused import ServiceRefused
 from .session import Session
 from .session_list import SessionList
@@ -896,7 +892,7 @@ __all__ = (
     "BundleStored",
     "BytesEgress",
     "BytesEgressLog",
-    "BytesEgressLogRowsItem",
+    "BytesEgressLogItemsItem",
     "BytesEgressLogTotals",
     "BytesEgressSetBody",
     "BytesEgressSwitchType0",
@@ -1008,7 +1004,7 @@ __all__ = (
     "Deadlines",
     "DelegationMade",
     "Delegations",
-    "DelegationsDelegations",
+    "DelegationsItemsItem",
     "DeployerBody",
     "DeployerGrant",
     "DeployerGranted",
@@ -1119,6 +1115,8 @@ __all__ = (
     "LoginBeginBodyThenItemApproveOutbound",
     "LoginFinishBody",
     "LogoutResponse200",
+    "ManagedPackageList",
+    "ManagedPackageListItemsItem",
     "ManagedPackages",
     "ManagedPackagesManagedPackages",
     "MemberBody",
@@ -1141,11 +1139,9 @@ __all__ = (
     "OperatorSecretCleared",
     "OperatorSecretGrants",
     "OperatorSecretList",
-    "OperatorSecretListSecrets",
     "OperatorSecretUsage",
-    "OperatorSecretUsageGrantees",
-    "OperatorSecretUsageGranteesAdditionalProperty",
-    "OperatorSecretUsageGranteesAdditionalPropertyUnits",
+    "OperatorSecretUsageItemsItem",
+    "OperatorSecretUsageItemsItemUnits",
     "OperatorSecretUsageTotal",
     "OperatorSecretUsageTotalUnits",
     "OperatorSecretView",
@@ -1378,7 +1374,7 @@ __all__ = (
     "SecretLimitsUnits",
     "SecretSet",
     "ServedOrigins",
-    "ServedOriginsOriginsItem",
+    "ServedOriginsItemsItem",
     "ServiceRefused",
     "Session",
     "SessionList",

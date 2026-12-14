@@ -7,9 +7,10 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from typing import cast
+from typing import cast, Union
 
 if TYPE_CHECKING:
-    from ..models.operator_secret_list_secrets import OperatorSecretListSecrets
+    from ..models.operator_secret_view import OperatorSecretView
 
 
 T = TypeVar("T", bound="OperatorSecretList")
@@ -17,25 +18,34 @@ T = TypeVar("T", bound="OperatorSecretList")
 
 @_attrs_define
 class OperatorSecretList:
-    """`GET /ops/secrets`: the operator's secrets by name, never a value.
+    """`GET /ops/secrets`: a page of the operator's secrets by name, never a value.
 
     Attributes:
-        secrets (OperatorSecretListSecrets):
+        items (list['OperatorSecretView']):
+        next_ (Union[None, str]):
     """
 
-    secrets: "OperatorSecretListSecrets"
+    items: list["OperatorSecretView"]
+    next_: Union[None, str]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        from ..models.operator_secret_list_secrets import OperatorSecretListSecrets
+        from ..models.operator_secret_view import OperatorSecretView
 
-        secrets = self.secrets.to_dict()
+        items = []
+        for items_item_data in self.items:
+            items_item = items_item_data.to_dict()
+            items.append(items_item)
+
+        next_: Union[None, str]
+        next_ = self.next_
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
-                "secrets": secrets,
+                "items": items,
+                "next": next_,
             }
         )
 
@@ -43,13 +53,26 @@ class OperatorSecretList:
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
-        from ..models.operator_secret_list_secrets import OperatorSecretListSecrets
+        from ..models.operator_secret_view import OperatorSecretView
 
         d = dict(src_dict)
-        secrets = OperatorSecretListSecrets.from_dict(d.pop("secrets"))
+        items = []
+        _items = d.pop("items")
+        for items_item_data in _items:
+            items_item = OperatorSecretView.from_dict(items_item_data)
+
+            items.append(items_item)
+
+        def _parse_next_(data: object) -> Union[None, str]:
+            if data is None:
+                return data
+            return cast(Union[None, str], data)
+
+        next_ = _parse_next_(d.pop("next"))
 
         operator_secret_list = cls(
-            secrets=secrets,
+            items=items,
+            next_=next_,
         )
 
         operator_secret_list.additional_properties = d

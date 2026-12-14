@@ -670,6 +670,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * What you let an app do as you
      * The apps you let this app call as you, each with the methods (&#x60;SetDelegation&#x60;). A session bound to an app&#39;s frontend reads its own app&#39;s only.  **Who:** signed in (a session or an API key).
      * @param app 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return Delegations
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -679,8 +681,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun appDelegations(app: kotlin.String) : Delegations = withContext(Dispatchers.IO) {
-        val localVarResponse = appDelegationsWithHttpInfo(app = app)
+    suspend fun appDelegations(app: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : Delegations = withContext(Dispatchers.IO) {
+        val localVarResponse = appDelegationsWithHttpInfo(app = app, cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as Delegations
@@ -702,14 +704,16 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * What you let an app do as you
      * The apps you let this app call as you, each with the methods (&#x60;SetDelegation&#x60;). A session bound to an app&#39;s frontend reads its own app&#39;s only.  **Who:** signed in (a session or an API key).
      * @param app 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<Delegations?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun appDelegationsWithHttpInfo(app: kotlin.String) : ApiResponse<Delegations?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = appDelegationsRequestConfig(app = app)
+    suspend fun appDelegationsWithHttpInfo(app: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<Delegations?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = appDelegationsRequestConfig(app = app, cursor = cursor, limit = limit)
 
         return@withContext request<Unit, Delegations>(
             localVariableConfig
@@ -720,11 +724,21 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * To obtain the request config of the operation appDelegations
      *
      * @param app 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun appDelegationsRequestConfig(app: kotlin.String) : RequestConfig<Unit> {
+    fun appDelegationsRequestConfig(app: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 
@@ -1286,6 +1300,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * List an app&#39;s links to the apps its release uses
      * One row per reference (&#x60;uses&#x60;) of the release the app runs, with the app linked under it: a member made with the instance (&#x60;mode: create&#x60;) or an app its owner attached (&#x60;mode: attach&#x60;), &#x60;null&#x60; when none. &#x60;version&#x60; is the release that app runs and &#x60;inRange&#x60; whether it is inside the reference&#39;s range (&#x60;null&#x60; with nothing linked). A link the release no longer names is listed with &#x60;package&#x60;, &#x60;range&#x60; and &#x60;mode&#x60; &#x60;null&#x60;.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return AppLinkList
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -1295,8 +1311,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun appLinks(app: kotlin.String) : AppLinkList = withContext(Dispatchers.IO) {
-        val localVarResponse = appLinksWithHttpInfo(app = app)
+    suspend fun appLinks(app: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : AppLinkList = withContext(Dispatchers.IO) {
+        val localVarResponse = appLinksWithHttpInfo(app = app, cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as AppLinkList
@@ -1318,14 +1334,16 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * List an app&#39;s links to the apps its release uses
      * One row per reference (&#x60;uses&#x60;) of the release the app runs, with the app linked under it: a member made with the instance (&#x60;mode: create&#x60;) or an app its owner attached (&#x60;mode: attach&#x60;), &#x60;null&#x60; when none. &#x60;version&#x60; is the release that app runs and &#x60;inRange&#x60; whether it is inside the reference&#39;s range (&#x60;null&#x60; with nothing linked). A link the release no longer names is listed with &#x60;package&#x60;, &#x60;range&#x60; and &#x60;mode&#x60; &#x60;null&#x60;.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<AppLinkList?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun appLinksWithHttpInfo(app: kotlin.String) : ApiResponse<AppLinkList?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = appLinksRequestConfig(app = app)
+    suspend fun appLinksWithHttpInfo(app: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<AppLinkList?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = appLinksRequestConfig(app = app, cursor = cursor, limit = limit)
 
         return@withContext request<Unit, AppLinkList>(
             localVariableConfig
@@ -1336,11 +1354,21 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * To obtain the request config of the operation appLinks
      *
      * @param app 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun appLinksRequestConfig(app: kotlin.String) : RequestConfig<Unit> {
+    fun appLinksRequestConfig(app: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 
@@ -1924,6 +1952,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * An instance&#39;s web origins
      * The web origins its managers registered for the instance: a site of their own whose people sign in there, with passkeys of its own rp-id, and reach this instance alone.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
      * @param app 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return AppOriginList
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -1933,8 +1963,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun appOrigins(app: kotlin.String) : AppOriginList = withContext(Dispatchers.IO) {
-        val localVarResponse = appOriginsWithHttpInfo(app = app)
+    suspend fun appOrigins(app: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : AppOriginList = withContext(Dispatchers.IO) {
+        val localVarResponse = appOriginsWithHttpInfo(app = app, cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as AppOriginList
@@ -1956,14 +1986,16 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * An instance&#39;s web origins
      * The web origins its managers registered for the instance: a site of their own whose people sign in there, with passkeys of its own rp-id, and reach this instance alone.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
      * @param app 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<AppOriginList?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun appOriginsWithHttpInfo(app: kotlin.String) : ApiResponse<AppOriginList?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = appOriginsRequestConfig(app = app)
+    suspend fun appOriginsWithHttpInfo(app: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<AppOriginList?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = appOriginsRequestConfig(app = app, cursor = cursor, limit = limit)
 
         return@withContext request<Unit, AppOriginList>(
             localVariableConfig
@@ -1974,11 +2006,21 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * To obtain the request config of the operation appOrigins
      *
      * @param app 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun appOriginsRequestConfig(app: kotlin.String) : RequestConfig<Unit> {
+    fun appOriginsRequestConfig(app: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 
@@ -1997,6 +2039,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * An app&#39;s outbound requests
      * The owner or an organization admin: the outbound HTTPS requests the instance&#39;s runs made, sent or refused, newest first, at most 100 (&#x60;MAX_AUDIT_ENTRIES&#x60;) and none older than 7 days (&#x60;AUDIT_RETENTION_MS&#x60;). Each replica keeps those its own runs made, in memory, until it restarts; &#x60;partial&#x60; says a replica did not answer. An entry holds no secret value, body, query string or header.  **Who:** signed in (a session or an API key).
      * @param app 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return OutboundLog
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -2006,8 +2050,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun appOutboundLog(app: kotlin.String) : OutboundLog = withContext(Dispatchers.IO) {
-        val localVarResponse = appOutboundLogWithHttpInfo(app = app)
+    suspend fun appOutboundLog(app: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : OutboundLog = withContext(Dispatchers.IO) {
+        val localVarResponse = appOutboundLogWithHttpInfo(app = app, cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as OutboundLog
@@ -2029,14 +2073,16 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * An app&#39;s outbound requests
      * The owner or an organization admin: the outbound HTTPS requests the instance&#39;s runs made, sent or refused, newest first, at most 100 (&#x60;MAX_AUDIT_ENTRIES&#x60;) and none older than 7 days (&#x60;AUDIT_RETENTION_MS&#x60;). Each replica keeps those its own runs made, in memory, until it restarts; &#x60;partial&#x60; says a replica did not answer. An entry holds no secret value, body, query string or header.  **Who:** signed in (a session or an API key).
      * @param app 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<OutboundLog?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun appOutboundLogWithHttpInfo(app: kotlin.String) : ApiResponse<OutboundLog?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = appOutboundLogRequestConfig(app = app)
+    suspend fun appOutboundLogWithHttpInfo(app: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<OutboundLog?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = appOutboundLogRequestConfig(app = app, cursor = cursor, limit = limit)
 
         return@withContext request<Unit, OutboundLog>(
             localVariableConfig
@@ -2047,11 +2093,21 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * To obtain the request config of the operation appOutboundLog
      *
      * @param app 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun appOutboundLogRequestConfig(app: kotlin.String) : RequestConfig<Unit> {
+    fun appOutboundLogRequestConfig(app: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 
@@ -3447,6 +3503,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * An app&#39;s cross-app calls
      * The owner or an organization admin: how many calls wait in its outbox for delivery (&#x60;pending&#x60;, a count), and its dead letters, oldest first (&#x60;atMs&#x60;: the entry time it was dead-lettered at, Unix milliseconds).  **Who:** signed in (a session or an API key).
      * @param app 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return XcallsReport
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -3456,8 +3514,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun appXcalls(app: kotlin.String) : XcallsReport = withContext(Dispatchers.IO) {
-        val localVarResponse = appXcallsWithHttpInfo(app = app)
+    suspend fun appXcalls(app: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : XcallsReport = withContext(Dispatchers.IO) {
+        val localVarResponse = appXcallsWithHttpInfo(app = app, cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as XcallsReport
@@ -3479,14 +3537,16 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * An app&#39;s cross-app calls
      * The owner or an organization admin: how many calls wait in its outbox for delivery (&#x60;pending&#x60;, a count), and its dead letters, oldest first (&#x60;atMs&#x60;: the entry time it was dead-lettered at, Unix milliseconds).  **Who:** signed in (a session or an API key).
      * @param app 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<XcallsReport?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun appXcallsWithHttpInfo(app: kotlin.String) : ApiResponse<XcallsReport?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = appXcallsRequestConfig(app = app)
+    suspend fun appXcallsWithHttpInfo(app: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<XcallsReport?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = appXcallsRequestConfig(app = app, cursor = cursor, limit = limit)
 
         return@withContext request<Unit, XcallsReport>(
             localVariableConfig
@@ -3497,11 +3557,21 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * To obtain the request config of the operation appXcalls
      *
      * @param app 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun appXcallsRequestConfig(app: kotlin.String) : RequestConfig<Unit> {
+    fun appXcallsRequestConfig(app: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 
@@ -3520,6 +3590,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * An app&#39;s bytes egress log
      * Every stream that started to a caller outside the instance, as core logged it (the app cannot write or drop a row), the last 1,000; the app&#39;s owner or an admin of its organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
      * @param app 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return BytesEgressLog
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -3529,8 +3601,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun bytesEgressLog(app: kotlin.String) : BytesEgressLog = withContext(Dispatchers.IO) {
-        val localVarResponse = bytesEgressLogWithHttpInfo(app = app)
+    suspend fun bytesEgressLog(app: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : BytesEgressLog = withContext(Dispatchers.IO) {
+        val localVarResponse = bytesEgressLogWithHttpInfo(app = app, cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as BytesEgressLog
@@ -3552,14 +3624,16 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * An app&#39;s bytes egress log
      * Every stream that started to a caller outside the instance, as core logged it (the app cannot write or drop a row), the last 1,000; the app&#39;s owner or an admin of its organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
      * @param app 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<BytesEgressLog?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun bytesEgressLogWithHttpInfo(app: kotlin.String) : ApiResponse<BytesEgressLog?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = bytesEgressLogRequestConfig(app = app)
+    suspend fun bytesEgressLogWithHttpInfo(app: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<BytesEgressLog?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = bytesEgressLogRequestConfig(app = app, cursor = cursor, limit = limit)
 
         return@withContext request<Unit, BytesEgressLog>(
             localVariableConfig
@@ -3570,11 +3644,21 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * To obtain the request config of the operation bytesEgressLog
      *
      * @param app 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun bytesEgressLogRequestConfig(app: kotlin.String) : RequestConfig<Unit> {
+    fun bytesEgressLogRequestConfig(app: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 
@@ -3919,6 +4003,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * An app&#39;s export log
      * Every export made through &#x60;POST /apps/{app}/export&#x60; and &#x60;POST /apps/{app}/export/{reference}&#x60; by the app&#39;s owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with &#x60;by&#x60; as &#x60;account:&lt;id&gt;&#x60;, &#x60;refs&#x60; the file&#39;s id or for a whole export the state&#39;s SHA-256 followed by the first files, and &#x60;bytes&#x60;; the egress log holds none of them. The app&#39;s owner or an admin of its organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
      * @param app 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return BytesEgressLog
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -3928,8 +4014,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun exportLog(app: kotlin.String) : BytesEgressLog = withContext(Dispatchers.IO) {
-        val localVarResponse = exportLogWithHttpInfo(app = app)
+    suspend fun exportLog(app: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : BytesEgressLog = withContext(Dispatchers.IO) {
+        val localVarResponse = exportLogWithHttpInfo(app = app, cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as BytesEgressLog
@@ -3951,14 +4037,16 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * An app&#39;s export log
      * Every export made through &#x60;POST /apps/{app}/export&#x60; and &#x60;POST /apps/{app}/export/{reference}&#x60; by the app&#39;s owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with &#x60;by&#x60; as &#x60;account:&lt;id&gt;&#x60;, &#x60;refs&#x60; the file&#39;s id or for a whole export the state&#39;s SHA-256 followed by the first files, and &#x60;bytes&#x60;; the egress log holds none of them. The app&#39;s owner or an admin of its organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
      * @param app 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<BytesEgressLog?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun exportLogWithHttpInfo(app: kotlin.String) : ApiResponse<BytesEgressLog?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = exportLogRequestConfig(app = app)
+    suspend fun exportLogWithHttpInfo(app: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<BytesEgressLog?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = exportLogRequestConfig(app = app, cursor = cursor, limit = limit)
 
         return@withContext request<Unit, BytesEgressLog>(
             localVariableConfig
@@ -3969,11 +4057,21 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * To obtain the request config of the operation exportLog
      *
      * @param app 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun exportLogRequestConfig(app: kotlin.String) : RequestConfig<Unit> {
+    fun exportLogRequestConfig(app: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 

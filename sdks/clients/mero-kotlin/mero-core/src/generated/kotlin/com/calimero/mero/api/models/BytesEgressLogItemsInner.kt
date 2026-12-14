@@ -42,7 +42,7 @@ import kotlinx.serialization.Contextual
  */
 @Serializable
 
-data class BytesEgressLogRowsInner (
+data class BytesEgressLogItemsInner (
 
     @SerialName(value = "seq")
     val seq: kotlin.Long,

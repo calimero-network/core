@@ -31,26 +31,18 @@ import kotlinx.serialization.Contextual
 /**
  * 
  *
- * @param origin 
- * @param host 
- * @param label 
- * @param addedAt 
+ * @param `package` 
+ * @param signer 
  */
 @Serializable
 
-data class ServedOriginsOriginsInner (
+data class ManagedPackageListItemsInner (
 
-    @SerialName(value = "origin")
-    val origin: kotlin.String,
+    @SerialName(value = "package")
+    val `package`: kotlin.String,
 
-    @SerialName(value = "host")
-    val host: kotlin.String,
-
-    @SerialName(value = "label")
-    val label: kotlin.String,
-
-    @SerialName(value = "addedAt")
-    val addedAt: kotlin.String
+    @SerialName(value = "signer")
+    val signer: kotlin.String
 
 ) {
 

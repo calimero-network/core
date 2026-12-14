@@ -9,11 +9,11 @@ from ..types import UNSET, Unset
 from typing import cast
 from typing import Union
 
-T = TypeVar("T", bound="BytesEgressLogRowsItem")
+T = TypeVar("T", bound="BytesEgressLogItemsItem")
 
 
 @_attrs_define
-class BytesEgressLogRowsItem:
+class BytesEgressLogItemsItem:
     """
     Attributes:
         seq (int):
@@ -90,7 +90,7 @@ class BytesEgressLogRowsItem:
 
         whole = d.pop("whole", UNSET)
 
-        bytes_egress_log_rows_item = cls(
+        bytes_egress_log_items_item = cls(
             seq=seq,
             refs=refs,
             ref_count=ref_count,
@@ -101,8 +101,8 @@ class BytesEgressLogRowsItem:
             whole=whole,
         )
 
-        bytes_egress_log_rows_item.additional_properties = d
-        return bytes_egress_log_rows_item
+        bytes_egress_log_items_item.additional_properties = d
+        return bytes_egress_log_items_item
 
     @property
     def additional_keys(self) -> list[str]:

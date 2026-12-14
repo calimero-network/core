@@ -203,10 +203,10 @@ class ClusterAppTest {
             val mine = alice.auth.accountApps().items
             assertNotNull(mine)
 
-            val activity = alice.auth.activityList().activity
+            val activity = alice.auth.activityList().items
             assertEquals("signIn", activity.first().kind.value)
             alice.auth.apikeyCreate(label = "ci", passkey = pk)
-            val after = alice.auth.activityList().activity
+            val after = alice.auth.activityList().items
             assertEquals("__create_api_key", after.first().method)
             assertEquals(me.passkeyId, after.first().passkey)
         }

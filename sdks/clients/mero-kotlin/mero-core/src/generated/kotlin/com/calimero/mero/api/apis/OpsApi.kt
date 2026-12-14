@@ -40,6 +40,7 @@ import com.calimero.mero.api.models.DeployerRevoked
 import com.calimero.mero.api.models.Error
 import com.calimero.mero.api.models.GovernanceSet
 import com.calimero.mero.api.models.InviteKey
+import com.calimero.mero.api.models.ManagedPackageList
 import com.calimero.mero.api.models.ManagedPackages
 import com.calimero.mero.api.models.NodeRemoved
 import com.calimero.mero.api.models.OperatorSecretChange
@@ -1106,7 +1107,9 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
      * GET /ops/managed-packages
      * The packages the operator manages
      * On fresh state: each package the operator manages, with the signer it manages it as.  **Who:** the ops token.
-     * @return ManagedPackages
+     * @param cursor  (optional)
+     * @param limit  (optional)
+     * @return ManagedPackageList
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      * @throws UnsupportedOperationException If the API returns an informational or redirection response
@@ -1115,11 +1118,11 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun opsManagedPackages() : ManagedPackages = withContext(Dispatchers.IO) {
-        val localVarResponse = opsManagedPackagesWithHttpInfo()
+    suspend fun opsManagedPackages(cursor: kotlin.String? = null, limit: kotlin.Long? = null) : ManagedPackageList = withContext(Dispatchers.IO) {
+        val localVarResponse = opsManagedPackagesWithHttpInfo(cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as ManagedPackages
+            ResponseType.Success -> (localVarResponse as Success<*>).data as ManagedPackageList
             ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
             ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
             ResponseType.ClientError -> {
@@ -1137,16 +1140,18 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
      * GET /ops/managed-packages
      * The packages the operator manages
      * On fresh state: each package the operator manages, with the signer it manages it as.  **Who:** the ops token.
-     * @return ApiResponse<ManagedPackages?>
+     * @param cursor  (optional)
+     * @param limit  (optional)
+     * @return ApiResponse<ManagedPackageList?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun opsManagedPackagesWithHttpInfo() : ApiResponse<ManagedPackages?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = opsManagedPackagesRequestConfig()
+    suspend fun opsManagedPackagesWithHttpInfo(cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<ManagedPackageList?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsManagedPackagesRequestConfig(cursor = cursor, limit = limit)
 
-        return@withContext request<Unit, ManagedPackages>(
+        return@withContext request<Unit, ManagedPackageList>(
             localVariableConfig
         )
     }
@@ -1154,11 +1159,21 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * To obtain the request config of the operation opsManagedPackages
      *
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun opsManagedPackagesRequestConfig() : RequestConfig<Unit> {
+    fun opsManagedPackagesRequestConfig(cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 
@@ -3276,6 +3291,8 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
      * Whom an operator&#39;s secret is granted to
      * On fresh state; &#x60;404&#x60; when the operator holds none of that name.  **Who:** the ops token.
      * @param name 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return OperatorSecretGrants
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -3285,8 +3302,8 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun opsSecretGrants(name: kotlin.String) : OperatorSecretGrants = withContext(Dispatchers.IO) {
-        val localVarResponse = opsSecretGrantsWithHttpInfo(name = name)
+    suspend fun opsSecretGrants(name: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : OperatorSecretGrants = withContext(Dispatchers.IO) {
+        val localVarResponse = opsSecretGrantsWithHttpInfo(name = name, cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as OperatorSecretGrants
@@ -3308,14 +3325,16 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
      * Whom an operator&#39;s secret is granted to
      * On fresh state; &#x60;404&#x60; when the operator holds none of that name.  **Who:** the ops token.
      * @param name 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<OperatorSecretGrants?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun opsSecretGrantsWithHttpInfo(name: kotlin.String) : ApiResponse<OperatorSecretGrants?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = opsSecretGrantsRequestConfig(name = name)
+    suspend fun opsSecretGrantsWithHttpInfo(name: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<OperatorSecretGrants?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsSecretGrantsRequestConfig(name = name, cursor = cursor, limit = limit)
 
         return@withContext request<Unit, OperatorSecretGrants>(
             localVariableConfig
@@ -3326,11 +3345,21 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
      * To obtain the request config of the operation opsSecretGrants
      *
      * @param name 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun opsSecretGrantsRequestConfig(name: kotlin.String) : RequestConfig<Unit> {
+    fun opsSecretGrantsRequestConfig(name: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 
@@ -3506,6 +3535,8 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
      * What each grantee spent with an operator&#39;s secret this month
      * On fresh state: in all (&#x60;total&#x60;) and for each grantee, the requests sent carrying the secret and the units its runs reported, under each pattern of its limits, this UTC month, as the system log holds them (each node logs its runs&#39; use every 10 s); &#x60;404&#x60; when the operator holds none of that name.  **Who:** the ops token.
      * @param name 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return OperatorSecretUsage
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -3515,8 +3546,8 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun opsSecretUsage(name: kotlin.String) : OperatorSecretUsage = withContext(Dispatchers.IO) {
-        val localVarResponse = opsSecretUsageWithHttpInfo(name = name)
+    suspend fun opsSecretUsage(name: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : OperatorSecretUsage = withContext(Dispatchers.IO) {
+        val localVarResponse = opsSecretUsageWithHttpInfo(name = name, cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as OperatorSecretUsage
@@ -3538,14 +3569,16 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
      * What each grantee spent with an operator&#39;s secret this month
      * On fresh state: in all (&#x60;total&#x60;) and for each grantee, the requests sent carrying the secret and the units its runs reported, under each pattern of its limits, this UTC month, as the system log holds them (each node logs its runs&#39; use every 10 s); &#x60;404&#x60; when the operator holds none of that name.  **Who:** the ops token.
      * @param name 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<OperatorSecretUsage?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun opsSecretUsageWithHttpInfo(name: kotlin.String) : ApiResponse<OperatorSecretUsage?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = opsSecretUsageRequestConfig(name = name)
+    suspend fun opsSecretUsageWithHttpInfo(name: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<OperatorSecretUsage?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsSecretUsageRequestConfig(name = name, cursor = cursor, limit = limit)
 
         return@withContext request<Unit, OperatorSecretUsage>(
             localVariableConfig
@@ -3556,11 +3589,21 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
      * To obtain the request config of the operation opsSecretUsage
      *
      * @param name 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun opsSecretUsageRequestConfig(name: kotlin.String) : RequestConfig<Unit> {
+    fun opsSecretUsageRequestConfig(name: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 
@@ -3578,6 +3621,8 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
      * GET /ops/secrets
      * The operator&#39;s secrets
      * On fresh state: each secret&#39;s fingerprint, scope and grants; never a value.  **Who:** the ops token.
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return OperatorSecretList
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -3587,8 +3632,8 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun opsSecrets() : OperatorSecretList = withContext(Dispatchers.IO) {
-        val localVarResponse = opsSecretsWithHttpInfo()
+    suspend fun opsSecrets(cursor: kotlin.String? = null, limit: kotlin.Long? = null) : OperatorSecretList = withContext(Dispatchers.IO) {
+        val localVarResponse = opsSecretsWithHttpInfo(cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as OperatorSecretList
@@ -3609,14 +3654,16 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
      * GET /ops/secrets
      * The operator&#39;s secrets
      * On fresh state: each secret&#39;s fingerprint, scope and grants; never a value.  **Who:** the ops token.
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<OperatorSecretList?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun opsSecretsWithHttpInfo() : ApiResponse<OperatorSecretList?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = opsSecretsRequestConfig()
+    suspend fun opsSecretsWithHttpInfo(cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<OperatorSecretList?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsSecretsRequestConfig(cursor = cursor, limit = limit)
 
         return@withContext request<Unit, OperatorSecretList>(
             localVariableConfig
@@ -3626,11 +3673,21 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * To obtain the request config of the operation opsSecrets
      *
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun opsSecretsRequestConfig() : RequestConfig<Unit> {
+    fun opsSecretsRequestConfig(cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 
@@ -3648,6 +3705,8 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
      * GET /ops/served-origins
      * Custom domains to serve
      * Every served origin a package&#39;s manager registered, by the package&#39;s label, never its name; &#x60;addedAt&#x60; is RFC 3339.  **Who:** the ops token.
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ServedOrigins
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -3657,8 +3716,8 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun opsServed() : ServedOrigins = withContext(Dispatchers.IO) {
-        val localVarResponse = opsServedWithHttpInfo()
+    suspend fun opsServed(cursor: kotlin.String? = null, limit: kotlin.Long? = null) : ServedOrigins = withContext(Dispatchers.IO) {
+        val localVarResponse = opsServedWithHttpInfo(cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as ServedOrigins
@@ -3679,14 +3738,16 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
      * GET /ops/served-origins
      * Custom domains to serve
      * Every served origin a package&#39;s manager registered, by the package&#39;s label, never its name; &#x60;addedAt&#x60; is RFC 3339.  **Who:** the ops token.
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<ServedOrigins?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun opsServedWithHttpInfo() : ApiResponse<ServedOrigins?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = opsServedRequestConfig()
+    suspend fun opsServedWithHttpInfo(cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<ServedOrigins?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsServedRequestConfig(cursor = cursor, limit = limit)
 
         return@withContext request<Unit, ServedOrigins>(
             localVariableConfig
@@ -3696,11 +3757,21 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * To obtain the request config of the operation opsServed
      *
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun opsServedRequestConfig() : RequestConfig<Unit> {
+    fun opsServedRequestConfig(cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 
@@ -3943,6 +4014,8 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
      * GET /ops/sign-up/invites
      * Cluster sign-up invites
      * **Who:** the ops token.
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return SignUpInviteList
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -3952,8 +4025,8 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun opsSignUpInviteList() : SignUpInviteList = withContext(Dispatchers.IO) {
-        val localVarResponse = opsSignUpInviteListWithHttpInfo()
+    suspend fun opsSignUpInviteList(cursor: kotlin.String? = null, limit: kotlin.Long? = null) : SignUpInviteList = withContext(Dispatchers.IO) {
+        val localVarResponse = opsSignUpInviteListWithHttpInfo(cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as SignUpInviteList
@@ -3974,14 +4047,16 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
      * GET /ops/sign-up/invites
      * Cluster sign-up invites
      * **Who:** the ops token.
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<SignUpInviteList?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun opsSignUpInviteListWithHttpInfo() : ApiResponse<SignUpInviteList?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = opsSignUpInviteListRequestConfig()
+    suspend fun opsSignUpInviteListWithHttpInfo(cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<SignUpInviteList?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsSignUpInviteListRequestConfig(cursor = cursor, limit = limit)
 
         return@withContext request<Unit, SignUpInviteList>(
             localVariableConfig
@@ -3991,11 +4066,21 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * To obtain the request config of the operation opsSignUpInviteList
      *
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun opsSignUpInviteListRequestConfig() : RequestConfig<Unit> {
+    fun opsSignUpInviteListRequestConfig(cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 

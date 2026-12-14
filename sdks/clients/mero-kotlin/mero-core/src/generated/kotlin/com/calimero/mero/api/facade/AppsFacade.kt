@@ -164,8 +164,10 @@ class AppsFacade internal constructor(
      */
     suspend fun delegations(
         app: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): Delegations =
-        api(null, null, emptySet()).apps.appDelegations(app = app)
+        api(null, null, emptySet()).apps.appDelegations(app = app, cursor = cursor, limit = limit)
 
     /**
      * Delete an app
@@ -309,8 +311,10 @@ class AppsFacade internal constructor(
      */
     suspend fun links(
         app: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): AppLinkList =
-        api(null, null, emptySet()).apps.appLinks(app = app)
+        api(null, null, emptySet()).apps.appLinks(app = app, cursor = cursor, limit = limit)
 
     /**
      * Apps the caller reaches
@@ -464,8 +468,10 @@ class AppsFacade internal constructor(
      */
     suspend fun origins(
         app: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): AppOriginList =
-        api(null, null, emptySet()).apps.appOrigins(app = app)
+        api(null, null, emptySet()).apps.appOrigins(app = app, cursor = cursor, limit = limit)
 
     /**
      * An app's outbound requests
@@ -480,8 +486,10 @@ class AppsFacade internal constructor(
      */
     suspend fun outboundLog(
         app: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): OutboundLog =
-        api(null, null, emptySet()).apps.appOutboundLog(app = app)
+        api(null, null, emptySet()).apps.appOutboundLog(app = app, cursor = cursor, limit = limit)
 
     /**
      * The update policy an app follows
@@ -828,8 +836,10 @@ class AppsFacade internal constructor(
      */
     suspend fun xcalls(
         app: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): XcallsReport =
-        api(null, null, emptySet()).apps.appXcalls(app = app)
+        api(null, null, emptySet()).apps.appXcalls(app = app, cursor = cursor, limit = limit)
 
     /**
      * An app's bytes egress log
@@ -844,8 +854,10 @@ class AppsFacade internal constructor(
      */
     suspend fun bytesEgressLog(
         app: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): BytesEgressLog =
-        api(null, null, emptySet()).apps.bytesEgressLog(app = app)
+        api(null, null, emptySet()).apps.bytesEgressLog(app = app, cursor = cursor, limit = limit)
 
     /**
      * Whether an app allows public file links
@@ -935,8 +947,10 @@ class AppsFacade internal constructor(
      */
     suspend fun exportLog(
         app: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): BytesEgressLog =
-        api(null, null, emptySet()).apps.exportLog(app = app)
+        api(null, null, emptySet()).apps.exportLog(app = app, cursor = cursor, limit = limit)
 
     /**
      * Export one file of the app

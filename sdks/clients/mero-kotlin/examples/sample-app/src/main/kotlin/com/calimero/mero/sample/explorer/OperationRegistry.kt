@@ -59,7 +59,7 @@ private val identityOps =
         op("listApiKeys", "Account", "auth.apikeyList", "The account's API keys") { e, _ ->
             e.client.auth
                 .apikeyList()
-                .propertyKeys
+                .items
                 .joinToString("\n")
         },
         op("createApiKey", "Account", "auth.apikeyCreate", "Create an API key (shown once)", OpField.line("label", "Label"), OpField.line("ttl", "TTL (seconds)", "3600")) { e, v ->

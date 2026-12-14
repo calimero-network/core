@@ -252,8 +252,11 @@ class OpsFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun managedPackages(): ManagedPackages =
-        api(null, null, emptySet()).ops.opsManagedPackages()
+    suspend fun managedPackages(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): ManagedPackageList =
+        api(null, null, emptySet()).ops.opsManagedPackages(cursor = cursor, limit = limit)
 
     /**
      * Prometheus metrics
@@ -775,8 +778,10 @@ class OpsFacade internal constructor(
      */
     suspend fun secretGrants(
         name: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): OperatorSecretGrants =
-        api(null, null, emptySet()).ops.opsSecretGrants(name = name)
+        api(null, null, emptySet()).ops.opsSecretGrants(name = name, cursor = cursor, limit = limit)
 
     /**
      * Revoke a grant of an operator's secret
@@ -837,8 +842,10 @@ class OpsFacade internal constructor(
      */
     suspend fun secretUsage(
         name: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): OperatorSecretUsage =
-        api(null, null, emptySet()).ops.opsSecretUsage(name = name)
+        api(null, null, emptySet()).ops.opsSecretUsage(name = name, cursor = cursor, limit = limit)
 
     /**
      * The operator's secrets
@@ -851,8 +858,11 @@ class OpsFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun secrets(): OperatorSecretList =
-        api(null, null, emptySet()).ops.opsSecrets()
+    suspend fun secrets(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): OperatorSecretList =
+        api(null, null, emptySet()).ops.opsSecrets(cursor = cursor, limit = limit)
 
     /**
      * Custom domains to serve
@@ -865,8 +875,11 @@ class OpsFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun served(): ServedOrigins =
-        api(null, null, emptySet()).ops.opsServed()
+    suspend fun served(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): ServedOrigins =
+        api(null, null, emptySet()).ops.opsServed(cursor = cursor, limit = limit)
 
     /**
      * Set the operator's backup key
@@ -935,8 +948,11 @@ class OpsFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun signUpInviteList(): SignUpInviteList =
-        api(null, null, emptySet()).ops.opsSignUpInviteList()
+    suspend fun signUpInviteList(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): SignUpInviteList =
+        api(null, null, emptySet()).ops.opsSignUpInviteList(cursor = cursor, limit = limit)
 
     /**
      * Withdraw a cluster sign-up invite

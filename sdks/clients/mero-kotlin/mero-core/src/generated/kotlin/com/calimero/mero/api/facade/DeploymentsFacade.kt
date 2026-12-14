@@ -48,8 +48,11 @@ class DeploymentsFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun deployerList(): DeployerList =
-        api(null, null, emptySet()).signUpAndDeployments.deployerList()
+    suspend fun deployerList(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): DeployerList =
+        api(null, null, emptySet()).signUpAndDeployments.deployerList(cursor = cursor, limit = limit)
 
     /**
      * Revoke a deployer
@@ -171,8 +174,10 @@ class DeploymentsFacade internal constructor(
      */
     suspend fun orgs(
         id: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): DeploymentOrgs =
-        api(null, null, emptySet()).signUpAndDeployments.deploymentOrgs(id = id)
+        api(null, null, emptySet()).signUpAndDeployments.deploymentOrgs(id = id, cursor = cursor, limit = limit)
 
     /**
      * Remove a deployment's value of a secret
@@ -335,8 +340,11 @@ class DeploymentsFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun signUpInviteList(): SignUpInviteList =
-        api(null, null, emptySet()).signUpAndDeployments.signUpInviteList()
+    suspend fun signUpInviteList(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): SignUpInviteList =
+        api(null, null, emptySet()).signUpAndDeployments.signUpInviteList(cursor = cursor, limit = limit)
 
     /**
      * Withdraw a cluster sign-up invite

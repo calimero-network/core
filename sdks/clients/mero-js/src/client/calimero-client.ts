@@ -125,7 +125,7 @@ export type OrgInfo = ApiSchema<'Org'>;
 export type OrgMode = 'legacy' | 'standalone' | 'shared';
 
 /** One app team, as `GET /orgs/{org}/app-teams` lists it (`client.orgs.appTeamList`). */
-export type AppTeam = AppTeams['appTeams'][number];
+export type AppTeam = AppTeams['items'][number];
 
 /** `GET /orgs/{org}/app-teams`: the organization's mode and its app teams. A guest sees only the app teams they are in. */
 export type AppTeams = ApiAnswer<'app_team_list'>;
@@ -230,7 +230,7 @@ export interface AccountRecovery {
 }
 
 /** One web origin registered for a package (`GET /package-origins/{package}`). */
-export type PackageOrigin = ApiAnswer<'origins_list'>['origins'][number];
+export type PackageOrigin = ApiAnswer<'origins_list'>['items'][number];
 
 /**
  * Where a sign-up or sign-in says it runs. By default the page's origin

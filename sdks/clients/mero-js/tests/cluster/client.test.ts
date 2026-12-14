@@ -406,7 +406,7 @@ describe('Calimero 1.0 cluster', () => {
     const bobId = (await bob.auth.me()).accountId as string;
     let members;
     try {
-      members = await (await alice.orgs.members({ org, detail: 'security' })).members;
+      members = await (await alice.orgs.members({ org, detail: 'security' })).items;
     } catch (error) {
       // merod without it: no `GET /orgs/{org}/members` (a bare `404`).
       if (!(error instanceof CalimeroError && (error.status === 404 || error.status === 405)) || error instanceof NotFound) {
@@ -426,7 +426,7 @@ describe('Calimero 1.0 cluster', () => {
     // A member is refused; removed, bob is gone from the listing.
     await expect(bob.orgs.members({ org, detail: 'security' })).rejects.toMatchObject({ status: 403 });
     await alice.orgs.removeMember({ org, account: bobId }, { confirm: passkeyConfirm(alicePk) });
-    expect((await (await alice.orgs.members({ org, detail: 'security' })).members).map((m) => m.account)).not.toContain(bobId);
+    expect((await (await alice.orgs.members({ org, detail: 'security' })).items).map((m) => m.account)).not.toContain(bobId);
   });
 
   it("lists the account's sign-ins and approvals, on a node that has them", async () => {
@@ -554,7 +554,7 @@ describe('Calimero 1.0 cluster', () => {
     await alice.packages.upload({ body: signedMpk(pkg, '1.0.0', variant(kv, 'origins'), publisher()), contentType: 'application/octet-stream' });
     const listed = await alice.packages
       .originsList({ package: pkg })
-      .then((r) => r.origins)
+      .then((r) => r.items)
       .catch((e: unknown) => e);
     if (listed instanceof CalimeroError && (listed.status === 404 || listed.status === 405)) return ctx.skip();
     expect(listed).toEqual([]);
@@ -564,7 +564,7 @@ describe('Calimero 1.0 cluster', () => {
     await expect(alice.packages.originsAdd({ package: pkg, origin: site })).rejects.toBeInstanceOf(ConfirmRequired);
     const added = await alice.packages.originsAdd({ package: pkg, origin: site }, { confirm: passkeyConfirm(alicePk) });
     expect(added).toMatchObject({ package: pkg, origin: site, rpId: 'chat.mero-js.test' });
-    expect((await (await alice.packages.originsList({ package: pkg })).origins).map((o) => o.origin)).toEqual([site]);
+    expect((await (await alice.packages.originsList({ package: pkg })).items).map((o) => o.origin)).toEqual([site]);
     await expect(alice.packages.originsAdd({ package: pkg, origin: 'not an origin' }, { confirm: passkeyConfirm(alicePk) })).rejects.toBeInstanceOf(BadOrigin);
 
     // A person signs up on the developer's site: the passkey is that site's,
@@ -592,7 +592,7 @@ describe('Calimero 1.0 cluster', () => {
     await new Promise((r) => setTimeout(r, 300));
     await expect(carol.auth.me()).rejects.toBeInstanceOf(LoginRequired);
     await expect(alice.packages.originsRemove({ package: pkg, origin: site }, { confirm: passkeyConfirm(alicePk) })).rejects.toBeInstanceOf(NotFound);
-    expect(await (await alice.packages.originsList({ package: pkg })).origins).toEqual([]);
+    expect(await (await alice.packages.originsList({ package: pkg })).items).toEqual([]);
   });
 
   it('keeps serving after a node dies', async () => {
