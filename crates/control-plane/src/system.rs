@@ -4354,6 +4354,22 @@ impl SystemState {
         }
     }
 
+    /// Whether moving `app` to `release` leaves its lineage ([`Self::on_lineage`]): `app` is
+    /// pinned and `release` is not of it.
+    #[must_use]
+    pub fn leaves_lineage(&self, app: &AppRecord, release: Option<&PackageRef>) -> bool {
+        app.lineage.is_some() && self.on_lineage(app, release).is_err()
+    }
+
+    /// What the owner's passkey states of a move to `release` off a lineage (`moveLineage` in the
+    /// `__upgrade` statement): the target's package, version and signer. `None` when its package
+    /// is not installed.
+    #[must_use]
+    pub fn lineage_move_args(&self, release: &PackageRef) -> Option<Value> {
+        let signer = &self.packages.records.get(&release.package)?.signer_id;
+        Some(json!({ "package": release.package, "version": release.version, "signer": signer }))
+    }
+
     /// Where `app`'s move to `release` leaves its lineage: `None` when it stays on it
     /// ([`Self::within_lineage`]), or the new lineage of the owner's explicit move off it. That is
     /// a person's own upgrade (not the operator's, a run's, an update on its own or an API

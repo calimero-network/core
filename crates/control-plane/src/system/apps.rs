@@ -474,13 +474,14 @@ fn authorize_upgrade(
     consent: &Value,
 ) -> Result<Option<String>, Rejection> {
     let state = proofs.s;
-    // A move off the instance's lineage is consented to as such: the statement says so.
+    // A move off the instance's lineage is consented to as such: the statement names its target.
     let leaves = state
         .apps
         .records
         .get(app_id)
-        .is_some_and(|app| app.lineage.is_some() && state.on_lineage(app, release).is_err());
-    let says_move = |a: &Value| !leaves || a["moveLineage"] == json!(true);
+        .is_some_and(|app| state.leaves_lineage(app, release));
+    let stated = release.and_then(|r| state.lineage_move_args(r));
+    let says_move = |a: &Value| !leaves || stated.as_ref().is_some_and(|s| a["moveLineage"] == *s);
     // An upgrade key's signature, judged against the key as the log
     // holds it now: revoked or expired, it proves nothing.
     if let (false, Some(key_id)) = (by_operator, crate::proof::key_proof_id(consent)) {

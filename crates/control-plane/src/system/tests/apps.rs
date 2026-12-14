@@ -3591,9 +3591,28 @@ fn a_move_off_a_lineage_needs_the_owners_confirmation_to_say_so() {
     );
 
     let mut said = move_kv_to_q("alice", "1.2.0");
-    let args = json!({ "bundle": "b-q-1.2.0", "migrate": null, "moveLineage": true });
-    to(&mut said, stating(&mut alice, args));
+    let target = |package: &str, version: &str, signer: &str| {
+        json!({ "bundle": "b-q-1.2.0", "migrate": null,
+            "moveLineage": { "package": package, "version": version, "signer": signer } })
+    };
+    to(
+        &mut said,
+        stating(&mut alice, target("q", "1.2.0", "did:key:q")),
+    );
     assert!(super::authorize(&m.state, &said).unwrap().is_some());
+    for (why, args) in [
+        ("another package", target("p", "1.2.0", "did:key:q")),
+        ("another version", target("q", "1.3.0", "did:key:q")),
+        ("another signer", target("q", "1.2.0", "did:key:z")),
+        (
+            "a bare yes",
+            json!({ "bundle": "b-q-1.2.0", "migrate": null, "moveLineage": true }),
+        ),
+    ] {
+        let mut other = move_kv_to_q("alice", "1.2.0");
+        to(&mut other, stating(&mut alice, args));
+        assert!(super::authorize(&m.state, &other).is_err(), "{why}");
+    }
 
     let mut along = upgrade_to("kv", "alice", "b-1.2.0", Some(("p", "1.2.0")));
     to(
