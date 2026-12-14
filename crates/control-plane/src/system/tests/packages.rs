@@ -2242,3 +2242,70 @@ fn a_handover_statement_stays_spent_after_the_package_is_removed() {
         "the statement signed before the removal is not valid again"
     );
 }
+
+/// The organization that publishes through the old key publishes through the new one: the
+/// handover carries the binding, so management does not fall back to the first installer.
+/// A new key already bound to another organization is refused.
+#[test]
+fn a_handover_carries_the_publisher_binding_to_the_new_key() {
+    let (ka, a) = publisher_key(7);
+    let (kb, b) = publisher_key(8);
+    let mut bound = || {
+        let mut m = publishing(&a, "publisher");
+        let _ok = m
+            .run_unproven(bind(&ka, &a, ("pub", "pub"), 0, "pam"))
+            .unwrap();
+        m
+    };
+
+    let mut m = bound();
+    assert_eq!(m.state.publisher_of_signer(&b), None);
+    let _ok = m
+        .run_unproven(handover("test", ("p", &a, &b, 0), &ka, "pam"))
+        .unwrap();
+    assert_eq!(m.state.publisher_of_signer(&b), Some(&"pub".to_owned()));
+    assert_eq!(m.state.binding_generation(&b), 1);
+    assert_eq!(
+        m.state.publisher_of_signer(&a),
+        Some(&"pub".to_owned()),
+        "the old key signs other packages still"
+    );
+
+    let mut m = bound();
+    let _ok = m
+        .run_unproven(bind(&kb, &b, ("cust", "cust"), 0, "cora"))
+        .unwrap();
+    let before = serde_json::to_value(&m.state.packages.records["p"]).unwrap();
+    assert!(
+        m.run_unproven(handover("test", ("p", &a, &b, 0), &ka, "pam"))
+            .is_err(),
+        "the new key is another organization's publisher"
+    );
+    assert_eq!(
+        serde_json::to_value(&m.state.packages.records["p"]).unwrap(),
+        before
+    );
+
+    let mut m = bound();
+    let _ok = m
+        .run_unproven(bind(&kb, &b, ("pub", "pub"), 0, "pam"))
+        .unwrap();
+    let _ok = m
+        .run_unproven(handover("test", ("p", &a, &b, 0), &ka, "pam"))
+        .unwrap();
+    assert_eq!(
+        m.state.binding_generation(&b),
+        1,
+        "already bound: left as it was"
+    );
+
+    let mut m = publishing(&a, "publisher");
+    let _ok = m
+        .run_unproven(handover("test", ("p", &a, &b, 0), &ka, "pam"))
+        .unwrap();
+    assert_eq!(
+        m.state.publisher_of_signer(&b),
+        None,
+        "an unbound key stays unbound"
+    );
+}
