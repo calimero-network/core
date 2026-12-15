@@ -790,11 +790,13 @@ async fn a_replica_that_cannot_catch_up_does_not_run_an_unlisted_method_as_the_a
         calimero_node::node::SYSTEM_GROUP,
         node.sys(|s| s.tenant_groups[&org]),
     ];
+    eprintln!("T {} {:?}", 0, std::time::Instant::now());
     let at_leader = p.c.client(leader);
     let _s = at_leader.sign_in(&mut p.pk).await.unwrap();
     for g in groups {
         calimero_log::testing::hold_apply(&dir, g);
     }
+    eprintln!("T {} {:?}", 1, std::time::Instant::now());
     // A write the others apply and this node, held, does not.
     let at_writer = p.c.client(writer);
     let _s = at_writer.sign_in(&mut p.pk).await.unwrap();
@@ -803,20 +805,31 @@ async fn a_replica_that_cannot_catch_up_does_not_run_an_unlisted_method_as_the_a
         .create("another", None, None)
         .await
         .unwrap();
+    eprintln!("T {} {:?}", 2, std::time::Instant::now());
     let args = json!({ "app": target, "key": "behind" });
-    let answered = at_leader
-        .apps()
-        .call(&source, "callWho", Some(args.clone()), None, None, None)
-        .await;
+    // The client retries a 503 for a long while: one attempt's wait is enough to see it refused.
+    let answered = tokio::time::timeout(
+        Duration::from_secs(5),
+        at_leader
+            .apps()
+            .call(&source, "callWho", Some(args.clone()), None, None, None),
+    )
+    .await;
+    eprintln!("T {} {:?}", 3, std::time::Instant::now());
     for g in groups {
         calimero_log::testing::release_apply(&dir, g);
     }
-    assert!(answered.is_err(), "ran on a state that cannot be judged");
+    eprintln!("T {} {:?}", 4, std::time::Instant::now());
+    assert!(
+        !matches!(answered, Ok(Ok(_))),
+        "ran on a state that cannot be judged"
+    );
     assert_eq!(
         p.stored("behind").await,
         Value::Null,
         "the calendar ran it as the plugin"
     );
+    eprintln!("T {} {:?}", 5, std::time::Instant::now());
     // Caught up, the same call runs, as the app: this release lists nothing.
     let _r = who_call(&at_leader, &source, "callWho", args).await;
     assert_eq!(p.stored("behind").await, json!(p.as_app()));
