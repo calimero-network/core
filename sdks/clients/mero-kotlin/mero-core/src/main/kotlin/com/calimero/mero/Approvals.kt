@@ -166,11 +166,13 @@ fun pageQuery(page: PageOptions = PageOptions()): String {
 /** Every item of a list route: [fetch] one page from its cursor, following `next` until it is null. */
 suspend fun <T> allPages(fetch: suspend (cursor: String?) -> Pair<List<T>, String?>): List<T> {
     val items = mutableListOf<T>()
+    val seen = mutableSetOf<String>()
     var cursor: String? = null
     do {
         val (page, next) = fetch(cursor)
         items += page
         cursor = next
+        check(cursor == null || seen.add(cursor)) { "the node repeated cursor $cursor" }
     } while (cursor != null)
     return items
 }

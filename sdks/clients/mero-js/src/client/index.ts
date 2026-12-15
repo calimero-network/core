@@ -120,7 +120,7 @@ export type {
   PasskeyUserVerification,
   RegistrationJSON,
 } from '../runtime/passkey.js';
-export { MAX_PAGE, MAX_REPORT_PAGE, allPages, pageParams, pageQuery, type PageOptions } from './paging.js';
+export { MAX_PAGE, allPages, pageParams, pageQuery, type PageOptions } from './paging.js';
 export {
   CONSENT_STORAGE_KEY,
   RELEASE_VERIFIER,

@@ -139,11 +139,15 @@ public func allPages<Item>(
     _ fetch: (PageOptions) async throws -> (items: [Item], next: String?)
 ) async throws -> [Item] {
     var all: [Item] = []
+    var seen = Set<String>()
     var cursor: String?
     while true {
         let page = try await fetch(PageOptions(cursor: cursor))
         all += page.items
         guard let next = page.next else { return all }
+        guard seen.insert(next).inserted else {
+            throw AccountError.protocolViolation("the node repeated cursor \(next)")
+        }
         cursor = next
     }
 }

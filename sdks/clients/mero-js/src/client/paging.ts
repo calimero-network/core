@@ -7,9 +7,6 @@ export interface PageOptions {
 /** The most items one page answers, and the default (core's `MAX_REPORT_PAGE`). */
 export const MAX_PAGE = 100;
 
-/** The old name of {@link MAX_PAGE}. */
-export const MAX_REPORT_PAGE = MAX_PAGE;
-
 /** `?cursor=&limit=` for a list route; `limit` outside 1 to 100 is refused before sending. */
 export function pageQuery(page: PageOptions = {}): string {
   const q = new URLSearchParams();
@@ -30,16 +27,19 @@ export function pageParams(page: PageOptions): { cursor?: string; limit?: number
   return { cursor: page.cursor, limit: page.limit };
 }
 
-/** Every item of a list route, reading pages until one has no `next`. */
+/** Every item of a list route, reading pages until one has no `next`; a cursor the node repeats is an error. */
 export async function allPages<T>(
   fetchPage: (page: PageOptions) => Promise<{ items: T[]; next: string | null }>,
 ): Promise<T[]> {
   const items: T[] = [];
+  const seen = new Set<string>();
   let cursor: string | undefined;
   for (;;) {
     const page = await fetchPage({ cursor });
     items.push(...page.items);
     if (page.next === null) return items;
+    if (seen.has(page.next)) throw new Error(`the node repeated cursor ${page.next}`);
+    seen.add(page.next);
     cursor = page.next;
   }
 }

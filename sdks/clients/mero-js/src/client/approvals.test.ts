@@ -195,6 +195,16 @@ describe('helpers', () => {
     expect(seen).toEqual([undefined, 'b']);
   });
 
+  it('allPages refuses a server that repeats a cursor', async () => {
+    let calls = 0;
+    const loop = allPages<number>(async () => {
+      if (++calls > 5) throw new Error('kept asking');
+      return { items: [calls], next: 'same' };
+    });
+    await expect(loop).rejects.toThrow(/repeated cursor/);
+    expect(calls).toBe(2);
+  });
+
   it('has the APPROVE_RELEASES capability on bit 10', () => {
     expect(ORG_CAPABILITIES.APPROVE_RELEASES).toBe(1 << 10);
   });
