@@ -401,16 +401,25 @@ def baseline_of(tree: Tree) -> str | None:
 
 
 def baseline_problems(base: Tree, head: Tree, current: str, release_cut: bool) -> list[str]:
-    """The baseline is the base's: only a release cut sets it. Against it, a version below its
-    major is wrong, and one in its major takes no new cutover."""
+    """The baseline is the base's: any change sets it once from null, to a final version of the
+    version's major or above, and after that only a release cut moves it, forward. Against it, a
+    version below its major is wrong, and one in its major takes no new cutover."""
     baseline, problems = baseline_of(base), []
     new = baseline_of(head)
-    first = baseline is None and new is not None and re.fullmatch(r"\d+\.\d+\.\d+", new)
-    if new != baseline and not release_cut and not first:
-        problems.append(
-            f"compat.yaml's baseline changed: it was {baseline} and is {new}; once set, "
-            "only a release cut changes it (RELEASING.md)"
-        )
+    if new != baseline:
+        final = new is not None and re.fullmatch(r"\d+\.\d+\.\d+", new) is not None
+        forward = final and (baseline is None or (version_key(baseline) or ()) < version_key(new))
+        if release_cut and not forward:
+            problems.append(
+                f"a release cut may only move the baseline forward to a final version: it was {baseline} and is {new}"
+            )
+        elif not release_cut and not (baseline is None and final):
+            problems.append(
+                f"compat.yaml's baseline changed: it was {baseline} and is {new}; once set, "
+                "only a release cut changes it (RELEASING.md)"
+            )
+        elif baseline is None and version_key(new)[0] < (version_key(current) or (0,))[0]:
+            problems.append(f"the first baseline is below the version's major: {new} is below {current}")
     now, then = version_key(current), version_key(baseline) if baseline else None
     if then is None or now is None:
         return problems
@@ -421,6 +430,18 @@ def baseline_problems(base: Tree, head: Tree, current: str, release_cut: bool) -
     elif added and now[0] == then[0]:
         problems.append(f"a new cutover ships only in a major release: compat.yaml's baseline is {baseline}, and {current} does not move the major")
     return problems
+
+
+def staged_cutover_problems(base: Tree, head: Tree, current: str) -> list[str]:
+    """A new cutover names the version it ships in, so one cannot be staged for a later release."""
+    old = load_entries(base.read(DEPRECATIONS))[1]
+    version = current.split("-")[0].split("+")[0]
+    return [
+        f"{DEPRECATIONS}: cutover {c.get('route') or c.get('field') or c.get('wit') or c.get('abi')!r}: `since` is {c['since']}, "
+        f"and a new cutover ships in this version ({version})"
+        for c in load_entries(head.read(DEPRECATIONS))[1]
+        if c not in old and "since" in c and str(c["since"]).split("-")[0].split("+")[0] != version
+    ]
 
 
 def dated_today_problems(base: Tree, head: Tree, day: datetime.date) -> list[str]:
@@ -466,6 +487,7 @@ def compare(
         if VERSIONED_ROUTE_RE.match(r):
             problems.append(f"versioned route: {r}: the API has no version prefix; it changes additively (docs: operate/compatibility)")
     problems += baseline_problems(base, head, current, release_cut)
+    problems += staged_cutover_problems(base, head, current)
 
     old_wit, new_wit = base.read(WIT), head.read(WIT)
     if old_wit and new_wit:

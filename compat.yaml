@@ -17,7 +17,7 @@ schema: 1
 version: "1.0.0"
 
 # The last promoted release this line moves from (1.0.0 for 1.0.1 or 1.1.0).
-# null before the first promoted release. A break declared after it moves the major.
+# null until the freeze before the first promotion. A break declared after it moves the major.
 baseline: null
 
 # Days a promoted release is supported; `upgrade_from` covers every release inside it.

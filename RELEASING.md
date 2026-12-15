@@ -352,7 +352,7 @@ The rules are in [the compatibility page](docs/src/content/docs/operate/compatib
 - A hard cutover ships only in a major release once 1.0.0 is promoted.
   `compat.py check` refuses a break after `baseline` on a version that does not move the major, and `scripts/check-api-compat.py` refuses a new `[[cutover]]` entry there.
   A `[[cutover]]` allows a removal after the baseline only if its `since` is after the baseline, so the entries from the release candidates allow nothing.
-  `baseline` is set once, from `null`, by any pull request; after that only a release cut changes it.
+  `baseline` is set once, from `null`, by any pull request, to a final version whose major is the version's or above; after that only a release cut changes it, and only forward to a final version.
 - A route, or a `.nest(...)`, under a version prefix (`/v1/...`) is refused by `scripts/check-api-compat.py`.
 - A new or edited `[[deprecated]]` entry is dated the day of the change or up to 7 days before (CI re-dates a PR's merge commit), so the 90 days cannot be backdated far.
 - `Upgrade path` warns on a pin behind the newest published tag, and fails a release cut, as a pull request or a merge-queue entry, until the pin names it.
@@ -360,14 +360,18 @@ The rules are in [the compatibility page](docs/src/content/docs/operate/compatib
   An upgrade that loses data fails on any PR.
 - `Upgrade path` fails on a `hard-cutover:` pin once `compat.yaml` names a `baseline` (unless that line moves the major), and on one whose cut is already published (the pin must put a version back).
 
-Promoting 1.0.0 is a dispatch of `release.yml` with no pull request, so nothing sets `baseline` for it.
-Until a pull request does, `Upgrade path` warns on every PR once 1.0.0 is the newest tag, and fails a release cut (`compat.py baseline`): the first change after the promotion sets `baseline: "1.0.0"`, which any pull request may do.
-The cut that promotes 1.0.0 turns the rules above on:
+The baseline is set at the freeze, in the last pull request before the promotion: `compat.yaml` at `version: "1.0.0"` with `baseline: "1.0.0"`, and `.github/upgrade-from` pinned to a release candidate listed in `upgrade_from`, not to a `hard-cutover:` line.
+`compat.py check` accepts that state, and from then on `Compatibility` and `Upgrade path` hold every change to the rules above.
+Promoting 1.0.0 is a dispatch of `release.yml` with no pull request, so nothing sets the baseline for it.
+If the freeze missed it, `Upgrade path` warns on every PR once a final release 1.0.0 or later is the newest tag, and fails a release cut (`compat.py baseline`); any pull request may then set `baseline: "1.0.0"`.
+A baseline from an earlier major than the newest final release is reported the same way, and only a release cut moves it forward.
+A failed lookup of the newest tag is reported by that check too: a warning, and an error on a release cut.
+
+The freeze, then, does three things:
 
 1. Fill `upgrade_from` with every build production clusters run.
-2. Set `baseline: "1.0.0"` in that cut's pull request, the only kind that may change it.
-3. Pin `.github/upgrade-from` to a version, not a `hard-cutover:` line.
-   `compat.py check` and `Upgrade path` then hold every later line to the rules above.
+2. Set `baseline: "1.0.0"` in that pull request.
+3. Pin `.github/upgrade-from` to a version listed there, not a `hard-cutover:` line.
 
 ### Pins
 

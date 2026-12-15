@@ -193,10 +193,17 @@ def check(data: dict, upgrade_from: str, workspace: str) -> list[str]:
     return problems
 
 
-def baseline_unset_problems(data: dict, newest: str) -> list[str]:
-    """Promoting 1.0.0 sets no baseline by itself: with a final release published and none set, the major-only rules are off."""
-    if newest and CLEAN_RE.match(newest) and key(newest) >= key("1.0.0") and data["baseline"] is None:
+def baseline_unset_problems(data: dict, newest: str | None) -> list[str]:
+    """`newest` is the newest final release (None: the lookup failed). Promoting sets no baseline
+    by itself, and a baseline left behind a later major turns the major-only rules off or stale."""
+    if newest is None:
+        return ["the newest-release lookup failed, so the baseline cannot be checked"]
+    if not (newest and CLEAN_RE.match(newest) and key(newest) >= key("1.0.0")):
+        return []
+    if data["baseline"] is None:
         return [f"{newest} is published and compat.yaml has no baseline: set `baseline` to it (RELEASING.md, \"The compatibility promise\")"]
+    if key(newest)[0] > key(data["baseline"])[0]:
+        return [f"{newest} is published and compat.yaml's baseline {data['baseline']} is from an earlier major: move `baseline` forward (RELEASING.md, \"The compatibility promise\")"]
     return []
 
 
@@ -213,7 +220,7 @@ def main(argv: list[str]) -> int:
     up.add_argument("--json", action="store_true")
     sub.add_parser("part")
     base = sub.add_parser("baseline")
-    base.add_argument("--newest", default="", help="the newest published version tag")
+    base.add_argument("--newest", default=None, help="the newest final release tag, empty when none; omitted when the lookup failed")
     base.add_argument("--fatal", action="store_true", help="an error, not a warning (the release-cut PR)")
     pin = sub.add_parser("cutover-pin")
     pin.add_argument("--newest", default="", help="the newest published version tag")

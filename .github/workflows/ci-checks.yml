@@ -45,8 +45,10 @@ jobs:
     outputs:
       rust: ${{ steps.decide.outputs.rust }}
       upgrade_path: ${{ steps.decide.outputs.upgrade_path }}
-      # Whether the change cuts a release (scripts/is-release-cut.sh).
+      # Whether the change cuts a release (scripts/is-release-cut.sh); a crashed check counts as one.
       release_cut: ${{ steps.decide.outputs.release_cut }}
+      # The same verdict without that fallback: only a real cut may move compat.yaml's baseline.
+      baseline_cut: ${{ steps.decide.outputs.baseline_cut }}
       standalone_apps: ${{ steps.decide.outputs.standalone_apps }}
       # The tests a PR and its queue entry run (a nextest filterset; empty runs every test).
       test_filter: ${{ steps.decide.outputs.test_filter }}
@@ -117,7 +119,11 @@ jobs:
           [ -n "$files" ] || echo "::notice::could not list this change's files; every job runs"
           out="$RUNNER_TEMP/scope"
           printf '%s\n' "$files" | python3 scripts/ci-scope.py > "$out"
-          echo "release_cut=$(printf '%s\n' "$files" | scripts/is-release-cut.sh || echo true)" >> "$out"
+          if cut=$(printf '%s\n' "$files" | scripts/is-release-cut.sh); then
+            printf 'release_cut=%s\nbaseline_cut=%s\n' "$cut" "$cut" >> "$out"
+          else
+            printf 'release_cut=true\nbaseline_cut=false\n' >> "$out"
+          fi
 
           # A queue entry whose tree is exactly one its PR's CI passed on (master did not
           # move since, and no other entry is ahead of it or batched with it) runs nothing
@@ -840,7 +846,7 @@ jobs:
       - name: No route, field, WIT or ABI version dropped
         env:
           # Only a release cut may set compat.yaml's baseline.
-          RELEASE_CUT: ${{ needs.scope.outputs.release_cut == 'true' && 'true' || '' }}
+          RELEASE_CUT: ${{ needs.scope.outputs.baseline_cut == 'true' && 'true' || '' }}
         run: |
           # In CI the checkout is the merge commit; locally, the merge base with origin/master.
           if [ -n "${GITHUB_ACTIONS:-}" ]; then base="HEAD^1"; fi

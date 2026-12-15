@@ -48,12 +48,17 @@ grep -qF 'SUBJECT: ${{ github.event.pull_request.title || github.event.merge_gro
   "$REPO_DIR/.github/workflows/ci-checks.yml"
 check "ci-checks.yml reads the cut subject of a pull request and of a queue entry" $?
 
-# A missing or crashing script must read as a cut (the stricter reading) in both workflows;
-# the fallback is workflow text, so it is pinned here.
-for wf in ci-checks e2e; do
-  grep -qF 'scripts/is-release-cut.sh || echo true' "$REPO_DIR/.github/workflows/$wf.yml"
-  check "$wf.yml counts a crash of the cut detection as a cut" $?
-done
+# A crashing script must read as a cut for the pin rules (the stricter reading) in both workflows,
+# and in ci-checks.yml never as a cut that may move the baseline; the fallbacks are workflow text.
+grep -qF 'scripts/is-release-cut.sh || echo true' "$REPO_DIR/.github/workflows/e2e.yml"
+check "e2e.yml counts a crash of the cut detection as a cut" $?
+
+grep -qF "printf 'release_cut=true\\nbaseline_cut=false\\n'" "$REPO_DIR/.github/workflows/ci-checks.yml"
+check "ci-checks.yml counts a crash of the cut detection as a cut for the pin, not for the baseline" $?
+
+# shellcheck disable=SC2016 # the workflow expression is literal text
+grep -qF "RELEASE_CUT: \${{ needs.scope.outputs.baseline_cut == 'true'" "$REPO_DIR/.github/workflows/ci-checks.yml"
+check "the compatibility check takes the baseline verdict, not the crash fallback" $?
 
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
