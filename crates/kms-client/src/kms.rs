@@ -2424,6 +2424,7 @@ mod tests {
         assert!(enforce_release_policy(&policy, &verification_result, false).is_err());
     }
 
+    #[cfg(feature = "mock-attestation")]
     fn real_uptodate_result_and_policy(
         statuses: &[&str],
         ack: Option<&str>,
