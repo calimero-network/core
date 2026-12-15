@@ -54,6 +54,10 @@
 //!   response  0x03 || Noise message 2 (e, ee, se; payload as above)
 //!             every request of the session carries the caller's key (`PeerKey`)
 //!
+//! renewal     inside a live session, an ordinary request: inner POST /sealed/renew,
+//!             body = the handshake request body, answered inside the session with
+//!             the handshake reply (once per session, in its last minutes)
+//!
 //! exchange    POST /sealed
 //!   header    0x02 || session_id(16) || request_id (u64 BE; from 1, each used once)
 //!   request   header || AES-256-GCM(req key, nonce = request_id || 0u32, aad = header, inner)
@@ -118,6 +122,9 @@ pub const HANDSHAKE_PATH: &str = "/sealed/handshake";
 pub const SEALED_PATH: &str = "/sealed";
 /// Content type of every sealed body.
 pub const SEALED_CONTENT_TYPE: &str = "application/vnd.calimero.sealed";
+/// The inner route a session renews itself at: a request sealed in it, whose
+/// body is a handshake request, answered inside it with the handshake reply.
+pub const RENEW_PATH: &str = "/sealed/renew";
 
 /// The inner header a client puts on a request it sends again in a new
 /// session after the node answered `unknown_session`, which travels in the
@@ -187,6 +194,11 @@ const IDENTIFIED_HANDSHAKE_BURST: f64 = 100.0;
 /// with no cookie is answered with one before any work is done. Half leaves a
 /// sign-in rush of that size no extra round trip.
 const COOKIE_LOAD_SHARE: f64 = 0.5;
+/// The share of the anonymous handshake rate (burst likewise) that in-session
+/// renewals are answered at, node-wide, in a bucket of their own: each is one
+/// Diffie-Hellman, at most once per live session, and none draws on the
+/// anonymous bucket, so a handshake flood does not stop sessions renewing.
+const RENEWAL_SHARE: f64 = 0.5;
 /// Peer proofs, and cookies, remembered at once (each set apart), each until it
 /// is too old to verify: a proof relayed again is charged as anonymous, a cookie
 /// sent again is answered with a fresh one. Only valid ones are remembered; past
@@ -271,6 +283,10 @@ pub struct SealedTransport {
     sessions: Mutex<Sessions>,
     handshakes: Mutex<HandshakeLimit>,
     identified_handshakes: Mutex<HandshakeLimit>,
+    renewals: Mutex<HandshakeLimit>,
+    /// A test of a node that does not know [`RENEW_PATH`].
+    #[cfg(test)]
+    without_renewal: bool,
     peer_proof: Option<PeerProofKey>,
     /// Peer proofs already spent, each with the second it expires.
     seen_peer_proofs: Mutex<HashMap<[u8; 32], u64>>,
@@ -331,6 +347,19 @@ impl SealedTransport {
                 IDENTIFIED_HANDSHAKE_BURST,
                 Instant::now(),
             )),
+            renewals: Mutex::new(HandshakeLimit::full(
+                RENEWAL_SHARE
+                    * options
+                        .handshakes_per_second
+                        .map_or(HANDSHAKES_PER_SECOND, f64::from),
+                RENEWAL_SHARE
+                    * options
+                        .handshakes_per_second
+                        .map_or(HANDSHAKE_BURST, |r| 2.0 * f64::from(r)),
+                Instant::now(),
+            )),
+            #[cfg(test)]
+            without_renewal: false,
             peer_proof: options.peer_proof.clone(),
             seen_peer_proofs: Mutex::default(),
             cookie_key: CookieKey::random(),
@@ -490,6 +519,13 @@ impl SealedTransport {
         Err(Admission::Busy)
     }
 
+    fn serves_renewal(&self) -> bool {
+        #[cfg(test)]
+        return !self.without_renewal;
+        #[cfg(not(test))]
+        true
+    }
+
     fn refuse(&self, refusal: &Refusal) {
         debug!(code = refusal.code, "refused a sealed request");
         let _previous = self.metrics.refusals.fetch_add(1, Ordering::Relaxed);
@@ -588,6 +624,8 @@ impl HandshakeLimit {
 #[derive(Debug, Default)]
 pub struct SealedMetrics {
     pub handshakes: AtomicU64,
+    /// Sessions renewed inside themselves.
+    pub renewals: AtomicU64,
     pub requests: AtomicU64,
     pub refusals: AtomicU64,
     /// Handshakes answered with a cookie to send again, not counted as refusals.
@@ -670,7 +708,7 @@ async fn handshake(transport: &SealedTransport, request: Request) -> Result<Resp
     let body = to_bytes(request.into_body(), IDENTIFIED_HANDSHAKE_LEN)
         .await
         .map_err(|_| malformed())?;
-    let (&[version], rest) = body.split_first_chunk::<1>().ok_or_else(malformed)?;
+    let (&[version], _) = body.split_first_chunk::<1>().ok_or_else(malformed)?;
     let identified = version == IDENTIFIED_VERSION;
     let proven = identified && transport.proves_peer(proof.as_deref(), &body);
     let busy = Refusal {
@@ -707,6 +745,19 @@ async fn handshake(transport: &SealedTransport, request: Request) -> Result<Resp
             }
         }
     }
+    let sealed = answer_handshake(transport, &body, proven)?;
+    let _previous = transport.metrics.handshakes.fetch_add(1, Ordering::Relaxed);
+    Ok(sealed_response(Body::from(sealed)))
+}
+
+/// Whether `body` is an identified handshake request, and its Noise message 1,
+/// once its version, length and transport key are right.
+fn parse_handshake<'a>(
+    transport: &SealedTransport,
+    body: &'a [u8],
+) -> Result<(bool, &'a [u8]), Refusal> {
+    let (&[version], rest) = body.split_first_chunk::<1>().ok_or_else(malformed)?;
+    let identified = version == IDENTIFIED_VERSION;
     if !identified {
         check_version(version)?;
     }
@@ -729,15 +780,32 @@ async fn handshake(transport: &SealedTransport, request: Request) -> Result<Resp
                       attest again for the current one",
         });
     }
+    Ok((identified, message_1))
+}
+
+/// Answer the handshake request `body`, whatever bucket it was charged to:
+/// open the session it asks for and return the reply.
+fn answer_handshake(
+    transport: &SealedTransport,
+    body: &[u8],
+    proven: bool,
+) -> Result<Vec<u8>, Refusal> {
+    let (identified, message_1) = parse_handshake(transport, body)?;
 
     let mut session_id: SessionId = [0; SESSION_ID_LEN];
     UnwrapErr(SysRng).fill_bytes(&mut session_id);
+    let lifetime = transport.sessions().lifetime();
     let (message_2, keys, peer) = if identified {
-        let (message_2, keys, peer) =
-            crate::session::respond_identified(&transport.secret, message_1, &session_id)?;
+        let (message_2, keys, peer) = crate::session::respond_identified(
+            &transport.secret,
+            message_1,
+            &session_id,
+            lifetime,
+        )?;
         (message_2, keys, Some(peer))
     } else {
-        let (message_2, keys) = crate::session::respond(&transport.secret, message_1, &session_id)?;
+        let (message_2, keys) =
+            crate::session::respond(&transport.secret, message_1, &session_id, lifetime)?;
         (message_2, keys, None)
     };
     {
@@ -745,12 +813,15 @@ async fn handshake(transport: &SealedTransport, request: Request) -> Result<Resp
         sessions.insert(session_id, keys, peer, proven, Instant::now());
         transport.record_session_count(&sessions);
     }
-    let _previous = transport.metrics.handshakes.fetch_add(1, Ordering::Relaxed);
 
     let mut sealed = Vec::with_capacity(1 + message_2.len());
-    sealed.push(version);
+    sealed.push(if identified {
+        IDENTIFIED_VERSION
+    } else {
+        VERSION
+    });
     sealed.extend_from_slice(&message_2);
-    Ok(sealed_response(Body::from(sealed)))
+    Ok(sealed)
 }
 
 async fn open_and_dispatch(
@@ -775,6 +846,21 @@ async fn open_and_dispatch(
     claim_resent(transport, &mut head)?;
 
     let frames = FrameSealer::new(&keys, envelope.header, envelope.request_id);
+    if transport.serves_renewal() && head.method == "POST" && head.path == RENEW_PATH {
+        let reply = renew(
+            transport,
+            &envelope.session_id,
+            &sealed[plaintext.start + body_start..plaintext.end],
+        );
+        let response = match reply {
+            Ok(reply) => Response::new(Body::from(reply)),
+            Err(refusal) => {
+                transport.refuse(&refusal);
+                refusal.into_response()
+            }
+        };
+        return Ok(seal_response(frames, response, expires));
+    }
     if head
         .headers
         .iter()
@@ -817,6 +903,53 @@ async fn open_and_dispatch(
 
     let response = next.run(inner).await;
     Ok(seal_response(frames, response, expires))
+}
+
+/// Renew `session`, which sent `body` as a handshake request from inside
+/// itself: the reply is the handshake reply, to go back inside the same
+/// session. The new session comes from that handshake alone, with fresh
+/// ephemeral keys on both sides; nothing of `session` or its keys goes into it
+/// and the node keeps no link between the two, only that `session` renewed.
+fn renew(
+    transport: &SealedTransport,
+    session: &SessionId,
+    body: &[u8],
+) -> Result<Vec<u8>, Refusal> {
+    let now = Instant::now();
+    // Everything a bad request fails on comes before anything is spent.
+    let (identified, _) = parse_handshake(transport, body)?;
+    if identified {
+        return Err(malformed());
+    }
+    // Cheap, so a session not due costs no Diffie-Hellman; the low-order check
+    // (one) comes in `respond`, after the claim and the charge.
+    transport.sessions().renewable(session, now)?;
+    {
+        // One lock claims the session's renewal and charges the budget, so
+        // concurrent renewals of one session spend one token between them.
+        let mut sessions = transport.sessions();
+        sessions.renew(session, now)?;
+        let admitted = transport
+            .renewals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .admit(now);
+        if !admitted {
+            sessions.unrenew(session);
+            return Err(Refusal {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "busy",
+                message: "too many sessions are renewing; open a new one",
+            });
+        }
+    }
+    // A handshake that does not open leaves the renewal claimed: one bad
+    // handshake spends one token, and the session falls back to a new one.
+    let reply = answer_handshake(transport, body, false);
+    if reply.is_ok() {
+        let _previous = transport.metrics.renewals.fetch_add(1, Ordering::Relaxed);
+    }
+    reply
 }
 
 /// If `head` resends a request ([`RESEND_OF_HEADER`]), claim the original so
@@ -1328,6 +1461,9 @@ fn header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod renewal_tests;
 
 #[cfg(test)]
 mod tests {

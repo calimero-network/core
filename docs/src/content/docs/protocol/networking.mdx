@@ -36,6 +36,24 @@ binds, and only the attested process can open it.
   knows the node's static key in advance (from the quote), and both sides'
   ephemeral keys make the session keys. The reply carries a session id and its
   lifetime.
+- **Renewal.** A session about to lapse renews itself inside itself: the
+  client seals a fresh NK handshake request as an ordinary request to the inner
+  route `/sealed/renew` and gets the handshake reply back inside the same
+  session. The new session's keys come from that fresh handshake alone, never
+  from the old session's. It draws on a renewal budget apart from the anonymous
+  handshake bucket, each session renews once, and only in the last 5 minutes of
+  its life, so a client cannot mint a chain of sessions faster than the clock.
+  The old session is not shortened: it ends at its own end, at most 5 minutes
+  later. A refused
+  renewal, or a node that does not know the route (an older one answers it as
+  any unknown route), falls back to a handshake, which an older client uses
+  throughout; so does a reply lost on the way. The node keeps no link between the two sessions, only that the
+  old one renewed, in memory until it ends. The one difference from a
+  handshake: the promise is that the node never learns who you are, and linking
+  a renewal to the session it came from is accepted. The node can tell that a
+  renewed session continues the old one, since the renewal arrives inside it,
+  but keeps only an in-memory flag on the old session; the client still proves
+  no identity and the operator outside the TD sees an ordinary sealed request.
 - **Exchange.** The client wraps a whole HTTP request — method, path, headers
   (the bearer token among them), body — seals it under the session's request
   key and posts it to `/sealed`. Each request carries an id its session
@@ -57,6 +75,7 @@ binds, and only the attested process can open it.
 | Idle session kept | 10 minutes |
 | Sessions held | 16 384 anonymous and 4096 identified (proven peers), apart; past that, one session is dropped and its client opens another: one never used, else a young one (under 5 minutes old) while young ones fill a quarter of the table, else the least recently used, so a flood of handshakes displaces its own sessions before established ones |
 | Handshakes | 100 a second (burst 200) anonymous, 50 (burst 100) identified with a peer proof |
+| Renewals | half the anonymous handshake rate (50 a second, burst 100, by default), their own budget; once per session, in its last 5 minutes |
 | Replay window | 4096 request ids per session; ids below the window are refused too |
 | Largest sealed request | 64 MiB; 256 MiB of sealed bodies in flight per node |
 | Response frame | at most 64 KiB of data |
@@ -104,6 +123,10 @@ exchange    POST /sealed   (content type application/vnd.calimero.sealed)
   request   header || AES-256-GCM(req key, nonce = request_id || 0u32, aad = header, inner)
   response  frames: u32 BE length || AES-256-GCM(resp key, nonce = request_id || index, aad = header, kind || data)
   inner     u32 BE head length || head (JSON) || body
+renewal     inside a live session, an ordinary request: inner POST /sealed/renew, body = the
+            handshake request body (0x02 || transport_pk || Noise NK message 1), answered
+            inside it with the handshake reply; 409 already_renewed, 429 renewal_too_early,
+            503 busy, or 404 from a node that predates it, and the client then handshakes
 resend      after a 409 unknown_session, once, in a new session, with the inner header
             x-calimero-sealed-resend-of: hex(session_id) "." request_id "." hex(AES-256-GCM tag
             of nothing, old req key, nonce = request_id || 0xFFFFFFFF,

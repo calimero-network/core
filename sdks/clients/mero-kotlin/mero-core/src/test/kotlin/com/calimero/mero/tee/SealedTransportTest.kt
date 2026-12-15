@@ -216,6 +216,60 @@ class SealedTransportTest {
         assertNull(resendOf(node.requests[3].first))
     }
 
+    private fun JsonObject.text(key: String) = getValue(key).jsonPrimitive.content
+
+    private fun JsonObject.headerCount() = getValue("headers").jsonArray.size
+
+    private fun paths(node: StandInNode) = node.requests.map { it.first.text("path") }
+
+    @Test
+    fun `renews a session from inside itself without another handshake`() {
+        val node = StandInNode { _, _ -> ok() }
+        // A 60 s session is due for renewal as soon as it opens, so its second request renews it.
+        node.lifetimeSecs = 60
+        val sealed = SealedTransport(base, node.transportKey, FakeNet(node::handle).client)
+
+        repeat(3) { get(sealed.client, "/admin-api/health").close() }
+
+        val health = "/admin-api/health"
+        assertEquals(listOf(health, RENEW_PATH, health, RENEW_PATH, health), paths(node))
+        assertEquals("POST", node.requests[1].first.text("method"))
+        assertEquals(0, node.requests[1].first.headerCount())
+        assertEquals(1, node.handshakes)
+    }
+
+    @Test
+    fun `falls back to the anonymous handshake when the renewal is refused`() {
+        val node = StandInNode { _, _ -> ok("\"fine\"") }
+        node.refusesRenewal = true
+        node.lifetimeSecs = 60
+        val sealed = SealedTransport(base, node.transportKey, FakeNet(node::handle).client)
+
+        get(sealed.client, "/admin-api/health").close()
+        val response = get(sealed.client, "/admin-api/health")
+
+        assertEquals("\"fine\"", response.body!!.string())
+        val health = "/admin-api/health"
+        assertEquals(listOf(health, RENEW_PATH, health), paths(node))
+        assertEquals(2, node.handshakes)
+    }
+
+    @Test
+    fun `falls back to the anonymous handshake when the renewal reply is garbage`() {
+        val node = StandInNode { _, _ -> ok("\"fine\"") }
+        node.garbageRenewal = true
+        node.lifetimeSecs = 60
+        val sealed = SealedTransport(base, node.transportKey, FakeNet(node::handle).client)
+
+        get(sealed.client, "/admin-api/health").close()
+        val response = get(sealed.client, "/admin-api/health")
+
+        assertEquals("\"fine\"", response.body!!.string())
+        val health = "/admin-api/health"
+        assertEquals(listOf(health, RENEW_PATH, health), paths(node))
+        assertEquals(2, node.handshakes)
+    }
+
     @Test
     fun `does not send a request again once its session may have lapsed`() {
         val node = StandInNode { _, _ -> ok() }

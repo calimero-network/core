@@ -17,6 +17,8 @@
 //!   request   header || AES-256-GCM(req key, nonce = request_id || 0u32, aad = header, inner)
 //!   response  frames: u32 BE length || AES-256-GCM(resp key, nonce = request_id || index, aad = header, kind || data)
 //!   inner     u32 BE head length || head (JSON) || body
+//! renewal     inner POST /sealed/renew in a live session, body = a handshake
+//!             request, answered inside it with the handshake reply
 //! resend      after a `409 unknown_session` (in the clear, so possibly forged), the
 //!             client sends the request once more in a new session with the inner
 //!             header x-calimero-sealed-resend-of: hex(session_id) "." request_id "."

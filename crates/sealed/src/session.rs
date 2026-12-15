@@ -33,6 +33,9 @@ pub(crate) const SESSION_ID_LEN: usize = 16;
 /// secrecy window: once a session is gone, nothing on the node can open what
 /// was sent in it, including the transport key.
 pub const SESSION_LIFETIME: Duration = Duration::from_secs(60 * 60);
+/// How long before a session's end it may renew itself inside itself: earlier
+/// is refused, so a client cannot mint a chain of sessions faster than the clock.
+const RENEW_WINDOW: Duration = Duration::from_secs(5 * 60);
 /// How long an unused session's keys are kept.
 const SESSION_IDLE: Duration = Duration::from_secs(10 * 60);
 /// Anonymous (NK) sessions held at once. Opening one needs no credential, so
@@ -85,24 +88,17 @@ pub(crate) fn respond(
     transport_secret: &[u8; 32],
     message_1: &[u8],
     session_id: &SessionId,
+    lifetime: Duration,
 ) -> Result<(Vec<u8>, SessionKeys), Refusal> {
     // A low-order ephemeral key makes every Diffie-Hellman with it zero, keys
     // anybody can compute. Only the client that sent one could exploit that, but
     // there is no reason to open a session on it.
-    let client_ephemeral = message_1.first_chunk::<32>().ok_or_else(malformed)?;
-    let shared = Zeroizing::new(
-        MontgomeryPoint(*client_ephemeral)
-            .mul_clamped(*transport_secret)
-            .0,
-    );
-    if is_zero(&shared) {
-        return Err(malformed());
-    }
+    check_ephemeral(transport_secret, message_1)?;
     let handshake = builder()
         .and_then(|b| b.local_private_key(transport_secret.as_slice()))
         .and_then(snow::Builder::build_responder)
         .map_err(|_| undecryptable())?;
-    respond_with(handshake, message_1, session_id)
+    respond_with(handshake, message_1, session_id, lifetime)
 }
 
 /// [`respond`] for an identified session (Noise IK): also returns the static
@@ -111,6 +107,7 @@ pub(crate) fn respond_identified(
     transport_secret: &[u8; 32],
     message_1: &[u8],
     session_id: &SessionId,
+    lifetime: Duration,
 ) -> Result<(Vec<u8>, SessionKeys, [u8; 32]), Refusal> {
     let client_ephemeral = message_1.first_chunk::<32>().ok_or_else(malformed)?;
     if low_order(client_ephemeral, transport_secret) {
@@ -140,8 +137,17 @@ pub(crate) fn respond_identified(
     if low_order(&peer, transport_secret) {
         return Err(malformed());
     }
-    let (message_2, keys) = write_message_2(handshake, session_id)?;
+    let (message_2, keys) = write_message_2(handshake, session_id, lifetime)?;
     Ok((message_2, keys, peer))
+}
+
+/// Refuse a message 1 whose ephemeral key is a low-order point.
+pub(crate) fn check_ephemeral(secret: &[u8; 32], message_1: &[u8]) -> Result<(), Refusal> {
+    let ephemeral = message_1.first_chunk::<32>().ok_or_else(malformed)?;
+    if low_order(ephemeral, secret) {
+        return Err(malformed());
+    }
+    Ok(())
 }
 
 fn low_order(public: &[u8; 32], secret: &[u8; 32]) -> bool {
@@ -170,6 +176,7 @@ pub(crate) fn respond_with(
     mut handshake: snow::HandshakeState,
     message_1: &[u8],
     session_id: &SessionId,
+    lifetime: Duration,
 ) -> Result<(Vec<u8>, SessionKeys), Refusal> {
     let mut payload = [0u8; MESSAGE_1_LEN];
     let payload_len = handshake
@@ -180,7 +187,7 @@ pub(crate) fn respond_with(
     if payload_len != 0 {
         return Err(malformed());
     }
-    write_message_2(handshake, session_id)
+    write_message_2(handshake, session_id, lifetime)
 }
 
 /// Message 2, whose payload hands the caller its session id and lifetime, and
@@ -188,8 +195,9 @@ pub(crate) fn respond_with(
 fn write_message_2(
     mut handshake: snow::HandshakeState,
     session_id: &SessionId,
+    lifetime: Duration,
 ) -> Result<(Vec<u8>, SessionKeys), Refusal> {
-    let lifetime = u32::try_from(SESSION_LIFETIME.as_secs()).unwrap_or(u32::MAX);
+    let lifetime = u32::try_from(lifetime.as_secs()).unwrap_or(u32::MAX);
     let mut payload = [0u8; SESSION_ID_LEN + 4];
     payload[..SESSION_ID_LEN].copy_from_slice(session_id);
     payload[SESSION_ID_LEN..].copy_from_slice(&lifetime.to_be_bytes());
@@ -218,6 +226,9 @@ struct Session {
     idle_until: Instant,
     /// Whether a request has opened under this session.
     used: bool,
+    /// Whether this session has renewed itself: it may once, and the node
+    /// keeps nothing else of the session it became (no id, no link).
+    renewed: bool,
     seen: ReplayWindow,
 }
 
@@ -233,6 +244,8 @@ pub(crate) struct Sessions {
     identified: HashMap<SessionId, Session>,
     /// [`MAX_SESSIONS`], smaller in a test.
     anonymous_cap: usize,
+    /// [`SESSION_LIFETIME`], shorter in a test.
+    lifetime: Duration,
     /// Sessions dropped before their lifetime ended that had carried a
     /// request: the highest request id each admitted, until its lifetime would
     /// have ended. What [`Sessions::claim_resent`] reads for a session gone.
@@ -248,6 +261,14 @@ struct Gone {
 /// Dropped sessions remembered at once ([`Sessions::gone`]); past this the
 /// one whose lifetime ends first is forgotten.
 const MAX_GONE: usize = MAX_SESSIONS + MAX_IDENTIFIED_SESSIONS;
+
+fn not_renewable(message: &'static str) -> Refusal {
+    Refusal {
+        status: axum::http::StatusCode::CONFLICT,
+        code: "not_renewable",
+        message,
+    }
+}
 
 /// The refusal of a resend whose original the node may have run.
 fn may_have_run() -> Refusal {
@@ -304,6 +325,7 @@ impl Default for Sessions {
             anonymous: HashMap::new(),
             identified: HashMap::new(),
             anonymous_cap: MAX_SESSIONS,
+            lifetime: SESSION_LIFETIME,
             gone: HashMap::new(),
         }
     }
@@ -316,6 +338,19 @@ impl Sessions {
             anonymous_cap,
             ..Self::default()
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_lifetime(lifetime: Duration) -> Self {
+        Self {
+            lifetime,
+            ..Self::default()
+        }
+    }
+
+    /// How long a session opened now lives.
+    pub fn lifetime(&self) -> Duration {
+        self.lifetime
     }
 
     pub fn insert(
@@ -347,9 +382,10 @@ impl Sessions {
                 keys,
                 created: now,
                 peer,
-                expires: now + SESSION_LIFETIME,
+                expires: now + self.lifetime,
                 idle_until: now + SESSION_IDLE,
                 used: false,
+                renewed: false,
                 seen: ReplayWindow::default(),
             },
         );
@@ -391,6 +427,55 @@ impl Sessions {
         session.idle_until = now + SESSION_IDLE;
         session.used = true;
         Ok(())
+    }
+
+    /// The live anonymous session `id`, if it may renew now: it has not, and
+    /// its end is within [`RENEW_WINDOW`].
+    fn due(&mut self, id: &SessionId, now: Instant) -> Result<&mut Session, Refusal> {
+        let session = self.live(id, now)?;
+        if session.peer.is_some() {
+            return Err(not_renewable("a peer's session does not renew itself"));
+        }
+        if session.renewed {
+            return Err(Refusal {
+                status: axum::http::StatusCode::CONFLICT,
+                code: "already_renewed",
+                message: "this session has renewed once; open a new one",
+            });
+        }
+        if session.expires > now + RENEW_WINDOW {
+            return Err(Refusal {
+                status: axum::http::StatusCode::TOO_MANY_REQUESTS,
+                code: "renewal_too_early",
+                message: "a session renews only near its end",
+            });
+        }
+        Ok(session)
+    }
+
+    /// Claim `id`'s one renewal, which ends nothing: the session lives to its
+    /// own end, as after any handshake.
+    pub fn renew(&mut self, id: &SessionId, now: Instant) -> Result<(), Refusal> {
+        self.due(id, now)?.renewed = true;
+        Ok(())
+    }
+
+    /// Whether `id` may renew now. Claims nothing, though it drops the session if it has ended.
+    pub fn renewable(&mut self, id: &SessionId, now: Instant) -> Result<(), Refusal> {
+        self.due(id, now).map(|_| ())
+    }
+
+    /// Give `id` back the renewal [`Sessions::renew`] claimed, when the budget
+    /// refused it.
+    pub fn unrenew(&mut self, id: &SessionId) {
+        let map = if self.identified.contains_key(id) {
+            &mut self.identified
+        } else {
+            &mut self.anonymous
+        };
+        if let Some(session) = map.get_mut(id) {
+            session.renewed = false;
+        }
     }
 
     /// Claim request `request_id` of session `original` for a resend of it in
@@ -500,7 +585,7 @@ mod tests {
 
     use zeroize::Zeroizing;
 
-    use super::{SessionId, SessionKeys, Sessions, MAX_SESSIONS};
+    use super::{SessionId, SessionKeys, Sessions, MAX_SESSIONS, RENEW_WINDOW};
 
     fn keys() -> SessionKeys {
         SessionKeys {
@@ -651,5 +736,32 @@ mod tests {
         assert_eq!(code(ran), "resent_request_may_have_run");
         assert_eq!(code(sessions.claim_resent(&original, 4, &[], later)), "ok");
         assert_eq!(code(sessions.claim_resent(&id(9), 1, &[], later)), "ok");
+    }
+
+    /// Renewing shortens nothing: the session still holds what it ran until
+    /// its own end, so a resend that names it is judged as it was before.
+    #[test]
+    fn a_renewed_session_lives_to_its_own_end() {
+        let start = Instant::now();
+        let lifetime = Duration::from_secs(8 * 60);
+        let mut sessions = Sessions::with_lifetime(lifetime);
+        let original = id(1);
+        sessions.insert(original, keys(), None, false, start);
+        sessions.admit(&original, 1, start).unwrap();
+
+        let renewed = start + lifetime - RENEW_WINDOW + Duration::from_secs(1);
+        sessions.admit(&original, 2, renewed).unwrap();
+        sessions.renew(&original, renewed).unwrap();
+        let late = start + lifetime - Duration::from_secs(1);
+        sessions.admit(&original, 3, late).unwrap();
+        assert!(sessions.keys(&original, late).is_ok());
+
+        let ran = sessions.claim_resent(&original, 3, &resend_proof(&original, 3), late);
+        assert_eq!(code(ran), "resent_request_may_have_run");
+        assert_eq!(
+            code(sessions.claim_resent(&original, 4, &resend_proof(&original, 4), late)),
+            "ok"
+        );
+        assert!(sessions.keys(&original, start + lifetime).is_err(), "ended");
     }
 }
