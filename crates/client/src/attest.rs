@@ -1915,6 +1915,18 @@ mod tests {
         }
     }
 
+    /// Peers and clients take no TCB list from a release, so only `UpToDate`
+    /// passes: `OutOfDate` is refused even from current collateral.
+    #[tokio::test]
+    async fn an_outofdate_quote_is_refused_by_the_default_policy() {
+        let mut result = checked_quote();
+        result.tcb_status = Some("OutOfDate".into());
+        let err = judge(&result, &pinned(&"00".repeat(48)), None)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("TcbNotAllowed"), "{err}");
+    }
+
     fn evidence() -> calimero_tee_attestation::KmsEvidence {
         calimero_tee_attestation::KmsEvidence {
             kms_host: "kms.internal:8080".into(),
