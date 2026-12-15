@@ -1448,8 +1448,8 @@ class CalimeroClientTest {
                         "GET" ->
                             json(
                                 200,
-                                """{"package":"com.x","origins":[{"package":"com.x","origin":"https://x.example","rpId":"x.example","addedBy":"acc-1",""" +
-                                    """"addedAt":"2026-11-05T10:00:00Z","served":false}]}""",
+                                """{"package":"com.x","items":[{"package":"com.x","origin":"https://x.example","rpId":"x.example","addedBy":"acc-1",""" +
+                                    """"addedAt":"2026-11-05T10:00:00Z","served":false}],"next":null}""",
                             )
                         "POST" ->
                             stepUp(
