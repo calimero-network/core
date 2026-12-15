@@ -101,6 +101,8 @@ private const val MAX_RETRY_AFTER_SECS = 5.0
 
 /** The opaque cookie a node under load hands out with its `503 busy` to an anonymous handshake; echoed on one resend. */
 internal const val HANDSHAKE_COOKIE_HEADER = "x-calimero-handshake-cookie"
+private const val MAX_COOKIE_LEN = 96
+private val COOKIE_SHAPE = Regex("^[0-9]+\\.[0-9a-f]{64}$")
 
 /**
  * The inner header that marks a resend after `unknown_session` and names the request it
@@ -363,10 +365,16 @@ class SealedTransport private constructor(
         }
         // A node under load answers 503 busy with a cookie: the same message goes again at once, once.
         val first = post(null)
-        val cookie = first.header(HANDSHAKE_COOKIE_HEADER)?.takeIf { first.code == 503 }
+        val cookie = first.header(HANDSHAKE_COOKIE_HEADER)?.takeIf { first.code == 503 && it.length <= MAX_COOKIE_LEN && COOKIE_SHAPE.matches(it) }
         if (cookie == null) return readHandshake(first, noise, sentAt)
         first.close()
-        return readHandshake(post(cookie), noise, sentAt)
+        val second =
+            try {
+                post(cookie)
+            } catch (e: IllegalArgumentException) {
+                throw SealedTransportException("The handshake cookie cannot be sent: ${e.message}", cause = e)
+            }
+        return readHandshake(second, noise, sentAt)
     }
 
     private fun readHandshake(

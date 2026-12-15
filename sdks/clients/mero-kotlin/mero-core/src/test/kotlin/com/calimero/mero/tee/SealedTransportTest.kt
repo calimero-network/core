@@ -27,6 +27,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+private val COOKIE = "7." + "ab".repeat(32)
+
 /** Port of mero-js `src/sealed/sealed.test.ts`, pinned to core's published vectors. */
 class SealedTransportTest {
     // Core's published vectors (`crates/server/src/sealed/tests.rs` and
@@ -308,13 +310,13 @@ class SealedTransportTest {
     @Test
     fun `answers a handshake cookie by sending the same handshake again with it`() {
         val node = StandInNode { _, _ -> ok() }
-        node.handshakeCookie = "opaque-cookie"
+        node.handshakeCookie = COOKIE
         val net = FakeNet(node::handle)
         val sealed = SealedTransport(base, node.transportKey, net.client)
 
         get(sealed.client, "/admin-api/health").use { assertEquals(200, it.code) }
 
-        assertEquals(listOf(null, "opaque-cookie"), node.handshakeCookies.toList())
+        assertEquals(listOf(null, COOKIE), node.handshakeCookies.toList())
         assertArrayEquals(net.bodies[0], net.bodies[1])
         assertEquals(listOf("$base$HANDSHAKE_PATH", "$base$HANDSHAKE_PATH", "$base$SEALED_PATH"), net.requests.toList())
     }
@@ -322,16 +324,29 @@ class SealedTransportTest {
     @Test
     fun `falls to the busy retry when the node refuses the cookie resend`() {
         val node = StandInNode { _, _ -> ok() }
-        node.handshakeCookie = "opaque-cookie"
+        node.handshakeCookie = COOKIE
         node.refuseCookieResend = true
         val net = FakeNet(node::handle)
         val sealed = SealedTransport(base, node.transportKey, net.client)
 
         get(sealed.client, "/admin-api/health").use { assertEquals(200, it.code) }
 
-        assertEquals(listOf(null, "opaque-cookie", null), node.handshakeCookies.toList())
+        assertEquals(listOf(null, COOKIE, null), node.handshakeCookies.toList())
         assertFalse(net.bodies[0].contentEquals(net.bodies[2]))
         assertEquals(1, node.handshakes)
+    }
+
+    @Test
+    fun `never echoes a cookie of the wrong shape or length`() {
+        for (bad in listOf("opaque-cookie", "12." + "A".repeat(64), "1." + "a".repeat(100))) {
+            val node = StandInNode { _, _ -> ok() }
+            node.handshakeCookie = bad
+            val sealed = SealedTransport(base, node.transportKey, FakeNet(node::handle).client)
+
+            get(sealed.client, "/admin-api/health").use { assertEquals(200, it.code) }
+
+            assertEquals(listOf<String?>(null, null), node.handshakeCookies.toList())
+        }
     }
 
     @Test
