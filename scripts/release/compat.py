@@ -16,11 +16,6 @@
         Which part of the version this line moves from `baseline`: major, or `minor
         or patch` (the branch decides: a freeze moves the minor, a hotfix the patch).
 
-    compat.py baseline [--newest TAG]
-        Exit 1 when TAG (the newest published version) is a final release from 1.0.0 on and
-        `baseline` is still null: promoting 1.0.0 does not set it, so the major-only rules
-        would stay off.
-
     compat.py cutover-pin [--newest TAG] [--published-fatal]
         Exit 1 when a `hard-cutover:` pin in .github/upgrade-from is refused: `baseline`
         is set and this line does not move the major. When TAG (the newest published
@@ -31,6 +26,11 @@
     compat.py cutovers FROM TO
         The hard-cutover breaks a move from build FROM to build TO crosses, one per
         line. Exit 4 when there is at least one (a flag day), 0 when there is none.
+
+    compat.py baseline [--newest TAG]
+        Exit 1 when TAG (the newest published version) is a final release from 1.0.0 on and
+        `baseline` is still null: promoting 1.0.0 does not set it, so the major-only rules
+        would stay off.
 
     compat.py notes FROM TO
         The breaks of every kind in (FROM, TO], as Markdown for a promotion PR.
@@ -148,13 +148,6 @@ def part(data: dict) -> str:
     return "major" if after else "minor or patch"
 
 
-def baseline_unset_problems(data: dict, newest: str) -> list[str]:
-    """Promoting 1.0.0 sets no baseline by itself: with a final release published and none set, the major-only rules are off."""
-    if newest and CLEAN_RE.match(newest) and key(newest) >= key("1.0.0") and data["baseline"] is None:
-        return [f"{newest} is published and compat.yaml has no baseline: set `baseline` to it (RELEASING.md, \"The compatibility promise\")"]
-    return []
-
-
 def baseline_pin_problems(data: dict) -> list[str]:
     """Why a `hard-cutover:` pin is refused: a baseline and no major move."""
     if data["baseline"] is not None and part(data) != "major":
@@ -209,6 +202,13 @@ def check(data: dict, upgrade_from: str, workspace: str) -> list[str]:
         if part(data) != "major" and major != base_major:
             problems.append(f"{data['version']} moves the major from {base}, but no break after {base} is declared")
     return problems
+
+
+def baseline_unset_problems(data: dict, newest: str) -> list[str]:
+    """Promoting 1.0.0 sets no baseline by itself: with a final release published and none set, the major-only rules are off."""
+    if newest and CLEAN_RE.match(newest) and key(newest) >= key("1.0.0") and data["baseline"] is None:
+        return [f"{newest} is published and compat.yaml has no baseline: set `baseline` to it (RELEASING.md, \"The compatibility promise\")"]
+    return []
 
 
 def crossed(data: dict, start: str, end: str, kinds=("hard-cutover",)) -> list[dict]:
