@@ -741,11 +741,18 @@ fn hand_over_package(
         return Err(BAD_HANDOVER_TARGET);
     }
     let generation = record.generation();
-    let message = package_handover_message(here, &package, &from, &to, generation);
+    let org = state.publisher_of_signer(&from).cloned();
+    let message = package_handover_message(
+        here,
+        &package,
+        &from,
+        &to,
+        generation,
+        org.as_deref().unwrap_or_default(),
+    );
     if !proof.proves(&from, &message) || !to_proof.proves(&to, &message) {
         return Err(BAD_HANDOVER_PROOF);
     }
-    let org = state.publisher_of_signer(&from).cloned();
     if let Some(org) = &org {
         if state
             .publisher_of_signer(&to)

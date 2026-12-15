@@ -635,6 +635,9 @@ pub(super) struct PackageHandover {
     cluster: String,
     signer_id: String,
     generation: u64,
+    /// The organization the new key is bound to, shown to its members only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    org: Option<String>,
 }
 
 fn handover_state(
@@ -650,6 +653,10 @@ fn handover_state(
             cluster: node.config.cluster.clone(),
             signer_id: record.signer_id.clone(),
             generation: record.generation(),
+            org: s
+                .publisher_of_signer(&record.signer_id)
+                .filter(|org| s.member_of(org, account))
+                .map(|org| org.to_string()),
         })
     })
 }

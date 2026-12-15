@@ -2378,9 +2378,9 @@ pub fn publisher_binding_message(
 }
 
 /// What a package's current signing key signs to hand the package to `to`: the cluster's name,
-/// the package, both keys and the handover's generation (how many the package has had), so a
-/// statement hands one package over once, on this cluster only, and is never replayed after
-/// the package moved on.
+/// the package, both keys, the handover's generation (how many the package has had) and the
+/// organization the new key is bound to (empty if none), so a statement hands one package over
+/// once, on this cluster only, to that binding, and is never replayed after the package moved on.
 #[must_use]
 pub fn package_handover_message(
     cluster: &str,
@@ -2388,8 +2388,9 @@ pub fn package_handover_message(
     from: &str,
     to: &str,
     generation: u64,
+    org: &str,
 ) -> Vec<u8> {
-    format!("calimero-package-handover/v1\n{cluster}\n{package}\n{from}\n{to}\n{generation}")
+    format!("calimero-package-handover/v1\n{cluster}\n{package}\n{from}\n{to}\n{generation}\n{org}")
         .into_bytes()
 }
 

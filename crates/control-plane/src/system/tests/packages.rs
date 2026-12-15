@@ -1869,12 +1869,24 @@ fn did(key: &ed25519_dalek::SigningKey) -> String {
 /// terms for `cluster`, and by the test key `to` names, carried by `actor`.
 fn handover(
     cluster: &str,
+    terms: (&str, &str, &str, u64),
+    signer: &ed25519_dalek::SigningKey,
+    actor: &str,
+) -> SystemCmd {
+    handover_in("", cluster, terms, signer, actor)
+}
+
+/// [`handover`] with the statement naming `org`, the organization the new key is bound to.
+fn handover_in(
+    org: &str,
+    cluster: &str,
     (package, from, to, generation): (&str, &str, &str, u64),
     signer: &ed25519_dalek::SigningKey,
     actor: &str,
 ) -> SystemCmd {
     use ed25519_dalek::Signer as _;
-    let message = crate::system::package_handover_message(cluster, package, from, to, generation);
+    let message =
+        crate::system::package_handover_message(cluster, package, from, to, generation, org);
     let proof = |k: &ed25519_dalek::SigningKey| crate::system::PublisherProof {
         public_key: calimero_identity::b64url(&k.verifying_key().to_bytes()),
         signature: calimero_identity::b64url(&k.sign(&message).to_bytes()),
@@ -2157,7 +2169,7 @@ fn a_handover_target_must_be_a_signing_key_that_takes_it() {
     refuse(&mut m, "a small-order key", cmd);
 
     // A key nobody asked: the old key signs for it, or a third key does.
-    let message = crate::system::package_handover_message(&here, "p", &did(&a), &did(&b), 0);
+    let message = crate::system::package_handover_message(&here, "p", &did(&a), &did(&b), 0, "");
     for (why, by) in [
         ("the old key signs for it", key(1)),
         ("a third key signs", key(7)),
@@ -2260,8 +2272,20 @@ fn a_handover_carries_the_publisher_binding_to_the_new_key() {
 
     let mut m = bound();
     assert_eq!(m.state.publisher_of_signer(&b), None);
+    for (why, org) in [("no organization", ""), ("another organization", "cust")] {
+        let before = serde_json::to_value(&m.state.packages.records["p"]).unwrap();
+        assert!(
+            m.run_unproven(handover_in(org, "test", ("p", &a, &b, 0), &ka, "pam"))
+                .is_err(),
+            "the new key consented to {why}, not the binding it receives"
+        );
+        assert_eq!(
+            serde_json::to_value(&m.state.packages.records["p"]).unwrap(),
+            before
+        );
+    }
     let _ok = m
-        .run_unproven(handover("test", ("p", &a, &b, 0), &ka, "pam"))
+        .run_unproven(handover_in("pub", "test", ("p", &a, &b, 0), &ka, "pam"))
         .unwrap();
     assert_eq!(m.state.publisher_of_signer(&b), Some(&"pub".to_owned()));
     assert_eq!(m.state.binding_generation(&b), 1);
@@ -2281,7 +2305,7 @@ fn a_handover_carries_the_publisher_binding_to_the_new_key() {
         .unwrap();
     let before = serde_json::to_value(&m.state.packages.records["p"]).unwrap();
     assert!(
-        m.run_unproven(handover("test", ("p", &a, &b, 0), &ka, "pam"))
+        m.run_unproven(handover_in("pub", "test", ("p", &a, &b, 0), &ka, "pam"))
             .is_err(),
         "the new key is another organization's publisher"
     );
@@ -2295,7 +2319,7 @@ fn a_handover_carries_the_publisher_binding_to_the_new_key() {
         .run_unproven(bind(&kb, &b, ("pub", "pub"), 0, "pam"))
         .unwrap();
     let _ok = m
-        .run_unproven(handover("test", ("p", &a, &b, 0), &ka, "pam"))
+        .run_unproven(handover_in("pub", "test", ("p", &a, &b, 0), &ka, "pam"))
         .unwrap();
     assert_eq!(
         m.state.binding_generation(&b),
