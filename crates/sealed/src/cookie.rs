@@ -64,6 +64,9 @@ impl CookieKey {
         if window > current || current - window > 1 {
             return None;
         }
+        if mac.len() != 2 * 32 {
+            return None;
+        }
         let mac: [u8; 32] = hex::decode(mac).ok()?.try_into().ok()?;
         hmac::verify(&self.key(), &Self::message(window, body), &mac).ok()?;
         Some((mac, (window + 2) * COOKIE_WINDOW_SECS))

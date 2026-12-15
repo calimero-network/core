@@ -440,43 +440,50 @@ impl SealedTransport {
     }
 
     /// Charges an anonymous handshake to the anonymous bucket. Under load it
-    /// first wants the cookie it asked this `body` for, spent here: without
-    /// one it is answered with a cookie, charged nothing, and no work is done.
+    /// first wants the cookie it asked this `body` for: without one it is
+    /// answered with a cookie, charged nothing, and no work is done.
     fn admit_anonymous(&self, cookie: Option<&str>, body: &[u8]) -> Result<(), Admission> {
-        let now_secs = unix_secs();
+        self.admit_anonymous_at(cookie, body, unix_secs(), Instant::now())
+    }
+
+    fn admit_anonymous_at(
+        &self,
+        cookie: Option<&str>,
+        body: &[u8],
+        now_secs: u64,
+        now: Instant,
+    ) -> Result<(), Admission> {
         let valid = cookie.and_then(|cookie| self.cookie_key.verify(cookie, body, now_secs));
         let mut limit = self
             .handshakes
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let now = Instant::now();
-        let under_load = limit.under_load(now);
-        let fresh = valid.filter(|(mac, _)| !self.cookie_seen(mac));
-        if under_load && fresh.is_none() {
-            return Err(Admission::Cookie(self.cookie_key.issue(now_secs, body)));
+        if !limit.under_load(now) {
+            return if limit.admit(now) {
+                Ok(())
+            } else {
+                Err(Admission::Busy)
+            };
         }
-        if !limit.admit(now) {
-            return Err(Admission::Busy);
+        // Remembered before the token is taken, so a full set refuses the
+        // cookie (a fresh one is asked for) instead of admitting it unremembered;
+        // forgotten again if the bucket is empty, so only admitted cookies stay.
+        let Some((mac, expires)) = valid else {
+            return Err(Admission::Cookie);
+        };
+        let cap = self.seen_cookies_cap;
+        if !spend(&self.seen_cookies, mac, expires, now_secs, cap) {
+            return Err(Admission::Cookie);
         }
-        // Remembered only once it has cost a token, so the set holds at most
-        // `seen_cookies_cap` entries however many cookies a flood collects.
-        if let Some((mac, expires)) = fresh.filter(|_| under_load) {
-            spend(
-                &self.seen_cookies,
-                mac,
-                expires,
-                now_secs,
-                self.seen_cookies_cap,
-            );
+        if limit.admit(now) {
+            return Ok(());
         }
-        Ok(())
-    }
-
-    fn cookie_seen(&self, mac: &[u8; 32]) -> bool {
-        self.seen_cookies
+        let _forgotten = self
+            .seen_cookies
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .contains_key(mac)
+            .remove(&mac);
+        Err(Admission::Busy)
     }
 
     fn refuse(&self, refusal: &Refusal) {
@@ -502,8 +509,8 @@ fn cookie_cap(options: &SealedOptions) -> usize {
 enum Admission {
     /// The bucket is empty.
     Busy,
-    /// The node is under load: send this cookie with the same handshake again.
-    Cookie(String),
+    /// The node is under load: ask for a cookie with the same handshake again.
+    Cookie,
 }
 
 /// Remembers the MAC until `expires` in `seen`, and whether it was new. Past
@@ -579,6 +586,8 @@ pub struct SealedMetrics {
     pub handshakes: AtomicU64,
     pub requests: AtomicU64,
     pub refusals: AtomicU64,
+    /// Handshakes answered with a cookie to send again, not counted as refusals.
+    pub cookie_replies: AtomicU64,
     pub sessions: AtomicU64,
 }
 
@@ -678,8 +687,12 @@ async fn handshake(transport: &SealedTransport, request: Request) -> Result<Resp
         match transport.admit_anonymous(cookie.as_deref(), &body) {
             Ok(()) => {}
             Err(Admission::Busy) => return Err(busy),
-            Err(Admission::Cookie(cookie)) => {
-                transport.refuse(&busy);
+            Err(Admission::Cookie) => {
+                let _previous = transport
+                    .metrics
+                    .cookie_replies
+                    .fetch_add(1, Ordering::Relaxed);
+                let cookie = transport.cookie_key.issue(unix_secs(), &body);
                 let mut response = busy.into_response();
                 if let Ok(value) = HeaderValue::from_str(&cookie) {
                     let _previous = response
@@ -1314,7 +1327,9 @@ fn header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{unix_secs, PeerProofKey, SealedOptions, SealedTransport};
+    use std::time::{Duration, Instant};
+
+    use super::{unix_secs, Admission, PeerProofKey, SealedOptions, SealedTransport};
 
     /// A peer proof counts once, under this cluster's key, while it is fresh:
     /// one a relay saw and sends again, one under another cluster's key and
@@ -1339,5 +1354,83 @@ mod tests {
 
         let keyless = SealedTransport::generate(&SealedOptions::default());
         assert!(!keyless.proves_peer(Some(&key.prove(now, body)), body));
+    }
+
+    /// A node with 20 handshakes a second (burst 40, load at 20 tokens) holding `tokens`.
+    fn node_holding(tokens: f64) -> SealedTransport {
+        let transport = SealedTransport::generate(&SealedOptions {
+            handshakes_per_second: Some(20),
+            ..SealedOptions::default()
+        });
+        transport.handshakes.lock().unwrap().tokens = tokens;
+        transport
+    }
+
+    fn tokens(transport: &SealedTransport) -> f64 {
+        transport.handshakes.lock().unwrap().tokens
+    }
+
+    /// Under load an uncookied handshake is answered with a cookie and costs
+    /// nothing; at the threshold the node asks for none.
+    #[test]
+    fn under_load_a_handshake_is_asked_for_a_cookie_and_costs_nothing() {
+        let transport = node_holding(5.0);
+        let now = Instant::now();
+        let asked = transport.admit_anonymous_at(None, b"body", 1_000, now);
+        assert!(matches!(asked, Err(Admission::Cookie)));
+        assert!((tokens(&transport) - 5.0).abs() < 0.5);
+
+        let transport = node_holding(20.0);
+        assert!(transport
+            .admit_anonymous_at(None, b"body", 1_000, Instant::now())
+            .is_ok());
+    }
+
+    /// A cookie from a window gone by is answered with a fresh one, through
+    /// the admission itself and not only the cookie's own check.
+    #[test]
+    fn an_expired_cookie_is_not_admitted_and_a_live_one_is() {
+        let transport = node_holding(5.0);
+        let now = Instant::now();
+        let cookie = transport.cookie_key.issue(1_000, b"body");
+        let late = transport.admit_anonymous_at(Some(&cookie), b"body", 1_025, now);
+        assert!(matches!(late, Err(Admission::Cookie)));
+        let in_time = transport.admit_anonymous_at(Some(&cookie), b"body", 1_010, now);
+        assert!(in_time.is_ok());
+    }
+
+    /// With the seen set full of live cookies a new cookie is refused, not
+    /// admitted unremembered, and costs no token; once the others have
+    /// expired it is admitted.
+    #[test]
+    fn a_full_seen_set_refuses_a_new_cookie_until_one_expires() {
+        let mut transport = node_holding(5.0);
+        transport.seen_cookies_cap = 1;
+        let now = Instant::now();
+        let first = transport.cookie_key.issue(1_000, b"one");
+        let second = transport.cookie_key.issue(1_000, b"two");
+        assert!(transport
+            .admit_anonymous_at(Some(&first), b"one", 1_000, now)
+            .is_ok());
+        let before = tokens(&transport);
+        let refused = transport.admit_anonymous_at(Some(&second), b"two", 1_001, now);
+        assert!(matches!(refused, Err(Admission::Cookie)));
+        assert!((tokens(&transport) - before).abs() < 0.5);
+        let later = transport.cookie_key.issue(1_030, b"two");
+        assert!(transport
+            .admit_anonymous_at(Some(&later), b"two", 1_030, now)
+            .is_ok());
+    }
+
+    /// A cookie refused `busy` for want of a token is not remembered.
+    #[test]
+    fn a_cookie_refused_busy_is_not_remembered() {
+        let transport = node_holding(0.5);
+        let now = Instant::now();
+        let cookie = transport.cookie_key.issue(1_000, b"body");
+        let refused = transport.admit_anonymous_at(Some(&cookie), b"body", 1_000, now);
+        assert!(matches!(refused, Err(Admission::Busy)));
+        assert!(transport.seen_cookies.lock().unwrap().is_empty());
+        let _later = now + Duration::from_secs(1);
     }
 }

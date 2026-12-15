@@ -753,9 +753,10 @@ async fn post_answering_cookie(http: &reqwest::Client, handshake: &Url, body: &[
     }
 }
 
-/// A node whose anonymous budget is 20 a second, burst 40, and 30
-/// handshakes already past it: under half its burst by half a second of
-/// refill, with ten tokens left.
+/// A node whose anonymous budget is 20 a second, burst 40, and 35
+/// handshakes already past it: under half its burst by three quarters of a
+/// second of refill, with five tokens left. The exact refill is pinned by
+/// the unit tests in `server.rs`, which set the clock.
 async fn node_under_load() -> (Url, Arc<SealedTransport>, reqwest::Client, Url) {
     let (url, transport, _h) = serve(SealedOptions {
         handshakes_per_second: Some(20),
@@ -764,7 +765,7 @@ async fn node_under_load() -> (Url, Arc<SealedTransport>, reqwest::Client, Url) 
     .await;
     let http = reqwest::Client::new();
     let handshake = url.join("sealed/handshake").unwrap();
-    for i in 0..30u8 {
+    for i in 0..35u8 {
         let mut body = garbage_handshake(&transport);
         body.push(i);
         assert_eq!(post_answering_cookie(&http, &handshake, &body).await, 400);
@@ -886,6 +887,16 @@ async fn a_cookie_refused_for_want_of_a_token_is_not_spent() {
             .0,
         400
     );
+}
+
+/// An identified handshake without the cluster's peer proof is anonymous
+/// whatever its version byte says: under load it is asked for a cookie.
+#[tokio::test]
+async fn an_unproven_identified_handshake_is_asked_for_a_cookie_under_load() {
+    let (_url, transport, http, handshake) = node_under_load().await;
+    let body = [&[3u8][..], &transport.public_key(), &[0u8; 96]].concat();
+    let (status, cookie) = post_handshake(&http, &handshake, &body, None).await;
+    assert_eq!((status, cookie.is_some()), (503, true));
 }
 
 /// A cookie from a window gone by, or one that is no cookie at all, is

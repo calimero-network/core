@@ -880,3 +880,58 @@ mod pause_tests {
         assert!(spread.len() > 1, "no jitter: {spread:?}");
     }
 }
+
+#[cfg(test)]
+mod cookie_tests {
+    use std::sync::{Arc, Mutex};
+
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::post;
+    use axum::Router;
+
+    use super::*;
+
+    /// A handshake's bytes and the cookie it carried.
+    type Sent = Vec<(Vec<u8>, Option<String>)>;
+
+    const COOKIE: &str = "7.0000000000000000000000000000000000000000000000000000000000000000";
+
+    /// A node that answers every handshake `503` with a cookie asked again
+    /// once, not in a loop: the resend carries the same bytes and the cookie,
+    /// and its refusal is the `busy` the retries handle.
+    #[tokio::test]
+    async fn a_handshake_refused_again_after_its_cookie_is_busy() {
+        let seen: Arc<Mutex<Sent>> = Arc::default();
+        let log = Arc::clone(&seen);
+        let app = Router::new().route(
+            "/sealed/handshake",
+            post(move |headers: HeaderMap, body: Bytes| {
+                let log = Arc::clone(&log);
+                async move {
+                    let sent = headers
+                        .get(HANDSHAKE_COOKIE_HEADER)
+                        .map(|value| value.to_str().unwrap().to_owned());
+                    log.lock().unwrap().push((body.to_vec(), sent));
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        [(HANDSHAKE_COOKIE_HEADER, COOKIE)],
+                        "busy",
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let _server = tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let client = SealedTransport::with_key(url, reqwest::Client::new(), [5; 32]);
+        let err = client.handshake_once(&[5; 32]).await.unwrap_err();
+        assert_eq!(refusal_code(&err), None, "the node's body names no code");
+        assert_eq!(err.downcast_ref::<SealedRefusal>().unwrap().status, 503);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "one resend, not a loop");
+        assert_eq!(seen[0].1, None);
+        assert_eq!(seen[1].1.as_deref(), Some(COOKIE));
+        assert_eq!(seen[0].0, seen[1].0);
+    }
+}

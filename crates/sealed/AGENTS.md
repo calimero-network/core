@@ -72,20 +72,29 @@ The sealed transport (wire format v2) between clients and the node.
   answer cookies is refused earlier under load, from half the burst, not at
   empty. mero-js, mero-swift and mero-kotlin answer it too (mero-py uses this
   client); the node's CORS layer allows and exposes the header. Residual risk,
-  decided: a flooder that completes the cookie round trip for every
-  handshake, from many addresses, still spends the anonymous bucket and refuses
-  other clients' new sessions `busy`; the node sees no client address, and
-  proof of work is not asked of clients. What bounds it is that each handshake
-  costs the flooder a round trip and a token; per-source limits belong at the
-  operator's TLS front. A blind flood (what a script sending bytes does) no
-  longer drains the bucket below the threshold. Tests:
+  decided: the cookie proves a round trip, not an address. It is bound to
+  the handshake's bytes and not to a source, so one host can collect cookies
+  for many handshakes in parallel and use each, once, within 10 to 20 seconds.
+  A flooder that does this drains the anonymous bucket at its refill rate from
+  a single address, for about two cheap requests per token (the token and the
+  Diffie-Hellman it buys are the node's cost, not the flooder's), and other
+  clients' new sessions are then refused `busy`. The node sees no client
+  address and proof of work is not asked of clients, so this stays: per-address
+  limits belong at the operator's TLS front. What the cookie does is turn a
+  blind flood (bytes sent without reading answers, what a script does) from
+  draining the bucket into leaving it half full for clients that answer. Tests:
   `a_flood_of_anonymous_handshakes_leaves_an_honest_client_its_session`,
   `below_its_load_threshold_a_node_asks_for_no_cookie`,
   `under_load_a_handshake_without_a_cookie_is_answered_with_one_and_costs_nothing`,
   `a_cookie_is_bound_to_its_handshake_and_spent_by_it`,
   `an_expired_or_forged_cookie_is_answered_with_a_fresh_one`,
   `a_cookie_refused_for_want_of_a_token_is_not_spent`,
-  `a_client_answers_a_cookie_at_once`.
+  `a_client_answers_a_cookie_at_once`,
+  `an_unproven_identified_handshake_is_asked_for_a_cookie_under_load`,
+  `server::tests::a_full_seen_set_refuses_a_new_cookie_until_one_expires`,
+  `server::tests::an_expired_cookie_is_not_admitted_and_a_live_one_is`,
+  `client::cookie_tests::a_handshake_refused_again_after_its_cookie_is_busy`.
+  A cookie reply counts in `SealedMetrics::cookie_replies`, not in `refusals`.
 - **Which session a full table drops** (`session::displaced`): one that never
   carried a request first; then, while sessions younger than
   `ESTABLISHED_AFTER` (5 minutes) fill a quarter of the table (`YOUNG_SHARE`),
