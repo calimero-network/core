@@ -134,8 +134,15 @@ async fn an_organization_answers_its_members_in_pages() {
     assert_eq!(all["teams"].as_object().unwrap().len(), 3, "{all}");
     assert_eq!(all["members"].as_object().unwrap().len(), 2, "{all}");
     assert_eq!(all["next"], Value::Null, "{all}");
+    let caller = all["members"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(_, role)| **role == json!("owner"))
+        .map(|(k, _)| k.clone())
+        .unwrap();
 
-    // One member a page; every page holds all the teams.
+    // One member a page, plus the caller's own row; every page holds all the teams.
     let (mut members, mut after) = (Vec::new(), None::<String>);
     loop {
         let page = alice
@@ -146,8 +153,9 @@ async fn an_organization_answers_its_members_in_pages() {
             .unwrap();
         assert_eq!(page["teams"].as_object().unwrap().len(), 3, "{page}");
         let ids = page["members"].as_object().unwrap();
-        assert_eq!(ids.len(), 1, "{page}");
-        members.extend(ids.keys().cloned());
+        assert!((1..=2).contains(&ids.len()), "{page}");
+        assert!(ids.contains_key(&caller), "{page}");
+        members.extend(ids.keys().filter(|k| **k != caller).cloned());
         after = page["next"].as_str().map(str::to_owned);
         if after.is_none() {
             break;
@@ -159,6 +167,10 @@ async fn an_organization_answers_its_members_in_pages() {
         .keys()
         .cloned()
         .collect();
+    members.push(caller.clone());
+    members.sort();
+    let mut want = want;
+    want.sort();
     assert_eq!(members, want);
     let mut teams_seen: Vec<String> = all["teams"].as_object().unwrap().keys().cloned().collect();
     teams_seen.sort();
