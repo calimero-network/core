@@ -110,14 +110,13 @@ def sync_detailed(
 
      The current signing key's Ed25519 signature over the handover statement (`GET
     /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`:
-    it holds the key it takes), carried by anyone who may install packages (for a package whose key is
-    bound to an organization, by a holder of its `APPROVE_RELEASES`). Afterwards releases signed by `to`
-    are accepted and the old key's are not, and the package's pinned instances keep taking its updates
-    (crossing from the old key's releases to the new key's is red and needs the owner). Refused `403`
-    unless the current key signed it, `409` when it names the current key, a key that is not a
-    `did:key`, or a key bound to another organization than the old key. The new key takes over the old
-    key's publisher binding, and its signature names that organization. A package takes any number of
-    handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    it holds the key it takes), carried by anyone who may install packages. Afterwards releases signed
+    by `to` are accepted and the old key's are not, and the package's pinned instances keep taking its
+    updates (crossing from the old key's releases to the new key's is red and needs the owner). Refused
+    `403` unless the current key signed it, `409` when it names the current key, a key that is not a
+    `did:key`, or the development key. The new key is not bound to the old key's organization: an
+    organization admin binds it. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below
+    cluster version 1.0.2.
 
     **Who:** signed in (a session or an API key).
 
@@ -155,14 +154,13 @@ def sync(
 
      The current signing key's Ed25519 signature over the handover statement (`GET
     /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`:
-    it holds the key it takes), carried by anyone who may install packages (for a package whose key is
-    bound to an organization, by a holder of its `APPROVE_RELEASES`). Afterwards releases signed by `to`
-    are accepted and the old key's are not, and the package's pinned instances keep taking its updates
-    (crossing from the old key's releases to the new key's is red and needs the owner). Refused `403`
-    unless the current key signed it, `409` when it names the current key, a key that is not a
-    `did:key`, or a key bound to another organization than the old key. The new key takes over the old
-    key's publisher binding, and its signature names that organization. A package takes any number of
-    handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    it holds the key it takes), carried by anyone who may install packages. Afterwards releases signed
+    by `to` are accepted and the old key's are not, and the package's pinned instances keep taking its
+    updates (crossing from the old key's releases to the new key's is red and needs the owner). Refused
+    `403` unless the current key signed it, `409` when it names the current key, a key that is not a
+    `did:key`, or the development key. The new key is not bound to the old key's organization: an
+    organization admin binds it. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below
+    cluster version 1.0.2.
 
     **Who:** signed in (a session or an API key).
 
@@ -195,14 +193,13 @@ async def asyncio_detailed(
 
      The current signing key's Ed25519 signature over the handover statement (`GET
     /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`:
-    it holds the key it takes), carried by anyone who may install packages (for a package whose key is
-    bound to an organization, by a holder of its `APPROVE_RELEASES`). Afterwards releases signed by `to`
-    are accepted and the old key's are not, and the package's pinned instances keep taking its updates
-    (crossing from the old key's releases to the new key's is red and needs the owner). Refused `403`
-    unless the current key signed it, `409` when it names the current key, a key that is not a
-    `did:key`, or a key bound to another organization than the old key. The new key takes over the old
-    key's publisher binding, and its signature names that organization. A package takes any number of
-    handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    it holds the key it takes), carried by anyone who may install packages. Afterwards releases signed
+    by `to` are accepted and the old key's are not, and the package's pinned instances keep taking its
+    updates (crossing from the old key's releases to the new key's is red and needs the owner). Refused
+    `403` unless the current key signed it, `409` when it names the current key, a key that is not a
+    `did:key`, or the development key. The new key is not bound to the old key's organization: an
+    organization admin binds it. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below
+    cluster version 1.0.2.
 
     **Who:** signed in (a session or an API key).
 
@@ -238,14 +235,13 @@ async def asyncio(
 
      The current signing key's Ed25519 signature over the handover statement (`GET
     /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`:
-    it holds the key it takes), carried by anyone who may install packages (for a package whose key is
-    bound to an organization, by a holder of its `APPROVE_RELEASES`). Afterwards releases signed by `to`
-    are accepted and the old key's are not, and the package's pinned instances keep taking its updates
-    (crossing from the old key's releases to the new key's is red and needs the owner). Refused `403`
-    unless the current key signed it, `409` when it names the current key, a key that is not a
-    `did:key`, or a key bound to another organization than the old key. The new key takes over the old
-    key's publisher binding, and its signature names that organization. A package takes any number of
-    handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    it holds the key it takes), carried by anyone who may install packages. Afterwards releases signed
+    by `to` are accepted and the old key's are not, and the package's pinned instances keep taking its
+    updates (crossing from the old key's releases to the new key's is red and needs the owner). Refused
+    `403` unless the current key signed it, `409` when it names the current key, a key that is not a
+    `did:key`, or the development key. The new key is not bound to the old key's organization: an
+    organization admin binds it. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below
+    cluster version 1.0.2.
 
     **Who:** signed in (a session or an API key).
 

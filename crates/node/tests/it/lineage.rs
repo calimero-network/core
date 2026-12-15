@@ -738,7 +738,6 @@ async fn hand_over(
         &did(from),
         &did(to),
         state["generation"].as_u64().unwrap(),
-        state["org"].as_str().unwrap_or_default(),
     );
     owner
         .packages()

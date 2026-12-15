@@ -180,18 +180,13 @@ pub(super) const HANDOVER_FROM_DEV: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "a package signed with the development key is not handed over",
 );
-/// A handover to a key another organization already publishes through.
-const HANDOVER_TO_ANOTHER_PUBLISHER: Rejection = Rejection::new(
-    RejectionKind::Rejected,
-    "the new key is bound to another organization than the old key",
-);
 /// A handover whose proof is not the current key's signature over it.
 const BAD_HANDOVER_PROOF: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "the proof is not the current key's signature over this handover",
 );
 /// A binding by someone without `APPROVE_RELEASES` in the organization.
-pub(super) const NEEDS_APPROVE_RELEASES: Rejection = Rejection::new(
+const NEEDS_APPROVE_RELEASES: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "binding a publisher key needs APPROVE_RELEASES in the organization",
 );
@@ -757,31 +752,9 @@ fn hand_over_package(
         return Err(BAD_HANDOVER_TARGET);
     }
     let generation = record.generation();
-    let org = state.publisher_of_signer(&from).cloned();
-    if org
-        .as_deref()
-        .is_some_and(|org| !state.holds_approve_releases(org, &actor))
-    {
-        return Err(NEEDS_APPROVE_RELEASES);
-    }
-    let message = package_handover_message(
-        here,
-        &package,
-        &from,
-        &to,
-        generation,
-        org.as_deref().unwrap_or_default(),
-    );
+    let message = package_handover_message(here, &package, &from, &to, generation);
     if !proof.proves(&from, &message) || !to_proof.proves(&to, &message) {
         return Err(BAD_HANDOVER_PROOF);
-    }
-    if let Some(org) = &org {
-        if state
-            .publisher_of_signer(&to)
-            .is_some_and(|bound| bound != org)
-        {
-            return Err(HANDOVER_TO_ANOTHER_PUBLISHER);
-        }
     }
     let Some(record) = state.packages.records.get_mut(&package) else {
         // SAFETY: the record was read above and nothing removed it.
@@ -799,16 +772,6 @@ fn hand_over_package(
     }
     record.handovers = generation + 1;
     record.signer_id = to.clone();
-    if let Some(org) = org {
-        if state.publisher_of_signer(&to).is_none() {
-            let generation = state.binding_generation(&to) + 1;
-            let _was = state.packages.unbound_publishers.remove(&to);
-            let _prev = state
-                .packages
-                .publishers
-                .insert(to.clone(), PublisherBinding { org, generation });
-        }
-    }
     Ok(json!({ "package": package, "signer": to, "generation": generation + 1 }))
 }
 

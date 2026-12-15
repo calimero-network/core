@@ -204,15 +204,14 @@ Two paths move a pinned instance, one for each case.
 
 **A signed handover (a planned rotation).**
 The package's current key signs a statement that hands the package to a new key, and the new key signs the same statement to take it, so a handover to a key nobody holds, or to a point no signature verifies under, is refused.
-The statement is seven lines: `calimero-package-handover/v1`, this cluster's name, the package, the current key, the new key, the handover generation and the organization the old key is bound to (empty if none).
-`GET /packages/{package}/handover` answers the cluster, the current key, the generation and, to that organization's members only, the organization, so only they can have the statement signed for a bound package.
+The statement is six lines: `calimero-package-handover/v1`, this cluster's name, the package, the current key, the new key and the handover generation (`GET /packages/{package}/handover` answers the cluster, the current key and the generation).
 The statement names the cluster's name because the log holds no other identifier of it that every replica and every signer can read.
 Anyone who may install packages carries it: `POST /packages/{package}/handover { to, publicKey, signature, toPublicKey, toSignature }`.
 The log checks both signatures, so the statement needs no passkey of the publisher.
 Afterwards releases the new key signs are accepted and the old key's are refused, and every pinned instance of the package keeps taking its updates: it stays pinned to the package, and its record's signer becomes the new key at its next move.
 Crossing from a release the old key signed to one the new key signed is red, as below, so that first update needs its owner's approval.
-The publisher organization binding of the old key moves to the new key with the handover, so the package's manager does not fall back to its first installer; the new key's signature names that organization, so it consents to the binding it receives, and a new key already bound to another organization is refused.
-For a package whose key is bound to an organization the submitter must hold that organization's `APPROVE_RELEASES`, as binding a key does, so a departed member's key cannot move the binding to a fresh key; both keys' signatures are the authority otherwise.
+The handover moves the package, not the publisher organization binding: the new key starts unbound, like any new key, until an organization admin who holds `APPROVE_RELEASES` binds it (`POST /orgs/{org}/publishers`).
+Until then the package's manager falls back to its first installer, and a departed member's key that carries a handover binds nothing.
 A handover is refused below cluster version 1.0.2, and so is an import (`ImportHolder`) whose slice carries handover state; an import keeps the package's count at least at the one a removed package of that name left.
 A package signed with the development key is not handed over.
 The passkeys users made on the package's own host under earlier keys stay valid under the new key's frontend: users' site passkeys carry over, so a new key's holder serves the same sign-in as the old one.

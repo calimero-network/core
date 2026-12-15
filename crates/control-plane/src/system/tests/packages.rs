@@ -1869,24 +1869,12 @@ fn did(key: &ed25519_dalek::SigningKey) -> String {
 /// terms for `cluster`, and by the test key `to` names, carried by `actor`.
 fn handover(
     cluster: &str,
-    terms: (&str, &str, &str, u64),
-    signer: &ed25519_dalek::SigningKey,
-    actor: &str,
-) -> SystemCmd {
-    handover_in("", cluster, terms, signer, actor)
-}
-
-/// [`handover`] with the statement naming `org`, the organization the new key is bound to.
-fn handover_in(
-    org: &str,
-    cluster: &str,
     (package, from, to, generation): (&str, &str, &str, u64),
     signer: &ed25519_dalek::SigningKey,
     actor: &str,
 ) -> SystemCmd {
     use ed25519_dalek::Signer as _;
-    let message =
-        crate::system::package_handover_message(cluster, package, from, to, generation, org);
+    let message = crate::system::package_handover_message(cluster, package, from, to, generation);
     let proof = |k: &ed25519_dalek::SigningKey| crate::system::PublisherProof {
         public_key: calimero_identity::b64url(&k.verifying_key().to_bytes()),
         signature: calimero_identity::b64url(&k.sign(&message).to_bytes()),
@@ -1967,30 +1955,19 @@ fn a_handover_moves_a_package_and_its_pinned_instances_to_the_new_key() {
     assert_eq!(kv.lineage.as_ref().unwrap().floor, "1.3.0");
 }
 
-/// A handover is refused below the cluster version that brings it, from the development key, and
-/// for a bound package by anyone who does not hold its organization's release approvals.
+/// A handover is refused below the cluster version that brings it, and from the development key.
 #[test]
-fn a_handover_is_refused_below_its_version_from_the_dev_key_and_without_the_orgs_approval() {
+fn a_handover_is_refused_below_its_version_and_from_the_dev_key() {
     let (ka, a) = publisher_key(7);
     let (_kb, b) = publisher_key(8);
     let mut m = publishing(&a, "publisher");
-    let _ok = m
-        .run_unproven(bind(&ka, &a, ("pub", "pub"), 0, "pam"))
-        .unwrap();
-    let cmd = |actor: &str| handover_in("pub", "test", ("p", &a, &b, 0), &ka, actor);
     assert_eq!(
-        m.run_unproven(cmd("pam")).unwrap_err(),
+        m.run_unproven(handover("test", ("p", &a, &b, 0), &ka, "pam"))
+            .unwrap_err(),
         super::super::packages::HANDOVER_NOT_ACTIVE,
         "below the cluster version"
     );
-    *m.state.cluster_version = Some("1.0.2".into());
-    assert_eq!(
-        m.run_unproven(cmd("bob")).unwrap_err(),
-        super::super::packages::NEEDS_APPROVE_RELEASES,
-        "a member who does not hold the organization's approvals"
-    );
     assert_eq!(m.state.packages.records["p"].generation(), 0);
-    let _ok = m.run_unproven(cmd("pam")).unwrap();
 
     let mut m = handover_fixture();
     let dev = calimero_bundle::DEV_SIGNER_ID;
@@ -2209,7 +2186,7 @@ fn a_handover_target_must_be_a_signing_key_that_takes_it() {
     refuse(&mut m, "a small-order key", cmd);
 
     // A key nobody asked: the old key signs for it, or a third key does.
-    let message = crate::system::package_handover_message(&here, "p", &did(&a), &did(&b), 0, "");
+    let message = crate::system::package_handover_message(&here, "p", &did(&a), &did(&b), 0);
     for (why, by) in [
         ("the old key signs for it", key(1)),
         ("a third key signs", key(7)),
@@ -2295,88 +2272,54 @@ fn a_handover_statement_stays_spent_after_the_package_is_removed() {
     );
 }
 
-/// The organization that publishes through the old key publishes through the new one: the
-/// handover carries the binding, so management does not fall back to the first installer.
-/// A new key already bound to another organization is refused.
+/// A handover moves the package, not the organization binding: the new key is unbound like any
+/// new key until an `APPROVE_RELEASES` holder binds it, whoever carried the handover.
 #[test]
-fn a_handover_carries_the_publisher_binding_to_the_new_key() {
+fn a_handover_does_not_carry_the_publisher_binding_to_the_new_key() {
     let (ka, a) = publisher_key(7);
     let (kb, b) = publisher_key(8);
-    let bound = || {
-        let mut m = publishing(&a, "publisher");
-        *m.state.cluster_version = Some("1.0.2".into());
-        let _ok = m
-            .run_unproven(bind(&ka, &a, ("pub", "pub"), 0, "pam"))
-            .unwrap();
-        m
-    };
-
-    let mut m = bound();
-    assert_eq!(m.state.publisher_of_signer(&b), None);
-    for (why, org) in [("no organization", ""), ("another organization", "cust")] {
-        let before = serde_json::to_value(&m.state.packages.records["p"]).unwrap();
-        assert!(
-            m.run_unproven(handover_in(org, "test", ("p", &a, &b, 0), &ka, "pam"))
-                .is_err(),
-            "the new key consented to {why}, not the binding it receives"
-        );
-        assert_eq!(
-            serde_json::to_value(&m.state.packages.records["p"]).unwrap(),
-            before
-        );
+    let mut m = publishing(&a, "publisher");
+    *m.state.cluster_version = Some("1.0.2".into());
+    let _ok = m
+        .run_unproven(bind(&ka, &a, ("pub", "pub"), 0, "pam"))
+        .unwrap();
+    // bob has left the organization: his handover still moves the package, and binds nothing.
+    if let Some(o) = m.state.orgs.records.get_mut("pub") {
+        let _gone = o.members.remove("bob");
     }
     let _ok = m
-        .run_unproven(handover_in("pub", "test", ("p", &a, &b, 0), &ka, "pam"))
+        .run_unproven(handover("test", ("p", &a, &b, 0), &ka, "bob"))
         .unwrap();
-    assert_eq!(m.state.publisher_of_signer(&b), Some(&"pub".to_owned()));
-    assert_eq!(m.state.binding_generation(&b), 1);
-    assert!(
-        m.state.reclaims_instance_origins("p"),
-        "the manager still takes back instance origins"
-    );
+    assert_eq!(m.state.publisher_of_signer(&b), None, "B starts unbound");
+    assert_eq!(m.state.binding_generation(&b), 0);
     assert_eq!(
         m.state.publisher_of_signer(&a),
         Some(&"pub".to_owned()),
         "the old key signs other packages still"
     );
-
-    let mut m = bound();
-    let _ok = m
-        .run_unproven(bind(&kb, &b, ("cust", "cust"), 0, "cora"))
-        .unwrap();
-    let before = serde_json::to_value(&m.state.packages.records["p"]).unwrap();
     assert!(
-        m.run_unproven(handover_in("pub", "test", ("p", &a, &b, 0), &ka, "pam"))
-            .is_err(),
-        "the new key is another organization's publisher"
-    );
-    assert_eq!(
-        serde_json::to_value(&m.state.packages.records["p"]).unwrap(),
-        before
+        !m.state.reclaims_instance_origins("p"),
+        "management waits for the new key's binding"
     );
 
-    let mut m = bound();
     let _ok = m
         .run_unproven(bind(&kb, &b, ("pub", "pub"), 0, "pam"))
         .unwrap();
-    let _ok = m
-        .run_unproven(handover_in("pub", "test", ("p", &a, &b, 0), &ka, "pam"))
-        .unwrap();
-    assert_eq!(
-        m.state.binding_generation(&b),
-        1,
-        "already bound: left as it was"
-    );
+    assert_eq!(m.state.publisher_of_signer(&b), Some(&"pub".to_owned()));
+    assert!(m.state.reclaims_instance_origins("p"));
 
     let mut m = publishing(&a, "publisher");
     *m.state.cluster_version = Some("1.0.2".into());
+    let _ok = m
+        .run_unproven(bind(&kb, &b, ("cust", "cust"), 0, "cora"))
+        .unwrap();
     let _ok = m
         .run_unproven(handover("test", ("p", &a, &b, 0), &ka, "pam"))
         .unwrap();
     assert_eq!(
         m.state.publisher_of_signer(&b),
-        None,
-        "an unbound key stays unbound"
+        Some(&"cust".to_owned()),
+        "a key bound elsewhere stays there"
     );
 }
 

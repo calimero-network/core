@@ -609,7 +609,7 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * POST /packages/{package}/handover
      * Hand a package to a new signing key
-     * The current signing key&#39;s Ed25519 signature over the handover statement (&#x60;GET /packages/{package}/handover&#x60; has the generation) and the new key&#39;s (&#x60;toPublicKey&#x60;, &#x60;toSignature&#x60;: it holds the key it takes), carried by anyone who may install packages (for a package whose key is bound to an organization, by a holder of its &#x60;APPROVE_RELEASES&#x60;). Afterwards releases signed by &#x60;to&#x60; are accepted and the old key&#39;s are not, and the package&#39;s pinned instances keep taking its updates (crossing from the old key&#39;s releases to the new key&#39;s is red and needs the owner). Refused &#x60;403&#x60; unless the current key signed it, &#x60;409&#x60; when it names the current key, a key that is not a &#x60;did:key&#x60;, or a key bound to another organization than the old key. The new key takes over the old key&#39;s publisher binding, and its signature names that organization. A package takes any number of handovers. &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.2.  **Who:** signed in (a session or an API key).
+     * The current signing key&#39;s Ed25519 signature over the handover statement (&#x60;GET /packages/{package}/handover&#x60; has the generation) and the new key&#39;s (&#x60;toPublicKey&#x60;, &#x60;toSignature&#x60;: it holds the key it takes), carried by anyone who may install packages. Afterwards releases signed by &#x60;to&#x60; are accepted and the old key&#39;s are not, and the package&#39;s pinned instances keep taking its updates (crossing from the old key&#39;s releases to the new key&#39;s is red and needs the owner). Refused &#x60;403&#x60; unless the current key signed it, &#x60;409&#x60; when it names the current key, a key that is not a &#x60;did:key&#x60;, or the development key. The new key is not bound to the old key&#39;s organization: an organization admin binds it. A package takes any number of handovers. &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.2.  **Who:** signed in (a session or an API key).
      * @param `package` 
      * @param handoverBody 
      * @return PackageHandover
@@ -642,7 +642,7 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * POST /packages/{package}/handover
      * Hand a package to a new signing key
-     * The current signing key&#39;s Ed25519 signature over the handover statement (&#x60;GET /packages/{package}/handover&#x60; has the generation) and the new key&#39;s (&#x60;toPublicKey&#x60;, &#x60;toSignature&#x60;: it holds the key it takes), carried by anyone who may install packages (for a package whose key is bound to an organization, by a holder of its &#x60;APPROVE_RELEASES&#x60;). Afterwards releases signed by &#x60;to&#x60; are accepted and the old key&#39;s are not, and the package&#39;s pinned instances keep taking its updates (crossing from the old key&#39;s releases to the new key&#39;s is red and needs the owner). Refused &#x60;403&#x60; unless the current key signed it, &#x60;409&#x60; when it names the current key, a key that is not a &#x60;did:key&#x60;, or a key bound to another organization than the old key. The new key takes over the old key&#39;s publisher binding, and its signature names that organization. A package takes any number of handovers. &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.2.  **Who:** signed in (a session or an API key).
+     * The current signing key&#39;s Ed25519 signature over the handover statement (&#x60;GET /packages/{package}/handover&#x60; has the generation) and the new key&#39;s (&#x60;toPublicKey&#x60;, &#x60;toSignature&#x60;: it holds the key it takes), carried by anyone who may install packages. Afterwards releases signed by &#x60;to&#x60; are accepted and the old key&#39;s are not, and the package&#39;s pinned instances keep taking its updates (crossing from the old key&#39;s releases to the new key&#39;s is red and needs the owner). Refused &#x60;403&#x60; unless the current key signed it, &#x60;409&#x60; when it names the current key, a key that is not a &#x60;did:key&#x60;, or the development key. The new key is not bound to the old key&#39;s organization: an organization admin binds it. A package takes any number of handovers. &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.2.  **Who:** signed in (a session or an API key).
      * @param `package` 
      * @param handoverBody 
      * @return ApiResponse<PackageHandover?>
@@ -686,7 +686,7 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /packages/{package}/handover
      * Who signs a package and what its next handover signs
-     * For anyone who sees the package: the cluster&#39;s name, the package&#39;s current signing key (&#x60;did:key&#x60;) and the handover generation. The current key signs &#x60;calimero-package-handover/v1&#x60;, the cluster, the package, the current key, the new key, the generation and the organization the old key is bound to (&#x60;org&#x60;, shown to that organization&#39;s members; empty when unbound), each on its own line.  **Who:** signed in (a session or an API key).
+     * For anyone who sees the package: the cluster&#39;s name, the package&#39;s current signing key (&#x60;did:key&#x60;) and the handover generation. The current key signs &#x60;calimero-package-handover/v1&#x60;, the cluster, the package, the current key, the new key and the generation, each on its own line.  **Who:** signed in (a session or an API key).
      * @param `package` 
      * @return PackageHandover
      * @throws IllegalStateException If the request is not correctly configured
@@ -718,7 +718,7 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /packages/{package}/handover
      * Who signs a package and what its next handover signs
-     * For anyone who sees the package: the cluster&#39;s name, the package&#39;s current signing key (&#x60;did:key&#x60;) and the handover generation. The current key signs &#x60;calimero-package-handover/v1&#x60;, the cluster, the package, the current key, the new key, the generation and the organization the old key is bound to (&#x60;org&#x60;, shown to that organization&#39;s members; empty when unbound), each on its own line.  **Who:** signed in (a session or an API key).
+     * For anyone who sees the package: the cluster&#39;s name, the package&#39;s current signing key (&#x60;did:key&#x60;) and the handover generation. The current key signs &#x60;calimero-package-handover/v1&#x60;, the cluster, the package, the current key, the new key and the generation, each on its own line.  **Who:** signed in (a session or an API key).
      * @param `package` 
      * @return ApiResponse<PackageHandover?>
      * @throws IllegalStateException If the request is not correctly configured

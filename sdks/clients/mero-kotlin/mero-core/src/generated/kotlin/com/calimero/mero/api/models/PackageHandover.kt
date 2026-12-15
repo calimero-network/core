@@ -35,7 +35,6 @@ import kotlinx.serialization.Contextual
  * @param cluster 
  * @param signerId 
  * @param generation 
- * @param org 
  */
 @Serializable
 
@@ -51,10 +50,7 @@ data class PackageHandover (
     val signerId: kotlin.String,
 
     @SerialName(value = "generation")
-    val generation: kotlin.Long,
-
-    @SerialName(value = "org")
-    val org: kotlin.String? = null
+    val generation: kotlin.Long
 
 ) {
 

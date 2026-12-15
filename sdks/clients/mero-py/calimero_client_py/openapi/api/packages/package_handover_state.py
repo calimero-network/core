@@ -80,8 +80,7 @@ def sync_detailed(
 
      For anyone who sees the package: the cluster's name, the package's current signing key (`did:key`)
     and the handover generation. The current key signs `calimero-package-handover/v1`, the cluster, the
-    package, the current key, the new key, the generation and the organization the old key is bound to
-    (`org`, shown to that organization's members; empty when unbound), each on its own line.
+    package, the current key, the new key and the generation, each on its own line.
 
     **Who:** signed in (a session or an API key).
 
@@ -116,8 +115,7 @@ def sync(
 
      For anyone who sees the package: the cluster's name, the package's current signing key (`did:key`)
     and the handover generation. The current key signs `calimero-package-handover/v1`, the cluster, the
-    package, the current key, the new key, the generation and the organization the old key is bound to
-    (`org`, shown to that organization's members; empty when unbound), each on its own line.
+    package, the current key, the new key and the generation, each on its own line.
 
     **Who:** signed in (a session or an API key).
 
@@ -147,8 +145,7 @@ async def asyncio_detailed(
 
      For anyone who sees the package: the cluster's name, the package's current signing key (`did:key`)
     and the handover generation. The current key signs `calimero-package-handover/v1`, the cluster, the
-    package, the current key, the new key, the generation and the organization the old key is bound to
-    (`org`, shown to that organization's members; empty when unbound), each on its own line.
+    package, the current key, the new key and the generation, each on its own line.
 
     **Who:** signed in (a session or an API key).
 
@@ -181,8 +178,7 @@ async def asyncio(
 
      For anyone who sees the package: the cluster's name, the package's current signing key (`did:key`)
     and the handover generation. The current key signs `calimero-package-handover/v1`, the cluster, the
-    package, the current key, the new key, the generation and the organization the old key is bound to
-    (`org`, shown to that organization's members; empty when unbound), each on its own line.
+    package, the current key, the new key and the generation, each on its own line.
 
     **Who:** signed in (a session or an API key).
 
