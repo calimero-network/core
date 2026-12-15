@@ -339,11 +339,21 @@ public struct PublishedMrtds: Sendable, Equatable, Codable {
     public var role: String?
     public var tag: String?
     public var profiles: [String: PublishedProfile]
+    /// A reason, set by an emergency TCB recovery release: its lists may add `outofdate`.
+    public var tcbRecoveryAck: String?
 
-    public init(role: String? = nil, tag: String? = nil, profiles: [String: PublishedProfile]) {
+    enum CodingKeys: String, CodingKey {
+        case role, tag, profiles
+        case tcbRecoveryAck = "tcb_recovery_ack"
+    }
+
+    public init(
+        role: String? = nil, tag: String? = nil, profiles: [String: PublishedProfile], tcbRecoveryAck: String? = nil
+    ) {
         self.role = role
         self.tag = tag
         self.profiles = profiles
+        self.tcbRecoveryAck = tcbRecoveryAck
     }
 }
 
@@ -392,6 +402,19 @@ public enum TeeTrust {
     ]
 
     /// DCAP's spelling of a TCB status, whatever its case.
+    /// A release's TCB list is `["uptodate"]`, or `["uptodate", "outofdate"]` when it carries a
+    /// non-blank `tcb_recovery_ack` (an emergency TCB recovery). Nothing else.
+    static func requireTcbRecoveryAck(_ statuses: [String], ack: String?, source: String) throws {
+        let listed = Set(statuses.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        let known = listed.isSubset(of: ["uptodate", "outofdate"])
+        let acknowledged = !(ack ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if !listed.contains("uptodate") || !known || (listed.contains("outofdate") && !acknowledged) {
+            throw TeeTrustError(
+                "\(source) allows TCB statuses \(statuses); only [\"uptodate\"], or with a "
+                    + "tcb_recovery_ack [\"uptodate\", \"outofdate\"], is accepted")
+        }
+    }
+
     static func tcbStatus(_ status: String) -> String? {
         tcbStatuses.first { $0.lowercased() == status.lowercased() }
     }
@@ -427,7 +450,9 @@ public func trustedMeasurementsFromReleases(
                 "\(quoted) is not a production profile: its image is readable by whoever operates the node. "
                     + "Trust \(CanonicalJSON.quote(TeeTrust.productionProfile)), or pass allowDebugProfile to test")
         }
-        let accepted = try (image.allowedTcbStatuses ?? ["uptodate"]).map { status -> String in
+        let listed = image.allowedTcbStatuses ?? ["uptodate"]
+        try TeeTrust.requireTcbRecoveryAck(listed, ack: release.tcbRecoveryAck, source: name)
+        let accepted = try listed.map { status -> String in
             guard let known = TeeTrust.tcbStatus(status) else {
                 throw TeeTrustError(
                     "\(name) accepts TCB status \(CanonicalJSON.quote(status)), which this verifier does not know")

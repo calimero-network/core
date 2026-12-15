@@ -13,8 +13,8 @@ The mero-kms client a TEE node fetches its keys with. It was merod's (`src/kms`,
 - **TCB statuses**: a release policy's list must be `["uptodate"]`, or `["uptodate", "outofdate"]`
   when the signed file carries a top-level non-blank `tcb_recovery_ack` (an emergency TCB-recovery
   release, which the next normal release drops); `enforce_attestation_policy` refuses anything
-  else. Peers and clients take no list from a release and accept `UpToDate` only; mero-js and
-  mero-kotlin read the same field and rule.
+  else. Peers and clients take no list from a release and accept `UpToDate` only; mero-js,
+  mero-kotlin and mero-swift read the same field and rule.
 - **Trust model** (a TDX node on mero-tee's image): the image's root filesystem,
   merod and its init script included, is behind dm-verity, and its root hash is
   on the kernel command line, which RTMR2 measures, so the quote names the code

@@ -196,10 +196,12 @@ final class AgentGateTests: XCTestCase {
             allowedRtmr1: [TeeFixture.rtmr1], allowedRtmr2: [TeeFixture.rtmr2], allowedRtmr3: [TeeFixture.rtmr3])
     }
 
-    private func verifier(_ policy: AgentPolicy) throws -> QuoteVerifier {
+    private func verifier(
+        _ policy: AgentPolicy, dcapVerify: @escaping DcapVerify = TeeFixture.genuine
+    ) throws -> QuoteVerifier {
         let collateral = try TeeFixture.current
         return try agentQuoteVerifier(
-            policy, fetchCollateral: { _ in collateral }, dcapVerify: TeeFixture.genuine, now: { TeeFixture.at })
+            policy, fetchCollateral: { _ in collateral }, dcapVerify: dcapVerify, now: { TeeFixture.at })
     }
 
     /// The gate's quote is held to the same TCB evaluation data floor as a node's.
@@ -223,10 +225,32 @@ final class AgentGateTests: XCTestCase {
         let args = try TeeFixture.args()
         let rtmr = try verifier(outside)
         assertTeeRefusal(await teeAsyncThrownMessage { _ = try await rtmr.verify(args) }, "RTMR3")
-        var status = try policy()
-        status.allowedTcbStatuses = ["OutOfDate"]
-        let tcb = try verifier(status)
+        let outOfDate: DcapVerify = { quote, collateral, nowSecs in
+            var report = try TeeFixture.genuine(quote, collateral, nowSecs)
+            report.status = "OutOfDate"
+            return report
+        }
+        let tcb = try verifier(try policy(), dcapVerify: outOfDate)
         assertTeeRefusal(await teeAsyncThrownMessage { _ = try await tcb.verify(args) }, "TCB status")
+    }
+
+    func testRefusesAWiderTCBListWithoutAnAcknowledgementAndAcceptsItWith() throws {
+        var wider = try policy()
+        wider.allowedTcbStatuses = ["uptodate", "outofdate"]
+        assertTeeRefusal(teeThrownMessage { _ = try self.verifier(wider) }, "tcb_recovery_ack")
+        wider.tcbRecoveryAck = "   "
+        assertTeeRefusal(teeThrownMessage { _ = try self.verifier(wider) }, "tcb_recovery_ack")
+        wider.tcbRecoveryAck = "tcb recovery"
+        XCTAssertNoThrow(try self.verifier(wider))
+    }
+
+    func testNeverAcceptsAnotherStatusOrAListWithoutUptodateEvenAcknowledged() throws {
+        for list in [["uptodate", "outofdate", "revoked"], ["uptodate", "swhardeningneeded"], ["outofdate"]] {
+            var wider = try policy()
+            wider.allowedTcbStatuses = list
+            wider.tcbRecoveryAck = "tcb recovery"
+            assertTeeRefusal(teeThrownMessage { _ = try self.verifier(wider) }, "tcb_recovery_ack")
+        }
     }
 
     func testAcceptsNothingFromAnEmptyListOrAStatusNoDCAPVerifierReports() throws {
@@ -234,8 +258,9 @@ final class AgentGateTests: XCTestCase {
         empty.allowedRtmr0 = []
         assertTeeRefusal(teeThrownMessage { _ = try self.verifier(empty) }, "allowed_rtmr0 is empty")
         var unknown = try policy()
-        unknown.allowedTcbStatuses = ["Fine"]
-        assertTeeRefusal(teeThrownMessage { _ = try self.verifier(unknown) }, "unknown TCB status")
+        unknown.allowedTcbStatuses = ["uptodate", "Fine"]
+        unknown.tcbRecoveryAck = "tcb recovery"
+        assertTeeRefusal(teeThrownMessage { _ = try self.verifier(unknown) }, "tcb_recovery_ack")
     }
 
     func testASignedAgentPolicyIsOneTheKMSWorkflowSignedAndAnAgentAllowlist() throws {
