@@ -231,7 +231,15 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
     };
     let operator: Option<&OperatorSigner<'_>> = key.is_some().then_some(&sign);
     Ok(match cmd {
-        OpsCmd::Status => to_json(&ops.status().await?)?,
+        OpsCmd::Status => {
+            let mut whole = ops.status(None, None).await?;
+            while let Some(next) = whole.next.take() {
+                let more = ops.status(Some(&next), None).await?;
+                whole.items.extend(more.items);
+                whole.next = more.next;
+            }
+            to_json(&whole)?
+        }
         OpsCmd::Cluster => to_json(&ops.cluster().await?)?,
         OpsCmd::Metrics => {
             print!("{}", ops.metrics().await?);

@@ -771,3 +771,22 @@ pub async fn drain(mut resp: reqwest::Response) -> (usize, bool) {
         }
     }
 }
+
+/// The apps of an upgrade run's page that have `status` (`pending`, `done` or `failed`).
+pub fn run_apps(run: &serde_json::Value, status: &str) -> Vec<serde_json::Value> {
+    run["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no items: {run}"))
+        .iter()
+        .filter(|i| i["status"] == status)
+        .map(|i| i["app"].clone())
+        .collect()
+}
+
+/// The `error` of `app` in an upgrade run's page.
+pub fn run_error(run: &serde_json::Value, app: &str) -> serde_json::Value {
+    run["items"]
+        .as_array()
+        .and_then(|items| items.iter().find(|i| i["app"] == app))
+        .map_or(serde_json::Value::Null, |i| i["error"].clone())
+}

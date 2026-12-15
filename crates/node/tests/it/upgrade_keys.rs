@@ -99,8 +99,13 @@ async fn account_id(cl: &Client) -> String {
 
 /// The WASM hash `package@version` ships, from the installer's listing.
 async fn bundle_of(owner: &Client, package: &str, version: &str) -> String {
-    let p = owner.packages().get(package).await.map(wire).unwrap();
-    let versions = p["versions"].as_array().cloned().unwrap_or_default();
+    let p = owner
+        .packages()
+        .get(package, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    let versions = p["items"].as_array().cloned().unwrap_or_default();
     let v = versions
         .iter()
         .find(|v| v["version"] == json!(version))

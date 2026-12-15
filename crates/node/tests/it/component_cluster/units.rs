@@ -2,6 +2,7 @@
 //! their instance.
 
 use super::*;
+use crate::common::run_apps;
 
 /// A release names the apps it calls in its signed manifest (`uses`): a node refuses one
 /// that breaks the rules before anything is recorded (`400 BAD_USES`), and the release's
@@ -751,8 +752,13 @@ async fn a_unit_upgrades_in_one_consent_and_its_members_keep_to_their_range() {
         .map(wire)
         .unwrap();
     assert_eq!(
-        run["targets"],
-        json!({ kv.clone(): { "package": "com.calimero.u-kv", "version": "0.1.1" } })
+        run["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["app"] == json!(kv))
+            .unwrap()["target"],
+        json!({ "package": "com.calimero.u-kv", "version": "0.1.1" })
     );
     let org = alice.apps().get(&notes).await.map(wire).unwrap()["org"]
         .as_str()
@@ -763,7 +769,7 @@ async fn a_unit_upgrades_in_one_consent_and_its_members_keep_to_their_range() {
     for _ in 0..100 {
         status = alice
             .orgs()
-            .upgrade_status(&org, &run_id)
+            .upgrade_status(&org, &run_id, None, None)
             .await
             .map(wire)
             .unwrap();
@@ -773,7 +779,7 @@ async fn a_unit_upgrades_in_one_consent_and_its_members_keep_to_their_range() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert_eq!(status["finished"], json!(true), "{status}");
-    assert_eq!(status["failed"], json!({}), "{status}");
+    assert!(run_apps(&status, "failed").is_empty(), "{status}");
     for (app, version) in [(&notes, "0.2.0"), (&kv, "0.1.1")] {
         let record = alice.apps().get(app).await.map(wire).unwrap();
         assert_eq!(record["release"]["version"], json!(version), "{record}");

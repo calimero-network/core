@@ -1,6 +1,7 @@
 //! Upgrade runs, aliases, and the version and approval reports.
 
 use super::*;
+use crate::common::run_apps;
 
 /// Org upgrade runs (with cascade), their status and retry, and each app's
 /// last upgrade; and aliases.
@@ -70,10 +71,10 @@ async fn org_upgrades_run_report_and_retry_and_aliases_name_apps() {
         .await.map(wire)
         .unwrap();
     let run_id = run["runId"].as_str().unwrap().to_owned();
-    assert_eq!(run["apps"].as_array().unwrap().len(), 2, "{run}");
+    assert_eq!(run["items"].as_array().unwrap().len(), 2, "{run}");
     let done = finished_run(&alice, &org, &run_id).await;
-    assert_eq!(done["done"].as_array().unwrap().len(), 2, "{done}");
-    assert_eq!(done["failed"], json!({}));
+    assert_eq!(run_apps(&done, "done").len(), 2, "{done}");
+    assert!(run_apps(&done, "failed").is_empty(), "{done}");
     for name in ["top", "below"] {
         let a = alice.apps().get(&apps[name]).await.map(wire).unwrap();
         assert_eq!(a["lastUpgrade"]["ok"], json!(true), "{name}: {a}");
@@ -156,7 +157,10 @@ async fn org_upgrades_run_report_and_retry_and_aliases_name_apps() {
         .await.map(wire)
         .unwrap();
     let failed = finished_run(&alice, &org, run["runId"].as_str().unwrap()).await;
-    assert!(failed["failed"].get(&checked).is_some(), "{failed}");
+    assert!(
+        run_apps(&failed, "failed").contains(&json!(checked)),
+        "{failed}"
+    );
     let a = alice.apps().get(&checked).await.map(wire).unwrap();
     assert_eq!(a["lastUpgrade"]["ok"], json!(false), "{a}");
     assert_ne!(a["lastUpgrade"]["error"], Value::Null, "{a}");
@@ -166,11 +170,12 @@ async fn org_upgrades_run_report_and_retry_and_aliases_name_apps() {
         .await
         .map(wire)
         .unwrap();
-    assert_eq!(retry["apps"], json!([checked]), "{retry}");
+    assert_eq!(retry["items"][0]["app"], json!(checked), "{retry}");
+    assert_eq!(retry["items"].as_array().unwrap().len(), 1, "{retry}");
     let again = finished_run(&alice, &org, retry["runId"].as_str().unwrap()).await;
     // A run keeps no migration name, so its retry is the code-only upgrade, which a
     // component takes.
-    assert_eq!(again["done"], json!([checked]), "{again}");
+    assert_eq!(run_apps(&again, "done"), [json!(checked)], "{again}");
 
     // Aliases: this account's names for apps.
     let _ = alice
@@ -693,7 +698,7 @@ async fn a_frontend_only_release_is_an_upgrade_of_its_own() {
         .unwrap();
     let run_id = run["runId"].as_str().unwrap().to_owned();
     let done = finished_run(&alice, &org, &run_id).await;
-    assert_eq!(done["done"], json!([shared]), "{done}");
+    assert_eq!(run_apps(&done, "done"), [json!(shared)], "{done}");
     let a = reported_app(&bob, &route, &shared).await;
     assert_eq!(a["package"]["version"], json!("1.1.0"), "{a}");
     assert_eq!(a["lastUpgrade"]["run"], json!(run_id), "{a}");

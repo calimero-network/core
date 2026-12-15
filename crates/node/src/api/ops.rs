@@ -79,7 +79,9 @@ async fn ops_job_node_attestation(
 async fn ops_status(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<OpsStatus>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     operator(&node, &headers)?;
     let groups: Vec<HostedGroup> = node
         .sys(|s| {
@@ -97,6 +99,7 @@ async fn ops_status(
             })
         })
         .collect();
+    let (groups, next) = report::page_of(groups, after.as_deref(), limit, |g| g.app.clone());
     let (nodes, apps, accounts) = node.sys(|s| {
         (
             s.fleet.nodes.values().cloned().collect::<Vec<_>>(),
@@ -110,7 +113,8 @@ async fn ops_status(
         node: node.config.node_id,
         system: node.system.status(),
         governance: node.sys(crate::system::SystemState::governance),
-        groups,
+        items: groups,
+        next,
         nodes,
         apps: apps as u64,
         accounts: accounts as u64,
@@ -1398,14 +1402,16 @@ pub(super) enum JobNodeVerdict {
 }
 
 /// `GET /ops/status`: this node's view of the cluster: its system group, governance, the app
-/// groups it hosts, the registered nodes, counts, its rollback counter (`null`: unprotected)
+/// groups it hosts (a page, by app id), the registered nodes, counts, its rollback counter (`null`: unprotected)
 /// and its outbound service (absent on a node of an earlier release).
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct OpsStatus {
     node: u64,
     system: calimero_log::Status,
     governance: crate::system::Governance,
-    groups: Vec<HostedGroup>,
+    items: Vec<HostedGroup>,
+    #[serde(default)]
+    next: Option<String>,
     nodes: Vec<crate::types::NodeRecord>,
     apps: u64,
     accounts: u64,

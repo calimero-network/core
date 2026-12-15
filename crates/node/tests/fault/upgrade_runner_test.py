@@ -76,6 +76,16 @@ class ListShapes(unittest.TestCase):
         self.assertEqual(rv2.next_page({"groups": [], "next": "c"}, "after"), "after=c")
         self.assertIsNone(rv2.next_page({"items": [], "next": None}, "after"))
 
+    def test_an_upgrade_runs_apps_come_from_either_shape(self):
+        here = {"items": [{"app": "a", "status": "done"}, {"app": "b", "status": "failed", "error": {}},
+                          {"app": "c", "status": "pending", "target": {"package": "p", "version": "1"}}]}
+        old = {"apps": ["a", "b", "c"], "done": ["a"], "failed": {"b": {}}, "targets": {"c": {"package": "p", "version": "1"}}}
+        for run in (here, old):
+            self.assertEqual(rv2.run_apps(run, "done"), ["a"])
+            self.assertEqual(rv2.run_apps(run, "failed"), ["b"])
+            self.assertEqual(rv2.run_apps(run, "pending"), ["c"])
+            self.assertEqual(rv2.run_targets(run), {"c": {"package": "p", "version": "1"}})
+
 
 class Concurrency(unittest.TestCase):
     def test_cases_of_a_phase_run_at_once_up_to_the_jobs(self):

@@ -18,6 +18,7 @@ use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::system::Deployments;
 use serde_json::{json, Value};
 
+use crate::common::run_apps;
 use crate::harness;
 
 use harness::{home_org, kv_wasm, ops_signed, signed_up, typed, wire, Cluster};
@@ -2295,7 +2296,7 @@ async fn a_unit_from_a_deployment_moves_only_to_its_offer() {
         .unwrap();
     let run_id = run["runId"].as_str().unwrap().to_owned();
     let status = finished(&carol, &globex, &run_id).await;
-    assert_eq!(status["failed"], json!({}), "{status}");
+    assert!(run_apps(&status, "failed").is_empty(), "{status}");
     for (app, version) in [(&notes, "1.1.0"), (&kv, "0.1.1")] {
         let record = carol.apps().get(app).await.map(wire).unwrap();
         assert_eq!(record["release"]["version"], json!(version), "{record}");
@@ -2317,7 +2318,7 @@ async fn finished(client: &Client, org: &str, run: &str) -> Value {
     crate::harness::poll::eventually(UNIT_RUN, "the upgrade run finished", || async {
         let status = client
             .orgs()
-            .upgrade_status(org, run)
+            .upgrade_status(org, run, None, None)
             .await
             .map(wire)
             .unwrap();
@@ -2718,7 +2719,11 @@ async fn a_customer_creates_from_an_offered_private_release_and_reads_its_name()
         json!({ "package": "com.test.notes", "version": "1.0.0", "service": null }),
         "{report}"
     );
-    let e = carol.packages().get("com.test.notes").await.unwrap_err();
+    let e = carol
+        .packages()
+        .get("com.test.notes", None, None)
+        .await
+        .unwrap_err();
     assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
     let e = carol
         .apps()

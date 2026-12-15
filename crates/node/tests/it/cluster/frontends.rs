@@ -63,7 +63,7 @@ async fn a_releases_frontend_digests_match_the_files_it_serves() {
         .await
         .unwrap();
     assert_eq!(digests["entry"], "index.html");
-    let files: BTreeMap<String, (String, u64)> = digests["files"]
+    let files: BTreeMap<String, (String, u64)> = digests["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -81,6 +81,21 @@ async fn a_releases_frontend_digests_match_the_files_it_serves() {
         files.keys().cloned().collect::<Vec<_>>(),
         ["assets/app.js", "index.html"]
     );
+
+    // The files page by path like every list.
+    let paged = crate::common::paging::check(|cursor, limit| {
+        let mut req = Request::new(Method::GET, "packages/com.test.digests/0.1.0/frontend");
+        if let Some(c) = cursor {
+            req = req.query("cursor", c);
+        }
+        if let Some(l) = limit {
+            req = req.query("limit", l.to_string());
+        }
+        let anyone = &anyone;
+        async move { anyone.transport().json(req).await }
+    })
+    .await;
+    assert_eq!(paged.len(), 2);
 
     // Each digest is the hash of the bytes the package's origin serves at that path.
     let label = calimero_node::app_host::label("com.test.digests");

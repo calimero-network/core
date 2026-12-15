@@ -2,6 +2,7 @@
 //! longer serve.
 
 use super::*;
+use crate::common::{run_apps, run_error};
 
 /// A first approval names only a release its approver may use: Bob, removed from Acme,
 /// keeps an instance of Acme's private 0.1.0 under a policy asking for a second approver;
@@ -230,12 +231,15 @@ async fn an_org_run_answers_a_release_its_starter_may_not_use_as_a_missing_one()
         runs.push(finished_run(&bob, &bobco, run["runId"].as_str().unwrap()).await);
     }
     let (private, missing) = (&runs[0], &runs[1]);
-    assert!(private["failed"].get(&app).is_some(), "{private}");
+    assert!(
+        run_apps(private, "failed").contains(&json!(app)),
+        "{private}"
+    );
     assert_eq!(
-        private["failed"][&app]
+        run_error(private, &app)
             .to_string()
             .replace("0.2.0", "0.9.0"),
-        missing["failed"][&app].to_string()
+        run_error(missing, &app).to_string()
     );
     let r = bob.apps().get(&app).await.map(wire).unwrap();
     assert_eq!(r["release"]["version"], json!("0.1.0"), "{r}");
@@ -247,7 +251,12 @@ async fn finished_run(who: &Client, org: &str, run: &str) -> Value {
         Duration::from_secs(20),
         &format!("run {run} finished"),
         || async {
-            let r = who.orgs().upgrade_status(org, run).await.map(wire).unwrap();
+            let r = who
+                .orgs()
+                .upgrade_status(org, run, None, None)
+                .await
+                .map(wire)
+                .unwrap();
             if r["finished"] == json!(true) {
                 Ok(r)
             } else {
@@ -351,7 +360,7 @@ async fn an_offer_that_no_longer_serves_moves_no_instance() {
         .map(wire)
         .unwrap();
     let run = finished_run(&bob, &bobco, run["runId"].as_str().unwrap()).await;
-    assert!(run["failed"].get(&single).is_some(), "{run}");
+    assert!(run_apps(&run, "failed").contains(&json!(single)), "{run}");
     let stale = bob
         .apps()
         .upgrade_unit(&instance, "0.2.0", Some(&mut b))
@@ -454,7 +463,7 @@ async fn the_operators_run_follows_no_offer_that_no_longer_serves() {
     .await
     .unwrap();
     let run = finished_run(&bob, &bobco, run["runId"].as_str().unwrap()).await;
-    assert!(run["failed"].get(&app).is_some(), "{run}");
+    assert!(run_apps(&run, "failed").contains(&json!(app)), "{run}");
     let r = bob.apps().get(&app).await.map(wire).unwrap();
     assert_eq!(r["release"]["version"], json!("0.1.0"), "{r}");
 }

@@ -247,7 +247,11 @@ async fn an_instances_origin_signs_people_in_to_that_instance_only() {
         carol.orgs().app_team_list(&org, None, None).await.map(drop),
         carol.orgs().usage(&org).await.map(drop),
         carol.orgs().policy(&org).await.map(drop),
-        carol.orgs().upgrade_status(&org, "run").await.map(drop),
+        carol
+            .orgs()
+            .upgrade_status(&org, "run", None, None)
+            .await
+            .map(drop),
         carol.auth().usage().await.map(drop),
         carol.auth().alias_list(None, None).await.map(drop),
         carol.apps().undelegate(&store, &other).await.map(drop),

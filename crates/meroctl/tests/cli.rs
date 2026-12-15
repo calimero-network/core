@@ -341,7 +341,7 @@ fn scenario(root: &Path, url: &str) {
     // Each release says its kind: an upload is private, here to its installer alone.
     for listed in [
         &versions["versions"][0],
-        &alice.run(&["package", "list"])["items"][0]["versions"][0],
+        &alice.run(&["package", "list"])["items"][0]["latestRelease"],
     ] {
         assert_eq!(listed["visibility"], "private", "{listed}");
         assert_eq!(listed["orgs"], json!([]), "{listed}");
@@ -850,7 +850,9 @@ fn scenario(root: &Path, url: &str) {
     }
     assert_eq!(finished["finished"], json!(true), "{finished}");
     assert_eq!(
-        finished["done"].as_array().map(Vec::len),
+        finished["items"]
+            .as_array()
+            .map(|i| i.iter().filter(|a| a["status"] == "done").count()),
         Some(1),
         "{finished}"
     );

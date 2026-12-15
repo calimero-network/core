@@ -2,6 +2,7 @@
 //! release deadlines and publishers' packages.
 
 use super::*;
+use crate::common::run_apps;
 
 async fn strong_view(cl: &Client, app: &str, method: &str, args: Value) -> Value {
     cl.apps()
@@ -646,8 +647,8 @@ async fn a_publisher_package_is_upgraded_by_its_customers_owner_and_admins() {
         .map(wire)
         .unwrap();
     let run = finished_run(&pam, &publisher, run["runId"].as_str().unwrap()).await;
-    assert_eq!(run["done"], json!([own]), "{run}");
-    assert_eq!(run["apps"], json!([own]), "{run}");
+    assert_eq!(run_apps(&run, "done"), [json!(own)], "{run}");
+    assert_eq!(run["items"].as_array().unwrap().len(), 1, "{run}");
     let running = cora.apps().get(&inst).await.map(wire).unwrap();
     assert_eq!(running["release"]["version"], json!("1.0.0"), "{running}");
     // The publisher may not upgrade the customer's instance by itself either: it does not
@@ -753,8 +754,8 @@ async fn a_publisher_run_never_moves_another_orgs_app_onto_a_release_it_may_not_
         .map(wire)
         .unwrap();
     let run = finished_run(&pam, &publisher, run["runId"].as_str().unwrap()).await;
-    assert_eq!(run["done"], json!([]), "{run}");
-    assert!(run["failed"].get(&inst).is_some(), "{run}");
+    assert!(run_apps(&run, "done").is_empty(), "{run}");
+    assert!(run_apps(&run, "failed").contains(&json!(inst)), "{run}");
     let running = cora.apps().get(&inst).await.map(wire).unwrap();
     assert_eq!(running["release"]["version"], json!("1.0.0"), "{running}");
 }

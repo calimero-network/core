@@ -1045,7 +1045,7 @@ impl Apps<'_> {
         app: &str,
         version: &str,
         passkey: Option<&mut dyn Passkey>,
-    ) -> Result<UpgradeRun> {
+    ) -> Result<UpgradeRunPage> {
         let mut fields = Map::new();
         route::put(&mut fields, "version", &version)?;
         let body = Value::Object(fields);
@@ -2301,7 +2301,7 @@ impl Ops<'_> {
         org: &str,
         body: OpsOrgUpgradeRequest,
         operator: Option<&OperatorSigner<'_>>,
-    ) -> Result<UpgradeRun> {
+    ) -> Result<UpgradeRunPage> {
         let body = route::value(&body)?;
         let req = Request::new(
             Method::POST,
@@ -2974,8 +2974,14 @@ impl Ops<'_> {
     /// The node and the cluster.
     ///
     /// `GET /ops/status` (`ops_status`). Who: the ops token.
-    pub async fn status(self) -> Result<OpsStatus> {
-        let req = Request::new(Method::GET, "ops/status");
+    pub async fn status(self, cursor: Option<&str>, limit: Option<u64>) -> Result<OpsStatus> {
+        let mut req = Request::new(Method::GET, "ops/status");
+        if let Some(v) = cursor {
+            req = req.query("cursor", v);
+        }
+        if let Some(v) = limit {
+            req = req.query("limit", v.to_string());
+        }
         route::json(self.client.transport(), req, None, None, false).await
     }
 
@@ -3490,7 +3496,7 @@ impl Orgs<'_> {
         version: &str,
         migrate: Option<&str>,
         passkey: Option<&mut dyn Passkey>,
-    ) -> Result<UpgradeRun> {
+    ) -> Result<UpgradeRunPage> {
         let mut fields = Map::new();
         route::put(&mut fields, "version", &version)?;
         route::put_some(&mut fields, "migrate", migrate)?;
@@ -3897,7 +3903,7 @@ impl Orgs<'_> {
         org: &str,
         body: OrgUpgradeRequest,
         passkey: Option<&mut dyn Passkey>,
-    ) -> Result<UpgradeRun> {
+    ) -> Result<UpgradeRunPage> {
         let body = route::value(&body)?;
         let req = Request::new(
             Method::POST,
@@ -3920,7 +3926,7 @@ impl Orgs<'_> {
         run: &str,
         passkey: Option<&mut dyn Passkey>,
         operator: Option<&OperatorSigner<'_>>,
-    ) -> Result<UpgradeRun> {
+    ) -> Result<UpgradeRunPage> {
         let body = Value::Object(Map::new());
         let req = Request::new(
             Method::POST,
@@ -3937,8 +3943,14 @@ impl Orgs<'_> {
     /// An upgrade run's progress.
     ///
     /// `GET /orgs/{org}/upgrades/{run}` (`org_upgrade_status`). Who: signed in (a session or an API key).
-    pub async fn upgrade_status(self, org: &str, run: &str) -> Result<UpgradeRun> {
-        let req = Request::new(
+    pub async fn upgrade_status(
+        self,
+        org: &str,
+        run: &str,
+        cursor: Option<&str>,
+        limit: Option<u64>,
+    ) -> Result<UpgradeRunPage> {
+        let mut req = Request::new(
             Method::GET,
             format!(
                 "orgs/{}/upgrades/{}",
@@ -3946,6 +3958,12 @@ impl Orgs<'_> {
                 route::segment(run)
             ),
         );
+        if let Some(v) = cursor {
+            req = req.query("cursor", v);
+        }
+        if let Some(v) = limit {
+            req = req.query("limit", v.to_string());
+        }
         route::json(self.client.transport(), req, None, None, false).await
     }
 
@@ -4007,8 +4025,14 @@ impl Packages<'_> {
     /// A release's frontend files.
     ///
     /// `GET /packages/{package}/{version}/frontend` (`package_frontend`). Who: anyone.
-    pub async fn frontend(self, package: &str, version: &str) -> Result<FrontendDigests> {
-        let req = Request::new(
+    pub async fn frontend(
+        self,
+        package: &str,
+        version: &str,
+        cursor: Option<&str>,
+        limit: Option<u64>,
+    ) -> Result<FrontendDigests> {
+        let mut req = Request::new(
             Method::GET,
             format!(
                 "packages/{}/{}/frontend",
@@ -4016,14 +4040,31 @@ impl Packages<'_> {
                 route::segment(version)
             ),
         );
+        if let Some(v) = cursor {
+            req = req.query("cursor", v);
+        }
+        if let Some(v) = limit {
+            req = req.query("limit", v.to_string());
+        }
         route::json(self.client.transport(), req, None, None, false).await
     }
 
     /// One package.
     ///
     /// `GET /packages/{package}` (`package_get`). Who: signed in (a session or an API key).
-    pub async fn get(self, package: &str) -> Result<Package> {
-        let req = Request::new(Method::GET, format!("packages/{}", route::segment(package)));
+    pub async fn get(
+        self,
+        package: &str,
+        cursor: Option<&str>,
+        limit: Option<u64>,
+    ) -> Result<Package> {
+        let mut req = Request::new(Method::GET, format!("packages/{}", route::segment(package)));
+        if let Some(v) = cursor {
+            req = req.query("cursor", v);
+        }
+        if let Some(v) = limit {
+            req = req.query("limit", v.to_string());
+        }
         route::json(self.client.transport(), req, None, None, false).await
     }
 

@@ -56,7 +56,10 @@ async fn a_bound_session_does_not_open_a_package_its_account_cannot_see() {
         );
     };
     let p = bob.packages();
-    not_visible("control get", p.get("com.acme.secret").await.unwrap_err());
+    not_visible(
+        "control get",
+        p.get("com.acme.secret", None, None).await.unwrap_err(),
+    );
     not_visible(
         "control capabilities",
         p.capabilities("com.acme.secret", "1.0.0", None)
@@ -74,7 +77,7 @@ async fn a_bound_session_does_not_open_a_package_its_account_cannot_see() {
     // Every exposure is reported, not just the first.
     let mut leaks = Vec::new();
     let p = site.packages();
-    let got = p.get("com.acme.secret").await.map(wire);
+    let got = p.get("com.acme.secret", None, None).await.map(wire);
     let caps = p
         .capabilities("com.acme.secret", "1.0.0", None)
         .await
@@ -256,7 +259,11 @@ async fn reaching_an_instance_reads_its_release_but_does_not_use_it() {
         json!({ "package": "com.acme.secret", "version": "1.0.0" })
     );
     assert_eq!(listed(&bob).await, BTreeMap::new());
-    let e = bob.packages().get("com.acme.secret").await.unwrap_err();
+    let e = bob
+        .packages()
+        .get("com.acme.secret", None, None)
+        .await
+        .unwrap_err();
     assert!(e.to_string().starts_with("404"), "{e}");
     let e = bob
         .apps()
@@ -402,7 +409,11 @@ async fn a_private_release_for_no_organization_is_its_installers_alone() {
         ))
         .await
         .unwrap();
-    let e = bob.packages().get("com.dev.tool").await.unwrap_err();
+    let e = bob
+        .packages()
+        .get("com.dev.tool", None, None)
+        .await
+        .unwrap_err();
     assert!(e.to_string().starts_with("404"), "{e}");
 
     let _ok = carol.packages().upload(tool(), Some(&acme)).await.unwrap();

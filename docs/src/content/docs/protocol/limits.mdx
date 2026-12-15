@@ -144,6 +144,7 @@ the same way. Compute runs on job nodes have their own caps
 | Sealed-file exports | 30 a minute per account per node | `MAX_EXPORTS_PER_MINUTE` |
 | Whole-app exports ([Exports](/protocol/blobs/#exports)) | one at a time per app per node (`503 BUSY`), each taking one of the account's 30 exports a minute once it has one of the account's 4 export slots | `AppExports` |
 | Sessions listed (`GET /auth/sessions`) | 256 | `MAX_SESSIONS_LISTED` |
+| Lists answered whole, never paged | `GET /ops/quotas` `orgs`: 10 000 payers; `GET /deployments/{id}` `apps`: 64; `GET /deployments/{id}/secrets`: the secrets of at most 64 apps' releases, at most 16 each; `GET /apps/{app}/secrets`: 16; `GET /apps/{app}/undo` `apps`: the app and at most 16 members; `GET /auth/me` `passkeys`: 10 | `MAX_ORG_QUOTAS`, `MAX_APPS_PER_DEPLOYMENT`, `MAX_SECRETS`, `MAX_USES`, `MAX_PASSKEYS` |
 | Deployments | 16 per owner, 10 000 per cluster, 64 apps each | `MAX_DEPLOYMENTS_PER_OWNER`, `MAX_DEPLOYMENTS`, `MAX_APPS_PER_DEPLOYMENT` |
 | Organization and app-team names | 64 characters | `MAX_ORG_NAME_CHARS`, `MAX_APP_TEAM_NAME_CHARS` |
 | Team rows changed at once | 64 teams | `MAX_TEAM_BATCH` |

@@ -404,7 +404,7 @@ impl FakeRegistry {
     }
 }
 
-/// The names of the packages `cl` lists, with the versions it sees of each.
+/// The names of the packages `cl` lists, with the newest version it sees of each.
 async fn listed(cl: &Client) -> BTreeMap<String, Vec<String>> {
     cl.packages()
         .list(None, None)
@@ -412,10 +412,7 @@ async fn listed(cl: &Client) -> BTreeMap<String, Vec<String>> {
         .unwrap()
         .items
         .into_iter()
-        .map(|p| {
-            let versions = p.versions.into_iter().map(|v| v.version).collect();
-            (p.package, versions)
-        })
+        .map(|p| (p.package, vec![p.latest_release.version]))
         .collect()
 }
 
@@ -431,7 +428,12 @@ async fn finished_run(cl: &Client, org: &str, run: &str) -> Value {
         harness::poll::EVENTUALLY,
         &format!("upgrade run {run} finished"),
         || async {
-            let r = cl.orgs().upgrade_status(org, run).await.map(wire).unwrap();
+            let r = cl
+                .orgs()
+                .upgrade_status(org, run, None, None)
+                .await
+                .map(wire)
+                .unwrap();
             if r["finished"] == json!(true) {
                 Ok(r)
             } else {

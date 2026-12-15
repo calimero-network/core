@@ -7110,7 +7110,7 @@
         ],
         "x-calimero-group": "apps",
         "summary": "The secrets an app's release declares",
-        "description": "For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line (\"sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/\"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.\n\n**Who:** signed in (a session or an API key).",
+        "description": "At most `MAX_SECRETS` (16) rows, the most a release declares, so not paged. For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line (\"sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/\"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.\n\n**Who:** signed in (a session or an API key).",
         "security": [
           {
             "session": []
@@ -7862,7 +7862,7 @@
         ],
         "x-calimero-group": "apps",
         "summary": "The upgrade an app may undo",
-        "description": "For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.\n\n**Who:** whoever the app's grants admit (`anyone`: any signed-in account).",
+        "description": "`apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.\n\n**Who:** whoever the app's grants admit (`anyone`: any signed-in account).",
         "security": [
           {
             "session": []
@@ -9025,7 +9025,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/UpgradeRun"
+                  "$ref": "#/components/schemas/UpgradeRunPage"
                 }
               }
             }
@@ -15991,7 +15991,7 @@
         ],
         "x-calimero-group": "deployments",
         "summary": "One deployment",
-        "description": "As anyone may read it: its name, its owner's kind and name (`null` when unknown), and the releases it offers; never its managers or customers.\n\n**Who:** signed in (a session or an API key).",
+        "description": "As anyone may read it: its name, its owner's kind and name (`null` when unknown), and the releases it offers (at most `MAX_APPS_PER_DEPLOYMENT`, 64, so not paged); never its managers or customers.\n\n**Who:** signed in (a session or an API key).",
         "security": [
           {
             "session": []
@@ -16676,7 +16676,7 @@
         ],
         "x-calimero-group": "deployments",
         "summary": "A deployment's secrets",
-        "description": "For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (`uses`, for the apps it creates), and every one it holds a value of. Each row names the deployment's apps whose release declares it or references one that does (`apps`, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16 hex digits of the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a value.\n\n**Who:** signed in (a session or an API key).",
+        "description": "At most `MAX_APPS_PER_DEPLOYMENT` (64) apps times the secrets a release declares (`MAX_SECRETS`, 16) rows, so not paged. For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (`uses`, for the apps it creates), and every one it holds a value of. Each row names the deployment's apps whose release declares it or references one that does (`apps`, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16 hex digits of the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a value.\n\n**Who:** signed in (a session or an API key).",
         "security": [
           {
             "session": []
@@ -20717,7 +20717,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/UpgradeRun"
+                  "$ref": "#/components/schemas/UpgradeRunPage"
                 }
               }
             }
@@ -22102,7 +22102,7 @@
         ],
         "x-calimero-group": "ops",
         "summary": "The quotas",
-        "description": "The per-account quotas, and the per-payer overrides under `orgs`.\n\n**Who:** the ops token.",
+        "description": "The per-account quotas, and the per-payer overrides under `orgs`, at most `MAX_ORG_QUOTAS` (10 000), so the answer is not paged.\n\n**Who:** the ops token.",
         "security": [
           {
             "opsToken": []
@@ -24773,7 +24773,7 @@
         ],
         "x-calimero-group": "ops",
         "summary": "The node and the cluster",
-        "description": "Counts, Raft status and governance; never app state, names or credentials. `groups`: the app groups this node hosts; `apps` and `accounts` are counts; `rollback` is this node's rollback counter, `null` on a node without one.\n\n**Who:** the ops token.",
+        "description": "Counts, Raft status and governance; never app state, names or credentials. `items`: the app groups this node hosts, by app id and `limit` at a time; `apps` and `accounts` are counts; `rollback` is this node's rollback counter, `null` on a node without one.\n\n**Who:** the ops token.",
         "security": [
           {
             "opsToken": []
@@ -24781,6 +24781,26 @@
         ],
         "x-calimero-who": "the ops token",
         "x-calimero-sealed": true,
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -24791,6 +24811,19 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "`BAD_REQUEST`: the request is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_REQUEST"
+            ]
           },
           "401": {
             "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
@@ -28360,7 +28393,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/UpgradeRun"
+                  "$ref": "#/components/schemas/UpgradeRunPage"
                 }
               }
             }
@@ -30730,7 +30763,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/UpgradeRun"
+                  "$ref": "#/components/schemas/UpgradeRunPage"
                 }
               }
             }
@@ -31133,7 +31166,7 @@
         ],
         "x-calimero-group": "orgs",
         "summary": "An upgrade run's progress",
-        "description": "A member of the organization.\n\n**Who:** signed in (a session or an API key).",
+        "description": "A member of the organization. The run's apps come `limit` at a time, by app id, each with its status.\n\n**Who:** signed in (a session or an API key).",
         "security": [
           {
             "session": []
@@ -31160,6 +31193,24 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -31168,7 +31219,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/UpgradeRun"
+                  "$ref": "#/components/schemas/UpgradeRunPage"
                 }
               }
             }
@@ -31290,7 +31341,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/UpgradeRun"
+                  "$ref": "#/components/schemas/UpgradeRunPage"
                 }
               }
             }
@@ -32509,7 +32560,7 @@
         ],
         "x-calimero-group": "packages",
         "summary": "One package",
-        "description": "The versions the caller may see; `404` when none.\n\n**Who:** signed in (a session or an API key).",
+        "description": "The versions the caller may see, oldest first and `limit` at a time; `404` when none.\n\n**Who:** signed in (a session or an API key).",
         "security": [
           {
             "session": []
@@ -32527,6 +32578,24 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
             }
           }
         ],
@@ -32906,7 +32975,7 @@
         ],
         "x-calimero-group": "packages",
         "summary": "A release's frontend files",
-        "description": "Every file the node serves for the release's frontend (at `/{version}/{path}` on the package's origin), with its SHA-256 and size, and the entry. The node verified each against the publisher's signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. `404` for a release that ships no frontend or that the cluster does not hold.\n\n**Who:** anyone.",
+        "description": "The files, by path and `limit` at a time, the node serves for the release's frontend (at `/{version}/{path}` on the package's origin), with each SHA-256 and size, and the entry. The node verified each against the publisher's signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. `404` for a release that ships no frontend or that the cluster does not hold.\n\n**Who:** anyone.",
         "security": [],
         "x-calimero-who": "anyone",
         "x-calimero-sealed": true,
@@ -32925,6 +32994,24 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
             }
           }
         ],
@@ -36238,7 +36325,7 @@
           "governance": {
             "$ref": "#/components/schemas/Governance"
           },
-          "groups": {
+          "items": {
             "type": "array",
             "items": {
               "type": "object",
@@ -36255,6 +36342,12 @@
                 "status"
               ]
             }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "nodes": {
             "type": "array",
@@ -36308,13 +36401,14 @@
           "node",
           "system",
           "governance",
-          "groups",
+          "items",
+          "next",
           "nodes",
           "apps",
           "accounts",
           "rollback"
         ],
-        "description": "`GET /ops/status`: this node's view of the cluster: its system group, governance, the app groups it hosts, the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret."
+        "description": "`GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret."
       },
       "JobCancelled": {
         "type": "object",
@@ -37765,7 +37859,7 @@
           "items": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/Package"
+              "$ref": "#/components/schemas/PackageSummary"
             }
           },
           "next": {
@@ -37893,20 +37987,27 @@
           "entry": {
             "type": "string"
           },
-          "files": {
+          "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/FrontendFileDigest"
             }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
           "package",
           "version",
           "entry",
-          "files"
+          "items",
+          "next"
         ],
-        "description": "`GET /packages/{package}/{version}/frontend`: the release's frontend entry and every file, by path relative to the frontend root, with its SHA-256 (lowercase hex) and size in bytes."
+        "description": "`GET /packages/{package}/{version}/frontend`: the release's frontend entry and a page of its files, by path relative to the frontend root, with each SHA-256 (lowercase hex) and size in bytes."
       },
       "FrontendFileDigest": {
         "type": "object",
@@ -38425,7 +38526,7 @@
           "items",
           "next"
         ],
-        "description": "`GET /auth/sessions`: the account's live sessions, latest active first."
+        "description": "`GET /auth/sessions`: the account's live sessions, newest opened first."
       },
       "SessionView": {
         "type": "object",
@@ -42860,6 +42961,96 @@
         ],
         "description": "An organization-wide upgrade run: the apps it targets, those done, and why each failed one failed."
       },
+      "UpgradeRunPage": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "package": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "team": {
+            "type": "string"
+          },
+          "cascade": {
+            "type": "boolean"
+          },
+          "by": {
+            "type": "string"
+          },
+          "startedAt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "finished": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "app": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "done",
+                    "failed"
+                  ]
+                },
+                "error": {
+                  "description": "Free-form JSON: its shape is not this API's (see the description around it for whose it is)."
+                },
+                "target": {
+                  "type": "object",
+                  "properties": {
+                    "package": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "package",
+                    "version"
+                  ]
+                }
+              },
+              "required": [
+                "app",
+                "status"
+              ]
+            }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "runId",
+          "package",
+          "version",
+          "cascade",
+          "by",
+          "startedAt",
+          "finished",
+          "items",
+          "next"
+        ],
+        "description": "An organization-wide upgrade run: its terms, and a page of the apps it targets by app id, each `pending`, `done` or `failed` (with its `error`), and in a unit's run the `target` release of its own; `next` is the `cursor` of the next page (`null` on the last)."
+      },
       "App": {
         "type": "object",
         "properties": {
@@ -43189,98 +43380,17 @@
           "latest": {
             "type": "string"
           },
-          "versions": {
+          "items": {
             "type": "array",
             "items": {
-              "type": "object",
-              "properties": {
-                "version": {
-                  "type": "string"
-                },
-                "mpk": {
-                  "type": "string"
-                },
-                "size": {
-                  "type": "integer",
-                  "format": "int64",
-                  "minimum": 0
-                },
-                "source": {
-                  "type": "string",
-                  "enum": [
-                    "registry",
-                    "upload"
-                  ]
-                },
-                "services": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "type": "string"
-                  }
-                },
-                "components": {
-                  "type": "string",
-                  "enum": [
-                    "app",
-                    "computeOnly"
-                  ]
-                },
-                "metadata": {
-                  "description": "Free-form JSON: its shape is not this API's (see the description around it for whose it is)."
-                },
-                "outbound": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                },
-                "installedBy": {
-                  "type": "string"
-                },
-                "installedAt": {
-                  "type": "integer",
-                  "format": "int64",
-                  "minimum": 0
-                },
-                "visibility": {
-                  "type": "string",
-                  "enum": [
-                    "public",
-                    "private"
-                  ]
-                },
-                "orgs": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "properties": {
-                      "orgId": {
-                        "type": "string"
-                      },
-                      "name": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "orgId",
-                      "name"
-                    ]
-                  }
-                }
-              },
-              "required": [
-                "version",
-                "mpk",
-                "size",
-                "source",
-                "services",
-                "components",
-                "metadata",
-                "outbound",
-                "installedBy",
-                "installedAt"
-              ]
+              "$ref": "#/components/schemas/PackageRelease"
             }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -43288,9 +43398,136 @@
           "signerId",
           "owner",
           "latest",
-          "versions"
+          "items",
+          "next"
         ],
-        "description": "A package and the releases of it the caller may see, oldest first; `latest` is the newest of those. A release's `visibility`: `public` (everyone here uses it; a release the operator installed, the cluster's catalog, is always), `private` (members of the organizations it was installed for; none: the accounts that installed it), absent for one recorded before the node kept it. `orgs`: of a private release's organizations, only those the caller is a member of."
+        "description": "A package and a page of the releases of it the caller may see, oldest first by version; `latest` is the newest of all of those, `next` the `cursor` of the next page (`null` on the last). A release's `visibility`: `public` (everyone here uses it; a release the operator installed, the cluster's catalog, is always), `private` (members of the organizations it was installed for; none: the accounts that installed it), absent for one recorded before the node kept it. `orgs`: of a private release's organizations, only those the caller is a member of."
+      },
+      "PackageSummary": {
+        "type": "object",
+        "properties": {
+          "package": {
+            "type": "string"
+          },
+          "signerId": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "latest": {
+            "type": "string"
+          },
+          "latestRelease": {
+            "$ref": "#/components/schemas/PackageRelease"
+          },
+          "versionCount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "package",
+          "signerId",
+          "owner",
+          "latest",
+          "latestRelease",
+          "versionCount"
+        ],
+        "description": "A package in the list: the newest release the caller sees (`latestRelease`, which is `latest`) and how many releases they see (`versionCount`); `GET /packages/{package}` pages them."
+      },
+      "PackageRelease": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string"
+          },
+          "mpk": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "registry",
+              "upload"
+            ]
+          },
+          "services": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "components": {
+            "type": "string",
+            "enum": [
+              "app",
+              "computeOnly"
+            ]
+          },
+          "metadata": {
+            "description": "Free-form JSON: its shape is not this API's (see the description around it for whose it is)."
+          },
+          "outbound": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "installedBy": {
+            "type": "string"
+          },
+          "installedAt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "visibility": {
+            "type": "string",
+            "enum": [
+              "public",
+              "private"
+            ]
+          },
+          "orgs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "orgId": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "orgId",
+                "name"
+              ]
+            }
+          }
+        },
+        "required": [
+          "version",
+          "mpk",
+          "size",
+          "source",
+          "services",
+          "components",
+          "metadata",
+          "outbound",
+          "installedBy",
+          "installedAt",
+          "orgs"
+        ],
+        "description": "One release of a package the caller sees."
       },
       "ApiKey": {
         "type": "object",

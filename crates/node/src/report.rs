@@ -465,6 +465,33 @@ pub fn page_of<T>(
     (page, next)
 }
 
+/// One page of `items`, oldest first, in newest-first order by `at`. A key is the time, a
+/// digest of the item and how many equal items are older, so an item added or the oldest
+/// dropped between two pages moves no other's key (a list with no stored sequence number).
+pub fn newest_first_page<T: Serialize>(
+    items: impl IntoIterator<Item = T>,
+    at: impl Fn(&T) -> u64,
+    after: Option<&str>,
+    limit: usize,
+) -> (Vec<T>, Option<String>) {
+    let mut older = BTreeMap::<String, u64>::new();
+    let mut keyed: Vec<(String, T)> = items
+        .into_iter()
+        .map(|i| {
+            let digest = calimero_identity::b64url(&calimero_identity::sha256(
+                &serde_json::to_vec(&i).unwrap_or_default(),
+            ));
+            let base = format!("{:020}:{digest}", u64::MAX - at(&i));
+            let n = older.entry(base.clone()).or_default();
+            *n += 1;
+            (format!("{base}:{:020}", u64::MAX - (*n - 1)), i)
+        })
+        .collect();
+    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    let (page, next) = page_of(keyed, after, limit, |(k, _)| k.clone());
+    (page.into_iter().map(|(_, i)| i).collect(), next)
+}
+
 /// One page of `s.apps` after the id `after`: those `keep` admits, at most `limit`,
 /// and the cursor of the next page when more remain.
 pub fn page<'a>(

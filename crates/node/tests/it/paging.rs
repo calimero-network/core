@@ -1,10 +1,14 @@
 //! The one list convention (`?cursor=&limit=` in, `{ items, next }` out) on every list route:
 //! each route reaches all its items a page at a time, and refuses a bad cursor or limit.
 
+use calimero_client::Request;
 use calimero_identity::testing::SoftAuthenticator;
+use reqwest::Method;
 use serde_json::json;
 
-use crate::common::paging::check;
+use crate::common::paging::{check, refuses_bad_input};
+use crate::common::run_apps;
+use crate::harness::poll::{eventually, EVENTUALLY};
 use crate::harness::{home_org, kv_wasm, signed_up, typed, wire, Cluster, ORIGIN};
 use crate::package_origins::release;
 
@@ -402,4 +406,290 @@ async fn the_member_and_app_team_lists_page_by_cursor() {
     })
     .await;
     assert_eq!(teams.len(), 2);
+}
+
+/// Three sessions of one account; the others are refreshed between two page calls.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_refresh_between_session_pages_skips_and_repeats_nothing() {
+    let c = Cluster::start(3).await;
+    let (laptop, mut pk) = signed_up(&c, 0, "alice").await;
+    let mut others = Vec::new();
+    for _ in 0..2 {
+        let other = c.client(0);
+        let _s = other.sign_in(&mut pk).await.unwrap();
+        others.push(other);
+    }
+    let clients: Vec<&_> = std::iter::once(&laptop).chain(&others).collect();
+    let mut own = Vec::new();
+    for client in &clients {
+        let list = client
+            .auth()
+            .sessions_list(None, None)
+            .await
+            .map(wire)
+            .unwrap();
+        let mine = list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["current"] == true);
+        own.push(mine.unwrap()["session"].as_str().unwrap().to_owned());
+    }
+
+    let first = laptop
+        .auth()
+        .sessions_list(None, Some(1))
+        .await
+        .map(wire)
+        .unwrap();
+    let seen = first["items"][0]["session"].as_str().unwrap().to_owned();
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    for (client, id) in clients.iter().zip(&own) {
+        if *id != seen {
+            let _s = client.refresh().await.unwrap();
+        }
+    }
+
+    let mut ids = vec![seen];
+    let mut cursor = first["next"].as_str().map(str::to_owned);
+    while let Some(after) = cursor {
+        let page = laptop
+            .auth()
+            .sessions_list(Some(&after), Some(1))
+            .await
+            .map(wire)
+            .unwrap();
+        ids.extend(
+            page["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["session"].as_str().unwrap().to_owned()),
+        );
+        cursor = page["next"].as_str().map(str::to_owned);
+    }
+    let mut want = own.clone();
+    want.sort();
+    ids.sort();
+    assert_eq!(ids, want, "every session once");
+}
+
+/// An organization-wide run over two apps, read a page of apps at a time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_upgrade_runs_apps_page_by_cursor() {
+    let c = Cluster::start(3).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let org = home_org(&alice).await;
+    for version in ["1.0.0", "1.1.0"] {
+        let _ok = alice
+            .packages()
+            .upload(release("com.test.paged", version), None)
+            .await
+            .unwrap();
+    }
+    let mut made = Vec::new();
+    for name in ["one", "two"] {
+        let app = alice
+            .apps()
+            .create(typed(json!({
+                "name": name, "package": "com.test.paged", "version": "1.0.0", "org": org
+            })))
+            .await
+            .unwrap();
+        made.push(app.app_id);
+    }
+    let run = alice
+        .orgs()
+        .upgrade(
+            &org,
+            typed(json!({ "package": "com.test.paged", "version": "1.1.0" })),
+            Some(&mut pk),
+        )
+        .await
+        .map(wire)
+        .unwrap();
+    let run = run["runId"].as_str().unwrap().to_owned();
+    let page = |cursor: Option<String>, limit: Option<u64>| {
+        let mut req = Request::new(Method::GET, format!("orgs/{org}/upgrades/{run}"));
+        if let Some(c) = cursor {
+            req = req.query("cursor", c);
+        }
+        if let Some(l) = limit {
+            req = req.query("limit", l.to_string());
+        }
+        let alice = &alice;
+        async move { alice.transport().json(req).await }
+    };
+    eventually(EVENTUALLY, "the run finished", || async {
+        let r = page(None, None).await.unwrap();
+        (r["finished"] == json!(true)).then_some(()).ok_or(r)
+    })
+    .await;
+
+    refuses_bad_input(&page).await;
+    let mut seen = Vec::new();
+    let mut cursor = None;
+    loop {
+        let r = page(cursor, Some(1)).await.unwrap();
+        assert_eq!(run_apps(&r, "done").len(), 1, "{r}");
+        seen.extend(
+            run_apps(&r, "done")
+                .iter()
+                .map(|a| a.as_str().unwrap().to_owned()),
+        );
+        match r["next"].as_str() {
+            Some(n) => cursor = Some(n.to_owned()),
+            None => break,
+        }
+    }
+    made.sort();
+    seen.sort();
+    assert_eq!(seen, made);
+}
+
+/// A package's releases page oldest first in version order, and the list carries the newest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_packages_releases_page_by_version() {
+    let c = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    for version in ["1.10.0", "1.0.0", "1.2.0"] {
+        let _ok = alice
+            .packages()
+            .upload(release("com.test.many", version), None)
+            .await
+            .unwrap();
+    }
+    let versions = check(|cursor, limit| {
+        let packages = alice.packages();
+        async move {
+            packages
+                .get("com.test.many", cursor.as_deref(), limit)
+                .await
+                .map(wire)
+        }
+    })
+    .await;
+    let order: Vec<_> = versions.iter().map(|v| v["version"].clone()).collect();
+    assert_eq!(order, [json!("1.0.0"), json!("1.2.0"), json!("1.10.0")]);
+
+    let listed = alice.packages().list(None, None).await.map(wire).unwrap();
+    let item = &listed["items"][0];
+    assert_eq!(item["latest"], "1.10.0", "{listed}");
+    assert_eq!(item["latestRelease"]["version"], "1.10.0", "{listed}");
+    assert_eq!(item["versionCount"], 3, "{listed}");
+    assert!(item.get("versions").is_none(), "{listed}");
+}
+
+/// Keys added and revoked between two page calls, one of them already seen: the keys present
+/// before and after are each seen once, and the revoked one is not seen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn keys_added_and_revoked_between_pages_leave_the_rest_seen_once() {
+    let c = Cluster::start(3).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let mut ids = Vec::new();
+    for label in ["a", "b", "c", "d"] {
+        let made = alice
+            .auth()
+            .apikey_create(typed(json!({ "label": label })), Some(&mut pk))
+            .await
+            .unwrap();
+        ids.push(made.key_id);
+    }
+    let first = alice
+        .auth()
+        .apikey_list(None, Some(1))
+        .await
+        .map(wire)
+        .unwrap();
+    let seen_first = first["items"][0]["keyId"].as_str().unwrap().to_owned();
+    let unseen = ids.iter().find(|id| **id != seen_first).unwrap().clone();
+    for gone in [&seen_first, &unseen] {
+        alice
+            .auth()
+            .apikey_revoke(gone, Some(&mut pk))
+            .await
+            .unwrap();
+    }
+    let added = alice
+        .auth()
+        .apikey_create(typed(json!({ "label": "e" })), Some(&mut pk))
+        .await
+        .unwrap()
+        .key_id;
+
+    let mut seen = Vec::new();
+    let mut cursor = first["next"].as_str().map(str::to_owned);
+    while let Some(after) = cursor {
+        let page = alice
+            .auth()
+            .apikey_list(Some(&after), Some(1))
+            .await
+            .map(wire)
+            .unwrap();
+        seen.extend(
+            page["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|k| k["keyId"].as_str().unwrap().to_owned()),
+        );
+        cursor = page["next"].as_str().map(str::to_owned);
+    }
+    let mut unique = seen.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), seen.len(), "a repeat: {seen:?}");
+    assert!(
+        !seen.contains(&unseen),
+        "the revoked key is listed: {seen:?}"
+    );
+    for id in ids.iter().filter(|id| **id != seen_first && **id != unseen) {
+        assert!(seen.contains(id), "skipped {id}: {seen:?}");
+    }
+    // A key made after the cursor sorts either side of it by id: listed once or not at all.
+    assert!(seen.iter().filter(|id| **id == added).count() <= 1);
+}
+
+/// A cursor taken from one account's key list, used on another's, lists only the second's keys.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_cursor_from_another_accounts_list_shows_nothing_of_it() {
+    let c = Cluster::start(3).await;
+    let (alice, mut apk) = signed_up(&c, 0, "alice").await;
+    let (bob, mut bpk) = signed_up(&c, 1, "bob").await;
+    let mut alices = Vec::new();
+    for label in ["a1", "a2", "a3"] {
+        let made = alice
+            .auth()
+            .apikey_create(typed(json!({ "label": label })), Some(&mut apk))
+            .await
+            .unwrap();
+        alices.push(made.key_id);
+    }
+    let mut bobs = Vec::new();
+    for label in ["b1", "b2"] {
+        let made = bob
+            .auth()
+            .apikey_create(typed(json!({ "label": label })), Some(&mut bpk))
+            .await
+            .unwrap();
+        bobs.push(made.key_id);
+    }
+    let theirs = alice
+        .auth()
+        .apikey_list(None, Some(1))
+        .await
+        .map(wire)
+        .unwrap();
+    let cursor = theirs["next"].as_str().unwrap();
+    let page = bob
+        .auth()
+        .apikey_list(Some(cursor), None)
+        .await
+        .map(wire)
+        .unwrap();
+    for key in page["items"].as_array().unwrap() {
+        let id = key["keyId"].as_str().unwrap().to_owned();
+        assert!(bobs.contains(&id), "bob was shown {id}: {page}");
+        assert!(!alices.contains(&id), "bob was shown alice's {id}: {page}");
+    }
 }

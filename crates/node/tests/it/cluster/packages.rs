@@ -413,9 +413,14 @@ async fn an_uploaded_package_is_verified_and_reaches_the_other_nodes() {
             .unwrap();
         assert_eq!(v.result, json!("b"), "node {i}");
     }
-    let p = alice.packages().get("com.test.up").await.map(wire).unwrap();
+    let p = alice
+        .packages()
+        .get("com.test.up", None, None)
+        .await
+        .map(wire)
+        .unwrap();
     assert_eq!(p["latest"], json!("0.1.0"));
-    assert_eq!(p["versions"][0]["source"], json!("upload"));
+    assert_eq!(p["items"][0]["source"], json!("upload"));
 }
 
 /// The development key (`meroctl app sign --dev`) has a public seed, so a release it signed proves
@@ -516,7 +521,11 @@ async fn a_private_package_is_listed_only_to_accounts_that_may_use_it() {
 
     // Bob, in another organization, sees nothing of it.
     assert_eq!(listed(&bob).await, BTreeMap::new());
-    let e = bob.packages().get("com.acme.secret").await.unwrap_err();
+    let e = bob
+        .packages()
+        .get("com.acme.secret", None, None)
+        .await
+        .unwrap_err();
     assert!(e.to_string().starts_with("404"), "{e}");
     // Approving its outbound hosts answers as for a missing package, before
     // any passkey ceremony.

@@ -207,3 +207,59 @@ async fn the_managed_package_and_served_origin_lists_page_by_cursor() {
     .await;
     assert_eq!(served.len(), 2, "{served:?}");
 }
+
+/// The app groups a node hosts, in `GET /ops/status`, a page of apps at a time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_ops_status_pages_its_hosted_groups_by_cursor() {
+    let c = Cluster::start_dense(3).await;
+    let ops = ops_client(&c).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let bundle = alice
+        .packages()
+        .bundle_put(crate::harness::kv_wasm())
+        .await
+        .unwrap()
+        .hash;
+    for name in ["one", "two"] {
+        let _app = alice
+            .apps()
+            .create(crate::harness::typed(
+                json!({ "name": name, "bundle": &bundle }),
+            ))
+            .await
+            .unwrap();
+    }
+    let status = |cursor: Option<String>, limit: Option<u64>| {
+        let mut req = Request::new(Method::GET, "ops/status");
+        if let Some(c) = cursor {
+            req = req.query("cursor", c);
+        }
+        if let Some(l) = limit {
+            req = req.query("limit", l.to_string());
+        }
+        let ops = &ops;
+        async move { ops.transport().json(req).await }
+    };
+    crate::common::paging::refuses_bad_input(&status).await;
+    let mut seen = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = status(cursor, Some(1)).await.unwrap();
+        let groups = page["items"].as_array().unwrap();
+        assert!(groups.len() <= 1, "{page}");
+        seen.extend(groups.iter().map(|g| g["app"].as_str().unwrap().to_owned()));
+        match page["next"].as_str() {
+            Some(n) => cursor = Some(n.to_owned()),
+            None => break,
+        }
+    }
+    let whole = status(None, None).await.unwrap();
+    let all: Vec<String> = whole["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["app"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(all.len() >= 2, "{whole}");
+    assert_eq!(seen, all);
+}

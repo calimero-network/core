@@ -1293,14 +1293,14 @@ async fn logout_all(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiRes
     Ok(Json(out))
 }
 
-/// The most sessions `GET /auth/sessions` lists: the latest active.
+/// The most sessions `GET /auth/sessions` lists: the newest opened.
 const MAX_SESSIONS_LISTED: usize = 256;
 
 /// The longest session id `DELETE /auth/sessions/{session}` looks up (ids
 /// are 22 characters, `NewSession`); a longer one is no session.
 const MAX_SESSION_ID_CHARS: usize = 64;
 
-/// The account's live sessions, latest active first: each one's passkey, the
+/// The account's live sessions, newest opened first: each one's passkey, the
 /// package and registered origin it is bound to, when it opened (`null`:
 /// before the node kept it) and when its refresh token was last exchanged.
 /// A refresh token younger than `Config::refresh_rotate_after` (an hour) is
@@ -1382,9 +1382,10 @@ async fn sessions_list(
     Ok(Json(SessionList { items, next }))
 }
 
-/// A session's place in the list: latest active first, then by id.
+/// A session's place in the list: newest opened first, then by id. Neither changes as the
+/// session refreshes, so a page boundary holds.
 fn session_key(v: &SessionView) -> String {
-    format!("{:020}:{}", u64::MAX - v.last_active_at, v.session)
+    format!("{:020}:{}", u64::MAX - v.opened_at.unwrap_or(0), v.session)
 }
 
 /// `DELETE /auth/sessions/{session}`: end one of the caller's own sessions,
@@ -1442,15 +1443,20 @@ async fn activity_list(
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     let (items, next) = node.sys(|s| {
-        let entries = s.accounts.activity.get(&account).unwrap_or_default();
-        let newest_first = entries.iter().enumerate().rev();
-        let (page, next) = report::page_of(newest_first, after.as_deref(), limit, |(i, e)| {
-            format!("{:020}:{:020}", u64::MAX - e.at, u64::MAX - *i as u64)
-        });
-        let page: Vec<ActivityView> = page.into_iter().map(|(_, e)| activity_entry(e)).collect();
-        (page, next)
+        let log = s.accounts.activity.get(&account).unwrap_or_default();
+        activity_page(&log, after.as_deref(), limit)
     });
     Ok(Json(ActivityList { items, next }))
+}
+
+/// One page of an activity `log`, newest first.
+fn activity_page(
+    log: &std::collections::VecDeque<crate::types::ActivityEntry>,
+    after: Option<&str>,
+    limit: usize,
+) -> (Vec<ActivityView>, Option<String>) {
+    let (page, next) = report::newest_first_page(log.iter(), |e| e.at, after, limit);
+    (page.into_iter().map(activity_entry).collect(), next)
 }
 
 /// One activity entry as `GET /auth/activity` lists it: every key present,
@@ -2446,6 +2452,74 @@ mod tests {
 
     /// Only a confirm call that applies in its own entry: an action answers
     /// before it runs, so a later failure could not undo the key.
+    fn approval(at: u64, subject: &str) -> crate::types::ActivityEntry {
+        crate::types::ActivityEntry {
+            at,
+            passkey: "pk".to_owned(),
+            what: crate::types::Activity::Approval {
+                method: "__m".to_owned(),
+                subject: subject.to_owned(),
+            },
+        }
+    }
+
+    fn subjects(page: &[ActivityView]) -> Vec<String> {
+        page.iter().filter_map(|v| v.subject.clone()).collect()
+    }
+
+    /// Every page of `log` from the cursor `after`, one entry each.
+    fn rest(
+        log: &std::collections::VecDeque<crate::types::ActivityEntry>,
+        mut after: Option<String>,
+    ) -> Vec<String> {
+        let mut seen = Vec::new();
+        loop {
+            let key = after.as_deref().map(|c| report::key_of(c).unwrap());
+            let (page, next) = activity_page(log, key.as_deref(), 1);
+            seen.extend(subjects(&page));
+            match next {
+                Some(n) => after = Some(n),
+                None => return seen,
+            }
+        }
+    }
+
+    #[test]
+    fn activity_pages_hold_when_the_oldest_entries_are_dropped_between_calls() {
+        let mut log = std::collections::VecDeque::new();
+        for i in 0..crate::types::ACTIVITY_KEPT {
+            crate::types::record_activity(&mut log, approval(1000, &format!("s{i:03}")));
+        }
+        let (first, next) = activity_page(&log, None, 2);
+        let mut seen = subjects(&first);
+        crate::types::record_activity(&mut log, approval(1000, "fresh"));
+        seen.extend(rest(&log, next));
+        let got: std::collections::BTreeSet<_> = seen.iter().cloned().collect();
+        assert_eq!(got.len(), seen.len(), "a repeat: {seen:?}");
+        let kept: Vec<String> = (1..crate::types::ACTIVITY_KEPT)
+            .map(|i| format!("s{i:03}"))
+            .collect();
+        for s in kept {
+            assert!(seen.contains(&s), "skipped {s}");
+        }
+    }
+
+    #[test]
+    fn activity_pages_hold_when_an_entry_is_added_between_calls() {
+        let mut log = std::collections::VecDeque::new();
+        for i in 0..5 {
+            crate::types::record_activity(&mut log, approval(1000, &format!("s{i}")));
+        }
+        let (first, next) = activity_page(&log, None, 2);
+        let mut seen = subjects(&first);
+        crate::types::record_activity(&mut log, approval(1000, "fresh"));
+        seen.extend(rest(&log, next));
+        let before: std::collections::BTreeSet<_> = (0..5).map(|i| format!("s{i}")).collect();
+        let got: std::collections::BTreeSet<_> = seen.iter().cloned().collect();
+        assert_eq!(got.len(), seen.len(), "a repeat: {seen:?}");
+        assert!(before.is_subset(&got), "a skip: {seen:?}");
+    }
+
     #[test]
     fn a_follow_up_is_a_confirm_call_a_client_makes() {
         assert!(takes_follow_up(&method(MethodKind::Call, true)));
@@ -2589,7 +2663,7 @@ pub(super) struct PasskeyAdded {
     credential_id: String,
 }
 
-/// `GET /auth/sessions`: the account's live sessions, latest active first.
+/// `GET /auth/sessions`: the account's live sessions, newest opened first.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct SessionList {
     items: Vec<SessionView>,

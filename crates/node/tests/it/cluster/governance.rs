@@ -364,7 +364,7 @@ async fn the_deployment_decides_who_upgrades_and_users_can_prove_it(
 
     let ops = c.client(1);
     ops.use_api_key("ops-secret").await;
-    let status = ops.ops().status().await.map(wire).unwrap();
+    let status = ops.ops().status(None, None).await.map(wire).unwrap();
     assert_eq!(status["governance"], json!(g), "{g:?}");
 
     // App upgrades: exactly one of the two may.

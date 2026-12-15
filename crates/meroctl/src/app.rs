@@ -13,7 +13,7 @@ use calimero_client::pages::all_pages;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use calimero_client::types::AppUpgradeRequest;
+use calimero_client::types::{AppUpgradeRequest, Package};
 use clap::Subcommand;
 use serde_json::{json, Value};
 
@@ -401,12 +401,12 @@ pub async fn run_package(cmd: PackageCmd, env: &Env) -> eyre::Result<Value> {
             })
             .await?
         }),
-        PackageCmd::Get { package } => to_json(&packages.get(&package).await?)?,
+        PackageCmd::Get { package } => to_json(&all_releases(env, &package).await?)?,
         PackageCmd::Versions { package } => {
-            json!({ "package": package, "versions": packages.get(&package).await?.versions })
+            json!({ "package": package, "versions": all_releases(env, &package).await?.items })
         }
         PackageCmd::GetLatestVersion { package } => {
-            json!({ "package": package, "latest": packages.get(&package).await?.latest })
+            json!({ "package": package, "latest": all_releases(env, &package).await?.latest })
         }
         PackageCmd::Uninstall { package, version } => match version {
             Some(v) => to_json(&packages.version_uninstall(&package, &v).await?)?,
@@ -461,8 +461,8 @@ pub async fn release(a: &crate::make::ReleaseArgs, env: &Env) -> eyre::Result<Va
             );
         }
     }
-    let releases: Vec<String> = match env.client.packages().get(&package).await {
-        Ok(p) => p.versions.into_iter().map(|v| v.version).collect(),
+    let releases: Vec<String> = match all_releases(env, &package).await {
+        Ok(p) => p.items.into_iter().map(|v| v.version).collect(),
         Err(calimero_client::Error::Api { status: 404, .. }) => Vec::new(),
         Err(e) => return Err(e.into()),
     };
@@ -651,4 +651,20 @@ async fn resolve_all(env: &Env, names: &[String]) -> eyre::Result<Vec<String>> {
         out.push(env.app(n).await?);
     }
     Ok(out)
+}
+
+/// `package` with every release the caller sees, read a page at a time.
+#[allow(
+    clippy::result_large_err,
+    reason = "the client's own error type, which callers match on"
+)]
+pub(crate) async fn all_releases(env: &Env, package: &str) -> calimero_client::Result<Package> {
+    let packages = env.client.packages();
+    let mut whole = packages.get(package, None, None).await?;
+    while let Some(next) = whole.next.take() {
+        let more = packages.get(package, Some(&next), None).await?;
+        whole.items.extend(more.items);
+        whole.next = more.next;
+    }
+    Ok(whole)
 }

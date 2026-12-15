@@ -21,7 +21,7 @@ package to its first signer: another key cannot release the same package.
 await client.packages.install({ package: 'com.example.kv', version: '1.0.0' }); // from the cluster's registry
 await client.packages.upload({ body: mpkBytes, contentType: 'application/octet-stream' });                    // a signed .mpk file
 const all = await (await client.packages.list()).items;
-const kv = await client.packages.get({ package: 'com.example.kv' });       // { latest, versions: [...] }
+const kv = await client.packages.get({ package: 'com.example.kv' });       // { latest, items: [...versions], next }
 await client.packages.versionUninstall({ package: 'com.example.kv', version: '1.0.0' }); // refused while an app runs it
 ```
 

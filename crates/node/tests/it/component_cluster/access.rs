@@ -220,7 +220,7 @@ async fn clients_refuse_unattested_nodes_and_plain_requests() {
     assert_eq!(e.code(), Some("FORBIDDEN"));
 
     // The Ops API needs the operator credential and returns counts only.
-    let e = client.ops().status().await.unwrap_err();
+    let e = client.ops().status(None, None).await.unwrap_err();
     assert_eq!(e.code(), Some("FORBIDDEN"));
 }
 

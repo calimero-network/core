@@ -84,16 +84,17 @@ async fn sign_ins_and_approvals_are_listed_with_their_passkey() {
             .iter()
             .map(|e| (e["kind"].clone(), e["passkey"].clone(), e["method"].clone()))
             .collect();
-        assert_eq!(
-            got,
-            vec![
-                (json!("signIn"), json!(phone_cred), Value::Null),
-                (json!("approval"), cred.clone(), json!("__add_passkey")),
-                (json!("approval"), cred.clone(), json!("__create_api_key")),
-                (json!("signIn"), cred.clone(), Value::Null),
-            ],
-            "node {i}: {list}"
-        );
+        // Entries of one second come in no fixed order, so each side is sorted.
+        let want = vec![
+            (json!("signIn"), json!(phone_cred), Value::Null),
+            (json!("approval"), cred.clone(), json!("__add_passkey")),
+            (json!("approval"), cred.clone(), json!("__create_api_key")),
+            (json!("signIn"), cred.clone(), Value::Null),
+        ];
+        let (mut got, mut want) = (got, want);
+        got.sort_by_key(|g| format!("{g:?}"));
+        want.sort_by_key(|g| format!("{g:?}"));
+        assert_eq!(got, want, "node {i}: {list}");
     }
 
     // The API key is the account's, but not its holder's session.

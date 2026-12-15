@@ -778,10 +778,13 @@ async fn another_orgs_account_cannot_install_a_private_package_from_the_registry
         );
     };
     let p = bob.packages();
-    hidden("control get", p.get("com.acme.secret").await.unwrap_err());
+    hidden(
+        "control get",
+        p.get("com.acme.secret", None, None).await.unwrap_err(),
+    );
     hidden(
         "control get 2",
-        p.get("com.acme.secret2").await.unwrap_err(),
+        p.get("com.acme.secret2", None, None).await.unwrap_err(),
     );
     hidden(
         "control alice's app",
@@ -793,7 +796,7 @@ async fn another_orgs_account_cannot_install_a_private_package_from_the_registry
         Ok(v) => leaks.push(format!("bob's install from the registry answered 200: {v}")),
         Err(e) => hidden("bob's install", e),
     }
-    match p.get("com.acme.secret").await.map(wire) {
+    match p.get("com.acme.secret", None, None).await.map(wire) {
         Ok(v) => leaks.push(format!("bob get now 200: {v}")),
         Err(e) => hidden("get after", e),
     }
@@ -875,12 +878,16 @@ async fn an_anonymous_fetch_refused_as_unauthorized_goes_on_with_the_credential(
     }
     let listed = alice
         .packages()
-        .get("com.acme.secret")
+        .get("com.acme.secret", None, None)
         .await
         .map(wire)
         .unwrap();
-    assert_eq!(listed["versions"].as_array().unwrap().len(), 2, "{listed}");
-    let e = bob.packages().get("com.acme.secret").await.unwrap_err();
+    assert_eq!(listed["items"].as_array().unwrap().len(), 2, "{listed}");
+    let e = bob
+        .packages()
+        .get("com.acme.secret", None, None)
+        .await
+        .unwrap_err();
     assert!(e.to_string().starts_with("404"), "private: {e}");
 
     *registry.anonymous.lock().unwrap() = Some(500);
@@ -1091,7 +1098,7 @@ async fn kind_of(who: &Client, package: &str) -> (Value, Value) {
         .json(Request::new(Method::GET, format!("packages/{package}")))
         .await
         .unwrap();
-    let r = &v["versions"][0];
+    let r = &v["items"][0];
     (r["visibility"].clone(), r["orgs"].clone())
 }
 

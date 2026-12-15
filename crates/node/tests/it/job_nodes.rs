@@ -105,7 +105,7 @@ async fn a_job_node_is_listed_but_never_a_member_a_replica_or_a_key_holder() {
         .iter()
         .filter(|n| n["id"] != JOB)
         .all(|n| n["role"] == "replica"));
-    let status = ops.ops().status().await.map(wire).unwrap();
+    let status = ops.ops().status(None, None).await.map(wire).unwrap();
     let record = status["nodes"]
         .as_array()
         .unwrap()
@@ -153,7 +153,7 @@ async fn a_job_node_is_listed_but_never_a_member_a_replica_or_a_key_holder() {
 }
 
 async fn status_voters(ops: &Client) -> Vec<u64> {
-    let v: Value = ops.ops().status().await.map(wire).unwrap();
+    let v: Value = ops.ops().status(None, None).await.map(wire).unwrap();
     let mut voters: Vec<u64> = serde_json::from_value(v["system"]["voters"].clone()).unwrap();
     voters.sort_unstable();
     voters

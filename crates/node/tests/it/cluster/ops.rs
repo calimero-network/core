@@ -60,15 +60,15 @@ async fn the_ops_token_can_be_given_as_a_hash_and_metrics_count() {
     let (_app, _) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
     let ops = c.client(0);
     ops.use_api_key("hashed-secret").await;
-    assert!(ops.ops().status().await.is_ok());
+    assert!(ops.ops().status(None, None).await.is_ok());
     let wrong = c.client(0);
     wrong.use_api_key(&hash).await;
     assert!(
-        wrong.ops().status().await.is_err(),
+        wrong.ops().status(None, None).await.is_err(),
         "the hash is not the credential"
     );
     wrong.use_api_key("ops-secret").await;
-    assert!(wrong.ops().status().await.is_err());
+    assert!(wrong.ops().status(None, None).await.is_err());
 
     let metrics = ops.ops().metrics().await.unwrap();
     assert!(metrics.contains("calimero_apps 1"), "{metrics}");
@@ -94,10 +94,10 @@ async fn an_empty_ops_token_opens_nothing() {
         })
         .await;
         let anyone = c.client(0);
-        let e = anyone.ops().status().await.unwrap_err();
+        let e = anyone.ops().status(None, None).await.unwrap_err();
         assert!(e.to_string().starts_with("403"), "{e}");
         anyone.use_api_key("").await;
-        let e = anyone.ops().status().await.unwrap_err();
+        let e = anyone.ops().status(None, None).await.unwrap_err();
         assert!(e.to_string().starts_with("403"), "{e}");
     }
 }
@@ -131,7 +131,7 @@ async fn ops_status_reports_outbound_as_counts() {
         let c = Cluster::start_with(1, |cfg| cfg.outbound.clone_from(&service)).await;
         let ops = c.client(0);
         ops.use_api_key("ops-secret").await;
-        let status = ops.ops().status().await.map(wire).unwrap();
+        let status = ops.ops().status(None, None).await.map(wire).unwrap();
         assert_eq!(status["outbound"], want);
     }
 }

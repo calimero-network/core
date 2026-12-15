@@ -5692,21 +5692,7 @@ impl Node {
                 None => partial = true,
             }
         }
-        entries.sort_by_key(|e| core::cmp::Reverse(e.at_ms));
-        entries.truncate(calimero_outbound::MAX_AUDIT_ENTRIES);
-        // Entries of one millisecond are told apart by their place among them.
-        let mut keyed = Vec::with_capacity(entries.len());
-        let mut tie = (u64::MAX, 0_u64);
-        for e in entries {
-            tie = if tie.0 == e.at_ms {
-                (tie.0, tie.1 + 1)
-            } else {
-                (e.at_ms, 0)
-            };
-            keyed.push((format!("{:020}:{:020}", u64::MAX - e.at_ms, tie.1), e));
-        }
-        let (page, next) = crate::report::page_of(keyed, after, limit, |(k, _)| k.clone());
-        let items = page.into_iter().map(|(_, e)| e).collect();
+        let (items, next) = audit_page(entries, after, limit);
         OutboundLog {
             items,
             next,
@@ -7582,6 +7568,85 @@ mod group_progress_tests {
             furthest_progress(&[at(Some(9), None), at(None, Some(5))], 3),
             Some(at(None, Some(5)))
         );
+    }
+}
+
+/// One page of the newest `MAX_AUDIT_ENTRIES` of an instance's outbound `entries`, newest first.
+fn audit_page(
+    mut entries: Vec<calimero_outbound::AuditEntry>,
+    after: Option<&str>,
+    limit: usize,
+) -> (Vec<calimero_outbound::AuditEntry>, Option<String>) {
+    entries.sort_by_key(|e| e.at_ms);
+    let surplus = entries
+        .len()
+        .saturating_sub(calimero_outbound::MAX_AUDIT_ENTRIES);
+    drop(entries.drain(..surplus));
+    crate::report::newest_first_page(entries, |e| e.at_ms, after, limit)
+}
+
+#[cfg(test)]
+mod audit_page_tests {
+    use super::*;
+
+    fn entry(at_ms: u64, path: &str) -> calimero_outbound::AuditEntry {
+        calimero_outbound::AuditEntry {
+            at_ms,
+            method: "GET".to_owned(),
+            host: "h".to_owned(),
+            path: path.to_owned(),
+            path_truncated: false,
+            status: Some(200),
+            failure: None,
+            secrets: Vec::new(),
+            request_bytes: 0,
+            response_bytes: 0,
+        }
+    }
+
+    fn paths(entries: &[calimero_outbound::AuditEntry]) -> Vec<String> {
+        entries.iter().map(|e| e.path.clone()).collect()
+    }
+
+    /// The paths of every page after `next`, one entry a page.
+    fn rest(entries: &[calimero_outbound::AuditEntry], mut next: Option<String>) -> Vec<String> {
+        let mut seen = Vec::new();
+        while let Some(cursor) = next {
+            let after = crate::report::key_of(&cursor).unwrap();
+            let (page, n) = audit_page(entries.to_vec(), Some(&after), 1);
+            seen.extend(paths(&page));
+            next = n;
+        }
+        seen
+    }
+
+    #[test]
+    fn outbound_pages_hold_when_the_oldest_entry_is_dropped_between_calls() {
+        let mut ring: Vec<_> = (0..5).map(|i| entry(1_000, &format!("/p{i}"))).collect();
+        let (first, next) = audit_page(ring.clone(), None, 2);
+        let mut seen = paths(&first);
+        let _dropped = ring.remove(0);
+        ring.push(entry(1_000, "/fresh"));
+        seen.extend(rest(&ring, next));
+        let got: BTreeSet<_> = seen.iter().cloned().collect();
+        assert_eq!(got.len(), seen.len(), "a repeat: {seen:?}");
+        for p in ["/p1", "/p2", "/p3", "/p4"] {
+            assert!(got.contains(p), "skipped {p}: {seen:?}");
+        }
+    }
+
+    #[test]
+    fn outbound_pages_hold_when_an_entry_is_added_between_calls() {
+        let mut ring: Vec<_> = (0..5).map(|i| entry(1_000, &format!("/p{i}"))).collect();
+        let (first, next) = audit_page(ring.clone(), None, 2);
+        let mut seen = paths(&first);
+        ring.push(entry(1_000, "/fresh"));
+        seen.extend(rest(&ring, next));
+        let got: BTreeSet<_> = seen.iter().cloned().collect();
+        assert_eq!(got.len(), seen.len(), "a repeat: {seen:?}");
+        for i in 0..5 {
+            assert!(got.contains(&format!("/p{i}")), "skipped /p{i}: {seen:?}");
+        }
     }
 }
 
