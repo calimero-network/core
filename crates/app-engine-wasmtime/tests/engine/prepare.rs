@@ -177,3 +177,12 @@ fn a_component_built_on_the_earlier_wit_minor_installs_and_runs() {
     let app = fx.engine.prepare("earlier", &component).expect("accepted");
     assert_ok(&fx.call(&app, "read", b"k"));
 }
+
+#[test]
+fn a_component_importing_rebuild_of_the_earlier_minor_is_refused_at_prepare() {
+    let fx = Fixture::new();
+    assert_forbidden(
+        fx.engine.prepare("old-rebuild", &guest("earlier_rebuild")),
+        "calimero:app/rebuild@1.0",
+    );
+}

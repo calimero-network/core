@@ -14,4 +14,5 @@ mod app_world;
 mod common;
 mod compute_world;
 mod rebuild;
+mod version_table;
 mod world_name;
