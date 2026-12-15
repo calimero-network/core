@@ -94,6 +94,7 @@ export type ViewResult = ApiAnswer<'views'>;
 
 /** An installed package and its releases. */
 export type PackageInfo = ApiSchema<'Package'>;
+export type PackageSummary = ApiSchema<'PackageSummary'>;
 
 /** One app instance as `listApps` answers it. */
 

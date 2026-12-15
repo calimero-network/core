@@ -83,6 +83,7 @@ export type {
   NodeEvent,
   CalimeroSession,
   PackageInfo,
+  PackageSummary,
   RetryOptions,
   OrgInfo,
   OrgInvite,
