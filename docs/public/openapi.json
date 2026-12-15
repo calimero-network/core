@@ -5306,7 +5306,7 @@
         ],
         "x-calimero-group": "apps",
         "summary": "Register a web origin for an instance",
-        "description": "By whoever manages the instance (its owner or an admin of its organization), with a passkey step-up over `{ origin, rpId }`. A passkey ceremony there opens a session bound to the instance's package that reaches this instance alone; what the account may do in it is the instance's grants'. Answers the origin as registered (the one already there, when the same origin is registered again).\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
+        "description": "By whoever manages the instance (its owner or an admin of its organization), with a passkey step-up over `{ origin, rpId }`. The origin's domain must publish the TXT record `_calimero.{host}` = `calimero-origin=org:{org}`, which the `422 ORIGIN_NOT_PROVEN` names (a `localhost` name needs none; a development node asks for none). A passkey ceremony there opens a session bound to the instance's package that reaches this instance alone; what the account may do in it is the instance's grants'. Answers the origin as registered (the one already there, when the same origin is registered again).\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
         "security": [
           {
             "session": []
@@ -5496,6 +5496,19 @@
               "WRONG_NODE"
             ]
           },
+          "422": {
+            "description": "`ORIGIN_NOT_PROVEN`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "ORIGIN_NOT_PROVEN"
+            ]
+          },
           "429": {
             "description": "`QUOTA_EXCEEDED`",
             "content": {
@@ -5507,6 +5520,19 @@
             },
             "x-calimero-codes": [
               "QUOTA_EXCEEDED"
+            ]
+          },
+          "503": {
+            "description": "`ORIGIN_PROOF_UNAVAILABLE`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "ORIGIN_PROOF_UNAVAILABLE"
             ]
           }
         }
@@ -30991,7 +31017,7 @@
         ],
         "x-calimero-group": "packages",
         "summary": "Register a frontend origin",
-        "description": "By whoever manages the package, with a passkey step-up over the change. Answers the origin as registered (the one already there, when the same origin is registered again).\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
+        "description": "By whoever manages the package, with a passkey step-up over the change, once the origin's domain publishes the TXT record `_calimero.{host}` = `calimero-origin=package:{package}` (a `localhost` name needs none; a development node asks for none). Answers the origin as registered (the one already there, when the same origin is registered again).\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
         "security": [
           {
             "session": []
@@ -31151,6 +31177,19 @@
               "WRONG_NODE"
             ]
           },
+          "422": {
+            "description": "`ORIGIN_NOT_PROVEN`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "ORIGIN_NOT_PROVEN"
+            ]
+          },
           "429": {
             "description": "`QUOTA_EXCEEDED`",
             "content": {
@@ -31162,6 +31201,19 @@
             },
             "x-calimero-codes": [
               "QUOTA_EXCEEDED"
+            ]
+          },
+          "503": {
+            "description": "`ORIGIN_PROOF_UNAVAILABLE`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "ORIGIN_PROOF_UNAVAILABLE"
             ]
           }
         }

@@ -9,7 +9,6 @@ use std::fmt;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use serde_json::json;
 
 use crate::error::ApiError;
 use crate::origins::{is_localhost, origin_host};
@@ -96,13 +95,15 @@ async fn verify_within(
 #[must_use]
 pub fn refusal(why: &Unproven, origin: &str, subject: &str) -> ApiError {
     let host = origin_host(origin).unwrap_or_default();
-    let record =
-        json!({ "type": "TXT", "name": record_name(&host), "value": record_value(subject) });
     match why {
         Unproven::Missing => ApiError::new(
             422,
             "ORIGIN_NOT_PROVEN",
-            "publish the TXT record in `details.record` under the origin's domain, then register again",
+            &format!(
+                "publish the record `TXT {} {}` under the origin's domain, then register again",
+                record_name(&host),
+                record_value(subject)
+            ),
         ),
         Unproven::Unavailable => ApiError::new(
             503,
@@ -110,7 +111,6 @@ pub fn refusal(why: &Unproven, origin: &str, subject: &str) -> ApiError {
             "the origin's domain could not be checked in time; try again",
         ),
     }
-    .with_details(json!({ "record": record }))
 }
 
 /// The system's resolver, with the lookup bounded by [`LOOKUP_TIMEOUT`] in [`verify`].
@@ -277,8 +277,9 @@ mod tests {
     fn the_refusal_names_the_record_to_publish() {
         let e = refusal(&Unproven::Missing, ORIGIN, "org:acme");
         assert_eq!((e.status, e.code.as_str()), (422, "ORIGIN_NOT_PROVEN"));
-        assert_eq!(e.details["record"]["name"], "_calimero.app.example.com");
-        assert_eq!(e.details["record"]["value"], "calimero-origin=org:acme");
+        assert!(e
+            .message
+            .contains("TXT _calimero.app.example.com calimero-origin=org:acme"));
         let e = refusal(&Unproven::Unavailable, ORIGIN, "org:acme");
         assert_eq!(
             (e.status, e.code.as_str()),

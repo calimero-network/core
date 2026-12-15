@@ -331,6 +331,8 @@ await client.packages.originsAdd(
 | `403 ORIGIN_NOT_REGISTERED` | a sign-in or sign-up from an origin the package has not registered |
 | `400 NOT_SERVING` | `--served` on a cluster without `--apps-domain` |
 | `409 ORIGIN_TAKEN` | the origin is held with the other `served`; remove it first |
+| `422 ORIGIN_NOT_PROVEN` | the origin's domain has no TXT record `_calimero.<host>` = `calimero-origin=package:<package>` (`org:<org>` for an instance's origin); the error names it |
+| `503 ORIGIN_PROOF_UNAVAILABLE` | the DNS lookup failed or timed out; register again |
 | `409 CLUSTER_NOT_UPGRADED` | a served origin while a node runs an older release |
 | `http` origins | only `localhost` names, on a `--dev` node |
 
