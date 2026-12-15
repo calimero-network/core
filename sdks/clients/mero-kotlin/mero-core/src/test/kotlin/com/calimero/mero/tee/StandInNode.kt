@@ -54,6 +54,17 @@ internal class StandInNode(
     /** Run the next request, then answer it with a forged `unknown_session`, as a relay can. */
     @Volatile var forgeUnknownSessionOnce = false
 
+    /** Answer the first handshake `503 busy` with this cookie, and open a session only for a handshake that carries it. */
+    @Volatile var handshakeCookie: String? = null
+
+    private var challenged = false
+
+    /** With [handshakeCookie] set, refuse the resend that carries the cookie `503 busy` too. */
+    @Volatile var refuseCookieResend = false
+
+    /** The cookie header each handshake request carried, in order, null where it had none. */
+    val handshakeCookies: MutableList<String?> = java.util.Collections.synchronizedList(mutableListOf())
+
     val transportKey: ByteArray get() = transport.publicKey
 
     fun restart() {
@@ -93,7 +104,17 @@ internal class StandInNode(
         request: Request,
         body: ByteArray,
     ): Response {
+        val cookie = request.header(HANDSHAKE_COOKIE_HEADER)
+        handshakeCookies += cookie
         if (!body.copyOfRange(1, 33).contentEquals(transport.publicKey)) return refusal(request, 409, "stale_transport_key")
+        val challenge = handshakeCookie
+        if (challenge != null) {
+            if (cookie == null && !challenged) {
+                challenged = true
+                return busy(request, mapOf(HANDSHAKE_COOKIE_HEADER to challenge))
+            }
+            if (cookie != null && (refuseCookieResend || cookie != challenge)) return busy(request)
+        }
         handshakes += 1
         val message1 = body.copyOfRange(33, body.size)
         val state = SymmetricState()
@@ -114,6 +135,11 @@ internal class StandInNode(
         requestKeys[Hex.encode(sessionId)] = keys.first
         return FakeNet.respondBytes(request, 200, concat(byteArrayOf(2), message2), SEALED_CONTENT_TYPE)
     }
+
+    private fun busy(
+        request: Request,
+        headers: Map<String, String> = emptyMap(),
+    ): Response = FakeNet.respond(request, 503, """{"error":{"code":"busy","message":"busy"}}""", headers = headers + ("retry-after" to "0.01"))
 
     private fun exchange(
         request: Request,

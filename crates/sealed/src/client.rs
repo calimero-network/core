@@ -42,12 +42,14 @@ use bytes::Bytes;
 use eyre::{bail, eyre, Result, WrapErr};
 use futures_util::{Stream, StreamExt};
 use reqwest::header::{HeaderValue, CONTENT_TYPE, RETRY_AFTER};
+use reqwest::StatusCode;
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use url::Url;
 use zeroize::Zeroizing;
 
+use crate::cookie::{is_well_formed, HANDSHAKE_COOKIE_HEADER};
 use crate::identity::{unix_secs, PeerProofKey, StaticKey, IDENTIFIED_VERSION, PEER_PROOF_HEADER};
 
 /// How many times a handshake refused `busy` is tried again before the
@@ -459,18 +461,12 @@ impl SealedTransport {
         let len = noise.write_message(&[], &mut message_1).map_err(start)?;
         let body = [&[version][..], transport_key, &message_1[..len]].concat();
 
-        let mut request = self
-            .http
-            .post(resolve_path(&self.api_url, HANDSHAKE_PATH)?)
-            .header(CONTENT_TYPE, SEALED_CONTENT_TYPE);
-        if let Some((_, proof)) = &self.identity {
-            request = request.header(PEER_PROOF_HEADER, proof.prove(unix_secs(), &body));
+        let mut response = self.send_handshake(&body, None).await?;
+        // A node under load asks for its cookie before it does the work: send
+        // the same handshake again with it, once.
+        if let Some(cookie) = handshake_cookie(&response) {
+            response = self.send_handshake(&body, Some(&cookie)).await?;
         }
-        let response = request
-            .body(body)
-            .send()
-            .await
-            .wrap_err("the node did not answer the handshake")?;
         if !is_sealed(&response) {
             return Err(refusal(response).await);
         }
@@ -478,6 +474,24 @@ impl SealedTransport {
             .await
             .wrap_err("the handshake reply is malformed")?;
         finish(&mut noise, version, &reply, sent)
+    }
+
+    async fn send_handshake(&self, body: &[u8], cookie: Option<&str>) -> Result<reqwest::Response> {
+        let mut request = self
+            .http
+            .post(resolve_path(&self.api_url, HANDSHAKE_PATH)?)
+            .header(CONTENT_TYPE, SEALED_CONTENT_TYPE);
+        if let Some((_, proof)) = &self.identity {
+            request = request.header(PEER_PROOF_HEADER, proof.prove(unix_secs(), body));
+        }
+        if let Some(cookie) = cookie {
+            request = request.header(HANDSHAKE_COOKIE_HEADER, cookie);
+        }
+        request
+            .body(body.to_vec())
+            .send()
+            .await
+            .wrap_err("the node did not answer the handshake")
     }
 
     /// Send the request in `session`: the request id it was sealed under, if
@@ -764,6 +778,19 @@ impl Frames {
     }
 }
 
+/// The cookie a `503` handshake answer asks to be sent back with the handshake.
+fn handshake_cookie(response: &reqwest::Response) -> Option<String> {
+    if response.status() != StatusCode::SERVICE_UNAVAILABLE {
+        return None;
+    }
+    let value = response.headers().get(HANDSHAKE_COOKIE_HEADER)?;
+    value
+        .to_str()
+        .ok()
+        .filter(|cookie| is_well_formed(cookie))
+        .map(str::to_owned)
+}
+
 fn is_sealed(response: &reqwest::Response) -> bool {
     response.headers().get(CONTENT_TYPE) == Some(&HeaderValue::from_static(SEALED_CONTENT_TYPE))
 }
@@ -855,5 +882,79 @@ mod pause_tests {
         let spread: std::collections::BTreeSet<_> =
             (0..20).map(|_| handshake_pause(one, one)).collect();
         assert!(spread.len() > 1, "no jitter: {spread:?}");
+    }
+}
+
+#[cfg(test)]
+mod cookie_tests {
+    use std::sync::{Arc, Mutex};
+
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::post;
+    use axum::Router;
+
+    use super::*;
+
+    /// A handshake's bytes and the cookie it carried.
+    type Sent = Vec<(Vec<u8>, Option<String>)>;
+
+    const COOKIE: &str = "7.0000000000000000000000000000000000000000000000000000000000000000";
+
+    /// A node answering every handshake `503` with `cookie`, and what it was sent.
+    async fn node_answering(cookie: String) -> (Url, Arc<Mutex<Sent>>) {
+        let seen: Arc<Mutex<Sent>> = Arc::default();
+        let log = Arc::clone(&seen);
+        let app = Router::new().route(
+            "/sealed/handshake",
+            post(move |headers: HeaderMap, body: Bytes| {
+                let log = Arc::clone(&log);
+                async move {
+                    let sent = headers
+                        .get(HANDSHAKE_COOKIE_HEADER)
+                        .map(|value| value.to_str().unwrap().to_owned());
+                    log.lock().unwrap().push((body.to_vec(), sent));
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        [(HANDSHAKE_COOKIE_HEADER, cookie.clone())],
+                        "busy",
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let _server = tokio::spawn(async move { axum::serve(listener, app).await });
+        (url, seen)
+    }
+
+    /// A node that answers every handshake `503` with a cookie asked again
+    /// once, not in a loop: the resend carries the same bytes and the cookie,
+    /// and its refusal is the `busy` the retries handle.
+    #[tokio::test]
+    async fn a_handshake_refused_again_after_its_cookie_is_busy() {
+        let (url, seen) = node_answering(COOKIE.to_owned()).await;
+        let client = SealedTransport::with_key(url, reqwest::Client::new(), [5; 32]);
+        let err = client.handshake_once(&[5; 32]).await.unwrap_err();
+        assert_eq!(refusal_code(&err), None, "the node's body names no code");
+        assert_eq!(err.downcast_ref::<SealedRefusal>().unwrap().status, 503);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "one resend, not a loop");
+        assert_eq!(seen[0].1, None);
+        assert_eq!(seen[1].1.as_deref(), Some(COOKIE));
+        assert_eq!(seen[0].0, seen[1].0);
+    }
+
+    /// A cookie of another shape than the node's is not echoed.
+    #[tokio::test]
+    async fn a_cookie_of_the_wrong_shape_is_not_echoed() {
+        let mac = "0".repeat(64);
+        let long = format!("{}.{mac}", "1".repeat(21));
+        let upper = format!("7.{}", "A".repeat(64));
+        for cookie in ["garbage".to_owned(), "7.00".to_owned(), long, upper] {
+            let (url, seen) = node_answering(cookie.clone()).await;
+            let client = SealedTransport::with_key(url, reqwest::Client::new(), [5; 32]);
+            let _err = client.handshake_once(&[5; 32]).await.unwrap_err();
+            assert_eq!(seen.lock().unwrap().len(), 1, "{cookie}");
+        }
     }
 }

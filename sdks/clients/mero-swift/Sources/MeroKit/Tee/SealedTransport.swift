@@ -109,6 +109,9 @@ public actor SealedTransport {
     /// Where a session is opened, relative to the node's base URL (nodes from 1.0.0-rc.25 on).
     /// (== mero-js `HANDSHAKE_PATH`.)
     public static let handshakePath = "/sealed/handshake"
+    /// A loaded node answers a cookieless handshake 503 with this header; the same handshake is resent carrying it.
+    static let handshakeCookieHeader = "x-calimero-handshake-cookie"
+    static let maxHandshakeCookieLength = 96
     /// Where sealed requests are posted (nodes from 1.0.0-rc.25 on). (== mero-js `SEALED_PATH`.)
     public static let sealedPath = "/sealed"
     /// Content type of every sealed body. (== mero-js `SEALED_CONTENT_TYPE`.)
@@ -343,12 +346,25 @@ public actor SealedTransport {
         }
     }
 
+    /// A cookie is `<digits>.<64 lowercase hex>`; anything else is not echoed.
+    static func isWellFormedCookie(_ cookie: String) -> Bool {
+        cookie.count <= maxHandshakeCookieLength
+            && cookie.range(of: "^[0-9]+\\.[0-9a-f]{64}$", options: .regularExpression) != nil
+    }
+
     static func handshakeOnce(_ carrier: URLSession, nodeURL: String, key: Data) async throws -> SealedSession {
         let noise = try NoiseInitiator(remoteStatic: key, prologue: prologue)
         let sent = Date()
-        let request = try envelopeRequest(nodeURL + handshakePath, body: Data([version]) + key + noise.message1)
-        let (data, response) = try await carrier.data(for: request)
-        let http = response as? HTTPURLResponse
+        var request = try envelopeRequest(nodeURL + handshakePath, body: Data([version]) + key + noise.message1)
+        var (data, response) = try await carrier.data(for: request)
+        var http = response as? HTTPURLResponse
+        if http?.statusCode == 503, let cookie = http?.value(forHTTPHeaderField: handshakeCookieHeader),
+            isWellFormedCookie(cookie)
+        {
+            request.setValue(cookie, forHTTPHeaderField: handshakeCookieHeader)
+            (data, response) = try await carrier.data(for: request)
+            http = response as? HTTPURLResponse
+        }
         guard http?.value(forHTTPHeaderField: "Content-Type") == contentType else {
             let retryAfter = http?.value(forHTTPHeaderField: "Retry-After")
             throw refusal(status: http?.statusCode ?? 0, body: data, retryAfter: retryAfter)

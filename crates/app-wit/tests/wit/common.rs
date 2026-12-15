@@ -3,7 +3,9 @@
 use std::collections::BTreeSet;
 
 use calimero_app_wit::{VERSION, WIT_DIR};
-use wit_parser::{Function, InterfaceId, PackageId, Resolve, World, WorldItem};
+use wit_parser::{
+    Function, InterfaceId, PackageId, Resolve, Type, TypeDefKind, TypeId, World, WorldItem,
+};
 
 /// `crates/app-wit/wit/` parsed, with the `calimero:app` package it holds.
 pub struct Wit {
@@ -55,6 +57,29 @@ impl Wit {
     /// Whether the package's `interface` declares `function`.
     pub fn declares(&self, interface: &str, function: &str) -> bool {
         self.interface_functions(interface).contains_key(function)
+    }
+
+    /// The error type of `function` of `interface`, which must answer a `result<_, E>`, with
+    /// `use` aliases followed to the type they name.
+    pub fn error_type(&self, interface: &str, function: &str) -> TypeId {
+        let f = &self.interface_functions(interface)[function];
+        let Some(Type::Id(id)) = f.result else {
+            panic!("{interface}.{function} answers no result");
+        };
+        match &self.resolve.types[self.resolved(id)].kind {
+            TypeDefKind::Result(r) if r.ok.is_none() => match r.err {
+                Some(Type::Id(err)) => self.resolved(err),
+                _ => panic!("{interface}.{function} has no named error type"),
+            },
+            other => panic!("{interface}.{function} answers {other:?}, not result<_, E>"),
+        }
+    }
+
+    fn resolved(&self, mut id: TypeId) -> TypeId {
+        while let TypeDefKind::Type(Type::Id(next)) = self.resolve.types[id].kind {
+            id = next;
+        }
+        id
     }
 
     fn interface_functions(&self, interface: &str) -> &wit_parser::IndexMap<String, Function> {

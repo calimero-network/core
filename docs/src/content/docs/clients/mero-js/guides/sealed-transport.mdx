@@ -139,6 +139,10 @@ and once the node drops it what was sent cannot be opened, not even with the
 transport key. The client opens a new session, and attests a restarted node
 again, on its own.
 
+**A busy node hands out a cookie.**
+A node under load answers a handshake `503 busy` with a cookie in the `x-calimero-handshake-cookie` header.
+The client sends the same handshake again once with that header, before the usual busy retry.
+
 **A resend runs at most once.** When the node answers `unknown_session` (it
 forgot the session), the client sends the request once more in a new session,
 marked with the inner header `x-calimero-sealed-resend-of` naming the original.

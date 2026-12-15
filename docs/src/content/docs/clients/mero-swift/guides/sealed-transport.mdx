@@ -35,6 +35,10 @@ forged); one whose session may have lapsed is not sent again
 `URLSession` request to the node; a request outside its base URL is refused,
 never sent in the clear.
 
+A node under load answers a handshake `503 busy` with a cookie in `x-calimero-handshake-cookie`.
+The client sends the same handshake again once, carrying the cookie, before the usual busy retry.
+A cookie that is not `<digits>.<64 lowercase hex>`, or is longer than 96 characters, is not echoed.
+
 A request about an organization or app (a route under `orgs/{org}` or
 `apps/{app}`, or a `POST apps` naming its `org`) goes to the node that holds it
 once a node has relayed one and named the holders (`x-calimero-holders`): the
