@@ -2336,9 +2336,13 @@ impl SystemState {
         }
 
         // The target pays from here on: its quotas (its own override where it
-        // has one) hold what the app holds. An instance of a deployment stays with the
-        // deployment's owner, so a move changes no quota for it.
-        let stays_with_owner = self.owner_pays(app);
+        // has one) hold what the app holds. A move that leaves its quota payer
+        // as it is (a deployment's instance) changes no quota.
+        let moved = AppRecord {
+            org: to_org.to_owned(),
+            ..app.clone()
+        };
+        let stays_with_owner = self.quota_payer(&moved) == self.quota_payer(app);
         let held = self.apps.app_file_bytes.get(app_id).copied().unwrap_or(0);
         if !stays_with_owner {
             let (max_runs, max_fuel, max_bytes) = self.payer_quotas(to_org);

@@ -3044,10 +3044,8 @@ fn an_app_moved_to_a_deleted_organization_is_removed_on_root() {
     );
 }
 
-/// Root's half of a move leaves a deployment instance's bytes and runs with the developer,
-/// and moves a direct app's to the target.
-#[test]
-fn root_keeps_a_moved_instances_runs_with_the_developer() {
+/// Root's half of a move of the instance `notes`, on cluster version `version`: root, after.
+fn root_after_moving_an_instance(version: &str) -> SystemState {
     let (mut root, mut tenant) = root_and_acme_tenant();
     tenant.apps.records.get_mut("notes").unwrap().deployment = Some("d".into());
     let _prev = root.state.deployments.records.insert(
@@ -3058,7 +3056,7 @@ fn root_keeps_a_moved_instances_runs_with_the_developer() {
         }))
         .unwrap(),
     );
-    *root.state.cluster_version = Some("1.0.2".into());
+    *root.state.cluster_version = Some(version.into());
     let mirror = |root: &mut SystemMachine, tenant: &SystemState, base, through| {
         let records = super::tenant_sync::mirror_diff("acme", &root.state, tenant);
         root.run_unproven(SystemCmd::MirrorTenant {
@@ -3073,7 +3071,7 @@ fn root_keeps_a_moved_instances_runs_with_the_developer() {
     let _ok = mirror(&mut root, &tenant, 0, 9);
     root.state.set_app_file_bytes("notes", 100);
     let slot = crate::system::RunSlot {
-        payer: "dev".into(),
+        payer: "stale".into(),
         fuel: 1,
         seq: 1,
         granted: true,
@@ -3095,10 +3093,24 @@ fn root_keeps_a_moved_instances_runs_with_the_developer() {
     let _gone = tenant.apps.records.remove("notes");
     let _prev = tenant.apps.moved_out.insert("notes".into(), "other".into());
     let _ok = mirror(&mut root, &tenant, 9, 12);
-    let s = &root.state;
+    root.state
+}
+
+/// Root's half of a move leaves a deployment instance's bytes and runs with the developer.
+#[test]
+fn root_keeps_a_moved_instances_runs_with_the_developer() {
+    let s = root_after_moving_an_instance("1.0.2");
     assert_eq!(s.apps.records["notes"].org.as_str(), "other");
     assert_eq!((s.file_bytes("dev"), s.file_bytes("other")), (100, 0));
     assert_eq!(s.compute.runs["notes"]["r"].payer, "dev");
+}
+
+/// Before the feature the target is the payer, as it always was.
+#[test]
+fn without_the_feature_root_moves_an_instances_runs_to_the_target() {
+    let s = root_after_moving_an_instance("1.0.1");
+    assert_eq!((s.file_bytes("dev"), s.file_bytes("other")), (0, 100));
+    assert_eq!(s.compute.runs["notes"]["r"].payer, "other");
 }
 
 /// Creating and deleting organizations in a loop keeps no more tenant groups

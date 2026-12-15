@@ -1439,3 +1439,42 @@ fn a_later_version_leaves_the_counts_as_they_are() {
     let _ok = log_version(&mut m, "1.0.3", 4).unwrap();
     assert_eq!(m.state.compute.runs["a1"]["r1"].payer, "marked");
 }
+
+#[test]
+fn logging_the_version_counts_a_queued_run_against_the_developer_too() {
+    let mut m = deployment_runs("1.0.1");
+    m.state.apps.records.get_mut("a2").unwrap().deployment = Some("d".into());
+    set_org(&mut m, "x", runs_cap(1));
+    replicas(&mut m, 4);
+    m.run(acquire_as("a1", "r1", "x")).unwrap();
+    m.run(acquire_as("a2", "r2", "x")).unwrap();
+    m.run(acquire_as("b1", "r3", "y")).unwrap();
+    assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("b1", "r3")]));
+
+    let _ok = log_version(&mut m, "1.0.2", 4).unwrap();
+    assert_eq!(m.state.compute.runs["a2"]["r2"].payer, "dev");
+    // Under the developer's one run, not x's: freeing one of two still leaves it waiting.
+    m.run(release("a1", "r1")).unwrap();
+    assert_eq!(granted(&m), pairs(&[("b1", "r3")]));
+    m.run(release("b1", "r3")).unwrap();
+    assert_eq!(granted(&m), pairs(&[("a2", "r2")]));
+}
+
+/// The version already logged is refused and counts nothing again.
+#[test]
+fn logging_the_same_version_again_changes_nothing() {
+    let mut m = deployment_runs("1.0.1");
+    replicas(&mut m, 4);
+    let _ok = log_version(&mut m, "1.0.2", 4).unwrap();
+    m.run(acquire_as("a1", "r1", "dev")).unwrap();
+    m.state
+        .compute
+        .runs
+        .get_mut("a1")
+        .unwrap()
+        .get_mut("r1")
+        .unwrap()
+        .payer = "marked".into();
+    assert!(log_version(&mut m, "1.0.2", 4).is_err());
+    assert_eq!(m.state.compute.runs["a1"]["r1"].payer, "marked");
+}

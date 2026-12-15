@@ -208,8 +208,9 @@ class DeploymentQuotaPayer(DeepCase):
 
     def check(self, w, s):
         dev, cus = people(w, "quota-dev", "quota-cust")
-        held = _held(cus, s["org"]) + _held(dev, s["payer"])
-        eq(held, QUOTA_FILE_BYTES, "the instance's file bytes, whoever they count against")
+        # Two requests, which may reach replicas that applied the version's crossing at different times.
+        until("the instance's file bytes, whoever they count against",
+              lambda: eq(_held(cus, s["org"]) + _held(dev, s["payer"]), QUOTA_FILE_BYTES, "the file bytes held"))
 
     def exercise(self, w, s):
         dev, cus = people(w, "quota-dev", "quota-cust")
