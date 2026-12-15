@@ -2428,7 +2428,52 @@ impl SystemState {
             .filter(|n| n.role == NodeRole::Job)
     }
 
-    /// The `(runs, fuel, file bytes)` `payer` ([`crate::usage::payer`]) may hold.
+    /// Who `app` counts against for the per-payer quotas: the owner of the deployment it was
+    /// created from once [`cluster_version::Feature::DeploymentQuotaPayer`] is logged, else
+    /// its organization ([`crate::usage::payer`]).
+    #[must_use]
+    pub fn quota_payer(&self, app: &AppRecord) -> String {
+        let owner = app
+            .deployment
+            .as_ref()
+            .filter(|_| self.cluster_brings(cluster_version::Feature::DeploymentQuotaPayer))
+            .and_then(|d| self.deployments.records.get(d))
+            .map(|d| &d.owner);
+        owner.map_or_else(|| crate::usage::payer(app), crate::usage::deployer_payer)
+    }
+
+    /// Counts every app's file bytes and compute runs against `quota_payer` again, after
+    /// something that moves it (the feature turning on, a deployment changing hands).
+    fn requota(&mut self) {
+        let mut sums = BTreeMap::new();
+        for (id, bytes) in self.apps.app_file_bytes.iter() {
+            if let Some(app) = self.apps.records.get(id) {
+                let total: &mut u64 = sums.entry(self.quota_payer(app)).or_default();
+                *total = total.saturating_add(*bytes);
+            }
+        }
+        let _old = self.apps.payer_file_bytes.replace(sums);
+        let payers: Vec<(AppId, String)> = self
+            .compute
+            .runs
+            .keys()
+            .filter_map(|id| Some((id.clone(), self.quota_payer(self.apps.records.get(id)?))))
+            .collect();
+        for (id, payer) in payers {
+            for slot in self
+                .compute
+                .runs
+                .get_mut(&id)
+                .into_iter()
+                .flat_map(BTreeMap::values_mut)
+            {
+                slot.payer.clone_from(&payer);
+            }
+        }
+        self.grant_runs();
+    }
+
+    /// The `(runs, fuel, file bytes)` `payer` ([`Self::quota_payer`]) may hold.
     #[must_use]
     pub fn payer_quotas(&self, payer: &str) -> (u32, u64, u64) {
         limits_of(&self.fleet.quotas, &self.fleet.org_quotas, payer)
@@ -2490,7 +2535,7 @@ impl SystemState {
         let Some(app) = self.apps.records.get(app_id) else {
             return;
         };
-        let payer = crate::usage::payer(app);
+        let payer = self.quota_payer(app);
         let before = self.apps.app_file_bytes.get(app_id).copied().unwrap_or(0);
         let total = self.apps.payer_file_bytes.entry(payer.clone()).or_default();
         *total = total.saturating_sub(before).saturating_add(now);
@@ -2757,7 +2802,7 @@ impl SystemState {
             .retain(|payer, _| payers.contains(payer));
     }
 
-    /// The file bytes held by the apps `payer` ([`crate::usage::payer`]) is billed for.
+    /// The file bytes held by the apps `payer` ([`Self::quota_payer`]) counts.
     #[must_use]
     pub fn file_bytes(&self, payer: &str) -> u64 {
         self.apps.payer_file_bytes.get(payer).copied().unwrap_or(0)

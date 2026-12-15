@@ -1298,3 +1298,70 @@ fn a_later_report_replaces_the_slots_a_node_reported_before() {
     .unwrap();
     assert_eq!(m.state.pool_capacity(""), 1);
 }
+
+/// Instances `a1` (org x) and `b1` (org y) of deployment `d` owned by org `dev`, which
+/// may hold one run; `a3` (org x) is made from a release.
+fn deployment_runs(version: &str) -> SystemMachine {
+    let mut m = machine();
+    for id in ["a1", "b1"] {
+        m.state.apps.records.get_mut(id).unwrap().deployment = Some("d".into());
+    }
+    let _prev = m.state.deployments.records.insert(
+        "d".into(),
+        serde_json::from_value(json!({
+            "id": "d", "name": "labs", "owner": { "org": "dev" }, "apps": {},
+            "createdBy": "alice", "createdAt": 0
+        }))
+        .unwrap(),
+    );
+    *m.state.cluster_version = Some(version.into());
+    set_org(&mut m, "dev", runs_cap(1));
+    job_node(&mut m, 5);
+    job_node(&mut m, 6);
+    m
+}
+
+fn acquire_as(app: &str, run: &str, payer: &str) -> SystemCmd {
+    SystemCmd::AcquireRun {
+        app: app.into(),
+        run: run.into(),
+        payer: payer.into(),
+        fuel: 1,
+        memory_mib: 0,
+        pool: None,
+    }
+}
+
+#[test]
+fn instances_of_one_deployment_share_the_developers_run_quota() {
+    let mut m = deployment_runs("1.0.2");
+    m.run(acquire_as("a1", "r1", "dev")).unwrap();
+    m.run(acquire_as("b1", "r2", "dev")).unwrap();
+    m.run(acquire("a3", "r3", 1)).unwrap();
+    // The customers' orgs have no override; the developer's one run is taken.
+    assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("a3", "r3")]));
+    m.run(release("a1", "r1")).unwrap();
+    assert_eq!(granted(&m), pairs(&[("a3", "r3"), ("b1", "r2")]));
+}
+
+#[test]
+fn a_run_of_an_instance_names_the_developer_as_its_payer() {
+    let mut m = deployment_runs("1.0.2");
+    assert_eq!(
+        refusal(m.run(acquire_as("a1", "r", "x"))),
+        ("NOT_PAYER".into(), true)
+    );
+    m.run(acquire_as("a1", "r", "dev")).unwrap();
+}
+
+#[test]
+fn without_the_feature_a_run_counts_against_the_customer_org() {
+    let mut m = deployment_runs("1.0.1");
+    assert_eq!(
+        refusal(m.run(acquire_as("a1", "r", "dev"))),
+        ("NOT_PAYER".into(), true)
+    );
+    m.run(acquire_as("a1", "r1", "x")).unwrap();
+    m.run(acquire_as("b1", "r2", "y")).unwrap();
+    assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("b1", "r2")]));
+}

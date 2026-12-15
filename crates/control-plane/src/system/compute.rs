@@ -108,7 +108,7 @@ fn charge_file_bytes(
     let app = state.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
     let held = state.apps.app_file_bytes.get(app_id).copied().unwrap_or(0);
     let now = if delta >= 0 {
-        let payer = crate::usage::payer(app);
+        let payer = state.quota_payer(app);
         if state
             .file_bytes(&payer)
             .saturating_add(delta.unsigned_abs())
@@ -143,7 +143,7 @@ fn acquire_run(
             Some(name) => state.named_pool_for(name, memory_mib),
             None => state.pool_for(memory_mib),
         };
-        let app_payer = crate::usage::payer(record);
+        let app_payer = state.quota_payer(record);
         let refusal = acquire_refusal(state, &app, &run, &app_payer, &payer, fuel, pool.is_some());
         if let Some((code, retryable)) = refusal {
             return Ok(acquire_refused(code, retryable));

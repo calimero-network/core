@@ -1610,7 +1610,7 @@ async fn app_move(
     let (baked_app, source) = (Some(Box::new(app.clone())), source.map(Box::new));
     // Root's accounting the target judges the move's quotas by.
     let payer = Some(node.sys(|s| {
-        let payer_of = |id: &str| s.apps.records.get(id).map(crate::usage::payer);
+        let payer_of = |id: &str| s.apps.records.get(id).map(|a| s.quota_payer(a));
         let from = payer_of(&app_id);
         Box::new(crate::system::MovePayer {
             app_file_bytes: s

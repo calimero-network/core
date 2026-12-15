@@ -2342,37 +2342,42 @@ impl SystemState {
         }
 
         // The target pays from here on: its quotas (its own override where it
-        // has one) hold what the app holds.
-        let (max_runs, max_fuel, max_bytes) = self.payer_quotas(to_org);
+        // has one) hold what the app holds. An instance of a deployment stays with the
+        // deployment's owner, so a move changes no quota for it.
+        let stays_with_owner = app.deployment.is_some()
+            && self.cluster_brings(super::cluster_version::Feature::DeploymentQuotaPayer);
         let held = self.apps.app_file_bytes.get(app_id).copied().unwrap_or(0);
-        if self.file_bytes(to_org).saturating_add(held) > max_bytes {
-            return Err(Rejection::quota("file bytes"));
-        }
-        let granted = |slots: &mut dyn Iterator<Item = &RunSlot>| {
-            slots
-                .filter(|slot| slot.granted)
-                .fold((0u32, 0u64), |(n, f), slot| {
-                    (n.saturating_add(1), f.saturating_add(slot.fuel))
-                })
-        };
-        let (runs, fuel) = self
-            .compute
-            .runs
-            .get(app_id)
-            .map_or((0, 0), |r| granted(&mut r.values()));
-        let (target_runs, target_fuel) = granted(
-            &mut self
+        if !stays_with_owner {
+            let (max_runs, max_fuel, max_bytes) = self.payer_quotas(to_org);
+            if self.file_bytes(to_org).saturating_add(held) > max_bytes {
+                return Err(Rejection::quota("file bytes"));
+            }
+            let granted = |slots: &mut dyn Iterator<Item = &RunSlot>| {
+                slots
+                    .filter(|slot| slot.granted)
+                    .fold((0u32, 0u64), |(n, f), slot| {
+                        (n.saturating_add(1), f.saturating_add(slot.fuel))
+                    })
+            };
+            let (runs, fuel) = self
                 .compute
                 .runs
-                .values()
-                .flat_map(BTreeMap::values)
-                .filter(|slot| slot.payer == to_org),
-        );
-        if runs > 0
-            && (target_runs.saturating_add(runs) > max_runs
-                || target_fuel.saturating_add(fuel) > max_fuel)
-        {
-            return Err(Rejection::quota("compute runs"));
+                .get(app_id)
+                .map_or((0, 0), |r| granted(&mut r.values()));
+            let (target_runs, target_fuel) = granted(
+                &mut self
+                    .compute
+                    .runs
+                    .values()
+                    .flat_map(BTreeMap::values)
+                    .filter(|slot| slot.payer == to_org),
+            );
+            if runs > 0
+                && (target_runs.saturating_add(runs) > max_runs
+                    || target_fuel.saturating_add(fuel) > max_fuel)
+            {
+                return Err(Rejection::quota("compute runs"));
+            }
         }
 
         // The team whose invites lose their reason once the app leaves it.

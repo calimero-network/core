@@ -482,8 +482,11 @@ impl Node {
         if size > MAX_FILE_BYTES {
             return Err(crate::node::file_too_large());
         }
-        let payer = crate::usage::payer(app);
-        let (used, quota) = self.sys(|s| (s.file_bytes(&payer), s.payer_quotas(&payer).2));
+        let (payer, used, quota) = self.sys(|s| {
+            let payer = s.quota_payer(app);
+            let (used, quota) = (s.file_bytes(&payer), s.payer_quotas(&payer).2);
+            (payer, used, quota)
+        });
         let mut open = self
             .uploads
             .sessions

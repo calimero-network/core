@@ -9,3 +9,13 @@ use crate::types::AppRecord;
 pub fn payer(app: &AppRecord) -> String {
     app.org.clone()
 }
+
+/// A deployment owner in [`payer`]'s form: an organization's id, or `account:{id}` (`:` is
+/// not base64url, so it never collides with an organization's id).
+#[must_use]
+pub fn deployer_payer(owner: &crate::system::Deployer) -> String {
+    match owner {
+        crate::system::Deployer::Org(org) => org.clone(),
+        crate::system::Deployer::Account(account) => format!("account:{account}"),
+    }
+}

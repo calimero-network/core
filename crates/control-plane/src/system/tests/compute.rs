@@ -104,7 +104,7 @@ fn the_file_quota_defaults_to_fifty_gigabytes_and_reads_from_old_state() {
 fn assert_totals_are_sums(s: &SystemState) {
     let mut sums = std::collections::BTreeMap::new();
     for (id, bytes) in &*s.apps.app_file_bytes {
-        let payer = crate::usage::payer(&s.apps.records[id]);
+        let payer = s.quota_payer(&s.apps.records[id]);
         *sums.entry(payer).or_insert(0u64) += bytes;
     }
     assert_eq!(s.apps.payer_file_bytes, sums);
@@ -169,4 +169,77 @@ fn state_with_no_compute_use_writes_no_compute_keys() {
     for key in ["compute", "nextRunSeq", "runGrants", "releasedRuns"] {
         assert!(before.get(key).is_none(), "{key} in {before}");
     }
+}
+
+const DEPLOYMENT_QUOTAS: &str = "1.0.2";
+
+/// Apps `inst` (an instance of deployment `d` owned by `owner`, in org `cust`) and `own`
+/// (made from a release, in `cust`), with room for `cust` and `dev` set by overrides.
+fn deployment_machine(owner: serde_json::Value, version: &str) -> SystemMachine {
+    let mut m = machine_with_apps(1_000, &[("inst", Some("cust")), ("own", Some("cust"))]);
+    m.state.apps.records.get_mut("inst").unwrap().deployment = Some("d".into());
+    let _prev = m.state.deployments.records.insert(
+        "d".into(),
+        serde_json::from_value(json!({
+            "id": "d", "name": "labs", "owner": owner, "apps": {},
+            "createdBy": "alice", "createdAt": 0
+        }))
+        .unwrap(),
+    );
+    let dev = OrgQuotas {
+        max_file_bytes: Some(100),
+        ..OrgQuotas::default()
+    };
+    let _prev = m.state.fleet.org_quotas.insert("dev".into(), dev);
+    *m.state.cluster_version = Some(version.into());
+    m
+}
+
+#[test]
+fn an_instance_of_a_deployment_counts_against_the_developers_file_quota() {
+    let mut m = deployment_machine(json!({ "org": "dev" }), DEPLOYMENT_QUOTAS);
+    let _ok = m.run_unproven(charge("inst", 100)).unwrap();
+    assert_eq!(m.state.file_bytes("dev"), 100);
+    assert_eq!(m.state.file_bytes("cust"), 0, "the customer is not charged");
+    // The customer's org is far under its own quota; the developer's refuses.
+    let refused = m.run_unproven(charge("inst", 1)).unwrap_err();
+    assert!(refused.is_quota(), "{refused}");
+    assert_eq!(m.state.file_bytes("dev"), 100);
+}
+
+#[test]
+fn a_developer_account_is_the_payer_of_its_deployments_instances() {
+    let mut m = deployment_machine(json!({ "account": "carol" }), DEPLOYMENT_QUOTAS);
+    let _ok = m.run_unproven(charge("inst", 40)).unwrap();
+    assert_eq!(m.state.file_bytes("account:carol"), 40);
+    assert_eq!(m.state.file_bytes("cust"), 0);
+}
+
+#[test]
+fn an_app_made_from_a_release_still_counts_against_its_own_org() {
+    let mut m = deployment_machine(json!({ "org": "dev" }), DEPLOYMENT_QUOTAS);
+    let _ok = m.run_unproven(charge("own", 500)).unwrap();
+    assert_eq!(m.state.file_bytes("cust"), 500);
+    assert_eq!(m.state.file_bytes("dev"), 0);
+}
+
+#[test]
+fn without_the_feature_an_instance_counts_against_its_own_org() {
+    let mut m = deployment_machine(json!({ "org": "dev" }), "1.0.1");
+    let _ok = m.run_unproven(charge("inst", 500)).unwrap();
+    assert_eq!(m.state.file_bytes("cust"), 500);
+    assert_eq!(m.state.file_bytes("dev"), 0);
+}
+
+#[test]
+fn a_deployment_changing_hands_moves_its_instances_bytes_with_it() {
+    let mut m = deployment_machine(json!({ "org": "dev" }), DEPLOYMENT_QUOTAS);
+    let _ok = m.run_unproven(charge("inst", 60)).unwrap();
+    let _ok = m.run_unproven(charge("own", 10)).unwrap();
+    m.state.deployments.records.get_mut("d").unwrap().owner = Deployer::Account("carol".into());
+    m.state.requota();
+    assert_eq!(m.state.file_bytes("dev"), 0);
+    assert_eq!(m.state.file_bytes("account:carol"), 60);
+    assert_eq!(m.state.file_bytes("cust"), 10);
+    assert_totals_are_sums(&m.state);
 }

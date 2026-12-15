@@ -57,6 +57,11 @@ pub enum Feature {
     /// A page session's idempotency key (`page:`) takes the retention class of the key it wraps,
     /// for an entry the leader marked (`CallEntry::page_key`): an older node gives it its own.
     PageKeyRetention,
+    /// An instance of a deployment counts against the deployment owner's per-payer quotas
+    /// (file bytes, concurrent runs, compute fuel), not its own organization's
+    /// (`SystemState::quota_payer`). An apply rule, judged at the entry's position; no
+    /// command is refused for it.
+    DeploymentQuotaPayer,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -71,6 +76,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::DeploymentGrants,
     Feature::CallEgressRows,
     Feature::PageKeyRetention,
+    Feature::DeploymentQuotaPayer,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -91,6 +97,7 @@ impl Feature {
             Self::DeploymentGrants => "deploymentGrants",
             Self::CallEgressRows => "callEgressRows",
             Self::PageKeyRetention => "pageKeyRetention",
+            Self::DeploymentQuotaPayer => "deploymentQuotaPayer",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -108,6 +115,8 @@ impl Feature {
             | Self::DeploymentGrants => "1.0.0",
             // Above 1.0.0, which every build before them advertises (`supported`).
             Self::CallEgressRows | Self::PageKeyRetention => "1.0.1",
+            // Above 1.0.1, which rc.45 and rc.46 already advertise.
+            Self::DeploymentQuotaPayer => "1.0.2",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -641,5 +650,45 @@ mod tests {
         );
         let names: std::collections::BTreeSet<&str> = FEATURES.iter().map(|f| f.name()).collect();
         assert_eq!(names.len(), FEATURES.len());
+    }
+
+    /// Logging the version that brings `DeploymentQuotaPayer` counts a deployment
+    /// instance's files and runs against the developer from then on, on every
+    /// replica alike (five nodes, so a replica quorum exists).
+    #[test]
+    fn logging_the_version_moves_an_instances_usage_to_the_developer() {
+        let mut m = registered(5);
+        *m.state.cluster_version = Some(V1_0.into());
+        for (id, org) in [("inst", "cust"), ("own", "cust")] {
+            let app = serde_json::from_value(json!({
+                "appId": id, "name": id, "group": 2, "bundle": "b", "owner": "alice",
+                "org": org, "replicas": [1], "createdAt": 0
+            }))
+            .unwrap();
+            let _prev = m.state.apps.records.insert(id.into(), app);
+        }
+        m.state.apps.records.get_mut("inst").unwrap().deployment = Some("d".into());
+        let _prev = m.state.deployments.records.insert(
+            "d".into(),
+            serde_json::from_value(json!({
+                "id": "d", "name": "labs", "owner": { "org": "dev" }, "apps": {},
+                "createdBy": "alice", "createdAt": 0
+            }))
+            .unwrap(),
+        );
+        for app in ["inst", "own"] {
+            let _ok = m
+                .run_unproven(SystemCmd::ChargeFileBytes {
+                    app_id: app.into(),
+                    delta: 10,
+                })
+                .unwrap();
+        }
+        assert_eq!(m.state.file_bytes("cust"), 20);
+
+        let all: Vec<(u64, &str)> = (1..=5).map(|id| (id, "1.0.2")).collect();
+        let _ok = m.run_authorized(set("1.0.2", &all)).unwrap();
+        assert_eq!(m.state.file_bytes("dev"), 10);
+        assert_eq!(m.state.file_bytes("cust"), 10);
     }
 }

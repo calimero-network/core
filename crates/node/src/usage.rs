@@ -126,18 +126,16 @@ pub fn account_payer(account: &str) -> String {
 /// `account:{id}`); for an app made from a release directly, its [`payer`].
 /// `deployment` is the [`Deployment`] the app names, if it still exists.
 ///
-/// Unlike [`payer`] this moves no quota but one: file bytes and limits stay
-/// the owning organization's or account's, while the daily fuel cap
-/// (`Quotas::max_fuel_per_developer_per_day`) follows the developer.
+/// The daily fuel cap (`Quotas::max_fuel_per_developer_per_day`) always follows the developer;
+/// the per-payer quotas do from `Feature::DeploymentQuotaPayer` (`SystemState::quota_payer`).
 ///
 /// [`Deployment`]: crate::system::Deployment
 #[must_use]
 pub fn developer(app: &AppRecord, deployment: Option<&crate::system::Deployment>) -> String {
-    match deployment.map(|d| &d.owner) {
-        Some(crate::system::Deployer::Org(org)) => org.clone(),
-        Some(crate::system::Deployer::Account(account)) => format!("account:{account}"),
-        None => payer(app),
-    }
+    deployment.map_or_else(
+        || payer(app),
+        |d| calimero_control_plane::usage::deployer_payer(&d.owner),
+    )
 }
 
 pub use calimero_app_engine_wasmtime::{measure, Measured as Run, THREAD_CPU};
