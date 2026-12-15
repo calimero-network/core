@@ -533,6 +533,7 @@ const ERROR_DETAILS: &[(&str, &str)] = &[
     ("FOLLOW_UP_FAILED", "FollowUpFailed"),
     ("FILES_UNAVAILABLE", "RetryAfter"),
     ("INIT_FAILED", "InitFailed"),
+    ("ORIGIN_PROOF_UNAVAILABLE", "RetryAfter"),
     ("NOT_LEADER", "NotLeader"),
     ("OPERATOR_SIGNATURE_REQUIRED", "OperatorSignatureRequired"),
     ("PART_CONFLICT", "UploadPosition"),
@@ -1889,7 +1890,7 @@ fn components() -> Vec<Component> {
         ),
         component(
             "RetryAfter",
-            "`details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE`, `503 BYTES_UNAVAILABLE`, `429 TOO_MANY_BODIES` or a `429 RATE_LIMITED` that carries `Retry-After`: the seconds to wait before sending the same request (with the same idempotency key) again.",
+            "`details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE`, `503 BYTES_UNAVAILABLE`, `503 ORIGIN_PROOF_UNAVAILABLE`, `429 TOO_MANY_BODIES` or a `429 RATE_LIMITED` that carries `Retry-After`: the seconds to wait before sending the same request (with the same idempotency key) again.",
             "{ retryAfter: uint }",
         ),
         component(
@@ -2578,11 +2579,11 @@ fn operations() -> Vec<Op> {
             .about("The custom origins (and rp-ids) the package's manager registered for its frontend.")
             .ok("#OriginList"),
         post("/package-origins/{package}", "origins::add", AccountHolder, "Register a frontend origin")
-            .about("By whoever manages the package, with a passkey step-up over the change. Answers the origin as registered (the one already there, when the same origin is registered again).")
+            .about("By whoever manages the package, with a passkey step-up over the change, once the origin's domain publishes the TXT record `_calimero.{host}` = `calimero-origin=package:{package}` (a `localhost` name needs none; a development node asks for none). Answers the origin as registered (the one already there, when the same origin is registered again).")
             .json::<super::origins::AddOriginBody>("{ origin: string, rpId?: string, served?: bool, confirm?: #Confirm }")
             .ok("#PackageOrigin")
             .step_up()
-            .errors(&[(400, "BAD_RP_ID"), (429, "QUOTA_EXCEEDED")]),
+            .errors(&[(400, "BAD_RP_ID"), (422, "ORIGIN_NOT_PROVEN"), (429, "QUOTA_EXCEEDED"), (503, "ORIGIN_PROOF_UNAVAILABLE")]),
         delete("/package-origins/{package}", "origins::remove", AccountHolder, "Remove a frontend origin")
             .json::<super::origins::RemoveOriginBody>("{ origin: string, confirm?: #Confirm }")
             .ok("#OriginRemoved")
@@ -2831,11 +2832,11 @@ fn operations() -> Vec<Op> {
             .ok("#AppOriginList")
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         post("/apps/{app}/origins", "app_origin_add", AccountHolder, "Register a web origin for an instance")
-            .about("By whoever manages the instance (its owner or an admin of its organization), with a passkey step-up over `{ origin, rpId }`. A passkey ceremony there opens a session bound to the instance's package that reaches this instance alone; what the account may do in it is the instance's grants'. Answers the origin as registered (the one already there, when the same origin is registered again).")
+            .about("By whoever manages the instance (its owner or an admin of its organization), with a passkey step-up over `{ origin, rpId }`. The origin's domain must publish the TXT record `_calimero.{host}` = `calimero-origin=org:{org}`, which the `422 ORIGIN_NOT_PROVEN` names (a `localhost` name needs none; a development node asks for none). A passkey ceremony there opens a session bound to the instance's package that reaches this instance alone; what the account may do in it is the instance's grants'. Answers the origin as registered (the one already there, when the same origin is registered again).")
             .json::<super::apps::AddAppOriginBody>("{ origin: string, rpId?: string, confirm?: #Confirm }")
             .ok("#PackageOrigin")
             .step_up()
-            .errors(&[(400, "BAD_ORIGIN"), (400, "BAD_RP_ID"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "ORIGIN_TAKEN"), (409, "FEATURE_NOT_ACTIVE"), (429, "QUOTA_EXCEEDED")]),
+            .errors(&[(400, "BAD_ORIGIN"), (400, "BAD_RP_ID"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "ORIGIN_TAKEN"), (409, "FEATURE_NOT_ACTIVE"), (422, "ORIGIN_NOT_PROVEN"), (429, "QUOTA_EXCEEDED"), (503, "ORIGIN_PROOF_UNAVAILABLE")]),
         delete("/apps/{app}/origins", "app_origin_remove", AccountHolder, "Remove an instance's web origin")
             .about("Whoever manages the instance, with a passkey step-up. The sessions opened there end.")
             .json::<super::origins::RemoveOriginBody>("{ origin: string, confirm?: #Confirm }")
@@ -4867,6 +4868,11 @@ mod tests {
             crate::node::upload_refusal(409, "UPLOAD_INCOMPLETE", "m", 1),
             crate::node::files_unavailable(),
             crate::node::bytes_unavailable(),
+            crate::origin_proof::refusal(
+                &crate::origin_proof::Unproven::Unavailable,
+                "https://a.example",
+                "org:o",
+            ),
             ApiError::at_cap("TOO_MANY_BODIES", "m"),
             ApiError::at_cap("RATE_LIMITED", "m"),
             crate::packages::of_service(ApiError::unsupported_bundle(), "svc", false),

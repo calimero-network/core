@@ -78,10 +78,20 @@ def _parse_response(
 
         return response_421
 
+    if response.status_code == 422:
+        response_422 = Error.from_dict(response.json())
+
+        return response_422
+
     if response.status_code == 429:
         response_429 = Error.from_dict(response.json())
 
         return response_429
+
+    if response.status_code == 503:
+        response_503 = Error.from_dict(response.json())
+
+        return response_503
 
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
@@ -108,8 +118,10 @@ def sync_detailed(
 ) -> Response[Union[Error, PackageOrigin]]:
     """Register a frontend origin
 
-     By whoever manages the package, with a passkey step-up over the change. Answers the origin as
-    registered (the one already there, when the same origin is registered again).
+     By whoever manages the package, with a passkey step-up over the change, once the origin's domain
+    publishes the TXT record `_calimero.{host}` = `calimero-origin=package:{package}` (a `localhost`
+    name needs none; a development node asks for none). Answers the origin as registered (the one
+    already there, when the same origin is registered again).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -147,8 +159,10 @@ def sync(
 ) -> Optional[Union[Error, PackageOrigin]]:
     """Register a frontend origin
 
-     By whoever manages the package, with a passkey step-up over the change. Answers the origin as
-    registered (the one already there, when the same origin is registered again).
+     By whoever manages the package, with a passkey step-up over the change, once the origin's domain
+    publishes the TXT record `_calimero.{host}` = `calimero-origin=package:{package}` (a `localhost`
+    name needs none; a development node asks for none). Answers the origin as registered (the one
+    already there, when the same origin is registered again).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -181,8 +195,10 @@ async def asyncio_detailed(
 ) -> Response[Union[Error, PackageOrigin]]:
     """Register a frontend origin
 
-     By whoever manages the package, with a passkey step-up over the change. Answers the origin as
-    registered (the one already there, when the same origin is registered again).
+     By whoever manages the package, with a passkey step-up over the change, once the origin's domain
+    publishes the TXT record `_calimero.{host}` = `calimero-origin=package:{package}` (a `localhost`
+    name needs none; a development node asks for none). Answers the origin as registered (the one
+    already there, when the same origin is registered again).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -218,8 +234,10 @@ async def asyncio(
 ) -> Optional[Union[Error, PackageOrigin]]:
     """Register a frontend origin
 
-     By whoever manages the package, with a passkey step-up over the change. Answers the origin as
-    registered (the one already there, when the same origin is registered again).
+     By whoever manages the package, with a passkey step-up over the change, once the origin's domain
+    publishes the TXT record `_calimero.{host}` = `calimero-origin=package:{package}` (a `localhost`
+    name needs none; a development node asks for none). Answers the origin as registered (the one
+    already there, when the same origin is registered again).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over

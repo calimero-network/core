@@ -19,6 +19,7 @@ use super::{consent, holder, operator, ApiResult, ConfirmBody};
 use crate::app_host::label;
 use crate::error::ApiError;
 use crate::node::Node;
+use crate::origin_proof;
 use crate::origins::{
     add_args, covers_cluster, new_registration, origin_host, origin_json, resolve_rp_id,
     served_host, within, INSTANCE_HOLDS_ORIGIN, MAX_ORIGINS_PER_PACKAGE, MAX_SERVED_ORIGINS,
@@ -116,7 +117,7 @@ pub(super) async fn add(
     }
     managed(&node, &account, &package).await?;
     let served = body.served;
-    node.sys(|s| {
+    let new = node.sys(|s| {
         match s.packages.package_origins.get(&origin) {
             Some(o) if o.package != package => {
                 return Err(taken("another package or app registered that origin"))
@@ -129,7 +130,7 @@ pub(super) async fn add(
                     "that origin is registered with the other `served`; remove it first",
                 ))
             }
-            Some(_) => return Ok(()),
+            Some(_) => return Ok(false),
             None => {}
         }
         if s.origins_of(&package).count() >= MAX_ORIGINS_PER_PACKAGE {
@@ -165,8 +166,11 @@ pub(super) async fn add(
                 "this cluster holds as many origins as it takes",
             ));
         }
-        Ok(())
+        Ok(true)
     })?;
+    if new {
+        proven(&node, &origin, &format!("package:{package}")).await?;
+    }
     if served {
         // No node that would read the record without `served`, and so hold
         // other state than the rest, may be in the cluster.
@@ -198,6 +202,17 @@ pub(super) async fn add(
     info!(%package, %origin, %rp_id, served, "registered an origin for a package");
     debug!(%package, %origin, %account, "the origin's registrant");
     Ok(Json(out))
+}
+
+/// Refuse unless `origin`'s domain names `subject` in a TXT record (a node with no `origin_dns`
+/// asks none). `internal/system` proposals come from attested nodes and skip this edge check.
+pub(super) async fn proven(node: &Node, origin: &str, subject: &str) -> Result<(), ApiError> {
+    let Some(dns) = &node.config.origin_dns else {
+        return Ok(());
+    };
+    dns.verify(origin, subject)
+        .await
+        .map_err(|why| origin_proof::refusal(&why, origin, subject))
 }
 
 /// The rp-id `origin` is registered with: `rp_id`, or the origin's host. Refused: an

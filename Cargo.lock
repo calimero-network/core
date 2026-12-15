@@ -987,6 +987,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "hex",
+ "hickory-resolver",
  "http-body",
  "imbl",
  "libc",

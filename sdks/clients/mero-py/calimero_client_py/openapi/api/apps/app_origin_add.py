@@ -88,10 +88,20 @@ def _parse_response(
 
         return response_421
 
+    if response.status_code == 422:
+        response_422 = Error.from_dict(response.json())
+
+        return response_422
+
     if response.status_code == 429:
         response_429 = Error.from_dict(response.json())
 
         return response_429
+
+    if response.status_code == 503:
+        response_503 = Error.from_dict(response.json())
+
+        return response_503
 
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
@@ -119,9 +129,11 @@ def sync_detailed(
     """Register a web origin for an instance
 
      By whoever manages the instance (its owner or an admin of its organization), with a passkey step-up
-    over `{ origin, rpId }`. A passkey ceremony there opens a session bound to the instance's package
-    that reaches this instance alone; what the account may do in it is the instance's grants'. Answers
-    the origin as registered (the one already there, when the same origin is registered again).
+    over `{ origin, rpId }`. The origin's domain must publish the TXT record `_calimero.{host}` =
+    `calimero-origin=org:{org}`, which the `422 ORIGIN_NOT_PROVEN` names (a `localhost` name needs none;
+    a development node asks for none). A passkey ceremony there opens a session bound to the instance's
+    package that reaches this instance alone; what the account may do in it is the instance's grants'.
+    Answers the origin as registered (the one already there, when the same origin is registered again).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -160,9 +172,11 @@ def sync(
     """Register a web origin for an instance
 
      By whoever manages the instance (its owner or an admin of its organization), with a passkey step-up
-    over `{ origin, rpId }`. A passkey ceremony there opens a session bound to the instance's package
-    that reaches this instance alone; what the account may do in it is the instance's grants'. Answers
-    the origin as registered (the one already there, when the same origin is registered again).
+    over `{ origin, rpId }`. The origin's domain must publish the TXT record `_calimero.{host}` =
+    `calimero-origin=org:{org}`, which the `422 ORIGIN_NOT_PROVEN` names (a `localhost` name needs none;
+    a development node asks for none). A passkey ceremony there opens a session bound to the instance's
+    package that reaches this instance alone; what the account may do in it is the instance's grants'.
+    Answers the origin as registered (the one already there, when the same origin is registered again).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -196,9 +210,11 @@ async def asyncio_detailed(
     """Register a web origin for an instance
 
      By whoever manages the instance (its owner or an admin of its organization), with a passkey step-up
-    over `{ origin, rpId }`. A passkey ceremony there opens a session bound to the instance's package
-    that reaches this instance alone; what the account may do in it is the instance's grants'. Answers
-    the origin as registered (the one already there, when the same origin is registered again).
+    over `{ origin, rpId }`. The origin's domain must publish the TXT record `_calimero.{host}` =
+    `calimero-origin=org:{org}`, which the `422 ORIGIN_NOT_PROVEN` names (a `localhost` name needs none;
+    a development node asks for none). A passkey ceremony there opens a session bound to the instance's
+    package that reaches this instance alone; what the account may do in it is the instance's grants'.
+    Answers the origin as registered (the one already there, when the same origin is registered again).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -235,9 +251,11 @@ async def asyncio(
     """Register a web origin for an instance
 
      By whoever manages the instance (its owner or an admin of its organization), with a passkey step-up
-    over `{ origin, rpId }`. A passkey ceremony there opens a session bound to the instance's package
-    that reaches this instance alone; what the account may do in it is the instance's grants'. Answers
-    the origin as registered (the one already there, when the same origin is registered again).
+    over `{ origin, rpId }`. The origin's domain must publish the TXT record `_calimero.{host}` =
+    `calimero-origin=org:{org}`, which the `422 ORIGIN_NOT_PROVEN` names (a `localhost` name needs none;
+    a development node asks for none). A passkey ceremony there opens a session bound to the instance's
+    package that reaches this instance alone; what the account may do in it is the instance's grants'.
+    Answers the origin as registered (the one already there, when the same origin is registered again).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over

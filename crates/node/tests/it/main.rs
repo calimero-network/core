@@ -67,6 +67,7 @@ mod org_app_teams;
 mod org_member_security;
 mod org_recovery;
 mod org_rename;
+mod origin_proof;
 mod package_origins;
 mod peer_tls;
 mod public_links;
