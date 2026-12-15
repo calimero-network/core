@@ -14,6 +14,8 @@ export const ORG_CAPABILITIES = {
   MANAGE_MEMBERS: 1 << 3,
   /** Upgrade the organization's apps (and, as a publisher, every instance of its `publisher` packages), start org upgrade runs, approve outbound hosts (org-wide). */
   MANAGE_PACKAGE: 1 << 4,
+  /** @deprecated Renamed `MANAGE_PACKAGE`; the same bit. */
+  MANAGE_APPLICATION: 1 << 4,
   /** Create a top-level team without being an admin. */
   CREATE_TEAM: 1 << 5,
   /** Delete a team, and what it holds, without being an admin. */
@@ -38,7 +40,12 @@ export type OrgCapability = keyof typeof ORG_CAPABILITIES;
 /** What a member holds unless an admin says otherwise. */
 export const DEFAULT_ORG_CAPABILITIES = ORG_CAPABILITIES.JOIN_OPEN_TEAMS;
 
-/** The bitmask of `names`. */
+/** The bitmask of `names`; a name that is not a capability throws, so a grant never drops a bit. */
 export function orgCapabilities(...names: OrgCapability[]): number {
-  return names.reduce((mask, name) => mask | ORG_CAPABILITIES[name], 0);
+  return names.reduce((mask, name) => {
+    if (!Object.prototype.hasOwnProperty.call(ORG_CAPABILITIES, name)) {
+      throw new Error(`unknown capability ${String(name)}`);
+    }
+    return mask | ORG_CAPABILITIES[name];
+  }, 0);
 }
