@@ -1188,6 +1188,49 @@ fn an_organizations_backup_key_is_set_by_its_owner_and_admins() {
     assert_eq!(m.state.recovery.backup_keys["org:org"].set_by, "bob");
 }
 
+/// An imported package keeps its governing organization only where that organization exists
+/// here (or comes with the slice): otherwise the import is refused, nothing applied.
+#[test]
+fn an_import_naming_a_governing_organization_that_is_not_here_is_refused() {
+    use super::{BackupHolder, ImportedApp};
+    let old = lineage_fixture();
+    let holder = BackupHolder::Org("org".into());
+    let import = |governing: &str| {
+        let mut slice = old.state.holder_slice(&holder);
+        slice.packages.get_mut("p").unwrap().governing_org = Some(governing.into());
+        SystemCmd::ImportHolder {
+            holder: holder.clone(),
+            slice: Box::new(slice),
+            slice_sha256: "cd".repeat(32),
+            public_key: "ef".repeat(32),
+            seed: 1,
+            apps: vec![ImportedApp {
+                app_id: "kv".into(),
+                replicas: vec![1],
+                source: crate::types::RestoreSource {
+                    name: "app-kv.rbak".into(),
+                    sha256: "ab".repeat(32),
+                    index: 9,
+                },
+            }],
+            at: 7,
+            proof: Value::Null,
+        }
+    };
+    let mut m = SystemMachine::default();
+    let _ok = m.run_unproven(genesis(Governance::default())).unwrap();
+    register(&mut m, 1, "replica");
+    *m.state.cluster_version = Some("1.0.2".into());
+    let before = serde_json::to_value(&m.state).unwrap();
+    assert!(m.run_unproven(import("elsewhere")).is_err());
+    assert_eq!(serde_json::to_value(&m.state).unwrap(), before);
+    let _ok = m.run_unproven(import("org")).unwrap();
+    assert_eq!(
+        m.state.packages.records["p"].governing_org.as_deref(),
+        Some("org")
+    );
+}
+
 /// A slice that carries a package's handover state is imported only where the cluster version
 /// brings handovers, and its count never falls below one this cluster retired.
 #[test]

@@ -349,7 +349,7 @@ impl SystemState {
         let Some(p) = self.packages.records.get(package) else {
             return false;
         };
-        match self.publisher_of_signer(&p.signer_id) {
+        match self.publisher_for_package(package, &p.signer_id) {
             Some(org) => self.manages_apps_self(org, account, None),
             // A first installer, only while a release of it is theirs to use.
             None => {
@@ -365,7 +365,7 @@ impl SystemState {
         self.packages
             .records
             .get(package)
-            .is_some_and(|p| self.publisher_of_signer(&p.signer_id).is_some())
+            .is_some_and(|p| self.publisher_for_package(package, &p.signer_id).is_some())
     }
 
     /// The origins registered for `package` by its manager, by origin.

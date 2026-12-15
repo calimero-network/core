@@ -115,9 +115,10 @@ def sync_detailed(
     updates (crossing from the old key's releases to the new key's is red and needs the owner). Refused
     `403` unless the current key signed it, `409` when it names the current key, a key that is not a
     `did:key`, or the development key. The old key's organization keeps governing the package until it
-    binds the new key, and no other organization may; refused `409` for a key bound to another
-    organization and for a package the operator manages. A package takes any number of handovers. `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    binds the new key, and no other organization may, whatever the old key is bound to later; refused
+    `409` for a key bound to an organization other than the one governing the package (an ungoverned
+    package included) and for a package the operator manages. A package takes any number of handovers.
+    `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
 
     **Who:** signed in (a session or an API key).
 
@@ -160,9 +161,10 @@ def sync(
     updates (crossing from the old key's releases to the new key's is red and needs the owner). Refused
     `403` unless the current key signed it, `409` when it names the current key, a key that is not a
     `did:key`, or the development key. The old key's organization keeps governing the package until it
-    binds the new key, and no other organization may; refused `409` for a key bound to another
-    organization and for a package the operator manages. A package takes any number of handovers. `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    binds the new key, and no other organization may, whatever the old key is bound to later; refused
+    `409` for a key bound to an organization other than the one governing the package (an ungoverned
+    package included) and for a package the operator manages. A package takes any number of handovers.
+    `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
 
     **Who:** signed in (a session or an API key).
 
@@ -200,9 +202,10 @@ async def asyncio_detailed(
     updates (crossing from the old key's releases to the new key's is red and needs the owner). Refused
     `403` unless the current key signed it, `409` when it names the current key, a key that is not a
     `did:key`, or the development key. The old key's organization keeps governing the package until it
-    binds the new key, and no other organization may; refused `409` for a key bound to another
-    organization and for a package the operator manages. A package takes any number of handovers. `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    binds the new key, and no other organization may, whatever the old key is bound to later; refused
+    `409` for a key bound to an organization other than the one governing the package (an ungoverned
+    package included) and for a package the operator manages. A package takes any number of handovers.
+    `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
 
     **Who:** signed in (a session or an API key).
 
@@ -243,9 +246,10 @@ async def asyncio(
     updates (crossing from the old key's releases to the new key's is red and needs the owner). Refused
     `403` unless the current key signed it, `409` when it names the current key, a key that is not a
     `did:key`, or the development key. The old key's organization keeps governing the package until it
-    binds the new key, and no other organization may; refused `409` for a key bound to another
-    organization and for a package the operator manages. A package takes any number of handovers. `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    binds the new key, and no other organization may, whatever the old key is bound to later; refused
+    `409` for a key bound to an organization other than the one governing the package (an ungoverned
+    package included) and for a package the operator manages. A package takes any number of handovers.
+    `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
 
     **Who:** signed in (a session or an API key).
 

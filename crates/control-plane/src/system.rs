@@ -598,6 +598,10 @@ pub struct PackageRecord {
     /// lowered, so trimming `previous_signers` cannot make an old statement valid again.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub handovers: u64,
+    /// The organization that governs the package after a handover, until it binds the current
+    /// key; never read from the bindings of earlier keys, which their holders can still change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub governing_org: Option<OrgId>,
     /// The key that signed each release a handover left behind, by version: a release
     /// not listed is signed by `signer_id`. Left out when none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -809,7 +813,10 @@ impl PackageRecord {
     /// Whether a handover left its mark: a count, earlier keys or per-version signers.
     #[must_use]
     pub fn has_handover_state(&self) -> bool {
-        self.handovers > 0 || !self.previous_signers.is_empty() || !self.version_signers.is_empty()
+        self.handovers > 0
+            || !self.previous_signers.is_empty()
+            || !self.version_signers.is_empty()
+            || self.governing_org.is_some()
     }
 
     /// The generation the next handover signs: never below the keys kept, never lowered.
@@ -2834,11 +2841,6 @@ impl SystemState {
     /// that proved it holds the key and still exists.
     #[must_use]
     pub fn publisher_of_signer(&self, signer: &str) -> Option<&OrgId> {
-        self.bound_org(signer)
-            .or_else(|| self.handed_from_org(signer))
-    }
-
-    fn bound_org(&self, signer: &str) -> Option<&OrgId> {
         self.packages
             .publishers
             .get(signer)
@@ -2846,20 +2848,20 @@ impl SystemState {
             .filter(|o| self.orgs.records.contains_key(o.as_str()))
     }
 
-    /// The organization of the nearest earlier key of a package `signer` was handed: it
-    /// governs the package until it binds `signer` itself.
+    /// The organization that governs `package` signed by `signer`: after a handover the one
+    /// stored on the package until it binds the current key, else the key's own binding.
     #[must_use]
-    pub fn handed_from_org(&self, signer: &str) -> Option<&OrgId> {
-        self.packages
+    pub fn publisher_for_package(&self, package: &str, signer: &str) -> Option<&OrgId> {
+        let stored = self
+            .packages
             .records
-            .values()
+            .get(package)
             .filter(|p| p.signer_id == signer)
-            .find_map(|p| {
-                p.previous_signers
-                    .iter()
-                    .rev()
-                    .find_map(|s| self.bound_org(s))
-            })
+            .and_then(|p| p.governing_org.as_ref());
+        match stored {
+            Some(org) => Some(org),
+            None => self.publisher_of_signer(signer),
+        }
     }
 
     /// The generation the next binding of `signer` signs.
@@ -2901,7 +2903,8 @@ impl SystemState {
     /// whose key is bound to no organization.
     #[must_use]
     pub fn publisher_of(&self, release: Option<&PackageRef>) -> Option<&OrgId> {
-        self.publisher_of_signer(&self.packages.records.get(&release?.package)?.signer_id)
+        let package = self.packages.records.get(&release?.package)?;
+        self.publisher_for_package(&package.name, &package.signer_id)
     }
 
     /// Whether `release` declares `bytes.egress`; a raw upload declares nothing.
@@ -5506,11 +5509,16 @@ impl SystemState {
     /// judged on its own (`CreateApp`). The operator's installs never are.
     /// A release of a bound key is judged on its publisher's set instead.
     #[must_use]
-    pub fn install_stalled(&self, actor: &str, signer: &str, now: u64) -> Option<Stall> {
+    pub fn install_stalled(
+        &self,
+        actor: &str,
+        (package, signer): (&str, &str),
+        now: u64,
+    ) -> Option<Stall> {
         if actor == OPERATOR {
             return None;
         }
-        if let Some(p) = self.publisher_of_signer(signer) {
+        if let Some(p) = self.publisher_for_package(package, signer) {
             if self.governance().releases == Authority::Owner {
                 return self.stalled_for(p, now);
             }
@@ -8949,8 +8957,14 @@ impl SystemMachine {
                 s.stalled_for_release(to, &a.org, *at)
             }
             SystemCmd::InstallPackage {
-                release, signer_id, ..
-            } => s.install_stalled(&release.installed_by, signer_id, release.installed_at),
+                package,
+                release,
+                signer_id,
+            } => s.install_stalled(
+                &release.installed_by,
+                (package, signer_id),
+                release.installed_at,
+            ),
             _ => None,
         }
     }

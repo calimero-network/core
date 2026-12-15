@@ -190,6 +190,11 @@ const OTHER_ORG_GOVERNS: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "the organization the package was handed from governs it and binds its new key",
 );
+/// A binding of a key bound to an organization, to another one.
+const KEY_BOUND_ELSEWHERE: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a key bound to an organization is not bound to another; move the package instead",
+);
 /// A binding by someone without `APPROVE_RELEASES` in the organization.
 const NEEDS_APPROVE_RELEASES: Rejection = Rejection::new(
     RejectionKind::Rejected,
@@ -481,6 +486,7 @@ fn install_package(
             name: package.clone(),
             signer_id,
             previous_signers: Vec::new(),
+            governing_org: None,
             handovers: retired.unwrap_or(0),
             version_signers: BTreeMap::new(),
             owner: actor,
@@ -685,13 +691,33 @@ fn bind_publisher(state: &mut SystemState, here: &str, cmd: SystemCmd) -> Result
     if !state.holds_approve_releases(&org, &actor) {
         return Err(NEEDS_APPROVE_RELEASES);
     }
-    if state.handed_from_org(&signer_id).is_some_and(|o| *o != org) {
+    // The refusals below bind only where handovers are active: older nodes replay the log
+    // without them.
+    let strict = state.cluster_brings(Feature::PackageHandover);
+    if strict
+        && state
+            .packages
+            .publishers
+            .get(&signer_id)
+            .is_some_and(|b| b.org != org)
+    {
+        return Err(KEY_BOUND_ELSEWHERE);
+    }
+    let governed_elsewhere = |p: &PackageRecord| {
+        p.signer_id == signer_id && p.governing_org.as_ref().is_some_and(|g| *g != org)
+    };
+    if state.packages.records.values().any(governed_elsewhere) {
         return Err(OTHER_ORG_GOVERNS);
     }
     let generation = state.binding_generation(&signer_id);
     let message = publisher_binding_message(here, &org, &signer_id, generation);
     if !proof.proves(&signer_id, &message) {
         return Err(BAD_BINDING_PROOF);
+    }
+    for p in state.packages.records.values_mut() {
+        if p.signer_id == signer_id {
+            p.governing_org = None;
+        }
     }
     let _was = state.packages.unbound_publishers.remove(&signer_id);
     let _prev = state.packages.publishers.insert(
@@ -769,10 +795,10 @@ fn hand_over_package(
     if state.operator_manages(&package, &from) {
         return Err(crate::system::OPERATOR_MANAGED);
     }
-    if let Some(bound) = state.publisher_of_signer(&to) {
-        if state.publisher_of_signer(&from) != Some(bound) {
-            return Err(OTHER_ORG_GOVERNS);
-        }
+    let governing = state.publisher_for_package(&package, &from).cloned();
+    let taken = state.publisher_of_signer(&to).cloned();
+    if taken.is_some() && taken != governing {
+        return Err(OTHER_ORG_GOVERNS);
     }
     let generation = record.generation();
     let message = package_handover_message(here, &package, &from, &to, generation);
@@ -795,6 +821,7 @@ fn hand_over_package(
     }
     record.handovers = generation + 1;
     record.signer_id = to.clone();
+    record.governing_org = governing.filter(|_| taken.is_none());
     Ok(json!({ "package": package, "signer": to, "generation": generation + 1 }))
 }
 

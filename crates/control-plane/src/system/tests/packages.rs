@@ -745,6 +745,7 @@ fn a_publisher_approves_the_releases_of_every_instance_of_its_packages() {
     let (key, signer) = publisher_key(7);
     let (other, _) = publisher_key(8);
     let mut m = publishing(&signer, "owner");
+    *m.state.cluster_version = Some("1.0.2".into());
     let inst = |m: &SystemMachine| m.state.apps.records["inst"].clone();
     let rawapp = |m: &SystemMachine| m.state.apps.records["rawapp"].clone();
     assert_eq!(
@@ -844,22 +845,24 @@ fn a_publisher_approves_the_releases_of_every_instance_of_its_packages() {
     let _ok = m.run_unproven(approve("pub", "2.2.0", "pam")).unwrap();
     let _ok = m.run_unproven(create("second", "b1")).unwrap();
 
-    // Rebinding: the old signature is spent; the key signs the next
-    // generation for the organization it moves to, and the one it
-    // leaves cannot keep it.
+    // Rebinding: the old signature is spent; the key signs the next generation, and only
+    // for the organization it is bound to.
     assert!(m
         .run_unproven(bind(&key, &signer, ("pub", "pub"), 0, "pam"))
         .is_err());
     assert!(m
         .run_unproven(bind(&key, &signer, ("cust", "cust"), 0, "cora"))
         .is_err());
-    let _ok = m
+    assert!(m
         .run_unproven(bind(&key, &signer, ("cust", "cust"), 1, "cora"))
-        .unwrap();
+        .is_err());
     assert_eq!(
         m.state.publisher_of(m.state.governing_release(&inst(&m))),
-        Some(&"cust".to_owned())
+        Some(&"pub".to_owned())
     );
+    let _ok = m
+        .run_unproven(bind(&key, &signer, ("pub", "pub"), 1, "pam"))
+        .unwrap();
     assert_eq!(m.state.binding_generation(&signer), 2);
 }
 
@@ -2287,28 +2290,184 @@ fn handed_over_in_a_window() -> (SystemMachine, ed25519_dalek::SigningKey, Strin
     (m, kb, b)
 }
 
+/// The organization that governs package `p` now.
+fn governs_p(m: &SystemMachine) -> Option<String> {
+    let release = PackageRef {
+        package: "p".into(),
+        version: "1.0.0".into(),
+        service: None,
+        compute: false,
+    };
+    m.state.publisher_of(Some(&release)).cloned()
+}
+
 /// Until the previous key's organization binds the new key, it keeps governing the package:
-/// the new key is no one's to bind elsewhere, and the first installer gains nothing.
+/// no other organization binds the new key, and the old key's bindings change nothing.
 #[test]
 fn a_handed_over_key_is_bound_by_the_previous_organization_only() {
     let (mut m, kb, b) = handed_over_in_a_window();
-    assert_eq!(m.state.publisher_of_signer(&b), Some(&"pub".to_owned()));
-    assert_eq!(m.state.binding_generation(&b), 0);
+    assert_eq!(governs_p(&m).as_deref(), Some("pub"));
     assert!(
         m.run_unproven(bind(&kb, &b, ("cust", "cust"), 0, "cora"))
             .is_err(),
         "another organization cannot take the handed-over key"
     );
-    assert_eq!(m.state.publisher_of_signer(&b), Some(&"pub".to_owned()));
+    assert_eq!(governs_p(&m).as_deref(), Some("pub"));
     let _ok = m
         .run_unproven(bind(&kb, &b, ("pub", "pub"), 0, "pam"))
         .unwrap();
-    assert_eq!(m.state.packages.publishers[&b].org, "pub");
+    assert_eq!(m.state.packages.records["p"].governing_org, None);
+    assert_eq!(governs_p(&m).as_deref(), Some("pub"));
     assert!(
         m.run_unproven(bind(&kb, &b, ("cust", "cust"), 1, "cora"))
             .is_err(),
         "nor can it be moved after the binding"
     );
+}
+
+/// The holder of the old key cannot move the governance by rebinding that key elsewhere.
+#[test]
+fn the_old_key_cannot_be_rebound_to_steer_the_governance() {
+    let (ka, a) = publisher_key(7);
+    let (mut m, kb, b) = handed_over_in_a_window();
+    assert!(
+        m.run_unproven(bind(&ka, &a, ("cust", "cust"), 1, "cora"))
+            .is_err(),
+        "a bound key is not rebound to another organization"
+    );
+    assert_eq!(governs_p(&m).as_deref(), Some("pub"));
+    assert!(m
+        .run_unproven(bind(&kb, &b, ("cust", "cust"), 0, "cora"))
+        .is_err());
+    // The same organization may bind it again.
+    let _ok = m
+        .run_unproven(bind(&ka, &a, ("pub", "pub"), 1, "pam"))
+        .unwrap();
+}
+
+/// Governance survives a chain of handovers through keys that were never bound, and binding
+/// an intermediate key elsewhere changes nothing.
+#[test]
+fn a_chain_of_handovers_keeps_the_governing_organization() {
+    let (mut m, kb, b) = handed_over_in_a_window();
+    let (kc, c) = publisher_key(9);
+    let _ok = m
+        .run_unproven(bind(&kb, &b, ("cust", "cust"), 0, "cora"))
+        .unwrap_err();
+    let _ok = m
+        .run_unproven(handover("test", ("p", &b, &c, 1), &kb, "pam"))
+        .unwrap();
+    // B signs nothing now: binding it elsewhere moves nothing.
+    let _moved = m.run_unproven(bind(&kb, &b, ("cust", "cust"), 0, "cora"));
+    assert_eq!(governs_p(&m).as_deref(), Some("pub"));
+    assert!(m
+        .run_unproven(bind(&kc, &c, ("cust", "cust"), 0, "cora"))
+        .is_err());
+    let _ok = m
+        .run_unproven(bind(&kc, &c, ("pub", "pub"), 0, "pam"))
+        .unwrap();
+    assert_eq!(governs_p(&m).as_deref(), Some("pub"));
+}
+
+/// A key that signs another package does not decide the governance of the handed-over one.
+#[test]
+fn another_package_of_the_new_key_does_not_steer_the_governance() {
+    let (ka, a) = publisher_key(7);
+    let (kb, b) = publisher_key(8);
+    let (kq, q) = publisher_key(30);
+    let mut m = publishing(&a, "publisher");
+    *m.state.cluster_version = Some("1.0.2".into());
+    let _ok = m
+        .run_unproven(bind(&ka, &a, ("pub", "pub"), 0, "pam"))
+        .unwrap();
+    let mut other = m.state.packages.records["p"].clone();
+    other.name = "a".into();
+    other.signer_id = q.clone();
+    let _prev = m.state.packages.records.insert("a".into(), other);
+    let _ok = m
+        .run_unproven(handover("test", ("a", &q, &b, 0), &kq, "pam"))
+        .unwrap();
+    let _ok = m
+        .run_unproven(handover("test", ("p", &a, &b, 0), &ka, "pam"))
+        .unwrap();
+    let _ok = m
+        .run_unproven(bind(&kq, &q, ("cust", "cust"), 0, "cora"))
+        .unwrap();
+    assert_eq!(governs_p(&m).as_deref(), Some("pub"));
+    assert!(m
+        .run_unproven(bind(&kb, &b, ("cust", "cust"), 0, "cora"))
+        .is_err());
+}
+
+/// The governance outlives the history `previous_signers` keeps.
+#[test]
+fn the_governance_outlives_the_trimmed_signer_history() {
+    let (mut m, _kb, b) = handed_over_in_a_window();
+    let mut from = (publisher_key(8).0, b);
+    for seed in 40..60_u8 {
+        let (k, d) = publisher_key(seed);
+        let generation = m.state.packages.records["p"].generation();
+        let _ok = m
+            .run_unproven(handover(
+                "test",
+                ("p", &from.1, &d, generation),
+                &from.0,
+                "pam",
+            ))
+            .unwrap();
+        from = (k, d);
+    }
+    m.state.packages.records.get_mut("p").unwrap().owner = "dan".into();
+    assert_eq!(governs_p(&m).as_deref(), Some("pub"));
+    assert!(m.state.manages_package("p", "pam"));
+    assert!(!m.state.manages_package("p", "dan"));
+}
+
+/// An organization that governs a package, or is the publisher of one, is not deleted.
+#[test]
+fn an_organization_governing_a_package_is_not_deleted() {
+    let delete = |org: &str, actor: &str| SystemCmd::DeleteOrg {
+        org: org.into(),
+        actor: actor.into(),
+        consent: Value::Null,
+        at: 0,
+    };
+    let (mut m, kb, b) = handed_over_in_a_window();
+    assert!(
+        m.run_unproven(delete("pub", "pam")).is_err(),
+        "in the window"
+    );
+    let _ok = m
+        .run_unproven(bind(&kb, &b, ("pub", "pub"), 0, "pam"))
+        .unwrap();
+    assert!(
+        m.run_unproven(delete("pub", "pam")).is_err(),
+        "as its publisher"
+    );
+    assert!(m.state.orgs.records.contains_key("pub"));
+    let _ok = m.run_unproven(delete("cust", "cora")).unwrap();
+}
+
+/// Below the cluster version that brings handovers the log replays as it always did: a bound
+/// key moves to another organization, and one that publishes a package is deleted.
+#[test]
+fn a_key_rebinds_and_its_organization_is_deleted_below_the_handover_version() {
+    let (key, signer) = publisher_key(7);
+    let mut m = publishing(&signer, "owner");
+    let _ok = m
+        .run_unproven(bind(&key, &signer, ("pub", "pub"), 0, "pam"))
+        .unwrap();
+    let _ok = m
+        .run_unproven(bind(&key, &signer, ("cust", "cust"), 1, "cora"))
+        .unwrap();
+    let _ok = m
+        .run_unproven(SystemCmd::DeleteOrg {
+            org: "cust".into(),
+            actor: "cora".into(),
+            consent: Value::Null,
+            at: 0,
+        })
+        .unwrap();
 }
 
 /// A package is not handed to a key already bound to an organization other than the one

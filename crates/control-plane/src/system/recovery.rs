@@ -117,6 +117,11 @@ const UNFLOORED_IMPORT: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "an imported pinned app has neither a floor nor a release version that parses",
 );
+/// An import of a package governed by an organization this cluster does not hold.
+const GOVERNING_ORG_NOT_HERE: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a package's governing organization is not on this cluster",
+);
 /// An imported app's release that does not ship its bundle as this cluster holds the package.
 const RELEASE_NOT_SHIPPED_HERE: Rejection = Rejection::new(
     RejectionKind::Rejected,
@@ -829,6 +834,20 @@ fn import_holder(
         if !imported_release_ships(state, &slice, record) {
             return Err(RELEASE_NOT_SHIPPED_HERE);
         }
+    }
+    let slice_org = slice.org.as_ref().map(|o| o.org_id.as_str());
+    let governed_by_unknown_org = |p: &PackageRecord| {
+        p.governing_org
+            .as_deref()
+            .is_some_and(|g| Some(g) != slice_org && !state.orgs.records.contains_key(g))
+    };
+    if slice
+        .packages
+        .iter()
+        .filter(|(name, _)| !state.packages.records.contains_key(*name))
+        .any(|(_, p)| governed_by_unknown_org(p))
+    {
+        return Err(GOVERNING_ORG_NOT_HERE);
     }
     // Checked: from here nothing is refused.
     for (hash, bundle) in &slice.bundles {

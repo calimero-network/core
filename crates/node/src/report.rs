@@ -400,7 +400,7 @@ pub fn app_json(
         "publisher": current
             .as_ref()
             .and_then(|r| s.packages.records.get(&r.package))
-            .map(|p| json!({ "signer": p.signer_id, "org": s.publisher_of_signer(&p.signer_id) })),
+            .map(|p| json!({ "signer": p.signer_id, "org": s.publisher_for_package(&p.name, &p.signer_id) })),
         "upgradesHeldBy": upgrades_held_by(s, app),
         "releasesApprovedBy": releases_approved_by(s, app),
         "lastUpgrade": app.last_upgrade.as_ref().map(|u| last_upgrade_json(s, app, u, reader)),

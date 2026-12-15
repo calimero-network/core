@@ -211,9 +211,12 @@ The log checks both signatures, so the statement needs no passkey of the publish
 Afterwards releases the new key signs are accepted and the old key's are refused, and every pinned instance of the package keeps taking its updates: it stays pinned to the package, and its record's signer becomes the new key at its next move.
 Crossing from a release the old key signed to one the new key signed is red, as below, so that first update needs its owner's approval.
 The handover moves the package, not the publisher organization binding.
-Until the old key's organization binds the new key, that organization keeps governing the package: its approvals gate the instances and its `MANAGE_APPLICATION` holders manage the origins.
-Only an `APPROVE_RELEASES` holder of that organization may bind the new key (`POST /orgs/{org}/publishers`), and a handover to a key bound to another organization is refused.
-A package the operator manages is not handed over.
+The package records the organization that governed it at the handover, and that organization keeps governing it - its approvals gate the instances and its `MANAGE_APPLICATION` holders manage the origins - until it binds the new key.
+Later bindings of the earlier keys change nothing, and a chain of handovers keeps the same organization.
+Only an `APPROVE_RELEASES` holder of that organization may bind the new key (`POST /orgs/{org}/publishers`).
+A key bound to an organization is not bound to another: moving a package between organizations goes through the owner-approved move.
+A handover to a key bound to an organization other than the one governing the package is refused, an ungoverned package included, and so is a handover of a package the operator manages.
+An organization that governs or publishes a package is not deleted, and an import is refused where the package's governing organization is not on the cluster.
 A handover is refused below cluster version 1.0.2, and so is an import (`ImportHolder`) whose slice carries handover state; an import keeps the package's count at least at the one a removed package of that name left.
 A package signed with the development key is not handed over.
 The passkeys users made on the package's own host under earlier keys stay valid under the new key's frontend: users' site passkeys carry over, so a new key's holder serves the same sign-in as the old one.

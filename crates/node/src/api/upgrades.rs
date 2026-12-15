@@ -1186,7 +1186,7 @@ async fn publisher_upgrade(
             && s.packages
                 .records
                 .get(&package)
-                .and_then(|pk| s.publisher_of_signer(&pk.signer_id))
+                .and_then(|pk| s.publisher_for_package(&package, &pk.signer_id))
                 .is_some_and(|owner| *owner == org)
     });
     if !publishes {

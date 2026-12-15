@@ -321,7 +321,7 @@ impl Node {
         } else {
             String::new()
         };
-        self.refuse_stalled_install(actor, &pinned)?;
+        self.refuse_stalled_install(actor, (package, &pinned))?;
         let (mpk, visibility) = self.fetch_for_install(package, version, actor).await?;
         let verified = self
             .verify_release(mpk, BundleSource::Registry, actor, visibility, org)
@@ -342,8 +342,8 @@ impl Node {
     /// `actor` may install nothing past a release deadline
     /// ([`crate::system::SystemState::install_stalled`]); `InstallPackage`
     /// asks again at apply.
-    fn refuse_stalled_install(&self, actor: &str, signer: &str) -> Result<(), ApiError> {
-        match self.sys(|s| s.install_stalled(actor, signer, now_secs())) {
+    fn refuse_stalled_install(&self, actor: &str, key: (&str, &str)) -> Result<(), ApiError> {
+        match self.sys(|s| s.install_stalled(actor, key, now_secs())) {
             Some(stall) => Err(crate::node::stalled(&stall)),
             None => Ok(()),
         }
@@ -652,7 +652,7 @@ impl Node {
         v: Verified,
         upload: Option<Arc<[u8]>>,
     ) -> Result<PackageInstalled, ApiError> {
-        self.refuse_stalled_install(&v.release.installed_by, &v.signer_id)?;
+        self.refuse_stalled_install(&v.release.installed_by, (&v.package, &v.signer_id))?;
         // An older node drops `components` and would apply the release as an app's, and drops
         // `secrets`, filling any secret its operator bound to the package.
         if !v.release.components.is_app() || !v.release.secrets.is_empty() {
