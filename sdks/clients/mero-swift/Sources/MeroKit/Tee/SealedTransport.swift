@@ -111,6 +111,7 @@ public actor SealedTransport {
     public static let handshakePath = "/sealed/handshake"
     /// A loaded node answers a cookieless handshake 503 with this header; the same handshake is resent carrying it.
     static let handshakeCookieHeader = "x-calimero-handshake-cookie"
+    static let maxHandshakeCookieLength = 96
     /// Where sealed requests are posted (nodes from 1.0.0-rc.25 on). (== mero-js `SEALED_PATH`.)
     public static let sealedPath = "/sealed"
     /// Content type of every sealed body. (== mero-js `SEALED_CONTENT_TYPE`.)
@@ -345,13 +346,21 @@ public actor SealedTransport {
         }
     }
 
+    /// A cookie is `<digits>.<64 lowercase hex>`; anything else is not echoed.
+    static func isWellFormedCookie(_ cookie: String) -> Bool {
+        cookie.count <= maxHandshakeCookieLength
+            && cookie.range(of: "^[0-9]+\\.[0-9a-f]{64}$", options: .regularExpression) != nil
+    }
+
     static func handshakeOnce(_ carrier: URLSession, nodeURL: String, key: Data) async throws -> SealedSession {
         let noise = try NoiseInitiator(remoteStatic: key, prologue: prologue)
         let sent = Date()
         var request = try envelopeRequest(nodeURL + handshakePath, body: Data([version]) + key + noise.message1)
         var (data, response) = try await carrier.data(for: request)
         var http = response as? HTTPURLResponse
-        if http?.statusCode == 503, let cookie = http?.value(forHTTPHeaderField: handshakeCookieHeader) {
+        if http?.statusCode == 503, let cookie = http?.value(forHTTPHeaderField: handshakeCookieHeader),
+            isWellFormedCookie(cookie)
+        {
             request.setValue(cookie, forHTTPHeaderField: handshakeCookieHeader)
             (data, response) = try await carrier.data(for: request)
             http = response as? HTTPURLResponse

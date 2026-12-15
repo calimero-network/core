@@ -308,6 +308,8 @@ final class SealedTransportTests: XCTestCase {
         return seen
     }
 
+    private let validCookie = "1234." + String(repeating: "a", count: 64)
+
     private func busy(cookie: String?) -> MockURLProtocol.Stub {
         var headers = ["Retry-After": "0.01"]
         if let cookie { headers[SealedTransport.handshakeCookieHeader] = cookie }
@@ -317,13 +319,13 @@ final class SealedTransportTests: XCTestCase {
     func testResendsTheSameHandshakeWithTheCookieTheNodeSent() async throws {
         let node = SealedStandInNode { _ in .ok() }
         let seen = recordHandshakes(node) { n in
-            n == 0 ? self.busy(cookie: "opaque-cookie") : nil
+            n == 0 ? self.busy(cookie: validCookie) : nil
         }
         let (_, response) = try await transport(node).data(for: request("/admin-api/health"))
         XCTAssertEqual(response.statusCode, 200)
         XCTAssertEqual(seen.get.count, 2)
         XCTAssertNil(seen.get[0].cookie)
-        XCTAssertEqual(seen.get[1].cookie, "opaque-cookie")
+        XCTAssertEqual(seen.get[1].cookie, validCookie)
         XCTAssertEqual(seen.get[1].body, seen.get[0].body)
         XCTAssertEqual(node.handshakes, 1)
     }
@@ -332,17 +334,35 @@ final class SealedTransportTests: XCTestCase {
         let node = SealedStandInNode { _ in .ok() }
         let seen = recordHandshakes(node) { n in
             switch n {
-            case 0: return self.busy(cookie: "first")
-            case 1: return self.busy(cookie: "second")
+            case 0: return self.busy(cookie: validCookie)
+            case 1: return self.busy(cookie: "2." + String(repeating: "b", count: 64))
             default: return nil
             }
         }
         let (_, response) = try await transport(node).data(for: request("/admin-api/health"))
         XCTAssertEqual(response.statusCode, 200)
         XCTAssertEqual(seen.get.count, 3)
-        XCTAssertEqual(seen.get[1].cookie, "first")
+        XCTAssertEqual(seen.get[1].cookie, validCookie)
         XCTAssertNil(seen.get[2].cookie)
         XCTAssertNotEqual(seen.get[2].body, seen.get[0].body)
+    }
+
+    func testNeverEchoesAMalformedOrOverLongCookie() async throws {
+        let malformed = [
+            "opaque-cookie", "1234." + String(repeating: "A", count: 64), "1234." + String(repeating: "a", count: 63),
+            "1234." + String(repeating: "a", count: 90),
+            String(repeating: "1", count: 40) + "." + String(repeating: "a", count: 64),
+        ]
+        for cookie in malformed {
+            let node = SealedStandInNode { _ in .ok() }
+            let seen = recordHandshakes(node) { n in
+                n == 0 ? self.busy(cookie: cookie) : nil
+            }
+            let (_, response) = try await transport(node).data(for: request("/admin-api/health"))
+            XCTAssertEqual(response.statusCode, 200)
+            XCTAssertEqual(seen.get.count, 2, cookie)
+            XCTAssertTrue(seen.get.allSatisfy { $0.cookie == nil }, cookie)
+        }
     }
 
     func testSendsNoCookieHeaderWhenTheNodeSentNone() async throws {
