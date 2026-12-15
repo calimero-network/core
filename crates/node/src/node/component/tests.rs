@@ -854,3 +854,58 @@ fn an_outbox_row_records_the_declaration_only_of_the_release_that_ran() {
     assert_eq!(declared_in(&s, "src", "dst", "read", "bundle-older"), None);
     assert_eq!(declared_in(&s, "src", "dst", "send", "bundle-older"), None);
 }
+
+/// A manifest that cannot be read for a release the state kept no methods of lists nothing
+/// when the node refuses it (`4xx`), so a message runs as the app as before; a failure that
+/// may pass is retried, and an unreadable `uses` is never taken as "nothing listed".
+#[test]
+fn an_unreadable_manifest_lists_nothing_only_on_a_client_error() {
+    let listed = || Ok(vec!["send".to_owned()]);
+    assert!(listed_by_manifest(listed(), "send").unwrap());
+    assert!(!listed_by_manifest(listed(), "read").unwrap());
+    assert!(!listed_by_manifest(Err(ApiError::not_found("no such release")), "send").unwrap());
+    assert!(
+        listed_by_manifest(Err(ApiError::unavailable("no peer holds the blob")), "send").is_err()
+    );
+    assert!(listed_by_manifest(
+        Err(ApiError::internal("the release's uses are not readable")),
+        "send"
+    )
+    .is_err());
+}
+
+/// A state that cannot catch up judges nothing: no grant, no listed method and no unlisted one
+/// the record could not tie to the run is answered on it.
+#[test]
+fn a_call_is_judged_only_on_a_fresh_state() {
+    for granted in [true, false] {
+        for declared in [true, false] {
+            assert_eq!(verdict(granted, declared, false), Verdict::Stale);
+        }
+    }
+    assert_eq!(verdict(true, true, true), Verdict::Person);
+    assert_eq!(verdict(false, false, true), Verdict::App);
+    assert_eq!(verdict(false, true, true), Verdict::Refuse);
+}
+
+/// A grant the person's reach or key no longer backs is refused with its own words, and both
+/// refusals carry the target and method for the guest.
+#[test]
+fn a_grant_that_no_longer_reaches_is_refused_with_its_own_message() {
+    let never = delegation_required("src", "dst", "send", false);
+    let lost = delegation_required("src", "dst", "send", true);
+    assert!(
+        never.message.ends_with("the person has not granted it"),
+        "{}",
+        never.message
+    );
+    assert!(
+        lost.message.contains("no longer reaches it"),
+        "{}",
+        lost.message
+    );
+    for e in [never, lost] {
+        assert_eq!(e.code, DELEGATION_REQUIRED);
+        assert_eq!(*e.details, json!({ "target": "dst", "method": "send" }));
+    }
+}

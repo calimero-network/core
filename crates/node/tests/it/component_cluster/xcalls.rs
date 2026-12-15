@@ -787,7 +787,7 @@ async fn fall_behind(p: &mut Plugin, leader: usize, writer: usize) -> Behind {
     let org = node.sys(|s| s.apps.records[&p.source].org.clone());
     let behind = Behind {
         at_leader: p.c.client(leader),
-        dir: node.config.data_dir.clone(),
+        url: node.config.public_url.clone(),
         groups: [
             calimero_node::node::SYSTEM_GROUP,
             node.sys(|s| s.tenant_groups[&org]),
@@ -795,7 +795,7 @@ async fn fall_behind(p: &mut Plugin, leader: usize, writer: usize) -> Behind {
     };
     let _s = behind.at_leader.sign_in(&mut p.pk).await.unwrap();
     for g in behind.groups {
-        calimero_log::testing::hold_apply(&behind.dir, g);
+        calimero_node::testing::hold_raft(&behind.url, g, true);
     }
     let at_writer = p.c.client(writer);
     let _s = at_writer.sign_in(&mut p.pk).await.unwrap();
@@ -809,23 +809,25 @@ async fn fall_behind(p: &mut Plugin, leader: usize, writer: usize) -> Behind {
 
 struct Behind {
     at_leader: Client,
-    dir: std::path::PathBuf,
+    url: String,
     groups: [u64; 2],
 }
 
 impl Behind {
     fn catch_up(&self) {
         for g in self.groups {
-            calimero_log::testing::release_apply(&self.dir, g);
+            calimero_node::testing::hold_raft(&self.url, g, false);
         }
     }
 }
 
-/// A node that cannot catch up its system state does not run a method as the app because its
-/// own copy lists nothing: a newer release may list it, so the call answers that it cannot judge.
+/// A node that cannot catch up its system state neither refuses nor runs a listed method
+/// without a grant: it cannot tell the grant is missing, so the call answers that it cannot
+/// judge, and refuses once it has caught up. A method the release does not list needs no
+/// read of the state to run as the app.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_replica_that_cannot_catch_up_does_not_run_an_unlisted_method_as_the_app() {
-    let (mut p, leader, writer) = plugin_led_apart_from_root(&[]).await;
+async fn a_replica_that_cannot_catch_up_does_not_judge_a_listed_method() {
+    let (mut p, leader, writer) = plugin_led_apart_from_root(&["recordWho"]).await;
     let (source, target) = (p.source.clone(), p.target.clone());
     let behind = fall_behind(&mut p, leader, writer).await;
     let at_leader = &behind.at_leader;
@@ -838,19 +840,27 @@ async fn a_replica_that_cannot_catch_up_does_not_run_an_unlisted_method_as_the_a
             .call(&source, "callWho", Some(args.clone()), None, None, None),
     )
     .await;
+    if let Ok(Err(calimero_client::Error::Api { details, .. })) = &answered {
+        assert!(
+            !details.to_string().contains(DELEGATION_REQUIRED),
+            "{details}"
+        );
+    }
     assert!(
         !matches!(answered, Ok(Ok(_))),
         "ran on a state that cannot be judged"
     );
-    assert_eq!(
-        p.stored("behind").await,
-        Value::Null,
-        "the calendar ran it as the plugin"
-    );
+    assert_eq!(p.stored("behind").await, Value::Null);
     behind.catch_up();
-    // Caught up, the same call runs, as the app: this release lists nothing.
-    let _r = who_call(at_leader, &source, "callWho", args).await;
-    assert_eq!(p.stored("behind").await, json!(p.as_app()));
+    let e = at_leader
+        .apps()
+        .call(&source, "callWho", Some(args), None, None, None)
+        .await
+        .unwrap_err();
+    let calimero_client::Error::Api { details, .. } = e else {
+        panic!("not an app error: {e}");
+    };
+    assert_delegation_required(&details["fields"], &target, "recordWho");
 }
 
 /// A message whose row records that its release does not list the method runs as the app at a
@@ -878,12 +888,38 @@ async fn a_message_recorded_as_not_listed_is_delivered_by_a_replica_that_cannot_
     behind.catch_up();
 }
 
-/// A release recorded before its methods were kept is judged by its manifest: the declared
-/// method is refused, the undeclared one runs as the app.
+/// A release recorded before its methods were kept is judged by its manifest once the
+/// cluster version brings the feature: the declared method is refused, the undeclared one
+/// runs as the app. Below it nothing is refused, whichever node leads the source app.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_release_that_kept_no_methods_is_judged_by_its_manifest() {
+async fn a_release_that_kept_no_methods_is_judged_by_its_manifest_once_the_feature_is_on() {
     let p = Plugin::start(&["recordWho"], false).await;
     let target = p.target.clone();
+    let below = who_call(
+        &p.alice,
+        &p.source,
+        "callWho",
+        json!({ "app": target, "key": "below" }),
+    )
+    .await;
+    let _ = below;
+    assert_eq!(p.stored("below").await, json!(p.as_app()));
+    for c in &p.c.configs {
+        calimero_node::testing::advertise_cluster_version(&c.public_url, None);
+    }
+    let node = p.c.nodes[0].as_ref().unwrap().node.clone();
+    crate::harness::poll::eventually(
+        crate::harness::poll::EVENTUALLY,
+        "the cluster version brings the feature",
+        || async {
+            let logged = node.sys(|s| s.cluster_version.clone());
+            match logged.as_deref() {
+                Some(v) if v >= "1.0.2" => Ok(()),
+                _ => Err(logged),
+            }
+        },
+    )
+    .await;
     let called = p
         .refused("callWho", json!({ "app": target, "key": "sync" }))
         .await;

@@ -348,6 +348,11 @@ impl SystemCmd {
                 grantee: super::Grantee::Deployment(_),
                 ..
             } => vec![Feature::DeploymentGrants],
+            Self::InstallPackage { release, .. }
+                if release.uses.values().any(|u| u.methods.is_some()) =>
+            {
+                vec![Feature::DeclaredXcalls]
+            }
             _ => Vec::new(),
         }
     }
@@ -431,6 +436,29 @@ mod tests {
             proof: Value::Null,
         };
         assert!(remove.features().is_empty());
+    }
+
+    /// A release that keeps the methods it calls as the person is an entry an older node
+    /// applies without them: it is refused below the version that brings them.
+    #[test]
+    fn installing_a_release_with_methods_needs_declared_xcalls() {
+        let install = |uses: Value| {
+            let release = serde_json::from_value(json!({
+                "version": "1.0.0", "mpk": "", "mpkSize": 0, "source": "upload",
+                "services": {}, "installedBy": "alice", "installedAt": 0, "uses": uses,
+            }))
+            .unwrap();
+            SystemCmd::InstallPackage {
+                package: "p".into(),
+                signer_id: String::new(),
+                release,
+            }
+        };
+        let with = json!({ "cal": { "package": "q", "range": "^1", "methods": ["send"] } });
+        let without = json!({ "cal": { "package": "q", "range": "^1" } });
+        assert_eq!(install(with).features(), vec![Feature::DeclaredXcalls]);
+        assert!(install(without).features().is_empty());
+        assert!(install(json!({})).features().is_empty());
     }
 
     /// A later feature's entry is proposed only after the version that brings it
