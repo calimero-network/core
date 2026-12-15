@@ -76,6 +76,9 @@ print(newest)
 print("behind" if newest and pin and key(newest) > pin else "")' "$pinned" ||
   { echo "::warning::The newest-release lookup failed, so the check that the pin is not behind it is skipped." >&2; printf '\n\n'; })
 
+# A published 1.0.0 with no baseline in compat.yaml leaves the major-only rules off.
+python3 -I scripts/release/compat.py --compat "$COMPAT_FILE" baseline --newest "$newest"
+
 case "$FROM" in
   hard-cutover:*)
     # A cutover pin is refused once compat.yaml names a baseline unless the line moves the

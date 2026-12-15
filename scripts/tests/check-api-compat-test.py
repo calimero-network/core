@@ -184,7 +184,7 @@ case(
         tree(router=GONE, deprecations=DEPRECATED_DAYS.replace("2026-10-01", "2026-01-01")),
         removed_on=DAY_89,
     )],
-    ["route removed"],
+    ["route removed", c.DEPRECATIONS],
 )
 case(
     "a remove_after rewritten in the same change does not release a deprecation",
@@ -193,12 +193,12 @@ case(
         tree(router=GONE, deprecations=DEPRECATED_DAYS),
         removed_on=DAY_90,
     )],
-    ["route removed"],
+    ["route removed", c.DEPRECATIONS],
 )
 case(
     "a deprecation entered in the same change as the removal allows nothing",
     [p.split(":")[0] for p in c.compare(tree(), tree(router=GONE, deprecations=DEPRECATED), removed_on=DAY_90)],
-    ["route removed"],
+    ["route removed", c.DEPRECATIONS],
 )
 TIMED = DEPRECATED.replace("2026-01-01", "2026-01-01T00:00:00")
 case("a deprecation date with a time is refused", any("TOML date" in p for p in c.check_entries(TIMED)), True)
@@ -230,6 +230,7 @@ case(
     1,
 )
 CUT_API = API.replace('"innerKey"', '"inner"')
+CUTOVER_NEXT = CUTOVER + 'since = "2.0.0-rc.1"\n'
 case(
     "a new cutover before a baseline passes",
     c.compare(tree(), tree(api=CUT_API, deprecations=CUTOVER)),
@@ -237,12 +238,12 @@ case(
 )
 case(
     "a new cutover on a minor after the baseline is refused",
-    [p.split(":")[0] for p in c.compare(tree(baseline="1.0.0", version="1.1.0"), tree(api=CUT_API, deprecations=CUTOVER, baseline="1.0.0", version="1.1.0"))],
+    [p.split(":")[0] for p in c.compare(tree(baseline="1.0.0", version="1.1.0"), tree(deprecations=CUTOVER, baseline="1.0.0", version="1.1.0"))],
     ["a new cutover ships only in a major release"],
 )
 case(
     "a new cutover in the next major passes",
-    c.compare(tree(baseline="1.0.0", version="1.1.0"), tree(api=CUT_API, deprecations=CUTOVER, baseline="1.0.0", version="2.0.0-rc.1")),
+    c.compare(tree(baseline="1.0.0", version="1.1.0"), tree(api=CUT_API, deprecations=CUTOVER_NEXT, baseline="1.0.0", version="2.0.0-rc.1")),
     [],
 )
 case(
@@ -250,6 +251,71 @@ case(
     c.compare(tree(deprecations=CUTOVER, baseline="1.0.0", version="1.1.0"), tree(deprecations=CUTOVER, baseline="1.0.0", version="1.1.0")),
     [],
 )
+AFTER = dict(baseline="1.0.0", version="1.1.0")
+case(
+    "a cutover from before the baseline allows no removal after it",
+    [p.split(":")[0] for p in c.compare(tree(deprecations=CUTOVER, **AFTER), tree(api=CUT_API, deprecations=CUTOVER, **AFTER))],
+    ["JSON field no longer in the API"],
+)
+case(
+    "a cutover that ships after the baseline allows its removal",
+    c.compare(
+        tree(deprecations=CUTOVER_NEXT, baseline="1.0.0", version="2.0.0-rc.3"),
+        tree(api=CUT_API, deprecations=CUTOVER_NEXT, baseline="1.0.0", version="2.0.0-rc.3"),
+    ),
+    [],
+)
+case("a cutover's since must be a release version", any("since" in p for p in c.check_entries(CUTOVER + 'since = "soon"\n')), True)
+case(
+    "a new deprecation dated another day than the change is refused",
+    [p.split(":")[0] for p in c.compare(tree(), tree(deprecations=DEPRECATED), removed_on=datetime.date(2026, 3, 1))],
+    [c.DEPRECATIONS],
+)
+case(
+    "a new deprecation dated the day of the change passes",
+    c.compare(tree(), tree(deprecations=DEPRECATED), removed_on=datetime.date(2026, 1, 1)),
+    [],
+)
+case(
+    "an edited deprecation must carry the day of the change too",
+    [p.split(":")[0] for p in c.compare(
+        tree(deprecations=DEPRECATED), tree(deprecations=DEPRECATED.replace("rc.19", "rc.21").replace("rc.16", "rc.18")), removed_on=datetime.date(2026, 3, 1)
+    )],
+    [c.DEPRECATIONS],
+)
+case(
+    "a deprecation the base already holds keeps its date",
+    c.compare(tree(deprecations=DEPRECATED), tree(deprecations=DEPRECATED), removed_on=datetime.date(2026, 3, 1)),
+    [],
+)
+case(
+    "a change that sets the baseline to null is refused",
+    [p.split(":")[0] for p in c.compare(tree(**AFTER), tree(baseline=None, version="1.1.0"))],
+    ["compat.yaml's baseline changed"],
+)
+case(
+    "setting the baseline is refused outside a release cut",
+    [p.split(":")[0] for p in c.compare(tree(), tree(baseline="1.0.0"))],
+    ["compat.yaml's baseline changed"],
+)
+case("a release cut may set the baseline", c.compare(tree(), tree(baseline="1.0.0"), release_cut=True), [])
+case(
+    "clearing the baseline and adding a cutover in one change is refused",
+    len(c.compare(tree(**AFTER), tree(api=CUT_API, deprecations=CUTOVER, baseline=None, version="1.1.0"))) >= 1,
+    True,
+)
+case(
+    "a version below the baseline's major is an error, not a major move",
+    [p.split(":")[0] for p in c.compare(tree(baseline="2.0.0", version="1.5.0"), tree(baseline="2.0.0", version="1.5.0"))],
+    ["a version below the baseline"],
+)
+NEST = ROUTER.replace("Router::new()", 'Router::new()\n        .nest("/v1", inner())')
+case(
+    "a nest under a version prefix is refused",
+    [p.split(":")[0] for p in c.compare(tree(), tree(router=NEST))],
+    ["versioned route"],
+)
+case("a nest that is no version prefix passes", c.compare(tree(), tree(router=ROUTER.replace("Router::new()", 'Router::new()\n        .nest("/vault", inner())'))), [])
 WIT_ADDED = WIT_A.replace("}\n", "  set: func(key: list<u8>, value: list<u8>);\n}\n")
 case(
     "the WIT changed without its version fails",

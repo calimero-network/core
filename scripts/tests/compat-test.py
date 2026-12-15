@@ -125,6 +125,25 @@ class PublishedCutoverPin(unittest.TestCase):
         self.assertEqual(compat.cutover_pin_problems(data(breaks=[late, early]), "1.0.0-rc.45"), [])
 
 
+class BaselineUnset(unittest.TestCase):
+    def test_a_published_1_0_0_with_no_baseline_is_refused(self):
+        self.assertTrue(compat.baseline_unset_problems(data(), "1.0.0"))
+        self.assertTrue(compat.baseline_unset_problems(data(), "1.2.0"))
+
+    def test_a_release_candidate_or_a_set_baseline_is_fine(self):
+        self.assertEqual(compat.baseline_unset_problems(data(), "1.0.0-rc.46"), [])
+        self.assertEqual(compat.baseline_unset_problems(data(), ""), [])
+        self.assertEqual(compat.baseline_unset_problems(data(baseline="1.0.0"), "1.0.1"), [])
+
+    def test_the_subcommand_exits_1_for_it(self):
+        import yaml
+
+        path = Path(tempfile.mkstemp(suffix=".yaml")[1])
+        path.write_text(yaml.safe_dump(BASE))
+        self.assertEqual(compat.main(["--compat", str(path), "baseline", "--newest", "1.0.0"]), 1)
+        self.assertEqual(compat.main(["--compat", str(path), "baseline", "--newest", "1.0.0-rc.9"]), 0)
+
+
 class Crossed(unittest.TestCase):
     def test_only_hard_cutovers_inside_the_move_count(self):
         d = data()
