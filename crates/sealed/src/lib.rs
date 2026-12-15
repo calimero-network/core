@@ -34,12 +34,14 @@
 //! Crate guide: [`crates/sealed/AGENTS.md`](https://github.com/calimero-network/core/blob/master/crates/sealed/AGENTS.md).
 
 pub mod client;
+mod cookie;
 pub mod file;
 pub mod identity;
 pub mod server;
 mod session;
 pub mod wrap;
 
+pub use cookie::HANDSHAKE_COOKIE_HEADER;
 pub use identity::{PeerKey, PeerProofKey, StaticKey, IDENTIFIED_VERSION, PEER_PROOF_HEADER};
 pub use server::{
     derive_shared, expire_sessions, intercept, LowOrder, SealedOptions, SealedSession,

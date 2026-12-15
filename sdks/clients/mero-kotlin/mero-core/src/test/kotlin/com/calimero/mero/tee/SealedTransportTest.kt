@@ -20,11 +20,14 @@ import okio.Buffer
 import okio.Source
 import okio.Timeout
 import okio.buffer
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+
+private val COOKIE = "7." + "ab".repeat(32)
 
 /** Port of mero-js `src/sealed/sealed.test.ts`, pinned to core's published vectors. */
 class SealedTransportTest {
@@ -302,6 +305,58 @@ class SealedTransportTest {
         assertEquals("/sealed/handshake", HANDSHAKE_PATH)
         assertEquals("/sealed", SEALED_PATH)
         assertEquals(listOf("$base/sealed/handshake", "$base/sealed"), net.requests.toList())
+    }
+
+    @Test
+    fun `answers a handshake cookie by sending the same handshake again with it`() {
+        val node = StandInNode { _, _ -> ok() }
+        node.handshakeCookie = COOKIE
+        val net = FakeNet(node::handle)
+        val sealed = SealedTransport(base, node.transportKey, net.client)
+
+        get(sealed.client, "/admin-api/health").use { assertEquals(200, it.code) }
+
+        assertEquals(listOf(null, COOKIE), node.handshakeCookies.toList())
+        assertArrayEquals(net.bodies[0], net.bodies[1])
+        assertEquals(listOf("$base$HANDSHAKE_PATH", "$base$HANDSHAKE_PATH", "$base$SEALED_PATH"), net.requests.toList())
+    }
+
+    @Test
+    fun `falls to the busy retry when the node refuses the cookie resend`() {
+        val node = StandInNode { _, _ -> ok() }
+        node.handshakeCookie = COOKIE
+        node.refuseCookieResend = true
+        val net = FakeNet(node::handle)
+        val sealed = SealedTransport(base, node.transportKey, net.client)
+
+        get(sealed.client, "/admin-api/health").use { assertEquals(200, it.code) }
+
+        assertEquals(listOf(null, COOKIE, null), node.handshakeCookies.toList())
+        assertFalse(net.bodies[0].contentEquals(net.bodies[2]))
+        assertEquals(1, node.handshakes)
+    }
+
+    @Test
+    fun `never echoes a cookie of the wrong shape`() {
+        for (bad in listOf("opaque-cookie", "12." + "A".repeat(64), "1".repeat(21) + "." + "a".repeat(64))) {
+            val node = StandInNode { _, _ -> ok() }
+            node.handshakeCookie = bad
+            val sealed = SealedTransport(base, node.transportKey, FakeNet(node::handle).client)
+
+            get(sealed.client, "/admin-api/health").use { assertEquals(200, it.code) }
+
+            assertEquals(listOf<String?>(null, null), node.handshakeCookies.toList())
+        }
+    }
+
+    @Test
+    fun `sends no cookie header when the node sent none`() {
+        val node = StandInNode { _, _ -> ok() }
+        val sealed = SealedTransport(base, node.transportKey, FakeNet(node::handle).client)
+
+        get(sealed.client, "/admin-api/health").use { assertEquals(200, it.code) }
+
+        assertEquals(listOf<String?>(null), node.handshakeCookies.toList())
     }
 
     @Test

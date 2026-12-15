@@ -53,6 +53,49 @@ The sealed transport (wire format v2) between clients and the node.
   `HANDSHAKES_PER_SECOND`, burst twice it), merod's
   `--sealed-handshakes-per-second`; the client tries a `busy` handshake again
   up to five times. Test: `a_rush_of_clients_past_the_handshake_rate_all_open_their_sessions`.
+- **Handshake cookie** (`cookie.rs`, `server::SealedTransport::admit_anonymous`,
+  `client::SealedTransport::send_handshake`): once the anonymous bucket is
+  below half its burst (`COOKIE_LOAD_SHARE`), an anonymous handshake with no
+  valid cookie is answered `503 busy` with the header
+  `x-calimero-handshake-cookie` (`HANDSHAKE_COOKIE_HEADER`) and costs the
+  node one HMAC: no token, no Diffie-Hellman. The cookie is `{window}.{hex
+  HMAC-SHA256(node key, label || window || handshake body)}`, a window is 10
+  seconds, and a cookie is good for its window and the next. The client sends
+  the same handshake bytes again at once with the cookie, once; a node below
+  the threshold never asks, so nothing changes there. Behind a load balancer the resend should reach the same node (a sticky route).
+  Else it is answered with a fresh cookie and the usual busy retry.
+  A cookie is bound to its handshake, and spent by a handshake the node admits (so the set holds at
+  most the tokens the bucket gave in the span a cookie lives, `seen_cookies_cap`),
+  not by one refused `busy`. The key is random per process, so a restart voids
+  cookies, and unproven identified handshakes go through the same gate (peers
+  with a proof never do). A header, so an older client reads the reply as the
+  `busy` it was and an older node ignores the cookie: a client that does not
+  answer cookies is refused earlier under load, from half the burst, not at
+  empty. mero-js, mero-swift and mero-kotlin answer it too (mero-py uses this
+  client); the node's CORS layer allows and exposes the header. Residual risk,
+  decided: the cookie proves a round trip, not an address. It is bound to
+  the handshake's bytes and not to a source, so one host can collect cookies
+  for many handshakes in parallel and use each, once, within 10 to 20 seconds.
+  A flooder that does this drains the anonymous bucket at its refill rate from
+  a single address, for about two cheap requests per token (the token and the
+  Diffie-Hellman it buys are the node's cost, not the flooder's), and other
+  clients' new sessions are then refused `busy`. The node sees no client
+  address and proof of work is not asked of clients, so this stays: per-address
+  limits belong at the operator's TLS front. What the cookie does is turn a
+  blind flood (bytes sent without reading answers, what a script does) from
+  draining the bucket into leaving it half full for clients that answer. Tests:
+  `a_flood_of_anonymous_handshakes_leaves_an_honest_client_its_session`,
+  `below_its_load_threshold_a_node_asks_for_no_cookie`,
+  `a_client_answers_a_cookie_at_once`,
+  `an_unproven_identified_handshake_is_asked_for_a_cookie_under_load`,
+  `server::tests::under_load_a_handshake_is_asked_for_a_cookie_and_costs_nothing`,
+  `server::tests::a_cookie_is_bound_to_its_handshake_spent_by_it_and_not_forged`,
+  `server::tests::a_cookie_refused_busy_is_not_remembered`,
+  `server::tests::a_cookie_reply_counts_apart_from_refusals`,
+  `server::tests::a_full_seen_set_refuses_a_new_cookie_until_one_expires`,
+  `server::tests::an_expired_cookie_is_not_admitted_and_a_live_one_is`,
+  `client::cookie_tests::a_handshake_refused_again_after_its_cookie_is_busy`.
+  A cookie reply counts in `SealedMetrics::cookie_replies`, not in `refusals`.
 - **Which session a full table drops** (`session::displaced`): one that never
   carried a request first; then, while sessions younger than
   `ESTABLISHED_AFTER` (5 minutes) fill a quarter of the table (`YOUNG_SHARE`),

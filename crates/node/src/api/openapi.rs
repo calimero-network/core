@@ -660,7 +660,9 @@ an idempotency key). The sealed channel's own `503` (`{ error: { code: \"busy\",
 outside the envelope: too many sealed requests or sessions at once; the schema \
 `x-calimero-sealed-refusal` names) carries `Retry-After: 1` on any sealed route, and so does \
 `GET /attestation`'s `503 BUSY` (too many quotes at once); the node's `503 UNAVAILABLE` \
-answers carry none. \
+answers carry none. While the node is under load a handshake's `503` also carries \
+`x-calimero-handshake-cookie`: send the same handshake again once with that header before \
+waiting out the `Retry-After`. \
 `x-calimero-step-up` (with `x-calimero-user-verification`, and `x-calimero-step-up-when` \
 where it applies only sometimes) and `x-calimero-operator` mark \
 the two-round operations below.\n\n\

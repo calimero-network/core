@@ -237,7 +237,10 @@ async fn browsers_on_allowed_origins_may_call_the_node() {
         http.request(reqwest::Method::OPTIONS, format!("{}sealed", c.urls[0]))
             .header("origin", origin)
             .header("access-control-request-method", "POST")
-            .header("access-control-request-headers", "content-type")
+            .header(
+                "access-control-request-headers",
+                "content-type,x-calimero-handshake-cookie",
+            )
             .send()
     };
     let ok = preflight(ORIGIN).await.unwrap();
@@ -245,6 +248,11 @@ async fn browsers_on_allowed_origins_may_call_the_node() {
         ok.headers().get("access-control-allow-origin").unwrap(),
         ORIGIN
     );
+    // The sealed handshake cookie: a page may send it and read it off the answer.
+    let allowed = ok.headers()["access-control-allow-headers"]
+        .to_str()
+        .unwrap();
+    assert!(allowed.contains("x-calimero-handshake-cookie"), "{allowed}");
     let other = preflight("https://evil.example").await.unwrap();
     assert!(other.headers().get("access-control-allow-origin").is_none());
     // A simple GET carries the header too.
@@ -258,6 +266,10 @@ async fn browsers_on_allowed_origins_may_call_the_node() {
         health.headers().get("access-control-allow-origin").unwrap(),
         ORIGIN
     );
+    let exposed = health.headers()["access-control-expose-headers"]
+        .to_str()
+        .unwrap();
+    assert!(exposed.contains("x-calimero-handshake-cookie"), "{exposed}");
 }
 
 /// Security review: an API key's scope (`apps`, `methods`, `readOnly`) was

@@ -60,6 +60,10 @@ exchange    POST /sealed
   inner     u32 BE head length ‖ head (JSON) ‖ body
 ```
 
+A node under load answers a handshake `503 busy` with a cookie in `x-calimero-handshake-cookie`.
+The client sends the same handshake again once, carrying that cookie, before the usual busy retry.
+A cookie that is not `<digits>.<64 hex>` or is longer than 96 characters is not echoed.
+
 Both paths are served by nodes from core 1.0.0-rc.25 on. An older node answers the handshake with a
 refusal (`404`, say), which is reported as a `SealedTransportException`; no other path is tried.
 

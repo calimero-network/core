@@ -99,6 +99,10 @@ private const val RENEW_BEFORE_MS = 60_000L
 private const val DEFAULT_BUSY_WAIT_MS = 1_000L
 private const val MAX_RETRY_AFTER_SECS = 5.0
 
+/** The opaque cookie a node under load hands out with its `503 busy` to an anonymous handshake; echoed on one resend. */
+internal const val HANDSHAKE_COOKIE_HEADER = "x-calimero-handshake-cookie"
+private val COOKIE_SHAPE = Regex("^[0-9]{1,20}\\.[0-9a-f]{64}$")
+
 /**
  * The inner header that marks a resend after `unknown_session` and names the request it
  * repeats, so the node runs it only if the original cannot have run. Core's
@@ -352,19 +356,31 @@ class SealedTransport private constructor(
         if (transportKey.size != 32) throw SealedTransportException("transportPublicKey must be 32 bytes")
         val noise = NoiseInitiator.initiate(transportKey, PROLOGUE)
         val sentAt = System.currentTimeMillis()
-        val request =
-            Request
-                .Builder()
-                .url("$nodeUrl$HANDSHAKE_PATH")
-                .post(concat(byteArrayOf(VERSION.toByte()), transportKey, noise.message1).toRequestBody(SEALED_MEDIA))
-                .build()
-        carrier.newCall(request).execute().use { response ->
+        val body = concat(byteArrayOf(VERSION.toByte()), transportKey, noise.message1)
+        val post = { sent: String? ->
+            val builder = Request.Builder().url("$nodeUrl$HANDSHAKE_PATH").post(body.toRequestBody(SEALED_MEDIA))
+            if (sent != null) builder.header(HANDSHAKE_COOKIE_HEADER, sent)
+            carrier.newCall(builder.build()).execute()
+        }
+        // A node under load answers 503 busy with a cookie: the same message goes again at once, once.
+        val first = post(null)
+        val cookie = first.header(HANDSHAKE_COOKIE_HEADER)?.takeIf { first.code == 503 && COOKIE_SHAPE.matches(it) }
+        if (cookie == null) return readHandshake(first, noise, sentAt)
+        first.close()
+        return readHandshake(post(cookie), noise, sentAt)
+    }
+
+    private fun readHandshake(
+        response: Response,
+        noise: NoiseInitiator,
+        sentAt: Long,
+    ): Session =
+        response.use {
             if (response.header("content-type") != SEALED_CONTENT_TYPE) throw envelopeRefusal(response)
             val source = response.body?.source() ?: return sessionFrom(noise, ByteArray(0), sentAt = sentAt)
             if (source.request(MAX_HANDSHAKE_REPLY + 1)) throw SealedTransportException("The handshake reply is malformed: it is too long")
             return sessionFrom(noise, source.readByteArray(), sentAt = sentAt)
         }
-    }
 
     internal companion object {
         /** The request's head as the node reads it: `{method, path, headers: [[name, value], …]}`, names in lower case. */

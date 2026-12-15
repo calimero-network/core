@@ -126,7 +126,7 @@ impl Running {
 /// and every origin a package's manager registered (`origins`), whose
 /// sessions are bound to their package.
 fn cors(node: &Arc<Node>) -> tower_http::cors::CorsLayer {
-    use axum::http::{header, HeaderValue, Method};
+    use axum::http::{header, HeaderName, HeaderValue, Method};
     let origins: Vec<HeaderValue> = node
         .config
         .origins
@@ -142,8 +142,15 @@ fn cors(node: &Arc<Node>) -> tower_http::cors::CorsLayer {
     tower_http::cors::CorsLayer::new()
         .allow_origin(allow)
         .allow_methods([Method::GET, Method::POST, Method::DELETE])
-        .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION])
-        .expose_headers([header::RETRY_AFTER])
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::AUTHORIZATION,
+            HeaderName::from_static(calimero_sealed::HANDSHAKE_COOKIE_HEADER),
+        ])
+        .expose_headers([
+            header::RETRY_AFTER,
+            HeaderName::from_static(calimero_sealed::HANDSHAKE_COOKIE_HEADER),
+        ])
         .max_age(Duration::from_secs(600))
 }
 
