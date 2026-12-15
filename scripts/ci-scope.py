@@ -93,6 +93,8 @@ WORKFLOWS = {
             "scripts/tests/generate-openapi-retry.test.sh",
             "scripts/tests/upgrade-path-cache-marker.test.sh",
             "scripts/tests/upgrade-path-pin.test.sh",
+            "scripts/is-release-cut.sh",
+            "scripts/tests/is-release-cut.test.sh",
             "sdks/clients/mero-swift/scripts/generate-openapi.sh",
             "scripts/tests/ci-scope-test.py",
             "scripts/tests/ci-paths-test.py",
