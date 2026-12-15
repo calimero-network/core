@@ -1231,6 +1231,55 @@ fn an_import_naming_a_governing_organization_that_is_not_here_is_refused() {
     );
 }
 
+/// An import cannot take a package from the organization its key is bound to here, even by
+/// naming the slice's own organization as the one governing it.
+#[test]
+fn an_import_does_not_take_a_package_from_a_key_bound_here() {
+    use super::{BackupHolder, ImportedApp};
+    let old = lineage_fixture();
+    let holder = BackupHolder::Org("org".into());
+    let mut slice = old.state.holder_slice(&holder);
+    let signer = slice.packages["p"].signer_id.clone();
+    slice.packages.get_mut("p").unwrap().governing_org = Some("org".into());
+    let import = SystemCmd::ImportHolder {
+        holder: holder.clone(),
+        slice: Box::new(slice),
+        slice_sha256: "cd".repeat(32),
+        public_key: "ef".repeat(32),
+        seed: 1,
+        apps: vec![ImportedApp {
+            app_id: "kv".into(),
+            replicas: vec![1],
+            source: crate::types::RestoreSource {
+                name: "app-kv.rbak".into(),
+                sha256: "ab".repeat(32),
+                index: 9,
+            },
+        }],
+        at: 7,
+        proof: Value::Null,
+    };
+    let mut m = SystemMachine::default();
+    let _ok = m.run_unproven(genesis(Governance::default())).unwrap();
+    register(&mut m, 1, "replica");
+    *m.state.cluster_version = Some("1.0.2".into());
+    let _prev = m
+        .state
+        .orgs
+        .records
+        .insert("victim".into(), org(&[("alice", "owner")], &[], &[]));
+    let _prev = m.state.packages.publishers.insert(
+        signer,
+        crate::system::PublisherBinding {
+            org: "victim".into(),
+            generation: 1,
+        },
+    );
+    let before = serde_json::to_value(&m.state).unwrap();
+    assert!(m.run_unproven(import).is_err());
+    assert_eq!(serde_json::to_value(&m.state).unwrap(), before);
+}
+
 /// A slice that carries a package's handover state is imported only where the cluster version
 /// brings handovers, and its count never falls below one this cluster retired.
 #[test]

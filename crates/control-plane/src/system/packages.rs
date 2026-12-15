@@ -193,7 +193,7 @@ const OTHER_ORG_GOVERNS: Rejection = Rejection::new(
 /// A binding of a key bound to an organization, to another one.
 const KEY_BOUND_ELSEWHERE: Rejection = Rejection::new(
     RejectionKind::Rejected,
-    "a key bound to an organization is not bound to another; move the package instead",
+    "a key bound to an organization stays bound to it; publish under a new key",
 );
 /// A binding by someone without `APPROVE_RELEASES` in the organization.
 const NEEDS_APPROVE_RELEASES: Rejection = Rejection::new(

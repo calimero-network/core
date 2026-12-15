@@ -270,7 +270,7 @@ const OWNS_A_DEPLOYMENT: Rejection = Rejection::new(
 /// An organization's delete while it governs a package.
 const GOVERNS_A_PACKAGE: Rejection = Rejection::new(
     RejectionKind::Rejected,
-    "the organization publishes or governs a package; hand it over or move it first",
+    "the organization publishes or governs a package; uninstall the package first",
 );
 /// An organization's metadata set by someone neither an admin nor holding
 /// `MANAGE_METADATA`.
