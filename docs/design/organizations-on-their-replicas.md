@@ -303,9 +303,9 @@ is the exception.
    open the app, as each app route is relayed and judged fresh. What must not, and step 3
    settles: an app replica reads its organization on every run, watch and event (`component.rs`
    `with_org`, `api/watches.rs`, `local_events`), so a replica holds its organization's copy and
-   waits for it, never root's mirror. An install whose organization is chosen on the consent page itself is approved on
-   the node that holds the request; through a node without a copy of the chosen organization it
-   answers `503`.
+   waits for it, never root's mirror. An install whose organization is chosen on the consent
+   page itself is approved on the node that holds the request; through a node without a copy of
+   the chosen organization it answers `503`.
 3. Done (on [calimero-network/core#5851](https://github.com/calimero-network/core/pull/5851)):
    from `TenantsOnReplicas` on, `Node::meant_to_hold` decides who holds a tenant group: the
    voters root names (`group_voters`, else `founding`), a node whose own copy says it votes, and
