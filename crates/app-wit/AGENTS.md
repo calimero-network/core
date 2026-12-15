@@ -92,7 +92,7 @@ A run cannot start runs: `start` and `cancel` are in `runs`.
 flowchart TD
     I["a component import<br/>name@version"] --> Q{"in its world's list<br/>or stubbed_imports()?"}
     Q -- "yes, same version" --> OK["linked"]
-    Q -- "yes, older patch<br/>(1.1.z / 0.2.z, z ≤ current)" --> OK
+    Q -- "yes, older patch of this or an earlier minor<br/>(1.1.z / 0.2.z, z ≤ current; 1.0.z but rebuild)" --> OK
     Q -- "no (wasi:sockets, unknown,<br/>newer patch, other minor)" --> NO["refused at install<br/>400 BAD_BUNDLE"]
     OK --> R{"stubbed?"}
     R -- "no" --> H["served by the host"]
@@ -134,7 +134,7 @@ Each patch only adds; nothing existing changes.
 | 1.0.6 | `jobs.reason`: why a job failed or was cancelled (a node code such as `EXPIRED`, or the runner's own reason), in a view only |
 | 1.0.7 | `jobs.resume`: a new job from a failed or cancelled one, its done steps inherited, by its submitter or the app's owner |
 | 1.0.8 | `files.join`: one new file of files the app holds, made without reading a byte; the parts are consumed |
-| 1.1.0 | `rebuild.put`, `delete` and `add` answer `result<_, limit-exceeded>`, as `storage`'s `-checked` writes do; a hard cutover: components built on 1.0.z are refused at install and rebuilt with this release's SDK |
+| 1.1.0 | `rebuild.put`, `delete` and `add` answer `result<_, limit-exceeded>`, as `storage`'s `-checked` writes do; a declared hard cutover, but components built on 1.0.z still install and run; only an import of `rebuild@1.0.z` is refused |
 
 `context.linked`, `unit-of` and `grant-scope` are answered by the host's `Directory`
 (`crates/app-host/src/types.rs`), which answers none by default.
@@ -142,7 +142,7 @@ Each patch only adds; nothing existing changes.
 ## Changing the WIT
 
 - **A patch bump is additive only.** Add interfaces or functions; never change an existing
-  type or function, so a component built against an older 1.1.z still links. **Removing or changing a function is a minor bump** and a hard cutover: components of the earlier minor are refused.
+  type or function, so a component built against an older patch still links. **Removing or changing a function is a minor bump** and a declared hard cutover; the engine still links the earlier minor's components, except those importing the changed interface.
 - **Bump the version** in `package calimero:app@…;` and in `app_version!` (`src/lib.rs`).
   CI's `Compatibility` job fails a WIT change without it (`scripts/check-api-compat.py`).
 - **A new interface** goes in its world's list in `src/lib.rs`; the `wit` tests fail until

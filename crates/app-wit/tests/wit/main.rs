@@ -13,4 +13,5 @@ mod allow_lists;
 mod app_world;
 mod common;
 mod compute_world;
+mod rebuild;
 mod world_name;

@@ -40,7 +40,7 @@ which version it is, and how a change that cannot keep it is declared.
 ## Guarantees
 
 **Apps.** A component built with release `x`'s SDK (its WIT and ABI) installs
-and runs on every later node release with the same WIT minor (`1.1.*` today)
+and runs on every later node release with the same WIT minor (`1.1.*` today), or the earlier 1.0 minor when the changed interface (`rebuild`) is not imported
 and an ABI version the host still supports. A WIT minor bump or a dropped ABI
 version is a hard cutover, deprecated at least **3 releases** before it ships
 (proposal). CI runs the previous release's own app bundle on every PR.

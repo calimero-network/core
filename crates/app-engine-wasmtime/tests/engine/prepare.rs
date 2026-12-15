@@ -63,7 +63,7 @@ fn a_component_that_imports_a_removed_runs_function_is_refused_at_prepare() {
         .expect("a component importing runs.publish");
     assert!(
         matches!(&err, PrepareError::Compile(m)
-            if m.contains("calimero:app/runs@1.1.0") && m.contains("not found in the linker")),
+            if m.contains("calimero:app/runs@1.0.0") && m.contains("not found in the linker")),
         "the refusal names the instance the host no longer matches: {err:?}"
     );
 }
@@ -163,4 +163,17 @@ fn write_leb(mut value: usize) -> Vec<u8> {
         }
         out.push(byte | 0x80);
     }
+}
+
+#[test]
+fn a_component_built_on_the_earlier_wit_minor_installs_and_runs() {
+    let fx = Fixture::new();
+    let component = guest("earlier_minor");
+    let imports = calimero_app_build::imports_of(&component).unwrap();
+    assert!(
+        imports.iter().any(|i| i == "calimero:app/storage@1.0.8"),
+        "{imports:?}"
+    );
+    let app = fx.engine.prepare("earlier", &component).expect("accepted");
+    assert_ok(&fx.call(&app, "read", b"k"));
 }

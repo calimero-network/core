@@ -68,6 +68,9 @@ pub const WORLD: &str = app!("app");
 /// The world of a component holding only an app's compute methods, run on job nodes.
 pub const COMPUTE_WORLD: &str = app!("compute");
 
+/// The last patch of the 1.0 minor; a 1.1 host still links its components, but not `rebuild`.
+pub const LAST_1_0_PATCH: u32 = 8;
+
 /// Most bytes one `wasi:random` call returns; the host refuses more and the SDK asks in pieces.
 pub const MAX_RANDOM_BYTES_PER_CALL: usize = 1024 * 1024;
 /// Most distinct units one app reports through `action.usage`; the host refuses another.
@@ -149,21 +152,31 @@ pub fn stubbed_imports() -> &'static [&'static str] {
     STUBBED_IMPORTS
 }
 
-/// Whether an ABI's `world` names the compute world at this crate's patch or an older one.
+/// Whether an ABI's `world` names the compute world at this crate's patch or an older one,
+/// or at any patch of the 1.0 minor.
 ///
-/// A patch only adds to the world, so a compute component built against an older `1.0` patch
-/// still runs; a newer patch, another minor, or a release candidate's `0.y.z` world
-/// (`calimero:app/compute@0.7.0`) does not.
+/// A patch only adds to the world, and the 1.1 minor changed only `rebuild`, which the compute
+/// world lacks, so an older compute component still runs; a newer patch, a later minor, or a
+/// release candidate's `0.y.z` world (`calimero:app/compute@0.7.0`) does not.
 #[must_use]
 pub fn names_compute_world(world: &str) -> bool {
-    let (minor, newest) = COMPUTE_WORLD
-        .rsplit_once('.')
-        .expect("COMPUTE_WORLD ends in a patch number");
-    let patch = |p: &str| p.parse::<u32>().ok();
-    world
-        .strip_prefix(minor)
-        .and_then(|rest| rest.strip_prefix('.'))
-        .and_then(patch)
-        .zip(patch(newest))
-        .is_some_and(|(patch, newest)| patch <= newest)
+    let triple = |version: &str| {
+        let mut parts = version.splitn(3, '.').map(|p| p.parse::<u32>().ok());
+        Some((parts.next()??, parts.next()??, parts.next()??))
+    };
+    let (name, current) = COMPUTE_WORLD
+        .split_once('@')
+        .expect("COMPUTE_WORLD has a version");
+    let Some((major, minor, newest)) = triple(current) else {
+        return false;
+    };
+    let Some((w_major, w_minor, w_patch)) = world
+        .strip_prefix(name)
+        .and_then(|v| v.strip_prefix('@'))
+        .and_then(triple)
+    else {
+        return false;
+    };
+    (w_major, w_minor) == (major, minor) && w_patch <= newest
+        || (w_major, w_minor) == (1, 0) && w_patch <= LAST_1_0_PATCH
 }
