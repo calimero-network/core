@@ -20,6 +20,9 @@ import { FULCIO_AUTHORITIES, REKOR_LOGS } from './sigstore-trust-root.js';
 import type { DcapCollateral, DcapVerify } from './verify.js';
 import { fromBase64, parseCertificate, pemCertificate, verifyEcdsa } from './x509.js';
 
+// The signed fixture releases predate the TCB recovery acknowledgement; the rule is tested in verify.test.ts.
+vi.mock('./tcb.js', () => ({ requireTcbRecoveryAcknowledgement: () => undefined }));
+
 // Real mero-tee releases, as the release workflow published them: each
 // release's published-mrtds.json, its cosign bundle and its detached .sig.
 const fixture = (name: string) => fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url));

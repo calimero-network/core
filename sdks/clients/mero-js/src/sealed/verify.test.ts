@@ -286,13 +286,47 @@ describe('createQuoteVerifier policy', () => {
 
 describe('trustedMeasurementsFromReleases', () => {
   // The shape of a mero-tee release's published-mrtds.json, cut to what is read.
-  const release = (tag: string, rtmr3: string, statuses = ['uptodate', 'outofdate']): PublishedMrtds => ({
+  const release = (
+    tag: string,
+    rtmr3: string,
+    statuses = ['uptodate', 'outofdate'],
+    acknowledged = statuses.some((status) => status !== 'uptodate'),
+  ): PublishedMrtds => ({
     role: 'node',
     tag,
     profiles: {
-      'locked-read-only': { ...IMAGE, rtmr3, allowed_tcb_statuses: statuses },
-      debug: { ...IMAGE, rtmr3: 'dd'.repeat(48), allowed_tcb_statuses: statuses },
+      'locked-read-only': {
+        ...IMAGE,
+        rtmr3,
+        allowed_tcb_statuses: statuses,
+        tcb_recovery_acknowledged: acknowledged,
+      },
+      debug: {
+        ...IMAGE,
+        rtmr3: 'dd'.repeat(48),
+        allowed_tcb_statuses: statuses,
+        tcb_recovery_acknowledged: acknowledged,
+      },
     },
+  });
+
+  it('accepts a release that allows only uptodate, and one that acknowledges a wider list', () => {
+    const only = trustedMeasurementsFromReleases([release('2.3.78', IMAGE.rtmr3, ['uptodate'])], {
+      profile: 'locked-read-only',
+    });
+    expect(only.allowedTcbStatuses).toEqual(['UpToDate']);
+    const recovery = trustedMeasurementsFromReleases([release('2.3.78', IMAGE.rtmr3, ['uptodate', 'outofdate'], true)], {
+      profile: 'locked-read-only',
+    });
+    expect(recovery.allowedTcbStatuses).toEqual(['UpToDate', 'OutOfDate']);
+  });
+
+  it('refuses a wider TCB list the release does not acknowledge', () => {
+    expect(() =>
+      trustedMeasurementsFromReleases([release('2.3.78', IMAGE.rtmr3, ['uptodate', 'outofdate'], false)], {
+        profile: 'locked-read-only',
+      }),
+    ).toThrow('tcb_recovery_acknowledged');
   });
 
   it("trusts each release's image of one profile, by all of its measurements", () => {

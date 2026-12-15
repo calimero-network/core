@@ -18,6 +18,7 @@ import {
   type DcapVerify,
   type QuoteVerifier,
 } from '../sealed/verify.js';
+import { requireTcbRecoveryAcknowledgement } from '../sealed/tcb.js';
 
 /** The workflow that signs every mero-kms release, agent allowlists included. */
 export const KMS_RELEASE_SIGNER: Readonly<SignerIdentity> = Object.freeze({
@@ -33,6 +34,8 @@ export interface AgentPolicy {
   /** The mero-kms release it belongs to. */
   version?: string;
   allowed_tcb_statuses: string[];
+  /** The release names a TCB recovery, so the list may exceed `['uptodate']`. */
+  tcb_recovery_acknowledged?: boolean;
   allowed_mrtd: string[];
   allowed_rtmr0: string[];
   allowed_rtmr1: string[];
@@ -151,6 +154,7 @@ export interface AgentQuoteVerifierOptions {
  */
 export function agentQuoteVerifier(policy: AgentPolicy, options: AgentQuoteVerifierOptions): QuoteVerifier {
   checkLists(policy);
+  requireTcbRecoveryAcknowledgement(policy.allowed_tcb_statuses, policy.tcb_recovery_acknowledged, 'The agent policy');
   return createQuoteVerifier({
     dcapVerify: options.dcapVerify,
     fetchCollateral: options.fetchCollateral,
