@@ -81,6 +81,10 @@ breaks:
     ref: "core#6008 core#6009"
     why: "Receipt v2 changes the digest a job node signs its report over; the in-node pipeline engine is removed, so its log entries, tables, routes and manifests are not read."
   - since: "1.0.0-rc.47"
+    kind: client-visible
+    ref: "core#6093"
+    why: "List routes take cursor and limit and answer { items, next }, and the sealed channel refuses in the common error shape; a client of an earlier release must change."
+  - since: "1.0.0-rc.47"
     kind: hard-cutover
     ref: "core#6078"
     why: "A job node reports its slots in its attestation, which its quote now binds, and the leader records them in its node record; an earlier job node is not admitted."

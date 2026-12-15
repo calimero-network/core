@@ -93,6 +93,15 @@ These are gone:
 - Packages: the manifest's `pipelines` field and `pipelines/*.yaml` files (`PipelineRef`, module pinning, `MODULE_IN_USE`) and releases that ship only pipelines; `recipes` are unchanged.
 - Files and SDK: run-scoped files (`FileSeal.scope`), the step cache, step proofs and the node's pipeline receipts, `resultDays` retention, and `calimero_sdk::pipeline`.
 
+**List routes page by cursor.** Every list route takes `?cursor=<opaque>&limit=<1..100>` and answers `{ items, next }`, and the sealed channel refuses in the common error shape `{ status, error, message }` ([Pagination](/operate/api-reference/#pagination), [Errors](/operate/api-reference/#errors)).
+It is a client-visible break declared in `compat.yaml` `breaks` and as `[[cutover]]` entries, with no deprecation window.
+No stored format changes, so a cluster rolls onto it in place.
+A client of an earlier release must change:
+
+- Requests: `after`, `before`, a string `limit` and the `after` time of `GET /auth/activity` are gone.
+- Answers: the list field of each route (`apps`, `sessions`, `activity`, `keys`, `aliases`, `packages`, `deployments`, `invites`, `links`, `runs`, `updates`, `orgs`, `groups` and the others named in the `[[cutover]]` entries) is `items`, beside `next`.
+- Sealed refusals: `{ error: { code, message } }` is `{ status, error, message }`, with the same lowercase code.
+
 **1.0.0-rc.46: a hard cutover from 1.0.0-rc.45.** The jobs stack and the
 removal of the in-node pipeline engine ship together as one cutover
 ([#6008](https://github.com/calimero-network/core/pull/6008),
