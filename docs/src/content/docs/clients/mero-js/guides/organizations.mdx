@@ -168,9 +168,9 @@ while (!run.finished) {
   await new Promise((r) => setTimeout(r, 1000));
   run = await client.orgs.upgradeStatus({ org, run: run.runId });
 }
-console.log(run.done, run.failed); // failed: app id -> why
+console.log(run.items); // [{ app, status: 'pending' | 'done' | 'failed', error? }], paged by `next`
 
-if (Object.keys(run.failed).length) await client.orgs.upgradeRetry({ org, run: run.runId }, { confirm: passkeyConfirm(passkey) }); // a new run
+if (run.items.some((i) => i.status === 'failed')) await client.orgs.upgradeRetry({ org, run: run.runId }, { confirm: passkeyConfirm(passkey) }); // a new run
 ```
 
 The org's owner, or a member holding `MANAGE_APPLICATION` org-wide, starts one.

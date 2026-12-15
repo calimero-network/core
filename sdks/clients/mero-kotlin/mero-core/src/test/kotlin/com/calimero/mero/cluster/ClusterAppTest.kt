@@ -238,7 +238,7 @@ class ClusterAppTest {
                 run = alice.orgs.upgradeStatus(org = org, run = run.runId)
             }
             assertEquals(true, run.finished)
-            assertEquals(listOf(app), run.done)
+            assertEquals(listOf(app), run.items.filter { it.status.value == "done" }.map { it.app })
             assertEquals(
                 "1.0.1",
                 alice.apps

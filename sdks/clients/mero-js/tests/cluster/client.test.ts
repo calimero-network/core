@@ -187,7 +187,7 @@ describe('Calimero 1.0 cluster', () => {
     expect((await alice.apps.view({ app, method: 'get', args: { key: 'a' } })).result).toBe('1');
     const info = await alice.packages.get({ package: 'com.mero-js.kv' });
     expect(info.latest).toBe('1.0.1');
-    expect(info.versions.map((v) => v.version)).toEqual(['1.0.0', '1.0.1']);
+    expect(info.items.map((v) => v.version)).toEqual(['1.0.0', '1.0.1']);
 
     await expect(alice.packages.versionUninstall({ package: 'com.mero-js.kv', version: '1.0.1' })).rejects.toThrow(/still runs/);
     await alice.packages.versionUninstall({ package: 'com.mero-js.kv', version: '1.0.0' });
@@ -326,12 +326,12 @@ describe('Calimero 1.0 cluster', () => {
       await new Promise((r) => setTimeout(r, 200));
       run = await tab.orgs.upgradeStatus({ org, run: run.runId });
     }
-    expect(run).toMatchObject({ finished: true, done: [app], failed: {} });
+    expect(run).toMatchObject({ finished: true, items: [{ app, status: 'done' }] });
     expect((await (await tab.apps.list({ package: 'com.mero-js.console' })).items)[0]).toMatchObject({ appId: app, version: '1.0.1' });
     expect((await tab.apps.view({ app, method: 'get', args: { key: 'a' } })).result).toBe('1');
     // Nothing failed, so a retry has nothing to run.
     const retried = await tab.orgs.upgradeRetry({ org, run: run.runId }, { confirm: passkeyConfirm(pk) });
-    expect(retried.apps).toEqual([]);
+    expect(retried.items).toEqual([]);
     expect(retried.runId).not.toBe(run.runId);
 
     // Outbound: the release declares no prefixes; approving and revoking them is the owner's.
