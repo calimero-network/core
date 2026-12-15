@@ -62,9 +62,9 @@ The sealed transport (wire format v2) between clients and the node.
   HMAC-SHA256(node key, label || window || handshake body)}`, a window is 10
   seconds, and a cookie is good for its window and the next. The client sends
   the same handshake bytes again at once with the cookie, once; a node below
-  the threshold never asks, so nothing changes there. Behind a load balancer the resend should reach the same node
-  (a sticky route), else it is answered with a fresh cookie and the usual busy retry. A cookie is bound to
-  its handshake, and spent by a handshake the node admits (so the set holds at
+  the threshold never asks, so nothing changes there. Behind a load balancer the resend should reach the same node (a sticky route).
+  Else it is answered with a fresh cookie and the usual busy retry.
+  A cookie is bound to its handshake, and spent by a handshake the node admits (so the set holds at
   most the tokens the bucket gave in the span a cookie lives, `seen_cookies_cap`),
   not by one refused `busy`. The key is random per process, so a restart voids
   cookies, and unproven identified handshakes go through the same gate (peers
@@ -86,12 +86,12 @@ The sealed transport (wire format v2) between clients and the node.
   draining the bucket into leaving it half full for clients that answer. Tests:
   `a_flood_of_anonymous_handshakes_leaves_an_honest_client_its_session`,
   `below_its_load_threshold_a_node_asks_for_no_cookie`,
-  `under_load_a_handshake_without_a_cookie_is_answered_with_one_and_costs_nothing`,
-  `a_cookie_is_bound_to_its_handshake_and_spent_by_it`,
-  `an_expired_or_forged_cookie_is_answered_with_a_fresh_one`,
-  `a_cookie_refused_for_want_of_a_token_is_not_spent`,
   `a_client_answers_a_cookie_at_once`,
   `an_unproven_identified_handshake_is_asked_for_a_cookie_under_load`,
+  `server::tests::under_load_a_handshake_is_asked_for_a_cookie_and_costs_nothing`,
+  `server::tests::a_cookie_is_bound_to_its_handshake_spent_by_it_and_not_forged`,
+  `server::tests::a_cookie_refused_busy_is_not_remembered`,
+  `server::tests::a_cookie_reply_counts_apart_from_refusals`,
   `server::tests::a_full_seen_set_refuses_a_new_cookie_until_one_expires`,
   `server::tests::an_expired_cookie_is_not_admitted_and_a_live_one_is`,
   `client::cookie_tests::a_handshake_refused_again_after_its_cookie_is_busy`.

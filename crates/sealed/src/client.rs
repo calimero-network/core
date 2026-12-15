@@ -901,7 +901,7 @@ mod cookie_tests {
     const COOKIE: &str = "7.0000000000000000000000000000000000000000000000000000000000000000";
 
     /// A node answering every handshake `503` with `cookie`, and what it was sent.
-    async fn node_answering(cookie: &'static str) -> (Url, Arc<Mutex<Sent>>) {
+    async fn node_answering(cookie: String) -> (Url, Arc<Mutex<Sent>>) {
         let seen: Arc<Mutex<Sent>> = Arc::default();
         let log = Arc::clone(&seen);
         let app = Router::new().route(
@@ -915,7 +915,7 @@ mod cookie_tests {
                     log.lock().unwrap().push((body.to_vec(), sent));
                     (
                         StatusCode::SERVICE_UNAVAILABLE,
-                        [(HANDSHAKE_COOKIE_HEADER, cookie)],
+                        [(HANDSHAKE_COOKIE_HEADER, cookie.clone())],
                         "busy",
                     )
                 }
@@ -932,7 +932,7 @@ mod cookie_tests {
     /// and its refusal is the `busy` the retries handle.
     #[tokio::test]
     async fn a_handshake_refused_again_after_its_cookie_is_busy() {
-        let (url, seen) = node_answering(COOKIE).await;
+        let (url, seen) = node_answering(COOKIE.to_owned()).await;
         let client = SealedTransport::with_key(url, reqwest::Client::new(), [5; 32]);
         let err = client.handshake_once(&[5; 32]).await.unwrap_err();
         assert_eq!(refusal_code(&err), None, "the node's body names no code");
@@ -948,10 +948,10 @@ mod cookie_tests {
     #[tokio::test]
     async fn a_cookie_of_the_wrong_shape_is_not_echoed() {
         let mac = "0".repeat(64);
-        let long = Box::leak(format!("{}.{mac}", "1".repeat(21)).into_boxed_str());
-        let upper = Box::leak(format!("7.{}", "A".repeat(64)).into_boxed_str());
-        for cookie in ["garbage", "7.00", long, upper] {
-            let (url, seen) = node_answering(cookie).await;
+        let long = format!("{}.{mac}", "1".repeat(21));
+        let upper = format!("7.{}", "A".repeat(64));
+        for cookie in ["garbage".to_owned(), "7.00".to_owned(), long, upper] {
+            let (url, seen) = node_answering(cookie.clone()).await;
             let client = SealedTransport::with_key(url, reqwest::Client::new(), [5; 32]);
             let _err = client.handshake_once(&[5; 32]).await.unwrap_err();
             assert_eq!(seen.lock().unwrap().len(), 1, "{cookie}");

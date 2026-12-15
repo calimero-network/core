@@ -1332,7 +1332,7 @@ fn header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::Ordering;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use axum::body::Body;
     use axum::extract::Request;
@@ -1443,6 +1443,32 @@ mod tests {
         let refused = transport.admit_anonymous_at(Some(&cookie), b"body", 1_000, now);
         assert!(matches!(refused, Err(Admission::Busy)));
         assert!(transport.seen_cookies.lock().unwrap().is_empty());
+        // Half a second on there is a token, and the same cookie is good.
+        let later = now + Duration::from_millis(500);
+        assert!(transport
+            .admit_anonymous_at(Some(&cookie), b"body", 1_000, later)
+            .is_ok());
+    }
+
+    /// A cookie answers its own handshake and no other, once; a forged one
+    /// answers none.
+    #[test]
+    fn a_cookie_is_bound_to_its_handshake_spent_by_it_and_not_forged() {
+        let now = Instant::now();
+        let transport = node_holding(5.0, now);
+        let cookie = transport.cookie_key.issue(1_000, b"one");
+        let other = transport.admit_anonymous_at(Some(&cookie), b"two", 1_000, now);
+        assert!(matches!(other, Err(Admission::Cookie)));
+        assert!(transport
+            .admit_anonymous_at(Some(&cookie), b"one", 1_000, now)
+            .is_ok());
+        let again = transport.admit_anonymous_at(Some(&cookie), b"one", 1_000, now);
+        assert!(matches!(again, Err(Admission::Cookie)), "spent");
+        let (_, mac) = cookie.split_once('.').unwrap();
+        for forged in [format!("99.{mac}"), format!("x.{mac}"), "x".to_owned()] {
+            let forged = transport.admit_anonymous_at(Some(&forged), b"one", 1_000, now);
+            assert!(matches!(forged, Err(Admission::Cookie)));
+        }
     }
 
     /// A cookie reply is counted as one, and not as a refusal.

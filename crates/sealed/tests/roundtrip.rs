@@ -745,32 +745,22 @@ async fn post_handshake(
     (response.status().as_u16(), cookie)
 }
 
-/// The status of `body` sent as a client does: answered with a cookie if the
-/// node asks for one.
-async fn post_answering_cookie(http: &reqwest::Client, handshake: &Url, body: &[u8]) -> u16 {
-    match post_handshake(http, handshake, body, None).await {
-        (_, Some(cookie)) => post_handshake(http, handshake, body, Some(&cookie)).await.0,
-        (status, None) => status,
-    }
-}
-
-/// A node whose anonymous budget is 20 a second, burst 40, and 38
-/// handshakes already past it: under half its burst by nine tenths of a
-/// second of refill, with two tokens left, which each test below spends at
-/// most one of. Where the refill itself is the point, the unit tests in
-/// `server.rs` set the clock.
+/// A node whose anonymous budget is 2 a second (burst 4) after three
+/// handshakes: under half its burst, with one token. It stays so for half a
+/// second of refill, so what runs against it is a few requests, and the
+/// refill itself is pinned by the clocked unit tests in `server.rs`.
 async fn node_under_load() -> (Url, Arc<SealedTransport>, reqwest::Client, Url) {
     let (url, transport, _h) = serve(SealedOptions {
-        handshakes_per_second: Some(20),
+        handshakes_per_second: Some(2),
         ..SealedOptions::default()
     })
     .await;
     let http = reqwest::Client::new();
     let handshake = url.join("sealed/handshake").unwrap();
-    for i in 0..38u8 {
+    for i in 0..3u8 {
         let mut body = garbage_handshake(&transport);
         body.push(i);
-        assert_eq!(post_answering_cookie(&http, &handshake, &body).await, 400);
+        assert_eq!(post_handshake(&http, &handshake, &body, None).await.0, 400);
     }
     (url, transport, http, handshake)
 }
@@ -790,58 +780,6 @@ async fn below_its_load_threshold_a_node_asks_for_no_cookie() {
             (400, None)
         );
     }
-}
-
-/// Under load a handshake with no cookie is answered with one, and spends
-/// nothing: a spray of them leaves the budget for the clients that answer.
-#[tokio::test]
-async fn under_load_a_handshake_without_a_cookie_is_answered_with_one_and_costs_nothing() {
-    let (_url, transport, http, handshake) = node_under_load().await;
-    let body = garbage_handshake(&transport);
-    let (status, cookie) = post_handshake(&http, &handshake, &body, None).await;
-    assert_eq!(status, 503);
-    let cookie = cookie.expect("a cookie");
-
-    for i in 0..30u8 {
-        let mut other = body.clone();
-        other.push(i);
-        assert_eq!(post_handshake(&http, &handshake, &other, None).await.0, 503);
-    }
-    let (status, _) = post_handshake(&http, &handshake, &body, Some(&cookie)).await;
-    assert_eq!(status, 400, "admitted: the spray spent no tokens");
-}
-
-/// A cookie answers the handshake it was issued for, once.
-#[tokio::test]
-async fn a_cookie_is_bound_to_its_handshake_and_spent_by_it() {
-    let (_url, transport, http, handshake) = node_under_load().await;
-    let body = garbage_handshake(&transport);
-    let mut other = body.clone();
-    other.push(1);
-
-    let cookie = post_handshake(&http, &handshake, &body, None)
-        .await
-        .1
-        .unwrap();
-    let (status, fresh) = post_handshake(&http, &handshake, &other, Some(&cookie)).await;
-    assert_eq!(
-        (status, fresh.is_some()),
-        (503, true),
-        "another handshake's cookie"
-    );
-
-    assert_eq!(
-        post_handshake(&http, &handshake, &body, Some(&cookie))
-            .await
-            .0,
-        400
-    );
-    let (status, fresh) = post_handshake(&http, &handshake, &body, Some(&cookie)).await;
-    assert_eq!(
-        (status, fresh.is_some()),
-        (503, true),
-        "a cookie sent again"
-    );
 }
 
 /// A client that is asked for a cookie sends it at once with the same
@@ -864,40 +802,6 @@ async fn a_client_answers_a_cookie_at_once() {
     );
 }
 
-/// A cookie is spent by a handshake the node admits, not by one it refuses
-/// `busy` for want of a token: sent again once a token is back it still works.
-#[tokio::test]
-async fn a_cookie_refused_for_want_of_a_token_is_not_spent() {
-    let (url, transport, _h) = serve(SealedOptions {
-        handshakes_per_second: Some(2),
-        ..SealedOptions::default()
-    })
-    .await;
-    let http = reqwest::Client::new();
-    let handshake = url.join("sealed/handshake").unwrap();
-    for i in 0..4u8 {
-        let mut body = garbage_handshake(&transport);
-        body.push(i);
-        let status = post_answering_cookie(&http, &handshake, &body).await;
-        assert_eq!(status, 400);
-    }
-    let body = garbage_handshake(&transport);
-    let cookie = post_handshake(&http, &handshake, &body, None)
-        .await
-        .1
-        .unwrap();
-    let (status, fresh) = post_handshake(&http, &handshake, &body, Some(&cookie)).await;
-    assert_eq!((status, fresh), (503, None), "no token left");
-
-    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
-    assert_eq!(
-        post_handshake(&http, &handshake, &body, Some(&cookie))
-            .await
-            .0,
-        400
-    );
-}
-
 /// An identified handshake without the cluster's peer proof is anonymous
 /// whatever its version byte says: under load it is asked for a cookie.
 #[tokio::test]
@@ -906,23 +810,6 @@ async fn an_unproven_identified_handshake_is_asked_for_a_cookie_under_load() {
     let body = [&[3u8][..], &transport.public_key(), &[0u8; 96]].concat();
     let (status, cookie) = post_handshake(&http, &handshake, &body, None).await;
     assert_eq!((status, cookie.is_some()), (503, true));
-}
-
-/// A cookie from a window gone by, or one that is no cookie at all, is
-/// answered with a fresh one.
-#[tokio::test]
-async fn an_expired_or_forged_cookie_is_answered_with_a_fresh_one() {
-    let (_url, transport, http, handshake) = node_under_load().await;
-    let body = garbage_handshake(&transport);
-    let cookie = post_handshake(&http, &handshake, &body, None)
-        .await
-        .1
-        .unwrap();
-    let (_, mac) = cookie.split_once('.').unwrap();
-    for forged in [format!("1.{mac}"), format!("garbage.{mac}"), "x".to_owned()] {
-        let (status, fresh) = post_handshake(&http, &handshake, &body, Some(&forged)).await;
-        assert_eq!((status, fresh.is_some()), (503, true), "{forged}");
-    }
 }
 
 const SALT: &[u8] = b"salt";
