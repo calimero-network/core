@@ -6,7 +6,7 @@ use calimero_identity::testing::SoftAuthenticator;
 use reqwest::Method;
 use serde_json::json;
 
-use crate::common::paging::{check, refuses_bad_input};
+use crate::common::paging::{check, refuses_bad_input, refuses_unparsable_limits};
 use crate::common::run_apps;
 use crate::harness::poll::{eventually, EVENTUALLY};
 use crate::harness::{home_org, kv_wasm, signed_up, typed, wire, Cluster, ORIGIN};
@@ -32,6 +32,7 @@ async fn the_account_lists_page_by_cursor() {
     })
     .await;
     assert!(sessions.len() >= 2);
+    refuses_unparsable_limits(&laptop, "auth/sessions").await;
 
     let activity = check(|cursor, limit| {
         let auth = laptop.auth();

@@ -132,6 +132,58 @@ async fn a_releases_frontend_digests_match_the_files_it_serves() {
     }
 }
 
+/// A release whose file paths are longer than a cursor can carry still pages to every file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn frontend_files_with_long_paths_page_to_every_file() {
+    let c = Cluster::start_with(3, |cfg| cfg.apps_domain = Some("localhost".into())).await;
+    let (alice, _apk) = signed_up(&c, 0, "alice").await;
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+    let long = |ch: char, dirs: usize| {
+        let dir = ch.to_string().repeat(100);
+        format!("frontend/{}f.js", format!("{dir}/").repeat(dirs))
+    };
+    let names = [long('a', 4), long('b', 5), long('c', 6)];
+    let html: &[u8] = b"<!doctype html><html></html>";
+    let mut files: Vec<(&str, &[u8])> = vec![("frontend/index.html", html)];
+    files.extend(names.iter().map(|n| (n.as_str(), html)));
+    let _ = alice
+        .packages()
+        .upload(
+            mpk_full(
+                "com.test.longpaths",
+                "0.1.0",
+                &kv_wasm(),
+                &publisher,
+                &[],
+                &files,
+                None,
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let anyone = c.client(0);
+    let paged = crate::common::paging::walk(|cursor, limit| {
+        let mut req = Request::new(Method::GET, "packages/com.test.longpaths/0.1.0/frontend");
+        if let Some(c) = cursor {
+            req = req.query("cursor", c);
+        }
+        if let Some(l) = limit {
+            req = req.query("limit", l.to_string());
+        }
+        let anyone = &anyone;
+        async move { anyone.transport().json(req).await }
+    })
+    .await;
+    let mut got: Vec<&str> = paged.iter().map(|f| f["path"].as_str().unwrap()).collect();
+    got.sort_unstable();
+    let mut want: Vec<&str> = names.iter().map(|n| &n["frontend/".len()..]).collect();
+    want.push("index.html");
+    want.sort_unstable();
+    assert_eq!(got, want);
+}
+
 /// A page served under staging's apps domain names staging's attestation
 /// mirror in its `connect-src`: mero-js on that page fetches the release and
 /// Intel's collateral there, and with production's mirror in the policy the

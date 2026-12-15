@@ -263,3 +263,83 @@ async fn the_ops_status_pages_its_hosted_groups_by_cursor() {
     assert!(all.len() >= 2, "{whole}");
     assert_eq!(seen, all);
 }
+
+/// The operator follows its organization run a page of apps at a time, without being a member.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_operator_follows_its_upgrade_run_page_by_page() {
+    use calimero_node::system::{Authority, Governance};
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.governance = Governance {
+            app_upgrades: Authority::Operator,
+            ..Governance::default()
+        };
+    })
+    .await;
+    let ops = ops_client(&c).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let org = home_org(&alice).await;
+    for version in ["1.0.0", "1.1.0"] {
+        let _ok = alice
+            .packages()
+            .upload(release("com.test.opsrun", version), None)
+            .await
+            .unwrap();
+    }
+    let mut made = Vec::new();
+    for name in ["one", "two", "three"] {
+        let app = alice
+            .apps()
+            .create(crate::harness::typed(json!({
+                "name": name, "package": "com.test.opsrun", "version": "1.0.0", "org": org
+            })))
+            .await
+            .unwrap();
+        made.push(app.app_id);
+    }
+    let run = crate::common::ops_signed(
+        &ops,
+        &format!("ops/orgs/{org}/upgrade"),
+        json!({ "package": "com.test.opsrun", "version": "1.1.0" }),
+    )
+    .await
+    .unwrap();
+    let path = format!("ops/orgs/{org}/upgrades/{}", run["runId"].as_str().unwrap());
+    let page = |cursor: Option<String>, limit: Option<u64>| {
+        let mut req = Request::new(Method::GET, path.clone());
+        if let Some(c) = cursor {
+            req = req.query("cursor", c);
+        }
+        if let Some(l) = limit {
+            req = req.query("limit", l.to_string());
+        }
+        let ops = &ops;
+        async move { ops.transport().json(req).await }
+    };
+    crate::harness::poll::eventually(
+        crate::harness::poll::EVENTUALLY,
+        "the run finished",
+        || async {
+            let r = page(None, None).await.unwrap();
+            (r["finished"] == json!(true)).then_some(()).ok_or(r)
+        },
+    )
+    .await;
+    crate::common::paging::refuses_bad_input(&page).await;
+
+    let (mut seen, mut cursor) = (Vec::new(), None);
+    loop {
+        let r = page(cursor, Some(1)).await.unwrap();
+        seen.extend(
+            crate::common::run_apps(&r, "done")
+                .iter()
+                .map(|a| a.as_str().unwrap().to_owned()),
+        );
+        match r["next"].as_str() {
+            Some(n) => cursor = Some(n.to_owned()),
+            None => break,
+        }
+    }
+    made.sort();
+    seen.sort();
+    assert_eq!(seen, made);
+}

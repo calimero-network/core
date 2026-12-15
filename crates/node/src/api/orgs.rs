@@ -18,7 +18,7 @@ pub(super) struct MembersQuery {
     #[serde(default)]
     cursor: Option<String>,
     #[serde(default)]
-    limit: Option<usize>,
+    limit: Option<String>,
 }
 
 /// `GET /orgs/{org}/members?detail=security`: for the organization's owner
@@ -40,7 +40,7 @@ async fn org_members(
 ) -> ApiResult<Json<MemberSecurityList>> {
     let page = PageQuery {
         cursor: q.cursor.clone(),
-        limit: q.limit,
+        limit: q.limit.clone(),
     };
     let (limit, after) = (page.limit()?, page.after()?);
     let p = holder(&node, &headers).await?;
@@ -353,7 +353,8 @@ async fn org_get(
 }
 
 /// Keeps the page of the members `account` sees after `after`, at most `limit`, in `members`,
-/// `capabilities`, `memberMetadata` and `allApps`; the cursor of the next page, if any.
+/// `capabilities`, `memberMetadata` and `allApps`, and `account`'s own rows on every page; the
+/// cursor of the next page, if any.
 fn page_members(
     v: &mut Value,
     o: &crate::types::Org,
@@ -363,7 +364,10 @@ fn page_members(
 ) -> Option<String> {
     let seen = o.members.keys().filter(|m| o.sees_member(account, m));
     let (page, next) = crate::report::page_of(seen, after, limit, |m| (*m).clone());
-    let kept: BTreeSet<&str> = page.iter().map(|m| m.as_str()).collect();
+    let mut kept: BTreeSet<&str> = page.iter().map(|m| m.as_str()).collect();
+    if o.members.contains_key(account) {
+        let _new = kept.insert(account);
+    }
     for field in ["members", "capabilities", "memberMetadata"] {
         if let Some(m) = v.get_mut(field).and_then(Value::as_object_mut) {
             m.retain(|a, _| kept.contains(a.as_str()));
@@ -1964,5 +1968,52 @@ mod answer_tests {
                 })], "next": null }),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod page_tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn every_page_of_an_org_keeps_the_callers_own_row_and_walks_the_others_once() {
+        let mut members = serde_json::Map::new();
+        let mut capabilities = serde_json::Map::new();
+        for i in 0..250 {
+            let _a = members.insert(format!("m{i:03}"), json!("member"));
+        }
+        let _a = members.insert("zz-admin".into(), json!("admin"));
+        let _a = capabilities.insert("zz-admin".into(), json!(7));
+        let _a = capabilities.insert("m000".into(), json!(1));
+        let o: crate::types::Org = serde_json::from_value(json!({
+            "orgId": "o", "name": "Acme", "members": members, "teams": {},
+            "capabilities": capabilities,
+        }))
+        .unwrap();
+        let (mut seen, mut after) = (Vec::new(), None);
+        loop {
+            let mut v = serde_json::to_value(&o).unwrap();
+            let next = page_members(&mut v, &o, "zz-admin", after.as_deref(), 100);
+            assert_eq!(v["members"]["zz-admin"], "admin", "its own role: {after:?}");
+            assert_eq!(v["capabilities"]["zz-admin"], 7, "its own capabilities");
+            seen.extend(
+                v["members"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .filter(|m| *m != "zz-admin")
+                    .cloned(),
+            );
+            match next {
+                Some(c) => after = Some(crate::report::key_of(&c).unwrap()),
+                None => break,
+            }
+        }
+        let mut want: Vec<String> = (0..250).map(|i| format!("m{i:03}")).collect();
+        want.sort();
+        seen.sort();
+        assert_eq!(seen, want, "each other member once");
     }
 }

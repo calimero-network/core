@@ -1293,7 +1293,7 @@ async fn logout_all(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiRes
     Ok(Json(out))
 }
 
-/// The most sessions `GET /auth/sessions` lists: the newest opened.
+/// The most sessions `GET /auth/sessions` lists: the newest opened ([`session_key`]).
 const MAX_SESSIONS_LISTED: usize = 256;
 
 /// The longest session id `DELETE /auth/sessions/{session}` looks up (ids
@@ -1333,11 +1333,8 @@ fn account_sessions(
             }
         }
     }
-    let mut sessions: Vec<RefreshRecord> = latest.into_values().collect();
-    sessions.sort_by_key(|r| std::cmp::Reverse(r.expires_at));
-    sessions
-        .into_iter()
-        .take(MAX_SESSIONS_LISTED)
+    let mut sessions: Vec<SessionView> = latest
+        .into_values()
         .map(|r| SessionView {
             session: r.session.clone(),
             passkey: r.passkey.clone(),
@@ -1347,7 +1344,10 @@ fn account_sessions(
             last_active_at: r.issued_at(),
             current: current == Some(r.session.as_str()),
         })
-        .collect()
+        .collect();
+    sessions.sort_by_key(session_key);
+    sessions.truncate(MAX_SESSIONS_LISTED);
+    sessions
 }
 
 /// `GET /auth/sessions`: the caller's own sessions ([`account_sessions`]).
@@ -2448,6 +2448,38 @@ mod tests {
             watch_interval: None,
             rate: None,
         }
+    }
+
+    fn live_session(n: u64, expires_at: u64) -> RefreshRecord {
+        serde_json::from_value(json!({
+            "account": "ada", "session": format!("s{n:04}"), "expiresAt": expires_at, "openedAt": n,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_listed_sessions_are_the_newest_opened_however_often_others_refresh() {
+        let mut s = SystemState::default();
+        let total = MAX_SESSIONS_LISTED as u64 + 20;
+        for n in 1..=total {
+            let _new = s
+                .sessions
+                .refresh
+                .insert(format!("h{n}"), live_session(n, 1_000 + n));
+        }
+        let listed = |s: &SystemState| -> Vec<String> {
+            let mut v = account_sessions(s, "ada", None, 0);
+            v.sort_by_key(session_key);
+            v.into_iter().map(|v| v.session).collect()
+        };
+        let before = listed(&s);
+        assert_eq!(before.len(), MAX_SESSIONS_LISTED);
+        // The oldest session refreshes: its token expires last now.
+        let _new = s
+            .sessions
+            .refresh
+            .insert("h1-again".into(), live_session(1, 9_999));
+        assert_eq!(listed(&s), before);
     }
 
     /// Only a confirm call that applies in its own entry: an action answers

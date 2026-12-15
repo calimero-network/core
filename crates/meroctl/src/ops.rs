@@ -446,7 +446,15 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
                 migrate,
                 confirm: None,
             };
-            decided(ops.org_upgrade(&namespace, body, operator).await)?
+            let mut run = signed(ops.org_upgrade(&namespace, body, operator).await)?;
+            while let Some(next) = run.next.take() {
+                let more = ops
+                    .org_upgrade_status(&namespace, &run.run_id, Some(&next), None)
+                    .await?;
+                run.items.extend(more.items);
+                run.next = more.next;
+            }
+            to_json(&run)?
         }
     })
 }
@@ -520,11 +528,16 @@ fn operator_key(env: &Env) -> eyre::Result<Option<SigningKey>> {
 /// An operator decision's answer; asked for the operator's signature without
 /// a key to give it, says how to give one.
 fn decided<T: Serialize>(out: Result<T, calimero_client::Error>) -> eyre::Result<Value> {
+    to_json(&signed(out)?)
+}
+
+/// [`decided`], keeping the answer typed.
+fn signed<T>(out: Result<T, calimero_client::Error>) -> eyre::Result<T> {
     match out {
         Err(e) if e.code() == Some("OPERATOR_SIGNATURE_REQUIRED") => Err(eyre::eyre!(
             "{e}: pass --operator-key-file (the operator's Ed25519 key)"
         )),
-        other => to_json(&other?),
+        other => Ok(other?),
     }
 }
 

@@ -2311,6 +2311,33 @@ impl Ops<'_> {
         route::json(self.client.transport(), req, None, operator, false).await
     }
 
+    /// An operator's upgrade run's progress.
+    ///
+    /// `GET /ops/orgs/{org}/upgrades/{run}` (`ops_org_upgrade_status`). Who: the ops token.
+    pub async fn org_upgrade_status(
+        self,
+        org: &str,
+        run: &str,
+        cursor: Option<&str>,
+        limit: Option<u64>,
+    ) -> Result<UpgradeRunPage> {
+        let mut req = Request::new(
+            Method::GET,
+            format!(
+                "ops/orgs/{}/upgrades/{}",
+                route::segment(org),
+                route::segment(run)
+            ),
+        );
+        if let Some(v) = cursor {
+            req = req.query("cursor", v);
+        }
+        if let Some(v) = limit {
+            req = req.query("limit", v.to_string());
+        }
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
     /// Each organization's approved releases.
     ///
     /// `GET /ops/orgs` (`ops_orgs`). Who: the ops token.

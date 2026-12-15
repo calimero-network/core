@@ -23,7 +23,7 @@ where
         match next {
             Some(next) if !seen.insert(next.clone()) => {
                 return Err(Error::Transport(eyre::eyre!(
-                    "the node repeated cursor {next}"
+                    "the node repeated cursor {next} (a node of an older release ignores cursor)"
                 )))
             }
             Some(next) => cursor = Some(next),

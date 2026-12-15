@@ -2965,14 +2965,14 @@ struct PageQuery {
     #[serde(default)]
     cursor: Option<String>,
     #[serde(default)]
-    limit: Option<usize>,
+    limit: Option<String>,
 }
 
 impl PageQuery {
     fn limit(&self) -> Result<usize, ApiError> {
-        match self.limit {
+        match self.limit.as_deref().map(str::parse::<usize>) {
             None => Ok(MAX_REPORT_PAGE),
-            Some(n) if (1..=MAX_REPORT_PAGE).contains(&n) => Ok(n),
+            Some(Ok(n)) if (1..=MAX_REPORT_PAGE).contains(&n) => Ok(n),
             Some(_) => Err(ApiError::bad_request(
                 "BAD_LIMIT",
                 &format!("limit is 1 to {MAX_REPORT_PAGE}"),
@@ -3602,6 +3602,19 @@ mod tests {
         SystemState, UnknownApiKeys, MAX_ACCOUNT_CHALLENGES, MAX_CEREMONIES_PER_SESSION,
         MAX_CHALLENGES_PER_ACCOUNT, MAX_PENDING_CHALLENGES, MAX_UNKNOWN_API_KEYS,
     };
+
+    #[test]
+    fn any_limit_that_is_not_one_to_the_most_is_bad_limit() {
+        for bad in ["abc", "-1", "0", "101", "1.5", ""] {
+            let uri: axum::http::Uri = format!("/x?limit={bad}").parse().unwrap();
+            let q = axum::extract::Query::<super::PageQuery>::try_from_uri(&uri)
+                .unwrap_or_else(|e| panic!("limit={bad:?} is refused as {e}, not BAD_LIMIT"));
+            assert_eq!(q.limit().unwrap_err().code, "BAD_LIMIT", "limit={bad:?}");
+        }
+        let uri: axum::http::Uri = "/x?limit=100".parse().unwrap();
+        let q = axum::extract::Query::<super::PageQuery>::try_from_uri(&uri).unwrap();
+        assert_eq!(q.limit().unwrap(), 100);
+    }
 
     /// A site's passkey answers on its own frontend alone; one made elsewhere (the cluster's, or
     /// A site's passkey answers on its own site alone; the cluster's anywhere but a registered

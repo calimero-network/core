@@ -1010,7 +1010,7 @@ pub(super) struct AppListQuery {
     #[serde(default)]
     cursor: Option<String>,
     #[serde(default)]
-    limit: Option<usize>,
+    limit: Option<String>,
 }
 
 async fn app_list(
@@ -1020,7 +1020,7 @@ async fn app_list(
 ) -> ApiResult<Json<AppList>> {
     let page = PageQuery {
         cursor: q.cursor.clone(),
-        limit: q.limit,
+        limit: q.limit.clone(),
     };
     let (limit, after) = (page.limit()?, page.after()?);
     let p = principal(&node, &headers).await?;

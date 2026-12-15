@@ -656,9 +656,10 @@ takes a session may answer `421 WRONG_NODE` (no `details`): try another node. \
 that value's schema, and `x-calimero-error-details` at the root maps every such code: one \
 code, one schema, so a client reads `details` by `error`.\n\n\
 **Pages.** A route that lists a collection takes `?cursor=<opaque>&limit=<number>` (`limit` \
-1 to 100, default 100; else `400 BAD_LIMIT`) and answers `{ items, next }`, with `next` the \
-`cursor` of the next page and `null` on the last. A cursor is opaque: pass back the `next` as \
-given; one the node did not make is `400 BAD_CURSOR`.\n\n\
+1 to 100, default 100; any other value is `400 BAD_LIMIT`) and answers `{ items, next }`, with \
+`next` the `cursor` of the next page and `null` on the last (`GET /orgs/{org}` pages its \
+people inside the record). A cursor is opaque: pass back the `next` as given; an empty one, \
+one that is not base64url or not UTF-8, or one over 512 characters is `400 BAD_CURSOR`.\n\n\
 **Retries.** `x-calimero-retry-safe` marks the operations a client may send again after a \
 `503` or a lost answer (`x-calimero-retry-requires` names the body field that makes it so, \
 an idempotency key). The sealed channel's own `503` (an `Error` with `error: \"busy\"`, \
@@ -2934,7 +2935,7 @@ fn operations() -> Vec<Op> {
             .ok("#OrgCreated")
             .errors(&[(400, "BAD_REQUEST"), (400, "UNKNOWN_CAPABILITIES"), (409, "FEATURE_NOT_ACTIVE"), (429, "QUOTA_EXCEEDED")]),
         get("/orgs/{org}", "org_get", SignedIn, "One organization")
-            .about("As the directory records it, with only the teams the caller reaches or manages and the people they see; and its `mode` (from its app teams), the accounts that may approve its releases (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. All its teams (at most `MAX_TEAMS_PER_ORG`) are in every page; its people (`members`, `capabilities`, `memberMetadata`, `allApps`) come `limit` at a time, by account, and `next` is the `cursor` of the next page, `null` on the last.")
+            .about("As the directory records it, with only the teams the caller reaches or manages and the people they see; and its `mode` (from its app teams), the accounts that may approve its releases (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. All its teams (at most `MAX_TEAMS_PER_ORG`) are in every page; its people (`members`, `capabilities`, `memberMetadata`, `allApps`) come `limit` at a time, by account (the caller's own rows are in every page), and `next` is the `cursor` of the next page, `null` on the last.")
             .query::<super::PageQuery>(PAGE)
             .ok("#Org")
             .errors(&[(404, "NOT_FOUND")]),
@@ -3379,8 +3380,14 @@ fn operations() -> Vec<Op> {
             .errors(&[(400, "AMBIGUOUS_COMPUTE"), (400, "BAD_REQUEST"), (409, "NOT_INSTALLED"), (409, "OUTSIDE_LINEAGE"), (409, "LINEAGE_OLDER_RELEASE"), (409, "RELEASE_DEADLINE"), (409, "RUNTIME_TOO_OLD"), (422, "UPGRADE_FAILED")]),
         post("/ops/orgs/{org}/upgrade", "ops_org_upgrade", Ops, "An operator's upgrade run")
             .json::<super::OrgUpgradeBody>("#OrgUpgradeBody")
+            .about("The run's first apps come with the answer; `GET /ops/orgs/{org}/upgrades/{run}` follows it page by page.")
             .ok("#UpgradeRunPage")
             .operator()
+            .errors(&[(404, "NOT_FOUND")]),
+        get("/ops/orgs/{org}/upgrades/{run}", "ops_org_upgrade_status", Ops, "An operator's upgrade run's progress")
+            .about("The run's apps come `limit` at a time, by app id, each with its status, as `GET /orgs/{org}/upgrades/{run}` answers a member.")
+            .query::<super::PageQuery>(PAGE)
+            .ok("#UpgradeRunPage")
             .errors(&[(404, "NOT_FOUND")]),
         post("/ops/packages", "ops_package_upload", Ops, "Install an uploaded release as the operator")
             .raw("application/octet-stream", "the `.mpk`")

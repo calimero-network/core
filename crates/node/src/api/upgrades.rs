@@ -847,7 +847,7 @@ fn upgrade_release<'s>(
 }
 
 /// Start an organization-wide upgrade: recorded, then run app by app in the
-/// background; `GET /orgs/{org}/upgrades/{run}` follows it.
+/// background; `GET /orgs/{org}/upgrades/{run}` follows it (the operator's: `GET /ops/orgs/{org}/upgrades/{run}`).
 async fn start_run(
     node: Arc<Node>,
     org: String,
@@ -1347,6 +1347,22 @@ async fn org_upgrade_status(
             o?.role(&account)?;
             s.orgs.records.get(&org)?.upgrade_runs.get(&run).cloned()
         })
+        .ok_or_else(|| ApiError::not_found("no such upgrade"))?;
+    let page = run_page(r, after.as_deref(), limit);
+    Ok(Json(serde_json::to_value(page).unwrap_or_default()))
+}
+
+/// [`org_upgrade_status`] for the operator, who is no member: how it follows a run it started.
+async fn ops_org_upgrade_status(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path((org, run)): Path<(String, String)>,
+    Query(q): Query<PageQuery>,
+) -> ApiResult {
+    let (limit, after) = (q.limit()?, q.after()?);
+    operator(&node, &headers)?;
+    let r = node
+        .sys(|s| s.orgs.records.get(&org)?.upgrade_runs.get(&run).cloned())
         .ok_or_else(|| ApiError::not_found("no such upgrade"))?;
     let page = run_page(r, after.as_deref(), limit);
     Ok(Json(serde_json::to_value(page).unwrap_or_default()))
@@ -2226,4 +2242,8 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         )
         .route("/ops/apps/{app}/upgrade", post(ops_upgrade))
         .route("/ops/orgs/{org}/upgrade", post(ops_org_upgrade))
+        .route(
+            "/ops/orgs/{org}/upgrades/{run}",
+            get(ops_org_upgrade_status),
+        )
 }

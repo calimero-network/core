@@ -519,7 +519,7 @@ node answers `403` for the others.
 | `ops install PACKAGE[@VERSION] [--version V]` / `ops install --path FILE` | `POST /ops/packages/install`, `POST /ops/packages` | Install a release for the operator's upgrades, from the registry or a signed `.mpk`. |
 | `ops uninstall PACKAGE [--version V]` | `DELETE /ops/packages/{package}[/{version}]` | Uninstall what the operator installed. |
 | `ops upgrade INSTANCE [--version V] [--package P] [--service S] [--bundle HASH] [--migrate EXPORT]` | `POST /ops/apps/{app}/upgrade` | Update an instance to an installed release, where the operator holds app upgrades. |
-| `ops upgrade-org ORG --package P --version V [--team TEAM [--cascade]] [--migrate EXPORT]` | `POST /ops/orgs/{org}/upgrade` | Update an organization's instances (or one team's) to a release; follow it with `team upgrade status`. |
+| `ops upgrade-org ORG --package P --version V [--team TEAM [--cascade]] [--migrate EXPORT]` | `POST /ops/orgs/{org}/upgrade` | Update an organization's instances (or one team's) to a release; prints every app of the run. |
 
 <Aside type="note">
   `ops move`, `ops upgrade` and `ops restore` pass `INSTANCE` to the node as given (an app id

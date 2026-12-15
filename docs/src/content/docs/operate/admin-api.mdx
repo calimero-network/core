@@ -396,6 +396,7 @@ there.
 | `DELETE /ops/packages/{package}`, `DELETE /ops/packages/{package}/{version}` | Uninstall what the operator installed | `ops uninstall` |
 | `POST /ops/apps/{app}/upgrade` | `{ bundle? \| package?, version?, service?, migrate? }`, where the operator holds app upgrades | `ops upgrade` |
 | `POST /ops/orgs/{org}/upgrade` | `{ package, version, team?, cascade?, migrate? }`, an operator's upgrade run | `ops upgrade-org` |
+| `GET /ops/orgs/{org}/upgrades/{run}` | `?cursor&limit`, the run's apps a page at a time | `ops upgrade-org` follows every page |
 
 Quotas (`POST /ops/quotas` changes the fields it names; a field left out keeps
 its value):

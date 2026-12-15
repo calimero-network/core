@@ -361,7 +361,8 @@ pub(super) struct FrontendDigests {
     version: String,
     /// The entry's path, relative to the frontend root (`index.html`).
     entry: String,
-    /// A page of the files the node serves for this release, by path.
+    /// A page of the files the node serves for this release, by path (a cursor names a position, as
+    /// a path may be longer than a cursor carries).
     items: Vec<FrontendFileDigest>,
     next: Option<String>,
 }
@@ -402,7 +403,7 @@ async fn package_frontend(
             sha256: sha256.to_owned(),
             size,
         });
-    let (items, next) = report::page_of(files, after.as_deref(), limit, |f| f.path.clone());
+    let (items, next) = report::position_page(files, after.as_deref(), limit);
     Ok(Json(FrontendDigests {
         entry: frontend.entry().to_owned(),
         items,

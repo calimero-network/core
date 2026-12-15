@@ -331,10 +331,9 @@ fn pack(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
     ));
     for (name, bytes) in entries {
         let mut header = tar::Header::new_gnu();
-        header.set_path(name).unwrap();
         header.set_size(bytes.len() as u64);
-        header.set_cksum();
-        tar.append(&header, bytes.as_slice()).unwrap();
+        tar.append_data(&mut header, name, bytes.as_slice())
+            .unwrap();
     }
     tar.into_inner().unwrap().finish().unwrap()
 }

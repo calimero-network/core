@@ -106,12 +106,14 @@ They travel in the clear, outside the envelope, and their `error` is the lowerca
 Every route that lists a collection pages the same way.
 The request takes `?cursor=<opaque>&limit=<number>`.
 `limit` is a whole number from 1 to 100, and 100 when it is left out.
-A `limit` outside that range is `400 BAD_LIMIT`.
+Any other `limit` (0, 101, `-1`, `abc`) is `400 BAD_LIMIT`.
 `cursor` is the `next` of the previous page, and is left out for the first page.
 A cursor is opaque: a client passes it back as it was given and never builds or reads one.
-A cursor the node did not make is `400 BAD_CURSOR`.
-The answer is `{ "items": [...], "next": "<cursor>" | null }`.
-The list is always called `items`, beside any other fields the route answers.
+A node accepts any base64url string of at most 512 characters that decodes to non-empty UTF-8, and resumes the list after that key, so a cursor it did not make resumes after whatever key it names.
+`400 BAD_CURSOR` is the answer to an empty cursor, one that is not base64url, one that does not decode to UTF-8, and one longer than 512 characters.
+List routes answer `{ "items": [...], "next": "<cursor>" | null }`, beside any other fields the route answers.
+`GET /orgs/{org}` is the exception: the organization record pages its `members`, `capabilities`, `memberMetadata` and `allApps` inside the record, with a top-level `next`.
+Every page of it carries the caller's own row in each of them, whatever the cursor.
 `next` is `null` on the last page, and a page that has one may still hold fewer than `limit` items.
 A route that filters (`GET /apps` by `package` or `bundle`) takes the filter as its own parameter beside `cursor`.
 The old parameters (`after`, `before`, a string `limit`, and the Unix time of `GET /auth/activity`) are gone.

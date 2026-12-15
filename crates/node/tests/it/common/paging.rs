@@ -3,7 +3,8 @@
 
 use std::future::Future;
 
-use calimero_client::Result;
+use calimero_client::{Client, Request, Result};
+use reqwest::Method;
 use serde_json::Value;
 
 const BAD_CURSORS: [&str; 2] = ["!!", ""];
@@ -66,6 +67,15 @@ where
     }
     for limit in [0, 101] {
         let e = fetch(None, Some(limit)).await.unwrap_err();
+        assert_eq!(e.code(), Some("BAD_LIMIT"), "limit {limit}");
+    }
+}
+
+/// A limit that is not a number, or is negative, is `400 BAD_LIMIT` like one out of range.
+pub async fn refuses_unparsable_limits(client: &Client, path: &str) {
+    for limit in ["-1", "abc"] {
+        let req = Request::new(Method::GET, path.to_owned()).query("limit", limit.to_owned());
+        let e = client.transport().json(req).await.unwrap_err();
         assert_eq!(e.code(), Some("BAD_LIMIT"), "limit {limit}");
     }
 }

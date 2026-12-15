@@ -426,10 +426,13 @@ pub fn app_json(
     v
 }
 
-/// The cursor that resumes a list after the item keyed `key`: opaque to clients.
+/// The cursor that resumes a list after the item keyed `key`: opaque to clients. A key that may
+/// exceed 384 bytes pages by position ([`position_page`]) instead.
 #[must_use]
 pub fn cursor_of(key: &str) -> String {
-    URL_SAFE_NO_PAD.encode(key)
+    let cursor = URL_SAFE_NO_PAD.encode(key);
+    debug_assert!(cursor.len() <= MAX_CURSOR_CHARS, "a key too long to resume");
+    cursor
 }
 
 /// The key a cursor resumes after; `400 BAD_CURSOR` for one this node did not make.
@@ -465,26 +468,42 @@ pub fn page_of<T>(
     (page, next)
 }
 
-/// One page of `items`, oldest first, in newest-first order by `at`. A key is the time, a
-/// digest of the item and how many equal items are older, so an item added or the oldest
-/// dropped between two pages moves no other's key (a list with no stored sequence number).
+/// One page of `items` by position: the cursor names the last item's place, not its key, so a
+/// key of any length pages (an immutable list; one that changes between pages shifts places).
+pub fn position_page<T>(
+    items: impl IntoIterator<Item = T>,
+    after: Option<&str>,
+    limit: usize,
+) -> (Vec<T>, Option<String>) {
+    let (page, next) = page_of(items.into_iter().enumerate(), after, limit, |(i, _)| {
+        format!("{i:020}")
+    });
+    (page.into_iter().map(|(_, t)| t).collect(), next)
+}
+
+/// One page of `items` (oldest first), newest first by `at`. A key is the time, a digest of the
+/// item and how many equal items are newer, so an item added or the oldest dropped between two
+/// pages moves no other's key (a list with no stored sequence number).
 pub fn newest_first_page<T: Serialize>(
     items: impl IntoIterator<Item = T>,
     at: impl Fn(&T) -> u64,
     after: Option<&str>,
     limit: usize,
 ) -> (Vec<T>, Option<String>) {
-    let mut older = BTreeMap::<String, u64>::new();
+    let mut newer = BTreeMap::<String, u64>::new();
     let mut keyed: Vec<(String, T)> = items
         .into_iter()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
         .map(|i| {
             let digest = calimero_identity::b64url(&calimero_identity::sha256(
                 &serde_json::to_vec(&i).unwrap_or_default(),
             ));
             let base = format!("{:020}:{digest}", u64::MAX - at(&i));
-            let n = older.entry(base.clone()).or_default();
+            let n = newer.entry(base.clone()).or_default();
             *n += 1;
-            (format!("{base}:{:020}", u64::MAX - (*n - 1)), i)
+            (format!("{base}:{:020}", *n - 1), i)
         })
         .collect();
     keyed.sort_by(|a, b| a.0.cmp(&b.0));
@@ -588,6 +607,53 @@ mod tests {
             key_of(&URL_SAFE_NO_PAD.encode([0xff, 0xfe])).is_err(),
             "not UTF-8"
         );
+    }
+
+    #[test]
+    fn evicting_the_oldest_of_identical_entries_repeats_none() {
+        let entry = |at: u64| (at, "same");
+        let at = |e: &(u64, &str)| e.0;
+        let all = vec![entry(5), entry(5), entry(5)];
+        let (first, next) = newest_first_page(all.clone(), at, None, 1);
+        assert_eq!(first.len(), 1);
+        let after = key_of(&next.unwrap()).unwrap();
+        let (rest, _) = newest_first_page(all[1..].to_vec(), at, Some(&after), 10);
+        assert_eq!(
+            first.len() + rest.len(),
+            2,
+            "the oldest was evicted, not read"
+        );
+    }
+
+    #[test]
+    fn a_new_entry_between_pages_repeats_none() {
+        let at = |e: &(u64, &str)| e.0;
+        let mut all = vec![(1, "a"), (2, "b")];
+        let (first, next) = newest_first_page(all.clone(), at, None, 1);
+        all.push((3, "c"));
+        let after = key_of(&next.unwrap()).unwrap();
+        let (rest, _) = newest_first_page(all, at, Some(&after), 10);
+        assert_eq!(
+            (first[0].1, rest.iter().map(|e| e.1).collect::<Vec<_>>()),
+            ("b", vec!["a"])
+        );
+    }
+
+    #[test]
+    fn a_position_page_reaches_every_item_whatever_its_length() {
+        for len in [300, 384, 385, 600] {
+            let items: Vec<String> = (0..5).map(|i| format!("{i}{}", "p".repeat(len))).collect();
+            let (mut seen, mut after) = (Vec::new(), None);
+            loop {
+                let (page, next) = position_page(items.clone(), after.as_deref(), 2);
+                seen.extend(page);
+                match next {
+                    Some(c) => after = Some(key_of(&c).expect("a cursor it issued")),
+                    None => break,
+                }
+            }
+            assert_eq!(seen, items, "len {len}");
+        }
     }
 
     fn app(owner: &str, org: Option<&str>) -> AppRecord {
