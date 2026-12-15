@@ -2,7 +2,7 @@
 
 use core::time::Duration;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use axum::extract::Request;
@@ -13,7 +13,7 @@ use axum::routing::any;
 use axum::Router;
 use url::Url;
 
-use super::{intercept, renew, SealedOptions, SealedTransport};
+use super::{intercept, renew, HandshakeLimit, SealedOptions, SealedTransport};
 use crate::client::SealedTransport as Client;
 use crate::session::{SessionKeys, Sessions, NOISE_PARAMS, PROLOGUE};
 
@@ -127,6 +127,13 @@ fn session_aged(transport: &SealedTransport, n: u8, age: Duration) {
     transport.sessions().insert(id(n), keys(), None, false, now);
 }
 
+/// Empty a bucket and stop it refilling, so a slow runner cannot earn a token back.
+fn drain(bucket: &Mutex<HandshakeLimit>) {
+    let mut bucket = bucket.lock().unwrap();
+    bucket.tokens = 0.0;
+    bucket.per_second = 0.0;
+}
+
 fn refusal_code(outcome: Result<Vec<u8>, crate::server::Refusal>) -> &'static str {
     outcome.err().map_or("ok", |refusal| refusal.code)
 }
@@ -165,7 +172,7 @@ async fn a_refused_renewal_falls_back_to_a_handshake() {
     let (url, transport, wire) = serve(Duration::from_secs(3), Renewal::Known).await;
     let client = Client::with_key(url.clone(), reqwest::Client::new(), transport.public_key());
     assert_eq!(get(&client, &url).await, 200);
-    transport.renewals.lock().unwrap().tokens = 0.0;
+    drain(&transport.renewals);
     assert_eq!(get(&client, &url).await, 200);
     assert_eq!(wire.handshakes.load(Ordering::SeqCst), 2);
 }
@@ -177,7 +184,7 @@ async fn a_renewal_is_not_charged_to_the_handshake_bucket() {
     let (url, transport, wire) = serve(Duration::from_secs(3), Renewal::Known).await;
     let client = Client::with_key(url.clone(), reqwest::Client::new(), transport.public_key());
     assert_eq!(get(&client, &url).await, 200);
-    transport.handshakes.lock().unwrap().tokens = 0.0;
+    drain(&transport.handshakes);
     assert_eq!(get(&client, &url).await, 200);
     assert_eq!(wire.handshakes.load(Ordering::SeqCst), 1);
 }
@@ -399,7 +406,7 @@ async fn a_session_cannot_drain_the_renewal_budget_with_bad_handshakes() {
 async fn a_renewal_refused_for_budget_leaves_the_session_its_renewal() {
     let (_url, transport, _wire) = serve(LIFETIME, Renewal::Known).await;
     session_aged(&transport, 1, LIFETIME - Duration::from_secs(120));
-    transport.renewals.lock().unwrap().tokens = 0.0;
+    drain(&transport.renewals);
     let (body, _noise) = handshake_body(&transport);
     assert_eq!(refusal_code(renew(&transport, &id(1), &body)), "busy");
 
