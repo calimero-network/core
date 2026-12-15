@@ -16,6 +16,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
 
 /*
@@ -45,6 +46,8 @@ data class AgentPolicy(
     /** The mero-kms release it belongs to. */
     val version: String? = null,
     val allowedTcbStatuses: List<String>,
+    /** The release names a TCB recovery, so [allowedTcbStatuses] may exceed `["uptodate"]`. */
+    val tcbRecoveryAcknowledged: Boolean = false,
     val allowedMrtd: List<String>,
     val allowedRtmr0: List<String>,
     val allowedRtmr1: List<String>,
@@ -63,6 +66,7 @@ data class AgentPolicy(
                 profile = text("profile"),
                 version = text("version"),
                 allowedTcbStatuses = list("allowed_tcb_statuses"),
+                tcbRecoveryAcknowledged = (o["tcb_recovery_acknowledged"] as? JsonPrimitive)?.booleanOrNull == true,
                 allowedMrtd = list("allowed_mrtd"),
                 allowedRtmr0 = list("allowed_rtmr0"),
                 allowedRtmr1 = list("allowed_rtmr1"),
@@ -136,6 +140,15 @@ private fun checkLists(policy: AgentPolicy) {
     lists.firstOrNull { it.second.isEmpty() }?.let { throw TeeTrustException("The agent policy's ${it.first} is empty, so no agent would be accepted") }
 }
 
+private fun checkTcbRecovery(policy: AgentPolicy) {
+    if (!policy.tcbRecoveryAcknowledged && policy.allowedTcbStatuses.any { !it.trim().equals("uptodate", ignoreCase = true) }) {
+        throw TeeTrustException(
+            "The agent policy allows TCB statuses ${policy.allowedTcbStatuses} without tcb_recovery_acknowledged; " +
+                "only [\"uptodate\"] is accepted otherwise",
+        )
+    }
+}
+
 private fun tcbStatus(value: String): String =
     TCB_STATUSES.firstOrNull { it.equals(value.trim(), ignoreCase = true) }
         ?: throw TeeTrustException("The agent policy allows an unknown TCB status ${jsonString(value)}")
@@ -158,6 +171,7 @@ fun agentQuoteVerifier(
     now: () -> Long = System::currentTimeMillis,
 ): QuoteVerifier {
     checkLists(policy)
+    checkTcbRecovery(policy)
     return createQuoteVerifier(
         QuoteVerifierOptions(
             dcapVerify = dcapVerify,

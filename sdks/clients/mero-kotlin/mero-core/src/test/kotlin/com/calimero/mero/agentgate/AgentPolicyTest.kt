@@ -12,6 +12,8 @@ import com.calimero.mero.tee.TeeFixtures.SAMPLE_TD
 import com.calimero.mero.tee.TransportQuote
 import com.calimero.mero.tee.assertRefuses
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -56,7 +58,22 @@ class AgentPolicyTest {
     @Test
     fun `refuses a TCB status the policy does not allow`() {
         val other = if (SAMPLE.status == "OutOfDate") "UpToDate" else "OutOfDate"
-        assertRefuses("TCB status") { runBlocking { verifier(policy().copy(allowedTcbStatuses = listOf(other))).verify(args) } }
+        val acknowledged = policy().copy(allowedTcbStatuses = listOf(other), tcbRecoveryAcknowledged = true)
+        assertRefuses("TCB status") { runBlocking { verifier(acknowledged).verify(args) } }
+    }
+
+    @Test
+    fun `refuses a wider TCB list without the acknowledgement, and accepts it with`() {
+        val wider = policy().copy(allowedTcbStatuses = listOf("uptodate", "outofdate"))
+        assertRefuses("tcb_recovery_acknowledged") { verifier(wider) }
+        verifier(wider.copy(tcbRecoveryAcknowledged = true))
+    }
+
+    @Test
+    fun `reads the acknowledgement from the policy's JSON`() {
+        val json = """{"allowed_tcb_statuses":["uptodate","outofdate"],"tcb_recovery_acknowledged":true}"""
+        val read = AgentPolicy.fromJson(Json.parseToJsonElement(json) as JsonObject)
+        assertTrue(read.tcbRecoveryAcknowledged)
     }
 
     @Test
@@ -66,7 +83,9 @@ class AgentPolicyTest {
 
     @Test
     fun `refuses a status no DCAP verifier reports`() {
-        assertRefuses("unknown TCB status") { verifier(policy().copy(allowedTcbStatuses = listOf("Fine"))) }
+        assertRefuses("unknown TCB status") {
+            verifier(policy().copy(allowedTcbStatuses = listOf("Fine"), tcbRecoveryAcknowledged = true))
+        }
     }
 
     private val kmsBody = TeeFixtures.text("sealed/mero-kms-v2.3.87.kms-attestation-policy.json")
