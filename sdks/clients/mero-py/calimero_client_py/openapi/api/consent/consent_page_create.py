@@ -232,8 +232,8 @@ def sync_detailed(
     all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the
     approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a
     deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates
-    page, on a node without a copy of an organization, can trail a membership change by the mirror's
-    lag.
+    page reads root's mirror of each organization on every node, one that holds a copy included, so it
+    can trail a membership change by the mirror's lag.
 
     **Who:** a passkey session (an API key is refused).
 
@@ -314,8 +314,8 @@ def sync(
     all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the
     approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a
     deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates
-    page, on a node without a copy of an organization, can trail a membership change by the mirror's
-    lag.
+    page reads root's mirror of each organization on every node, one that holds a copy included, so it
+    can trail a membership change by the mirror's lag.
 
     **Who:** a passkey session (an API key is refused).
 
@@ -391,8 +391,8 @@ async def asyncio_detailed(
     all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the
     approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a
     deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates
-    page, on a node without a copy of an organization, can trail a membership change by the mirror's
-    lag.
+    page reads root's mirror of each organization on every node, one that holds a copy included, so it
+    can trail a membership change by the mirror's lag.
 
     **Who:** a passkey session (an API key is refused).
 
@@ -471,8 +471,8 @@ async def asyncio(
     all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the
     approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a
     deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates
-    page, on a node without a copy of an organization, can trail a membership change by the mirror's
-    lag.
+    page reads root's mirror of each organization on every node, one that holds a copy included, so it
+    can trail a membership change by the mirror's lag.
 
     **Who:** a passkey session (an API key is refused).
 

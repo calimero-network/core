@@ -523,10 +523,15 @@ stopped replica),
 `an_organization_is_held_by_its_voters_and_its_apps_replicas_only`.
 
 The listings across an account's organizations name none, so they are answered on the node that receives them (`GET /apps`, `GET /auth/apps`, `GET /auth/me`, the updates page and private releases in `GET /packages`).
-On a node without a copy of an organization they judge membership from root's mirror of its tenant group, which trails the group.
-A listing there can briefly trail a membership change: a member just added may not see the organization's apps yet, and a member just removed may still see them listed.
-Opening one of those apps is relayed to a holder and judged fresh, so a removed member cannot use what the listing still shows.
-Regression: `a_listing_through_a_node_without_a_copy_trails_a_membership_change_by_the_mirrors_lag`.
+`GET /apps` and `GET /auth/apps` read an organization from its tenant group on a node that holds a copy, and from root's mirror of it on a node that holds none.
+`GET /auth/apps` also decides from root's mirror, on every node, whether the account is an owner or admin of an organization (who approves its upgrades).
+`GET /auth/me`, private releases in `GET /packages` and the updates page read root's mirror of each organization on every node, one that holds a copy included.
+The mirror trails the tenant group, so each of these listings can briefly trail a membership change: a member just added may not see the organization listed yet, and a member just removed may still see its apps.
+Opening one of those apps is relayed to a holder and judged fresh, so a removed member cannot use what a listing still shows.
+The lag was measured in one process only (a five-node in-process cluster), so no figure is given here.
+Regressions: `a_listing_through_a_node_without_a_copy_trails_a_membership_change_by_the_mirrors_lag` (`GET /apps`),
+`the_accounts_apps_through_a_node_without_a_copy_trail_a_removal_a_holder_sees_at_once` (`GET /auth/apps`) and
+`three_listings_read_roots_mirror_on_a_holder_too` (`GET /auth/me`, `GET /packages` and the updates page).
 
 ### Read-your-writes across nodes
 
