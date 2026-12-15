@@ -476,7 +476,7 @@ organization value). Admins and team leads hold them all where they manage.
 | `1 << 1` | `INVITE_MEMBERS` | Minting an invite (org-wide, or on each team it names, where a team's default capabilities count) |
 | `1 << 2` | `JOIN_OPEN_TEAMS` | Inheritance into open teams (granted by default) |
 | `1 << 3` | `MANAGE_MEMBERS` | Adding non-lead rows and setting capabilities in a team: below admin, only a team the holder sees, and only capabilities the holder has organization-wide |
-| `1 << 4` | `MANAGE_PACKAGE` | Approving the organization's outbound hosts (org-wide only). Upgrading its apps and its upgrade runs are its owner's and admins' alone ([App upgrades](/protocol/governance/#app-upgrades)) |
+| `1 << 4` | `MANAGE_PACKAGE` (once `MANAGE_APPLICATION`, still accepted by the SDKs) | Approving the organization's outbound hosts (org-wide only). Upgrading its apps and its upgrade runs are its owner's and admins' alone ([App upgrades](/protocol/governance/#app-upgrades)) |
 | `1 << 5` | `CREATE_TEAM` | Creating a top-level team (or moving one to the top) without being an admin |
 | `1 << 6` | `DELETE_TEAM` | Deleting a team one does not manage |
 | `1 << 7` | `MANAGE_VISIBILITY` | Switching a team between open and restricted |

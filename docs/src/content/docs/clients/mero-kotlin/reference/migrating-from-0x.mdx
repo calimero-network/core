@@ -22,7 +22,7 @@ Calimero 1.0 is a different node: no `/admin-api`, `/jsonrpc`, `/ws`, `/sse`, me
 
 ## App-facing breaks
 
-The app layer takes the 1.0 words. Rename these in code that used the 0.x names:
+The app layer takes the 1.0 words. The 0.x names still work as deprecated aliases (`@Deprecated`, Swift `@available(*, deprecated)`), so rename these at your pace:
 
 | 0.x | Now |
 |---|---|
@@ -37,8 +37,8 @@ The app layer takes the 1.0 words. Rename these in code that used the 0.x names:
 | `listContexts`, `listContextEntries`, `createContext`, `createServiceContext`, `joinContext`, `removeContext`, `setContextName`, `contextMetadata` | `listInstances`, `listInstanceEntries`, `createInstance`, `createServiceInstance`, `joinInstance`, `removeInstance`, `setInstanceName`, `instanceMetadata` |
 | parameters and fields `namespaceId`, `contextId`, `contextIds` | `orgId`, `instanceId`, `instanceIds` |
 
-An invite link carries `{"invitation":"inv_…","orgId":"<org>","instanceId"?,"name"?}`; links with the
-0.x keys `namespaceId` and `contextId`, and the aliases the 0.x names had, are no longer read.
+An invite link carries `{"invitation":"inv_…","orgId":"<org>","instanceId"?,"name"?}`. Links and
+persisted invitations with the 0.x keys `namespaceId` and `contextId` are still read.
 
 Other changes:
 
@@ -50,7 +50,7 @@ Other changes:
 - `signIn(context)` opens the passkey sheet (an Activity); `signUp(context, name)` and
   `signIn(passkey)` / `signUp(passkey, name)` are new.
 - `createInvitation` returns, and `joinOrganization` takes, an `OrgInvitation` (it was
-  `SignedGroupOpenInvitation`, now gone).
+  `SignedGroupOpenInvitation`).
 - `GovernanceMemberRole` moved to `com.calimero.mero.app`.
 - `NoRelayException` / `NoRelayContextContract` → `SignedOutException` /
   `SignedOutInstanceContract`.
