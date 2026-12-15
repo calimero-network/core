@@ -791,6 +791,9 @@ fn unix_now() -> u64 {
 /// Enforce the signed release policy's measurement and TCB-status allowlists
 /// against a verified KMS quote.
 ///
+/// The TCB status list must be `["uptodate"]` unless the release acknowledges
+/// a TCB recovery.
+///
 /// Defense in depth: the policy parser already refuses empty allowlists, but
 /// they are checked again here so a policy built any other way cannot pass a
 /// KMS with a register unchecked. A missing TCB status is tolerated only for a
@@ -807,6 +810,15 @@ fn enforce_attestation_policy(
         "policy.allowed_tcb_statuses",
         &policy.allowed_tcb_statuses,
     )?;
+    if !policy.tcb_recovery_acknowledged
+        && policy.allowed_tcb_statuses.iter().any(|s| s != "uptodate")
+    {
+        bail!(
+            "release policy allows TCB statuses {:?} without a tcb_recovery_acknowledged; \
+             only [\"uptodate\"] is accepted otherwise",
+            policy.allowed_tcb_statuses
+        );
+    }
     for (field_name, values) in [
         ("policy.allowed_mrtd", &policy.allowed_mrtd),
         ("policy.allowed_rtmr0", &policy.allowed_rtmr0),
@@ -2275,6 +2287,7 @@ mod tests {
         let body = &verification_result.quote.body;
         KmsAttestationPolicy {
             allowed_tcb_statuses,
+            tcb_recovery_acknowledged: true,
             allowed_mrtd,
             allowed_rtmr0: vec![normalize_attestation_measurement(&body.rtmr0)],
             allowed_rtmr1: vec![normalize_attestation_measurement(&body.rtmr1)],
@@ -2398,6 +2411,62 @@ mod tests {
 
         assert!(enforce_release_policy(&policy, &verification_result, true).is_ok());
         assert!(enforce_release_policy(&policy, &verification_result, false).is_err());
+    }
+
+    fn real_uptodate_result_and_policy(
+        statuses: &[&str],
+        acknowledged: bool,
+    ) -> (VerificationResult, KmsAttestationPolicy) {
+        let mut result = make_mock_verification_result();
+        result.tcb_status = Some("UpToDate".to_owned());
+        result.tcb_evaluation_data_number = Some(DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER);
+        let mrtd = normalize_attestation_measurement(&result.quote.body.mrtd);
+        let mut policy = make_release_policy(
+            &result,
+            statuses.iter().map(|s| (*s).to_owned()).collect(),
+            vec![mrtd],
+        );
+        policy.tcb_recovery_acknowledged = acknowledged;
+        (result, policy)
+    }
+
+    #[test]
+    #[cfg(feature = "mock-attestation")]
+    fn a_release_allowing_only_uptodate_is_accepted() {
+        let (result, policy) = real_uptodate_result_and_policy(&["uptodate"], false);
+        enforce_release_policy(&policy, &result, false)
+            .expect("uptodate alone needs no acknowledgement");
+    }
+
+    #[test]
+    #[cfg(feature = "mock-attestation")]
+    fn a_release_allowing_outofdate_without_acknowledgement_is_refused() {
+        let (result, policy) = real_uptodate_result_and_policy(&["uptodate", "outofdate"], false);
+        let err = enforce_release_policy(&policy, &result, false)
+            .expect_err("a wider list needs the acknowledgement")
+            .to_string();
+        assert!(err.contains("acknowledg"), "{err}");
+    }
+
+    #[test]
+    #[cfg(feature = "mock-attestation")]
+    fn a_release_allowing_outofdate_with_acknowledgement_is_accepted() {
+        let (mut result, policy) =
+            real_uptodate_result_and_policy(&["uptodate", "outofdate"], true);
+        enforce_release_policy(&policy, &result, false).expect("acknowledged recovery release");
+        result.tcb_status = Some("OutOfDate".to_owned());
+        enforce_release_policy(&policy, &result, false).expect("and it admits an OutOfDate KMS");
+    }
+
+    #[test]
+    #[cfg(feature = "mock-attestation")]
+    fn an_outofdate_kms_is_refused_under_the_default_list() {
+        let (mut result, policy) = real_uptodate_result_and_policy(&["uptodate"], false);
+        result.tcb_status = Some("OutOfDate".to_owned());
+        let err = enforce_release_policy(&policy, &result, false)
+            .expect_err("OutOfDate under uptodate only")
+            .to_string();
+        assert!(err.contains("not allowed"), "{err}");
     }
 
     /// A real KMS quote is held to the same floor on Intel's TCB evaluation
@@ -2549,6 +2618,7 @@ mod tests {
     fn pinning_release_policy() -> KmsAttestationPolicy {
         KmsAttestationPolicy {
             allowed_tcb_statuses: vec!["uptodate".to_owned()],
+            tcb_recovery_acknowledged: false,
             allowed_mrtd: vec!["aa".repeat(48)],
             allowed_rtmr0: vec!["bb".repeat(48)],
             allowed_rtmr1: vec!["cc".repeat(48)],
