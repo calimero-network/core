@@ -11,8 +11,8 @@
 #
 # Steps: read the pinned release (a `hard-cutover:` line reports the cutover and stops, and
 # is an error once compat.yaml names a baseline unless the line moves the major; a pin behind
-# the newest tag is a warning, and an error with PIN_BEHIND_FATAL=true, which the workflow sets
-# on the release-cut PR);
+# the newest tag, or a cutover pin whose cut is published, is a warning, and an error with
+# PIN_BEHIND_FATAL=true, which the workflow sets on the release-cut PR);
 # fetch its merod, meroctl (and mero-sign, for a release that shipped it) and kv fixture (scripts/fetch-release.sh) and build
 # its compute fixture from its tag (scripts/build-release-fixtures.sh); build this tree's
 # merod and meroctl, and kv with that meroctl (signed as kv 2.0.0, the app upgrade) and the compute
@@ -78,9 +78,15 @@ print("behind" if newest and pin and key(newest) > pin else "")' "$pinned" ||
 
 case "$FROM" in
   hard-cutover:*)
-    # A cutover pin is reported until the cut that carries it is published, and is refused
-    # once compat.yaml names a baseline unless the line moves the major.
-    python3 -I scripts/release/compat.py --compat "$COMPAT_FILE" cutover-pin --newest "$newest"
+    # A cutover pin is refused once compat.yaml names a baseline unless the line moves the
+    # major. Once the cut that carries it is published it is due to move to a version: a
+    # warning, and an error on the release-cut PR (PIN_BEHIND_FATAL=true), as a pin behind
+    # the newest tag is, so every PR is not red between a cut's tag and its pin PR.
+    if [ "${PIN_BEHIND_FATAL:-}" = true ]; then
+      python3 -I scripts/release/compat.py --compat "$COMPAT_FILE" cutover-pin --newest "$newest" --published-fatal
+    else
+      python3 -I scripts/release/compat.py --compat "$COMPAT_FILE" cutover-pin --newest "$newest"
+    fi
     msg="The upgrade path is not run: $PIN_FILE declares ${FROM}. Existing clusters are recreated, not rolled; the next release puts a version back."
     echo "::warning::$msg"
     echo "$msg" >>"$SUMMARY"

@@ -16,10 +16,12 @@
         Which part of the version this line moves from `baseline`: major, or `minor
         or patch` (the branch decides: a freeze moves the minor, a hotfix the patch).
 
-    compat.py cutover-pin [--newest TAG]
+    compat.py cutover-pin [--newest TAG] [--published-fatal]
         Exit 1 when a `hard-cutover:` pin in .github/upgrade-from is refused: `baseline`
-        is set and this line does not move the major, or TAG (the newest published
-        version) is the cut that carries the newest hard-cutover break or later.
+        is set and this line does not move the major. When TAG (the newest published
+        version) is the cut that carries the newest hard-cutover break or later, the pin
+        is due to move to a version: a warning, and exit 1 with --published-fatal (the
+        release-cut PR), so every PR is not red between a cut's tag and its pin PR.
 
     compat.py cutovers FROM TO
         The hard-cutover breaks a move from build FROM to build TO crosses, one per
@@ -141,18 +143,27 @@ def part(data: dict) -> str:
     return "major" if after else "minor or patch"
 
 
-def cutover_pin_problems(data: dict, newest: str) -> list[str]:
-    """Why a `hard-cutover:` pin is refused: a baseline and no major move, or the cut that carries the break already published."""
-    problems = []
+def baseline_pin_problems(data: dict) -> list[str]:
+    """Why a `hard-cutover:` pin is refused: a baseline and no major move."""
     if data["baseline"] is not None and part(data) != "major":
-        problems.append(
+        return [
             f"a hard-cutover pin is refused after baseline {data['baseline']} unless the line moves the major: "
             "roll in place from a release, or declare the break and move the major"
-        )
+        ]
+    return []
+
+
+def published_pin_problems(data: dict, newest: str) -> list[str]:
+    """Why a `hard-cutover:` pin is due to move: the cut that carries the break is already published."""
     cuts = [b["since"] for b in data["breaks"] if b["kind"] == "hard-cutover"]
     if newest and cuts and key(newest) >= key(latest := max(cuts, key=key)):
-        problems.append(f"{newest} is published and carries the cutover since {latest}: pin a version (RELEASING.md, \"The upgrade path pin\")")
-    return problems
+        return [f"{newest} is published and carries the cutover since {latest}: pin a version (RELEASING.md, \"The upgrade path pin\")"]
+    return []
+
+
+def cutover_pin_problems(data: dict, newest: str) -> list[str]:
+    """Every reason a `hard-cutover:` pin is refused or due to move."""
+    return baseline_pin_problems(data) + published_pin_problems(data, newest)
 
 
 def check(data: dict, upgrade_from: str, workspace: str) -> list[str]:
@@ -202,6 +213,11 @@ def main(argv: list[str]) -> int:
     sub.add_parser("part")
     pin = sub.add_parser("cutover-pin")
     pin.add_argument("--newest", default="", help="the newest published version tag")
+    pin.add_argument(
+        "--published-fatal",
+        action="store_true",
+        help="a pin whose cut is published is an error, not a warning (the release-cut PR)",
+    )
     for name in ("cutovers", "notes"):
         p = sub.add_parser(name)
         p.add_argument("start")
@@ -226,7 +242,13 @@ def main(argv: list[str]) -> int:
             print(part(data))
             return 0
         if args.cmd == "cutover-pin":
-            problems = cutover_pin_problems(data, args.newest)
+            problems = baseline_pin_problems(data)
+            due = published_pin_problems(data, args.newest)
+            if args.published_fatal:
+                problems += due
+            else:
+                for p in due:
+                    print(f"::warning file=.github/upgrade-from::{p}")
             for p in problems:
                 print(f"::error file=.github/upgrade-from::{p}")
             return 1 if problems else 0
