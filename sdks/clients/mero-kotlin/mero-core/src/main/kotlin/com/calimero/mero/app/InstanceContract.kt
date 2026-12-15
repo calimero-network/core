@@ -143,3 +143,18 @@ class BoundInstanceContract(
         }
     }
 }
+
+@Deprecated("renamed InstanceContract", ReplaceWith("InstanceContract"))
+typealias ContextContract = InstanceContract
+
+@Deprecated("renamed CloudInstanceContract", ReplaceWith("CloudInstanceContract"))
+typealias CloudContextContract = CloudInstanceContract
+
+@Deprecated("renamed BoundInstanceContract", ReplaceWith("BoundInstanceContract"))
+typealias BoundContextContract = BoundInstanceContract
+
+@Deprecated("renamed InstanceContractCalling", ReplaceWith("InstanceContractCalling"))
+typealias ContextContractCalling = InstanceContractCalling
+
+@Deprecated("renamed SignedOutInstanceContract", ReplaceWith("SignedOutInstanceContract"))
+val SignedOutContextContract: InstanceContract = SignedOutInstanceContract

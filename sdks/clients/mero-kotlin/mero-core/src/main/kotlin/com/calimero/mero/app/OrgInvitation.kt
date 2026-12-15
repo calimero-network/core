@@ -19,7 +19,8 @@ import kotlinx.serialization.json.put
  * ```
  *
  * `invitation` is the token string, which is all `POST /invites/{token}/redeem` needs. [decode]
- * refuses a payload where it is an object.
+ * refuses a payload where it is an object, and reads the keys `namespaceId` and `contextId` that
+ * 0.x links carried in place of `orgId` and `instanceId`.
  */
 data class OrgInvitation(
     /** The organization it opens. */
@@ -31,6 +32,12 @@ data class OrgInvitation(
     /** The organization's name, for the confirmation dialog. Unsigned: a hint only. */
     val name: String? = null,
 ) {
+    @Deprecated("renamed orgId", ReplaceWith("orgId"))
+    val namespaceId: String get() = orgId
+
+    @Deprecated("renamed instanceId", ReplaceWith("instanceId"))
+    val contextId: String? get() = instanceId
+
     /** The payload as JSON. */
     fun toJson(): JsonObject =
         buildJsonObject {
@@ -71,8 +78,9 @@ data class OrgInvitation(
 
             fun s(key: String) = (o[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
             val token = s("invitation")?.takeIf { it.isNotBlank() } ?: return null
-            val org = s("orgId")?.takeIf { it.isNotBlank() } ?: return null
-            return OrgInvitation(org, token, s("instanceId"), s("name"))
+            // 0.x links and persisted invitations carry namespaceId and contextId.
+            val org = (s("orgId") ?: s("namespaceId"))?.takeIf { it.isNotBlank() } ?: return null
+            return OrgInvitation(org, token, s("instanceId") ?: s("contextId"), s("name"))
         }
     }
 }
