@@ -243,7 +243,7 @@ class ClusterAppTest {
                 "1.0.1",
                 alice.apps
                     .list(`package` = pkg)
-                    .apps
+                    .items
                     .first { it.appId == app }
                     .version,
             )
@@ -275,7 +275,7 @@ class ClusterAppTest {
             val (alice, pk) = person(0, "alice-origins")
             val pkg = "com.mero-kotlin.origins${Cluster.run}"
             alice.packages.upload(body = signedMpk(pkg, "1.0.0", variant(Cluster.kvRaw, "origins${Cluster.run}"), Publisher()))
-            assertEquals(emptyList<Any>(), alice.packages.originsList(`package` = pkg).origins)
+            assertEquals(emptyList<Any>(), alice.packages.originsList(`package` = pkg).items)
             val site = "https://chat${Cluster.run}.mero-kotlin.test"
             refused<ConfirmRequired> { alice.packages.originsAdd(`package` = pkg, origin = site) }
             val added = alice.packages.originsAdd(`package` = pkg, origin = site, passkey = pk)

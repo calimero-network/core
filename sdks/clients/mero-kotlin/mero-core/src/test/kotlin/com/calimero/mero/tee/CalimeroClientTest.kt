@@ -1464,7 +1464,7 @@ class CalimeroClientTest {
                 "x.example",
                 client.packages
                     .originsList(`package` = "com.x")
-                    .origins
+                    .items
                     .single()
                     .rpId,
             )

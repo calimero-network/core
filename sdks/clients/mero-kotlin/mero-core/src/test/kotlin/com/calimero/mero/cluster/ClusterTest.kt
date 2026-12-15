@@ -298,14 +298,14 @@ class ClusterTest {
             val org = alice.orgs.create(name = "Lockout Co").orgId
             bob.orgs.inviteRedeem(token = alice.orgs.inviteCreate(org = org, role = OrgRole.MEMBER, passkey = alicePk).token)
             val bobId = bob.auth.me().accountId
-            val members = alice.orgs.members(org = org, detail = OrganizationsApi.DetailOrgMembers.SECURITY).members
+            val members = alice.orgs.members(org = org, detail = OrganizationsApi.DetailOrgMembers.SECURITY).items
             assertEquals(2, members.size)
             assertEquals(403, refused<CalimeroError> { bob.orgs.members(org = org, detail = OrganizationsApi.DetailOrgMembers.SECURITY) }.status)
             alice.orgs.removeMember(org = org, account = bobId, passkey = alicePk)
             assertTrue(
                 alice.orgs
                     .members(org = org, detail = OrganizationsApi.DetailOrgMembers.SECURITY)
-                    .members
+                    .items
                     .none { it.account == bobId },
             )
         }
