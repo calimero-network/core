@@ -352,16 +352,16 @@ The rules are in [the compatibility page](docs/src/content/docs/operate/compatib
 - A hard cutover ships only in a major release once 1.0.0 is promoted.
   `compat.py check` refuses a break after `baseline` on a version that does not move the major, and `scripts/check-api-compat.py` refuses a new `[[cutover]]` entry there.
   A `[[cutover]]` allows a removal after the baseline only if its `since` is after the baseline, so the entries from the release candidates allow nothing.
-  Only a release cut may change `baseline`.
+  `baseline` is set once, from `null`, by any pull request; after that only a release cut changes it.
 - A route, or a `.nest(...)`, under a version prefix (`/v1/...`) is refused by `scripts/check-api-compat.py`.
-- A new or edited `[[deprecated]]` entry carries the day of the change as its `date`, so the 90 days cannot be backdated.
+- A new or edited `[[deprecated]]` entry is dated the day of the change or up to 7 days before (CI re-dates a PR's merge commit), so the 90 days cannot be backdated far.
 - `Upgrade path` warns on a pin behind the newest published tag, and fails a release cut, as a pull request or a merge-queue entry, until the pin names it.
   A cut is a change titled `chore(release): cut ...`, or one that moves `Cargo.toml` to a version with no GitHub Release (`scripts/is-release-cut.sh`, shared with `E2E`); the workflow passes the verdict as `PIN_BEHIND_FATAL`.
   An upgrade that loses data fails on any PR.
 - `Upgrade path` fails on a `hard-cutover:` pin once `compat.yaml` names a `baseline` (unless that line moves the major), and on one whose cut is already published (the pin must put a version back).
 
 Promoting 1.0.0 is a dispatch of `release.yml` with no pull request, so nothing sets `baseline` for it.
-Until a pull request does, `Upgrade path` fails every PR once 1.0.0 is the newest tag (`compat.py baseline`): the first change after the promotion sets `baseline: "1.0.0"`.
+Until a pull request does, `Upgrade path` warns on every PR once 1.0.0 is the newest tag, and fails a release cut (`compat.py baseline`): the first change after the promotion sets `baseline: "1.0.0"`, which any pull request may do.
 The cut that promotes 1.0.0 turns the rules above on:
 
 1. Fill `upgrade_from` with every build production clusters run.

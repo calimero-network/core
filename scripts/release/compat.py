@@ -25,10 +25,10 @@
         The hard-cutover breaks a move from build FROM to build TO crosses, one per
         line. Exit 4 when there is at least one (a flag day), 0 when there is none.
 
-    compat.py baseline [--newest TAG]
-        Exit 1 when TAG (the newest published version) is a final release from 1.0.0 on and
+    compat.py baseline [--newest TAG] [--fatal]
+        Warn when TAG (the newest published version) is a final release from 1.0.0 on and
         `baseline` is still null: promoting 1.0.0 does not set it, so the major-only rules
-        would stay off.
+        would stay off. With --fatal (the release-cut PR) it exits 1.
 
     compat.py notes FROM TO
         The breaks of every kind in (FROM, TO], as Markdown for a promotion PR.
@@ -214,6 +214,7 @@ def main(argv: list[str]) -> int:
     sub.add_parser("part")
     base = sub.add_parser("baseline")
     base.add_argument("--newest", default="", help="the newest published version tag")
+    base.add_argument("--fatal", action="store_true", help="an error, not a warning (the release-cut PR)")
     pin = sub.add_parser("cutover-pin")
     pin.add_argument("--newest", default="", help="the newest published version tag")
     for name in ("cutovers", "notes"):
@@ -239,8 +240,8 @@ def main(argv: list[str]) -> int:
         if args.cmd == "baseline":
             problems = baseline_unset_problems(data, args.newest)
             for p in problems:
-                print(f"::error file=compat.yaml::{p}")
-            return 1 if problems else 0
+                print(f"::{'error' if args.fatal else 'warning'} file=compat.yaml::{p}")
+            return 1 if problems and args.fatal else 0
         if args.cmd == "part":
             print(part(data))
             return 0

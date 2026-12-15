@@ -119,12 +119,17 @@ GH2="$ROOT/gh2/calimero-network/core.git"
 git init -q --bare "$GH2"
 git -C "$ROOT/src" -c tag.gpgsign=false tag 1.0.0
 git -C "$ROOT/src" push -q "$GH2" --tags
-promoted() { run "$1" "$2" GIT_CONFIG_KEY_0="url.$ROOT/gh2/.insteadOf" PATH="$ROOT/bin:$PATH"; }
+promoted() { run "$1" "$2" GIT_CONFIG_KEY_0="url.$ROOT/gh2/.insteadOf" PATH="$ROOT/bin:$PATH" "${@:3}"; }
 
 promoted "1.0.0" "$ROOT/before.yaml"
+grep -q "::warning.*compat.yaml has no baseline" "$ROOT/out" && ! grep -q "::error.*has no baseline" "$ROOT/out" &&
+  grep -q "could not be downloaded" "$ROOT/out"
+check "a published 1.0.0 with no baseline warns on an ordinary PR and goes on" $?
+
+promoted "1.0.0" "$ROOT/before.yaml" PIN_BEHIND_FATAL=true
 rc=$?
-[ "$rc" -eq 1 ] && grep -q "compat.yaml has no baseline" "$ROOT/out" && ! grep -q "fetch-release" "$ROOT/out"
-check "a published 1.0.0 with no baseline fails every PR" $?
+[ "$rc" -eq 1 ] && grep -q "::error.*compat.yaml has no baseline" "$ROOT/out" && ! grep -q "fetch-release" "$ROOT/out"
+check "a published 1.0.0 with no baseline fails the release-cut PR" $?
 
 promoted "1.0.0" "$ROOT/minor.yaml"
 grep -q "could not be downloaded" "$ROOT/out" && ! grep -q "has no baseline" "$ROOT/out"

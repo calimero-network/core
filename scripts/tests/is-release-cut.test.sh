@@ -48,5 +48,12 @@ grep -qF 'SUBJECT: ${{ github.event.pull_request.title || github.event.merge_gro
   "$REPO_DIR/.github/workflows/ci-checks.yml"
 check "ci-checks.yml reads the cut subject of a pull request and of a queue entry" $?
 
+# A missing or crashing script must read as a cut (the stricter reading) in both workflows;
+# the fallback is workflow text, so it is pinned here.
+for wf in ci-checks e2e; do
+  grep -qF 'scripts/is-release-cut.sh || echo true' "$REPO_DIR/.github/workflows/$wf.yml"
+  check "$wf.yml counts a crash of the cut detection as a cut" $?
+done
+
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

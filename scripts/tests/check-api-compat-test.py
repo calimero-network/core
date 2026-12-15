@@ -271,6 +271,14 @@ case(
     [p.split(":")[0] for p in c.compare(tree(), tree(deprecations=DEPRECATED), removed_on=datetime.date(2026, 3, 1))],
     [c.DEPRECATIONS],
 )
+DAY = datetime.date(2026, 3, 1)
+for days, want in ((0, []), (7, []), (8, [c.DEPRECATIONS]), (-1, [c.DEPRECATIONS])):
+    day = (DAY - datetime.timedelta(days=days)).isoformat()
+    case(
+        f"a new deprecation dated {days} days before the change: {'passes' if not want else 'refused'}",
+        [p.split(":")[0] for p in c.compare(tree(), tree(deprecations=DEPRECATED.replace("2026-01-01", day)), removed_on=DAY)],
+        want,
+    )
 case(
     "a new deprecation dated the day of the change passes",
     c.compare(tree(), tree(deprecations=DEPRECATED), removed_on=datetime.date(2026, 1, 1)),
@@ -293,12 +301,18 @@ case(
     [p.split(":")[0] for p in c.compare(tree(**AFTER), tree(baseline=None, version="1.1.0"))],
     ["compat.yaml's baseline changed"],
 )
+case("the first baseline may be set by any change", c.compare(tree(), tree(baseline="1.0.0")), [])
 case(
-    "setting the baseline is refused outside a release cut",
-    [p.split(":")[0] for p in c.compare(tree(), tree(baseline="1.0.0"))],
+    "a baseline that is no final version is refused outside a release cut",
+    [p.split(":")[0] for p in c.compare(tree(), tree(baseline="1.0.0-rc.1"))],
     ["compat.yaml's baseline changed"],
 )
-case("a release cut may set the baseline", c.compare(tree(), tree(baseline="1.0.0"), release_cut=True), [])
+case(
+    "moving a baseline that is set is refused outside a release cut",
+    [p.split(":")[0] for p in c.compare(tree(**AFTER), tree(baseline="2.0.0", version="1.1.0"))],
+    ["compat.yaml's baseline changed"],
+)
+case("a release cut may move the baseline", c.compare(tree(**AFTER), tree(baseline="2.0.0", version="1.1.0"), release_cut=True), [])
 case(
     "clearing the baseline and adding a cutover in one change is refused",
     len(c.compare(tree(**AFTER), tree(api=CUT_API, deprecations=CUTOVER, baseline=None, version="1.1.0"))) >= 1,

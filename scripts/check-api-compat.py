@@ -56,6 +56,7 @@ COMPAT = "compat.yaml"
 # A deprecated route or field stays at least this many releases and this many days, whichever is longer.
 MIN_DEPRECATION_RELEASES = 3
 MIN_DEPRECATION_DAYS = 90
+DATE_SLACK_DAYS = 7  # a new entry's date may precede the change by this much: CI re-dates its merge commit
 
 METHODS = ("get", "post", "put", "delete", "patch")
 METHOD_RE = re.compile(r"\b(" + "|".join(METHODS) + r")\s*\(")
@@ -403,9 +404,12 @@ def baseline_problems(base: Tree, head: Tree, current: str, release_cut: bool) -
     """The baseline is the base's: only a release cut sets it. Against it, a version below its
     major is wrong, and one in its major takes no new cutover."""
     baseline, problems = baseline_of(base), []
-    if baseline_of(head) != baseline and not release_cut:
+    new = baseline_of(head)
+    first = baseline is None and new is not None and re.fullmatch(r"\d+\.\d+\.\d+", new)
+    if new != baseline and not release_cut and not first:
         problems.append(
-            f"compat.yaml's baseline changed: it was {baseline} and is {baseline_of(head)}; only a release cut sets it (RELEASING.md)"
+            f"compat.yaml's baseline changed: it was {baseline} and is {new}; once set, "
+            "only a release cut changes it (RELEASING.md)"
         )
     now, then = version_key(current), version_key(baseline) if baseline else None
     if then is None or now is None:
@@ -420,13 +424,13 @@ def baseline_problems(base: Tree, head: Tree, current: str, release_cut: bool) -
 
 
 def dated_today_problems(base: Tree, head: Tree, day: datetime.date) -> list[str]:
-    """A new or edited deprecation carries the day of the change, so its days cannot be backdated."""
+    """A new or edited deprecation is dated within DATE_SLACK_DAYS before the change, so its days cannot be backdated."""
     old = load_entries(base.read(DEPRECATIONS))[0]
     return [
         f"{DEPRECATIONS}: deprecated {(d.get('route') or d.get('field'))!r}: `date` is {d.get('date')}, "
-        f"and a new or edited entry carries the day of the change, {day}"
+        f"and a new or edited entry is dated the day of the change ({day}) or up to {DATE_SLACK_DAYS} days before"
         for d in load_entries(head.read(DEPRECATIONS))[0]
-        if d not in old and d.get("date") != day
+        if d not in old and not (type(d.get("date")) is datetime.date and 0 <= (day - d["date"]).days <= DATE_SLACK_DAYS)
     ]
 
 
