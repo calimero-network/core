@@ -1,6 +1,8 @@
 package com.calimero.mero.agentgate
 
 import com.calimero.mero.crypto.Hex
+import com.calimero.mero.tee.DcapVerifiedReport
+import com.calimero.mero.tee.DcapVerify
 import com.calimero.mero.tee.TeeFixtures
 import com.calimero.mero.tee.TeeFixtures.AT
 import com.calimero.mero.tee.TeeFixtures.COLLATERAL
@@ -14,6 +16,7 @@ import com.calimero.mero.tee.assertRefuses
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -56,24 +59,36 @@ class AgentPolicyTest {
     }
 
     @Test
-    fun `refuses a TCB status the policy does not allow`() {
-        val other = if (SAMPLE.status == "OutOfDate") "UpToDate" else "OutOfDate"
-        val acknowledged = policy().copy(allowedTcbStatuses = listOf(other), tcbRecoveryAcknowledged = true)
-        assertRefuses("TCB status") { runBlocking { verifier(acknowledged).verify(args) } }
+    fun `refuses a quote whose TCB status the policy does not list`() {
+        val outOfDate =
+            DcapVerify { quote, collateral, nowSecs ->
+                val genuine = GENUINE.verify(quote, collateral, nowSecs)
+                DcapVerifiedReport("OutOfDate", genuine.advisoryIds, genuine.report)
+            }
+        val strict = agentQuoteVerifier(policy(), fetchCollateral = { CURRENT }, dcapVerify = outOfDate, now = { AT })
+        assertRefuses("TCB status") { runBlocking { strict.verify(args) } }
     }
 
     @Test
     fun `refuses a wider TCB list without the acknowledgement, and accepts it with`() {
         val wider = policy().copy(allowedTcbStatuses = listOf("uptodate", "outofdate"))
-        assertRefuses("tcb_recovery_acknowledged") { verifier(wider) }
-        verifier(wider.copy(tcbRecoveryAcknowledged = true))
+        assertRefuses("tcb_recovery_ack") { verifier(wider) }
+        assertRefuses("tcb_recovery_ack") { verifier(wider.copy(tcbRecoveryAck = "   ")) }
+        verifier(wider.copy(tcbRecoveryAck = "tcb recovery"))
+    }
+
+    @Test
+    fun `never accepts another status or a list without uptodate, even acknowledged`() {
+        for (list in listOf(listOf("uptodate", "outofdate", "revoked"), listOf("uptodate", "swhardeningneeded"), listOf("outofdate"))) {
+            assertRefuses("tcb_recovery_ack") { verifier(policy().copy(allowedTcbStatuses = list, tcbRecoveryAck = "tcb recovery")) }
+        }
     }
 
     @Test
     fun `reads the acknowledgement from the policy's JSON`() {
-        val json = """{"allowed_tcb_statuses":["uptodate","outofdate"],"tcb_recovery_acknowledged":true}"""
+        val json = """{"allowed_tcb_statuses":["uptodate","outofdate"],"tcb_recovery_ack":"tcb recovery"}"""
         val read = AgentPolicy.fromJson(Json.parseToJsonElement(json) as JsonObject)
-        assertTrue(read.tcbRecoveryAcknowledged)
+        assertEquals("tcb recovery", read.tcbRecoveryAck)
     }
 
     @Test
@@ -83,8 +98,8 @@ class AgentPolicyTest {
 
     @Test
     fun `refuses a status no DCAP verifier reports`() {
-        assertRefuses("unknown TCB status") {
-            verifier(policy().copy(allowedTcbStatuses = listOf("Fine"), tcbRecoveryAcknowledged = true))
+        assertRefuses("tcb_recovery_ack") {
+            verifier(policy().copy(allowedTcbStatuses = listOf("uptodate", "Fine"), tcbRecoveryAck = "tcb recovery"))
         }
     }
 

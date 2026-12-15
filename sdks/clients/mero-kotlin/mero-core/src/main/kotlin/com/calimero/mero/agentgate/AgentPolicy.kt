@@ -16,7 +16,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
 
 /*
@@ -46,8 +45,8 @@ data class AgentPolicy(
     /** The mero-kms release it belongs to. */
     val version: String? = null,
     val allowedTcbStatuses: List<String>,
-    /** The release names a TCB recovery, so [allowedTcbStatuses] may exceed `["uptodate"]`. */
-    val tcbRecoveryAcknowledged: Boolean = false,
+    /** A reason, set by an emergency TCB recovery release: [allowedTcbStatuses] may add `outofdate`. */
+    val tcbRecoveryAck: String? = null,
     val allowedMrtd: List<String>,
     val allowedRtmr0: List<String>,
     val allowedRtmr1: List<String>,
@@ -66,7 +65,7 @@ data class AgentPolicy(
                 profile = text("profile"),
                 version = text("version"),
                 allowedTcbStatuses = list("allowed_tcb_statuses"),
-                tcbRecoveryAcknowledged = (o["tcb_recovery_acknowledged"] as? JsonPrimitive)?.booleanOrNull == true,
+                tcbRecoveryAck = text("tcb_recovery_ack"),
                 allowedMrtd = list("allowed_mrtd"),
                 allowedRtmr0 = list("allowed_rtmr0"),
                 allowedRtmr1 = list("allowed_rtmr1"),
@@ -141,10 +140,13 @@ private fun checkLists(policy: AgentPolicy) {
 }
 
 private fun checkTcbRecovery(policy: AgentPolicy) {
-    if (!policy.tcbRecoveryAcknowledged && policy.allowedTcbStatuses.any { !it.trim().equals("uptodate", ignoreCase = true) }) {
+    val listed = policy.allowedTcbStatuses.map { it.trim().lowercase() }.toSet()
+    val acknowledged = !policy.tcbRecoveryAck.isNullOrBlank()
+    val known = listed.all { it == "uptodate" || it == "outofdate" }
+    if ("uptodate" !in listed || !known || ("outofdate" in listed && !acknowledged)) {
         throw TeeTrustException(
-            "The agent policy allows TCB statuses ${policy.allowedTcbStatuses} without tcb_recovery_acknowledged; " +
-                "only [\"uptodate\"] is accepted otherwise",
+            "The agent policy allows TCB statuses ${policy.allowedTcbStatuses}; only [\"uptodate\"], or with a " +
+                "tcb_recovery_ack [\"uptodate\", \"outofdate\"], is accepted",
         )
     }
 }
