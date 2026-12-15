@@ -290,23 +290,14 @@ describe('trustedMeasurementsFromReleases', () => {
     tag: string,
     rtmr3: string,
     statuses = ['uptodate', 'outofdate'],
-    acknowledged = statuses.some((status) => status !== 'uptodate'),
+    ack: string | null = statuses.includes('outofdate') ? 'tcb recovery' : null,
   ): PublishedMrtds => ({
     role: 'node',
     tag,
+    ...(ack === null ? {} : { tcb_recovery_ack: ack }),
     profiles: {
-      'locked-read-only': {
-        ...IMAGE,
-        rtmr3,
-        allowed_tcb_statuses: statuses,
-        tcb_recovery_acknowledged: acknowledged,
-      },
-      debug: {
-        ...IMAGE,
-        rtmr3: 'dd'.repeat(48),
-        allowed_tcb_statuses: statuses,
-        tcb_recovery_acknowledged: acknowledged,
-      },
+      'locked-read-only': { ...IMAGE, rtmr3, allowed_tcb_statuses: statuses },
+      debug: { ...IMAGE, rtmr3: 'dd'.repeat(48), allowed_tcb_statuses: statuses },
     },
   });
 
@@ -315,7 +306,7 @@ describe('trustedMeasurementsFromReleases', () => {
       profile: 'locked-read-only',
     });
     expect(only.allowedTcbStatuses).toEqual(['UpToDate']);
-    const recovery = trustedMeasurementsFromReleases([release('2.3.78', IMAGE.rtmr3, ['uptodate', 'outofdate'], true)], {
+    const recovery = trustedMeasurementsFromReleases([release('2.3.78', IMAGE.rtmr3, ['uptodate', 'outofdate'], 'tcb recovery')], {
       profile: 'locked-read-only',
     });
     expect(recovery.allowedTcbStatuses).toEqual(['UpToDate', 'OutOfDate']);
@@ -323,10 +314,10 @@ describe('trustedMeasurementsFromReleases', () => {
 
   it('refuses a wider TCB list the release does not acknowledge', () => {
     expect(() =>
-      trustedMeasurementsFromReleases([release('2.3.78', IMAGE.rtmr3, ['uptodate', 'outofdate'], false)], {
+      trustedMeasurementsFromReleases([release('2.3.78', IMAGE.rtmr3, ['uptodate', 'outofdate'], null)], {
         profile: 'locked-read-only',
       }),
-    ).toThrow('tcb_recovery_acknowledged');
+    ).toThrow('tcb_recovery_ack');
   });
 
   it("trusts each release's image of one profile, by all of its measurements", () => {
@@ -397,12 +388,11 @@ describe('trustedMeasurementsFromReleases', () => {
     ).toThrow('not of a node image');
     expect(() =>
       trustedMeasurementsFromReleases([release('2.3.78', IMAGE.rtmr3, ['sometimes'])], { profile: 'locked-read-only' }),
-    ).toThrow('does not know');
+    ).toThrow('tcb_recovery_ack');
     expect(() =>
-      trustedMeasurementsFromReleases(
-        [release('2.3.76', IMAGE.rtmr3, ['uptodate']), release('2.3.78', IMAGE.rtmr3, ['outofdate'])],
-        { profile: 'locked-read-only' },
-      ),
-    ).toThrow('no TCB status in common');
+      trustedMeasurementsFromReleases([release('2.3.78', IMAGE.rtmr3, ['outofdate'])], {
+        profile: 'locked-read-only',
+      }),
+    ).toThrow('tcb_recovery_ack');
   });
 });

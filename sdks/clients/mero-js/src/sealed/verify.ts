@@ -18,7 +18,7 @@
 
 import { hex } from '../crypto/internal.js';
 import type { VerifyTransportQuote } from './sealed.js';
-import { requireTcbRecoveryAcknowledgement } from './tcb.js';
+import { requireTcbRecoveryAck } from './tcb.js';
 
 /**
  * The collateral a quote is verified against — TCB info, QE identity, CRLs and
@@ -325,6 +325,8 @@ function fromBase64(value: string): Uint8Array {
 export interface PublishedMrtds {
   role?: string;
   tag?: string;
+  /** A reason, set by an emergency TCB recovery release: its lists may add `outofdate`. */
+  tcb_recovery_ack?: string;
   profiles: Record<
     string,
     {
@@ -334,8 +336,6 @@ export interface PublishedMrtds {
       rtmr2: string;
       rtmr3: string;
       allowed_tcb_statuses?: string[];
-      /** The release names a TCB recovery, so its list may exceed `['uptodate']`. */
-      tcb_recovery_acknowledged?: boolean;
     }
   >;
 }
@@ -414,7 +414,7 @@ export function trustedMeasurementsFromReleases(
       );
     }
     const listed = image.allowed_tcb_statuses ?? ['uptodate'];
-    requireTcbRecoveryAcknowledgement(listed, image.tcb_recovery_acknowledged, name);
+    requireTcbRecoveryAck(listed, release.tcb_recovery_ack, name);
     const accepted = listed.map((status) => tcbStatus(status, name));
     statuses = statuses === undefined ? accepted : statuses.filter((status) => accepted.includes(status));
     return {

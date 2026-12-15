@@ -65,18 +65,20 @@ describe('an agent quote verifier', () => {
     await expect(verifier(p)(args())).rejects.toThrow('RTMR3');
   });
 
-  it('refuses a TCB status the policy does not allow', async () => {
-    const p = policy();
-    p.allowed_tcb_statuses = sample.status === 'OutOfDate' ? ['UpToDate'] : ['OutOfDate'];
-    p.tcb_recovery_acknowledged = true;
-    await expect(verifier(p)(args())).rejects.toThrow('TCB status');
+  it('refuses a quote whose TCB status the policy does not list', async () => {
+    const outOfDate: DcapVerify = (quote, collateral, nowSecs) => {
+      const report = genuine(quote, collateral, nowSecs);
+      return { ...report, status: 'OutOfDate' };
+    };
+    const strict = agentQuoteVerifier(policy(), { dcapVerify: outOfDate, fetchCollateral: async () => CURRENT, now: () => AT });
+    await expect(strict(args())).rejects.toThrow('TCB status');
   });
 
   it('refuses a wider TCB list without the acknowledgement, and accepts it with', () => {
     const p = policy();
     p.allowed_tcb_statuses = ['uptodate', 'outofdate'];
-    expect(() => verifier(p)).toThrow('tcb_recovery_acknowledged');
-    p.tcb_recovery_acknowledged = true;
+    expect(() => verifier(p)).toThrow('tcb_recovery_ack');
+    p.tcb_recovery_ack = 'tcb recovery';
     expect(() => verifier(p)).not.toThrow();
   });
 
@@ -88,9 +90,9 @@ describe('an agent quote verifier', () => {
 
   it('refuses a status no DCAP verifier reports', () => {
     const p = policy();
-    p.allowed_tcb_statuses = ['Fine'];
-    p.tcb_recovery_acknowledged = true;
-    expect(() => verifier(p)).toThrow('unknown TCB status');
+    p.allowed_tcb_statuses = ['uptodate', 'Fine'];
+    p.tcb_recovery_ack = 'tcb recovery';
+    expect(() => verifier(p)).toThrow('tcb_recovery_ack');
   });
 });
 
