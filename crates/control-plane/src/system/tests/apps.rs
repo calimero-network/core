@@ -3355,8 +3355,8 @@ fn an_instance_invite_gives_nothing_once_its_creator_no_longer_manages_the_insta
     assert!(m.state.apps.records["oa"].access.names("carol"));
 }
 
-/// `oa`, an instance of deployment `d` owned by org `dev`, holding 100 file bytes and a
-/// granted run (payer `stale`, for a move to set), in a machine on cluster version `version`; the target `new` allows 10 bytes.
+/// `oa`, an instance of deployment `d` owned by org `dev`, holding 100 file bytes and a granted
+/// run (payer `stale`, for a move to set), on cluster version `version`; `new` allows 10 bytes.
 fn moving_instance(version: &str) -> SystemMachine {
     let (mut m, _alice, _bob) = moving();
     let _prev = m
@@ -3430,6 +3430,11 @@ fn moving_a_direct_app_takes_its_bytes_and_runs_to_the_target() {
         .unwrap();
     let s = &m.state;
     assert_eq!((s.file_bytes("org"), s.file_bytes("new")), (0, 5));
+    assert_eq!(
+        s.file_bytes("dev"),
+        0,
+        "the instance's bytes were reset before it became direct"
+    );
     assert_eq!(s.compute.runs["oa"]["r"].payer, "new");
 }
 

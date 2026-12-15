@@ -2428,21 +2428,14 @@ impl SystemState {
             .filter(|n| n.role == NodeRole::Job)
     }
 
-    /// Whether `app`'s deployment owner, not its organization, pays its per-payer quotas.
-    #[must_use]
-    pub fn owner_pays(&self, app: &AppRecord) -> bool {
-        app.deployment.is_some()
-            && self.cluster_brings(cluster_version::Feature::DeploymentQuotaPayer)
-    }
-
     /// Who `app` counts against for the per-payer quotas: its deployment's owner when
-    /// [`Self::owner_pays`], else its organization ([`crate::usage::app_org`]).
+    /// the feature is logged, else its organization ([`crate::usage::app_org`]).
     #[must_use]
     pub fn quota_payer(&self, app: &AppRecord) -> String {
         let deployment = app
             .deployment
             .as_ref()
-            .filter(|_| self.owner_pays(app))
+            .filter(|_| self.cluster_brings(cluster_version::Feature::DeploymentQuotaPayer))
             .and_then(|d| self.deployments.records.get(d));
         deployment.map_or_else(
             || crate::usage::app_org(app),

@@ -1460,7 +1460,7 @@ fn logging_the_version_counts_a_queued_run_against_the_developer_too() {
     assert_eq!(granted(&m), pairs(&[("a2", "r2")]));
 }
 
-/// The version already logged is refused and counts nothing again.
+/// The version already logged is refused (`NOT_FORWARD`) before anything is counted again.
 #[test]
 fn logging_the_same_version_again_changes_nothing() {
     let mut m = deployment_runs("1.0.1");
