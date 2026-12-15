@@ -117,7 +117,7 @@ jobs:
           [ -n "$files" ] || echo "::notice::could not list this change's files; every job runs"
           out="$RUNNER_TEMP/scope"
           printf '%s\n' "$files" | python3 scripts/ci-scope.py > "$out"
-          echo "release_cut=$(printf '%s\n' "$files" | scripts/is-release-cut.sh)" >> "$out"
+          echo "release_cut=$(printf '%s\n' "$files" | scripts/is-release-cut.sh || echo true)" >> "$out"
 
           # A queue entry whose tree is exactly one its PR's CI passed on (master did not
           # move since, and no other entry is ahead of it or batched with it) runs nothing

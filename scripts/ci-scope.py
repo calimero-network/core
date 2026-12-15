@@ -167,6 +167,7 @@ JOBS: dict = {
             ".github/upgrade-from",
             "crates/node/tests/fault/*",
             "scripts/fetch-release.sh",
+            "scripts/is-release-cut.sh",
             "scripts/build-release-fixtures.sh",
             "scripts/build-upgrade-deep-fixtures.sh",
             "scripts/upgrade-dev-bundle.py",
