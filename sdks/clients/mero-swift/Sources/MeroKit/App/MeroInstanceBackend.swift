@@ -325,14 +325,15 @@ public struct AppInstanceEvent: Hashable, Sendable {
 /// parameter:
 ///
 /// ```json
-/// {"invitation": "inv_…", "orgId": "<orgId>", "instanceId": "<appId, optional>", "name": "<org name, optional>"}
+/// {"invitation": "inv_…", "orgId": "<orgId>", "instanceId": "<appId, optional>", "name": "<org name, optional>",
+///  "namespaceId": "<orgId>", "contextId": "<appId, optional>"}
 /// ```
 ///
 /// `invitation` is the token string, which is all `POST /invites/{token}/redeem`
-/// needs. Decoding refuses a payload where it is an object, and reads the keys
-/// `namespaceId` and `contextId` that 0.x links carried in place of `orgId` and
-/// `instanceId`. As `Codable` it is this same JSON, so an app that embeds one in
-/// a payload of its own, written by an older build or this one, keeps working.
+/// needs. Decoding refuses a payload where it is an object. It writes and reads
+/// both `orgId`/`instanceId` and the 0.x keys `namespaceId`/`contextId`, so builds
+/// before and after the rename read each other's links. As `Codable` it is this
+/// same JSON, so an app that embeds one in a payload of its own keeps working.
 public struct OrgInvitation: Codable, Hashable, Sendable, CustomStringConvertible {
     /// The organization it opens.
     public let orgId: String
@@ -353,7 +354,7 @@ public struct OrgInvitation: Codable, Hashable, Sendable, CustomStringConvertibl
     enum CodingKeys: String, CodingKey {
         case token = "invitation"
         case orgId, instanceId, name
-        // The keys 0.x links and persisted invitations carry; read, never written.
+        // The keys 0.x builds read and write, kept in both directions for the deprecation window.
         case namespaceId, contextId
     }
 
@@ -376,7 +377,9 @@ public struct OrgInvitation: Codable, Hashable, Sendable, CustomStringConvertibl
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(token, forKey: .token)
         try c.encode(orgId, forKey: .orgId)
+        try c.encode(orgId, forKey: .namespaceId)
         try c.encodeIfPresent(instanceId, forKey: .instanceId)
+        try c.encodeIfPresent(instanceId, forKey: .contextId)
         try c.encodeIfPresent(name, forKey: .name)
     }
 

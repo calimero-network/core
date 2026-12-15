@@ -2,8 +2,8 @@ import Foundation
 import MeroKit
 import XCTest
 
-/// An invitation reads the payload keys of 0.x links as well as the current
-/// ones, and writes the current ones.
+/// An invitation reads and writes both the current payload keys and the 0.x
+/// ones, for the deprecation window.
 final class OrgInvitationTests: XCTestCase {
     private let legacy = #"{"invitation":"inv_abc","namespaceId":"org1","contextId":"app1","name":"Acme"}"#
 
@@ -24,13 +24,26 @@ final class OrgInvitationTests: XCTestCase {
         XCTAssertEqual(invitation, OrgInvitation(orgId: "new", token: "inv_abc", instanceId: "i"))
     }
 
-    func testItEncodesTheCurrentKeysOnly() throws {
+    func testItWritesBothKeySetsSoA0xReaderReadsIt() throws {
         let invitation = OrgInvitation(orgId: "org1", token: "inv_abc", instanceId: "app1", name: "Acme")
-        let json = String(decoding: try JSONEncoder().encode(invitation), as: UTF8.self)
-        XCTAssertTrue(json.contains("\"orgId\""))
-        XCTAssertTrue(json.contains("\"instanceId\""))
-        XCTAssertFalse(json.contains("namespaceId"))
-        XCTAssertFalse(json.contains("contextId"))
+        let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(invitation)) as? [String: Any]
+        XCTAssertEqual(object?["orgId"] as? String, "org1")
+        XCTAssertEqual(object?["instanceId"] as? String, "app1")
+        XCTAssertEqual(object?["namespaceId"] as? String, "org1")
+        XCTAssertEqual(object?["contextId"] as? String, "app1")
+    }
+
+    func testALinkWrittenNowDecodesWithOnlyThe0xKeys() throws {
+        struct Old0x: Decodable {
+            let invitation: String
+            let namespaceId: String
+            let contextId: String?
+        }
+        let code = try OrgInvitation(orgId: "org1", token: "inv_abc", instanceId: "app1").encoded()
+        let old = try InviteCodec.decode(Old0x.self, from: code)
+        XCTAssertEqual(old.invitation, "inv_abc")
+        XCTAssertEqual(old.namespaceId, "org1")
+        XCTAssertEqual(old.contextId, "app1")
     }
 
     func testAPayloadWithNoOrganizationDoesNotDecode() {
