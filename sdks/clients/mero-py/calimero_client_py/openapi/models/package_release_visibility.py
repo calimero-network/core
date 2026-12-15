@@ -1,7 +1,7 @@
 from enum import Enum
 
 
-class PackageVersionsItemVisibility(str, Enum):
+class PackageReleaseVisibility(str, Enum):
     PRIVATE = "private"
     PUBLIC = "public"
 

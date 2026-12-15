@@ -1,7 +1,7 @@
 from enum import Enum
 
 
-class PackageVersionsItemSource(str, Enum):
+class PackageReleaseSource(str, Enum):
     REGISTRY = "registry"
     UPLOAD = "upload"
 

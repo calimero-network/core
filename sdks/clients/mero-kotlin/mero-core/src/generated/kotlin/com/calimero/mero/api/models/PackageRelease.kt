@@ -23,14 +23,14 @@
 
 package com.calimero.mero.api.models
 
-import com.calimero.mero.api.models.PackageVersionsInnerOrgsInner
+import com.calimero.mero.api.models.PackageReleaseOrgsInner
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * 
+ * One release of a package the caller sees.
  *
  * @param version 
  * @param mpk 
@@ -42,12 +42,12 @@ import kotlinx.serialization.Contextual
  * @param outbound 
  * @param installedBy 
  * @param installedAt 
- * @param visibility 
  * @param orgs 
+ * @param visibility 
  */
 @Serializable
 
-data class PackageVersionsInner (
+data class PackageRelease (
 
     @SerialName(value = "version")
     val version: kotlin.String,
@@ -59,13 +59,13 @@ data class PackageVersionsInner (
     val propertySize: kotlin.Long,
 
     @SerialName(value = "source")
-    val source: PackageVersionsInner.Source,
+    val source: PackageRelease.Source,
 
     @SerialName(value = "services")
     val services: kotlin.collections.Map<kotlin.String, kotlin.String>,
 
     @SerialName(value = "components")
-    val components: PackageVersionsInner.Components,
+    val components: PackageRelease.Components,
 
     /* Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
     @Contextual @SerialName(value = "metadata")
@@ -80,11 +80,11 @@ data class PackageVersionsInner (
     @SerialName(value = "installedAt")
     val installedAt: kotlin.Long,
 
-    @SerialName(value = "visibility")
-    val visibility: PackageVersionsInner.Visibility? = null,
-
     @SerialName(value = "orgs")
-    val orgs: kotlin.collections.List<PackageVersionsInnerOrgsInner>? = null
+    val orgs: kotlin.collections.List<PackageReleaseOrgsInner>,
+
+    @SerialName(value = "visibility")
+    val visibility: PackageRelease.Visibility? = null
 
 ) {
 

@@ -291,7 +291,7 @@ class OpsFacade internal constructor(
         cascade: kotlin.Boolean? = null,
         migrate: kotlin.String? = null,
         operator: DeviceSigner? = null,
-    ): UpgradeRun =
+    ): UpgradeRunPage =
         api(null, operator, emptySet()).ops.opsOrgUpgrade(org = org, orgUpgradeBody = OrgUpgradeBody(`package` = `package`, version = version, team = team, cascade = cascade, migrate = migrate))
 
     /**
@@ -486,7 +486,7 @@ class OpsFacade internal constructor(
     /**
      * The quotas
      *
-     * The per-account quotas, and the per-payer overrides under `orgs`.
+     * The per-account quotas, and the per-payer overrides under `orgs`, at most `MAX_ORG_QUOTAS` (10 000), so the answer is not paged.
      *
      * **Who:** the ops token.
      *
@@ -1012,7 +1012,7 @@ class OpsFacade internal constructor(
     /**
      * The node and the cluster
      *
-     * Counts, Raft status and governance; never app state, names or credentials. `groups`: the app groups this node hosts; `apps` and `accounts` are counts; `rollback` is this node's rollback counter, `null` on a node without one.
+     * Counts, Raft status and governance; never app state, names or credentials. `items`: the app groups this node hosts, by app id and `limit` at a time; `apps` and `accounts` are counts; `rollback` is this node's rollback counter, `null` on a node without one.
      *
      * **Who:** the ops token.
      *
@@ -1020,8 +1020,11 @@ class OpsFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun status(): OpsStatus =
-        api(null, null, emptySet()).ops.opsStatus()
+    suspend fun status(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): OpsStatus =
+        api(null, null, emptySet()).ops.opsStatus(cursor = cursor, limit = limit)
 
     /**
      * Upgrade an app as the operator

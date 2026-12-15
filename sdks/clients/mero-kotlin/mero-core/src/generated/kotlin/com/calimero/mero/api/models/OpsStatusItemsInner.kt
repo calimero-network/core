@@ -23,6 +23,7 @@
 
 package com.calimero.mero.api.models
 
+import com.calimero.mero.api.models.GroupStatus
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -31,18 +32,18 @@ import kotlinx.serialization.Contextual
 /**
  * 
  *
- * @param orgId 
- * @param name 
+ * @param app 
+ * @param status 
  */
 @Serializable
 
-data class PackageVersionsInnerOrgsInner (
+data class OpsStatusItemsInner (
 
-    @SerialName(value = "orgId")
-    val orgId: kotlin.String,
+    @SerialName(value = "app")
+    val app: kotlin.String,
 
-    @SerialName(value = "name")
-    val name: kotlin.String
+    @SerialName(value = "status")
+    val status: GroupStatus
 
 ) {
 

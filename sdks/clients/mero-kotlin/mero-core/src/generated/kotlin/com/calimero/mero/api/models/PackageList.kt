@@ -23,7 +23,7 @@
 
 package com.calimero.mero.api.models
 
-import com.calimero.mero.api.models.Package
+import com.calimero.mero.api.models.PackageSummary
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -40,7 +40,7 @@ import kotlinx.serialization.Contextual
 data class PackageList (
 
     @SerialName(value = "items")
-    val items: kotlin.collections.List<Package>,
+    val items: kotlin.collections.List<PackageSummary>,
 
     @SerialName(value = "next")
     val next: kotlin.String?

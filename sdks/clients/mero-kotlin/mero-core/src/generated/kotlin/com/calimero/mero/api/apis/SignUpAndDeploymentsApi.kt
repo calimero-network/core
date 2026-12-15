@@ -476,7 +476,7 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
     /**
      * GET /deployments/{id}
      * One deployment
-     * As anyone may read it: its name, its owner&#39;s kind and name (&#x60;null&#x60; when unknown), and the releases it offers; never its managers or customers.  **Who:** signed in (a session or an API key).
+     * As anyone may read it: its name, its owner&#39;s kind and name (&#x60;null&#x60; when unknown), and the releases it offers (at most &#x60;MAX_APPS_PER_DEPLOYMENT&#x60;, 64, so not paged); never its managers or customers.  **Who:** signed in (a session or an API key).
      * @param id 
      * @return PublicDeployment
      * @throws IllegalStateException If the request is not correctly configured
@@ -508,7 +508,7 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
     /**
      * GET /deployments/{id}
      * One deployment
-     * As anyone may read it: its name, its owner&#39;s kind and name (&#x60;null&#x60; when unknown), and the releases it offers; never its managers or customers.  **Who:** signed in (a session or an API key).
+     * As anyone may read it: its name, its owner&#39;s kind and name (&#x60;null&#x60; when unknown), and the releases it offers (at most &#x60;MAX_APPS_PER_DEPLOYMENT&#x60;, 64, so not paged); never its managers or customers.  **Who:** signed in (a session or an API key).
      * @param id 
      * @return ApiResponse<PublicDeployment?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -957,7 +957,7 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
     /**
      * GET /deployments/{id}/secrets
      * A deployment&#39;s secrets
-     * For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (&#x60;uses&#x60;, for the apps it creates), and every one it holds a value of. Each row names the deployment&#39;s apps whose release declares it or references one that does (&#x60;apps&#x60;, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (&#x60;declaredBy&#x60;) and &#x60;set&#x60;; a set one adds its &#x60;fingerprint&#x60; (the first 16 hex digits of the value&#39;s SHA-256), &#x60;setBy&#x60; (&#x60;account:&lt;id&gt;&#x60;) and &#x60;setAt&#x60; (Unix seconds). Never a value.  **Who:** signed in (a session or an API key).
+     * At most &#x60;MAX_APPS_PER_DEPLOYMENT&#x60; (64) apps times the secrets a release declares (&#x60;MAX_SECRETS&#x60;, 16) rows, so not paged. For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (&#x60;uses&#x60;, for the apps it creates), and every one it holds a value of. Each row names the deployment&#39;s apps whose release declares it or references one that does (&#x60;apps&#x60;, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (&#x60;declaredBy&#x60;) and &#x60;set&#x60;; a set one adds its &#x60;fingerprint&#x60; (the first 16 hex digits of the value&#39;s SHA-256), &#x60;setBy&#x60; (&#x60;account:&lt;id&gt;&#x60;) and &#x60;setAt&#x60; (Unix seconds). Never a value.  **Who:** signed in (a session or an API key).
      * @param id 
      * @return DeploymentSecrets
      * @throws IllegalStateException If the request is not correctly configured
@@ -989,7 +989,7 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
     /**
      * GET /deployments/{id}/secrets
      * A deployment&#39;s secrets
-     * For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (&#x60;uses&#x60;, for the apps it creates), and every one it holds a value of. Each row names the deployment&#39;s apps whose release declares it or references one that does (&#x60;apps&#x60;, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (&#x60;declaredBy&#x60;) and &#x60;set&#x60;; a set one adds its &#x60;fingerprint&#x60; (the first 16 hex digits of the value&#39;s SHA-256), &#x60;setBy&#x60; (&#x60;account:&lt;id&gt;&#x60;) and &#x60;setAt&#x60; (Unix seconds). Never a value.  **Who:** signed in (a session or an API key).
+     * At most &#x60;MAX_APPS_PER_DEPLOYMENT&#x60; (64) apps times the secrets a release declares (&#x60;MAX_SECRETS&#x60;, 16) rows, so not paged. For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (&#x60;uses&#x60;, for the apps it creates), and every one it holds a value of. Each row names the deployment&#39;s apps whose release declares it or references one that does (&#x60;apps&#x60;, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (&#x60;declaredBy&#x60;) and &#x60;set&#x60;; a set one adds its &#x60;fingerprint&#x60; (the first 16 hex digits of the value&#39;s SHA-256), &#x60;setBy&#x60; (&#x60;account:&lt;id&gt;&#x60;) and &#x60;setAt&#x60; (Unix seconds). Never a value.  **Who:** signed in (a session or an API key).
      * @param id 
      * @return ApiResponse<DeploymentSecrets?>
      * @throws IllegalStateException If the request is not correctly configured

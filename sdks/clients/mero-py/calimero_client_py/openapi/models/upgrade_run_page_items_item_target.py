@@ -6,41 +6,32 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
-from typing import cast
-
-if TYPE_CHECKING:
-    from ..models.group_status import GroupStatus
-
-
-T = TypeVar("T", bound="OpsStatusGroupsItem")
+T = TypeVar("T", bound="UpgradeRunPageItemsItemTarget")
 
 
 @_attrs_define
-class OpsStatusGroupsItem:
+class UpgradeRunPageItemsItemTarget:
     """
     Attributes:
-        app (str):
-        status (GroupStatus): A Raft group's status as one node sees it: the leader (`null`: none known), whether this
-            node is it, the term, the last log index (`null`: an empty log), the applied index, and the voters and learners.
+        package (str):
+        version (str):
     """
 
-    app: str
-    status: "GroupStatus"
+    package: str
+    version: str
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        from ..models.group_status import GroupStatus
+        package = self.package
 
-        app = self.app
-
-        status = self.status.to_dict()
+        version = self.version
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
-                "app": app,
-                "status": status,
+                "package": package,
+                "version": version,
             }
         )
 
@@ -48,20 +39,18 @@ class OpsStatusGroupsItem:
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
-        from ..models.group_status import GroupStatus
-
         d = dict(src_dict)
-        app = d.pop("app")
+        package = d.pop("package")
 
-        status = GroupStatus.from_dict(d.pop("status"))
+        version = d.pop("version")
 
-        ops_status_groups_item = cls(
-            app=app,
-            status=status,
+        upgrade_run_page_items_item_target = cls(
+            package=package,
+            version=version,
         )
 
-        ops_status_groups_item.additional_properties = d
-        return ops_status_groups_item
+        upgrade_run_page_items_item_target.additional_properties = d
+        return upgrade_run_page_items_item_target
 
     @property
     def additional_keys(self) -> list[str]:

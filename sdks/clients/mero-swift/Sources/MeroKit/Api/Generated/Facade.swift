@@ -421,7 +421,7 @@ extension CalimeroClient {
 
         /// The secrets an app's release declares: `GET /apps/{app}/secrets` (`app_secrets`).
         ///
-        /// For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.
+        /// At most `MAX_SECRETS` (16) rows, the most a release declares, so not paged. For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.
         ///
         /// **Who:** signed in (a session or an API key).
         @discardableResult
@@ -498,7 +498,7 @@ extension CalimeroClient {
 
         /// The upgrade an app may undo: `GET /apps/{app}/undo` (`app_undo_view`).
         ///
-        /// For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
+        /// `apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
         ///
         /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
         @discardableResult
@@ -554,7 +554,7 @@ extension CalimeroClient {
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func upgradeUnit(app: Swift.String, version: Swift.String, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.UpgradeRun {
+        public func upgradeUnit(app: Swift.String, version: Swift.String, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.UpgradeRunPage {
             let input = Operations.AppUpgradeUnit.Input(path: .init(app: app), body: .json(.init(version: version)))
             return try await client.perform(passkey: passkey) { api in
                 try await api.appUpgradeUnit(input).ok.body.json
@@ -1349,7 +1349,7 @@ extension CalimeroClient {
 
         /// One deployment: `GET /deployments/{id}` (`deployment_get`).
         ///
-        /// As anyone may read it: its name, its owner's kind and name (`null` when unknown), and the releases it offers; never its managers or customers.
+        /// As anyone may read it: its name, its owner's kind and name (`null` when unknown), and the releases it offers (at most `MAX_APPS_PER_DEPLOYMENT`, 64, so not paged); never its managers or customers.
         ///
         /// **Who:** signed in (a session or an API key).
         @discardableResult
@@ -1425,7 +1425,7 @@ extension CalimeroClient {
 
         /// A deployment's secrets: `GET /deployments/{id}/secrets` (`deployment_secrets`).
         ///
-        /// For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (`uses`, for the apps it creates), and every one it holds a value of. Each row names the deployment's apps whose release declares it or references one that does (`apps`, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16 hex digits of the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a value.
+        /// At most `MAX_APPS_PER_DEPLOYMENT` (64) apps times the secrets a release declares (`MAX_SECRETS`, 16) rows, so not paged. For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (`uses`, for the apps it creates), and every one it holds a value of. Each row names the deployment's apps whose release declares it or references one that does (`apps`, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16 hex digits of the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a value.
         ///
         /// **Who:** signed in (a session or an API key).
         @discardableResult
@@ -2009,7 +2009,7 @@ extension CalimeroClient {
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func upgrade(org: Swift.String, package: Swift.String, version: Swift.String, team: Swift.String? = nil, cascade: Swift.Bool? = nil, migrate: Swift.String? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.UpgradeRun {
+        public func upgrade(org: Swift.String, package: Swift.String, version: Swift.String, team: Swift.String? = nil, cascade: Swift.Bool? = nil, migrate: Swift.String? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.UpgradeRunPage {
             let input = Operations.OrgUpgrade.Input(path: .init(org: org), body: .json(.init(package: package, version: version, team: team, cascade: cascade, migrate: migrate)))
             return try await client.perform(passkey: passkey) { api in
                 try await api.orgUpgrade(input).ok.body.json
@@ -2022,7 +2022,7 @@ extension CalimeroClient {
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
         @discardableResult
-        public func upgradeRetry(org: Swift.String, run: Swift.String, passkey: (any PasskeyProvider)? = nil, operatorSigner: (any OperatorSigner)? = nil) async throws -> Components.Schemas.UpgradeRun {
+        public func upgradeRetry(org: Swift.String, run: Swift.String, passkey: (any PasskeyProvider)? = nil, operatorSigner: (any OperatorSigner)? = nil) async throws -> Components.Schemas.UpgradeRunPage {
             let input = Operations.OrgUpgradeRetry.Input(path: .init(org: org, run: run))
             return try await client.perform(passkey: passkey, operatorSigner: operatorSigner) { api in
                 try await api.orgUpgradeRetry(input).ok.body.json
@@ -2031,12 +2031,12 @@ extension CalimeroClient {
 
         /// An upgrade run's progress: `GET /orgs/{org}/upgrades/{run}` (`org_upgrade_status`).
         ///
-        /// A member of the organization.
+        /// A member of the organization. The run's apps come `limit` at a time, by app id, each with its status.
         ///
         /// **Who:** signed in (a session or an API key).
         @discardableResult
-        public func upgradeStatus(org: Swift.String, run: Swift.String) async throws -> Components.Schemas.UpgradeRun {
-            let input = Operations.OrgUpgradeStatus.Input(path: .init(org: org, run: run))
+        public func upgradeStatus(org: Swift.String, run: Swift.String, cursor: Swift.String? = nil, limit: Swift.Int64? = nil) async throws -> Components.Schemas.UpgradeRunPage {
+            let input = Operations.OrgUpgradeStatus.Input(path: .init(org: org, run: run), query: .init(cursor: cursor, limit: limit))
             return try await client.perform { api in
                 try await api.orgUpgradeStatus(input).ok.body.json
             }
@@ -2061,7 +2061,7 @@ extension CalimeroClient {
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func publisherUpgrade(org: Swift.String, package: Swift.String, version: Swift.String, migrate: Swift.String? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.UpgradeRun {
+        public func publisherUpgrade(org: Swift.String, package: Swift.String, version: Swift.String, migrate: Swift.String? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.UpgradeRunPage {
             let input = Operations.PublisherUpgrade.Input(path: .init(org: org, package: package), body: .json(.init(version: version, migrate: migrate)))
             return try await client.perform(passkey: passkey) { api in
                 try await api.publisherUpgrade(input).ok.body.json
@@ -2275,12 +2275,12 @@ extension CalimeroClient {
 
         /// A release's frontend files: `GET /packages/{package}/{version}/frontend` (`package_frontend`).
         ///
-        /// Every file the node serves for the release's frontend (at `/{version}/{path}` on the package's origin), with its SHA-256 and size, and the entry. The node verified each against the publisher's signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. `404` for a release that ships no frontend or that the cluster does not hold.
+        /// The files, by path and `limit` at a time, the node serves for the release's frontend (at `/{version}/{path}` on the package's origin), with each SHA-256 and size, and the entry. The node verified each against the publisher's signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. `404` for a release that ships no frontend or that the cluster does not hold.
         ///
         /// **Who:** anyone.
         @discardableResult
-        public func frontend(package: Swift.String, version: Swift.String) async throws -> Components.Schemas.FrontendDigests {
-            let input = Operations.PackageFrontend.Input(path: .init(package: package, version: version))
+        public func frontend(package: Swift.String, version: Swift.String, cursor: Swift.String? = nil, limit: Swift.Int64? = nil) async throws -> Components.Schemas.FrontendDigests {
+            let input = Operations.PackageFrontend.Input(path: .init(package: package, version: version), query: .init(cursor: cursor, limit: limit))
             return try await client.perform { api in
                 try await api.packageFrontend(input).ok.body.json
             }
@@ -2288,12 +2288,12 @@ extension CalimeroClient {
 
         /// One package: `GET /packages/{package}` (`package_get`).
         ///
-        /// The versions the caller may see; `404` when none.
+        /// The versions the caller may see, oldest first and `limit` at a time; `404` when none.
         ///
         /// **Who:** signed in (a session or an API key).
         @discardableResult
-        public func get(package: Swift.String) async throws -> Components.Schemas.Package {
-            let input = Operations.PackageGet.Input(path: .init(package: package))
+        public func get(package: Swift.String, cursor: Swift.String? = nil, limit: Swift.Int64? = nil) async throws -> Components.Schemas.Package {
+            let input = Operations.PackageGet.Input(path: .init(package: package), query: .init(cursor: cursor, limit: limit))
             return try await client.perform { api in
                 try await api.packageGet(input).ok.body.json
             }

@@ -448,7 +448,7 @@ from .ops_set_replicas_body import OpsSetReplicasBody
 from .ops_sign_up_invite_create_body import OpsSignUpInviteCreateBody
 from .ops_sign_up_set_body import OpsSignUpSetBody
 from .ops_status import OpsStatus
-from .ops_status_groups_item import OpsStatusGroupsItem
+from .ops_status_items_item import OpsStatusItemsItem
 from .ops_status_outbound import OpsStatusOutbound
 from .ops_upgrade_body import OpsUpgradeBody
 from .org import Org
@@ -517,12 +517,13 @@ from .package_installed_services import PackageInstalledServices
 from .package_list import PackageList
 from .package_origin import PackageOrigin
 from .package_ref import PackageRef
-from .package_versions_item import PackageVersionsItem
-from .package_versions_item_components import PackageVersionsItemComponents
-from .package_versions_item_orgs_item import PackageVersionsItemOrgsItem
-from .package_versions_item_services import PackageVersionsItemServices
-from .package_versions_item_source import PackageVersionsItemSource
-from .package_versions_item_visibility import PackageVersionsItemVisibility
+from .package_release import PackageRelease
+from .package_release_components import PackageReleaseComponents
+from .package_release_orgs_item import PackageReleaseOrgsItem
+from .package_release_services import PackageReleaseServices
+from .package_release_source import PackageReleaseSource
+from .package_release_visibility import PackageReleaseVisibility
+from .package_summary import PackageSummary
 from .page import Page
 from .passkey_add_finish_body import PasskeyAddFinishBody
 from .passkey_added import PasskeyAdded
@@ -751,6 +752,10 @@ from .upgrade_policy_body_policy_type_0_auto_apply import (
 )
 from .upgrade_run import UpgradeRun
 from .upgrade_run_failed import UpgradeRunFailed
+from .upgrade_run_page import UpgradeRunPage
+from .upgrade_run_page_items_item import UpgradeRunPageItemsItem
+from .upgrade_run_page_items_item_status import UpgradeRunPageItemsItemStatus
+from .upgrade_run_page_items_item_target import UpgradeRunPageItemsItemTarget
 from .upgrade_run_targets import UpgradeRunTargets
 from .upgrade_run_targets_additional_property import UpgradeRunTargetsAdditionalProperty
 from .upload_position import UploadPosition
@@ -1186,7 +1191,7 @@ __all__ = (
     "OpsSignUpInviteCreateBody",
     "OpsSignUpSetBody",
     "OpsStatus",
-    "OpsStatusGroupsItem",
+    "OpsStatusItemsItem",
     "OpsStatusOutbound",
     "OpsUpgradeBody",
     "Org",
@@ -1245,12 +1250,13 @@ __all__ = (
     "PackageList",
     "PackageOrigin",
     "PackageRef",
-    "PackageVersionsItem",
-    "PackageVersionsItemComponents",
-    "PackageVersionsItemOrgsItem",
-    "PackageVersionsItemServices",
-    "PackageVersionsItemSource",
-    "PackageVersionsItemVisibility",
+    "PackageRelease",
+    "PackageReleaseComponents",
+    "PackageReleaseOrgsItem",
+    "PackageReleaseServices",
+    "PackageReleaseSource",
+    "PackageReleaseVisibility",
+    "PackageSummary",
     "Page",
     "PasskeyAdded",
     "PasskeyAddFinishBody",
@@ -1469,6 +1475,10 @@ __all__ = (
     "UpgradePolicyBodyPolicyType0AutoApply",
     "UpgradeRun",
     "UpgradeRunFailed",
+    "UpgradeRunPage",
+    "UpgradeRunPageItemsItem",
+    "UpgradeRunPageItemsItemStatus",
+    "UpgradeRunPageItemsItemTarget",
     "UpgradeRunTargets",
     "UpgradeRunTargetsAdditionalProperty",
     "UploadPosition",

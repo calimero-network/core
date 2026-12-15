@@ -252,7 +252,7 @@ class ClusterAppTest {
                 listOf("1.0.0", "1.0.1"),
                 alice.packages
                     .get(`package` = pkg)
-                    .versions
+                    .items
                     .map { it.version },
             )
 

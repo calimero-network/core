@@ -847,7 +847,7 @@ export interface paths {
         };
         /**
          * The secrets an app's release declares
-         * @description For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.
+         * @description At most `MAX_SECRETS` (16) rows, the most a release declares, so not paged. For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -941,7 +941,7 @@ export interface paths {
         };
         /**
          * The upgrade an app may undo
-         * @description For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
+         * @description `apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
          *
          *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
          */
@@ -1941,7 +1941,7 @@ export interface paths {
         };
         /**
          * One deployment
-         * @description As anyone may read it: its name, its owner's kind and name (`null` when unknown), and the releases it offers; never its managers or customers.
+         * @description As anyone may read it: its name, its owner's kind and name (`null` when unknown), and the releases it offers (at most `MAX_APPS_PER_DEPLOYMENT`, 64, so not paged); never its managers or customers.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -2029,7 +2029,7 @@ export interface paths {
         };
         /**
          * A deployment's secrets
-         * @description For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (`uses`, for the apps it creates), and every one it holds a value of. Each row names the deployment's apps whose release declares it or references one that does (`apps`, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16 hex digits of the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a value.
+         * @description At most `MAX_APPS_PER_DEPLOYMENT` (64) apps times the secrets a release declares (`MAX_SECRETS`, 16) rows, so not paged. For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (`uses`, for the apps it creates), and every one it holds a value of. Each row names the deployment's apps whose release declares it or references one that does (`apps`, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16 hex digits of the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a value.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -2845,7 +2845,7 @@ export interface paths {
         };
         /**
          * The quotas
-         * @description The per-account quotas, and the per-payer overrides under `orgs`.
+         * @description The per-account quotas, and the per-payer overrides under `orgs`, at most `MAX_ORG_QUOTAS` (10 000), so the answer is not paged.
          *
          *     **Who:** the ops token.
          */
@@ -3203,7 +3203,7 @@ export interface paths {
         };
         /**
          * The node and the cluster
-         * @description Counts, Raft status and governance; never app state, names or credentials. `groups`: the app groups this node hosts; `apps` and `accounts` are counts; `rollback` is this node's rollback counter, `null` on a node without one.
+         * @description Counts, Raft status and governance; never app state, names or credentials. `items`: the app groups this node hosts, by app id and `limit` at a time; `apps` and `accounts` are counts; `rollback` is this node's rollback counter, `null` on a node without one.
          *
          *     **Who:** the ops token.
          */
@@ -3979,7 +3979,7 @@ export interface paths {
         };
         /**
          * An upgrade run's progress
-         * @description A member of the organization.
+         * @description A member of the organization. The run's apps come `limit` at a time, by app id, each with its status.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -4127,7 +4127,7 @@ export interface paths {
         };
         /**
          * One package
-         * @description The versions the caller may see; `404` when none.
+         * @description The versions the caller may see, oldest first and `limit` at a time; `404` when none.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -4197,7 +4197,7 @@ export interface paths {
         };
         /**
          * A release's frontend files
-         * @description Every file the node serves for the release's frontend (at `/{version}/{path}` on the package's origin), with its SHA-256 and size, and the entry. The node verified each against the publisher's signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. `404` for a release that ships no frontend or that the cluster does not hold.
+         * @description The files, by path and `limit` at a time, the node serves for the release's frontend (at `/{version}/{path}` on the package's origin), with each SHA-256 and size, and the entry. The node verified each against the publisher's signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. `404` for a release that ships no frontend or that the cluster does not hold.
          *
          *     **Who:** anyone.
          */
@@ -5005,16 +5005,17 @@ export interface components {
         OperatorSecretCleared: {
             name: string;
         };
-        /** @description `GET /ops/status`: this node's view of the cluster: its system group, governance, the app groups it hosts, the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. */
+        /** @description `GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. */
         OpsStatus: {
             /** Format: int64 */
             node: number;
             system: components["schemas"]["GroupStatus"];
             governance: components["schemas"]["Governance"];
-            groups: {
+            items: {
                 app: string;
                 status: components["schemas"]["GroupStatus"];
             }[];
+            next: string | null;
             nodes: components["schemas"]["NodeRecord"][];
             /** Format: int64 */
             apps: number;
@@ -5422,7 +5423,7 @@ export interface components {
         };
         /** @description The packages the caller may see. */
         PackageList: {
-            items: components["schemas"]["Package"][];
+            items: components["schemas"]["PackageSummary"][];
             next: string | null;
         };
         /** @description Which organization publishes the packages a signing key signs. */
@@ -5453,12 +5454,13 @@ export interface components {
             createdAt: string;
             token: string;
         };
-        /** @description `GET /packages/{package}/{version}/frontend`: the release's frontend entry and every file, by path relative to the frontend root, with its SHA-256 (lowercase hex) and size in bytes. */
+        /** @description `GET /packages/{package}/{version}/frontend`: the release's frontend entry and a page of its files, by path relative to the frontend root, with each SHA-256 (lowercase hex) and size in bytes. */
         FrontendDigests: {
             package: string;
             version: string;
             entry: string;
-            files: components["schemas"]["FrontendFileDigest"][];
+            items: components["schemas"]["FrontendFileDigest"][];
+            next: string | null;
         };
         /** @description One frontend file: its path relative to the frontend root (served at `/{version}/{path}`), its SHA-256 (lowercase hex) and its size in bytes. */
         FrontendFileDigest: {
@@ -5594,7 +5596,7 @@ export interface components {
         RecoveryCode: {
             code: string;
         };
-        /** @description `GET /auth/sessions`: the account's live sessions, latest active first. */
+        /** @description `GET /auth/sessions`: the account's live sessions, newest opened first. */
         SessionList: {
             items: components["schemas"]["SessionView"][];
             next: string | null;
@@ -6823,6 +6825,30 @@ export interface components {
                 };
             };
         };
+        /** @description An organization-wide upgrade run: its terms, and a page of the apps it targets by app id, each `pending`, `done` or `failed` (with its `error`), and in a unit's run the `target` release of its own; `next` is the `cursor` of the next page (`null` on the last). */
+        UpgradeRunPage: {
+            runId: string;
+            package: string;
+            version: string;
+            team?: string;
+            cascade: boolean;
+            by: string;
+            /** Format: int64 */
+            startedAt: number;
+            finished: boolean;
+            items: {
+                app: string;
+                /** @enum {string} */
+                status: "pending" | "done" | "failed";
+                /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
+                error?: unknown;
+                target?: {
+                    package: string;
+                    version: string;
+                };
+            }[];
+            next: string | null;
+        };
         /** @description An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to see: a member who does not manage its grants is answered neither (`grants` holds the others and their own). `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`. */
         App: {
             appId: string;
@@ -6916,36 +6942,49 @@ export interface components {
             auto?: boolean;
             undo?: boolean;
         };
-        /** @description A package and the releases of it the caller may see, oldest first; `latest` is the newest of those. A release's `visibility`: `public` (everyone here uses it; a release the operator installed, the cluster's catalog, is always), `private` (members of the organizations it was installed for; none: the accounts that installed it), absent for one recorded before the node kept it. `orgs`: of a private release's organizations, only those the caller is a member of. */
+        /** @description A package and a page of the releases of it the caller may see, oldest first by version; `latest` is the newest of all of those, `next` the `cursor` of the next page (`null` on the last). A release's `visibility`: `public` (everyone here uses it; a release the operator installed, the cluster's catalog, is always), `private` (members of the organizations it was installed for; none: the accounts that installed it), absent for one recorded before the node kept it. `orgs`: of a private release's organizations, only those the caller is a member of. */
         Package: {
             package: string;
             signerId: string;
             owner: string;
             latest: string;
-            versions: {
-                version: string;
-                mpk: string;
-                /** Format: int64 */
-                size: number;
-                /** @enum {string} */
-                source: "registry" | "upload";
-                services: {
-                    [key: string]: string;
-                };
-                /** @enum {string} */
-                components: "app" | "computeOnly";
-                /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                metadata: unknown;
-                outbound: string[];
-                installedBy: string;
-                /** Format: int64 */
-                installedAt: number;
-                /** @enum {string} */
-                visibility?: "public" | "private";
-                orgs?: {
-                    orgId: string;
-                    name: string;
-                }[];
+            items: components["schemas"]["PackageRelease"][];
+            next: string | null;
+        };
+        /** @description A package in the list: the newest release the caller sees (`latestRelease`, which is `latest`) and how many releases they see (`versionCount`); `GET /packages/{package}` pages them. */
+        PackageSummary: {
+            package: string;
+            signerId: string;
+            owner: string;
+            latest: string;
+            latestRelease: components["schemas"]["PackageRelease"];
+            /** Format: int64 */
+            versionCount: number;
+        };
+        /** @description One release of a package the caller sees. */
+        PackageRelease: {
+            version: string;
+            mpk: string;
+            /** Format: int64 */
+            size: number;
+            /** @enum {string} */
+            source: "registry" | "upload";
+            services: {
+                [key: string]: string;
+            };
+            /** @enum {string} */
+            components: "app" | "computeOnly";
+            /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
+            metadata: unknown;
+            outbound: string[];
+            installedBy: string;
+            /** Format: int64 */
+            installedAt: number;
+            /** @enum {string} */
+            visibility?: "public" | "private";
+            orgs: {
+                orgId: string;
+                name: string;
             }[];
         };
         /** @description An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key; `pipelines`, only on a key made on 1.0.0-rc.45 or earlier, holds it to its `methods` (none when `null`). */
@@ -12364,7 +12403,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UpgradeRun"];
+                    "application/json": components["schemas"]["UpgradeRunPage"];
                 };
             };
             /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `NOT_A_UNIT`; `NO_REGISTRY`; `UNKNOWN_CHALLENGE` */
@@ -18827,7 +18866,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UpgradeRun"];
+                    "application/json": components["schemas"]["UpgradeRunPage"];
                 };
             };
             /** @description `BAD_REQUEST`: the request is malformed */
@@ -21167,7 +21206,10 @@ export interface operations {
     };
     ops_status: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -21181,6 +21223,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OpsStatus"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -23233,7 +23284,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UpgradeRun"];
+                    "application/json": components["schemas"]["UpgradeRunPage"];
                 };
             };
             /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
@@ -24622,7 +24673,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UpgradeRun"];
+                    "application/json": components["schemas"]["UpgradeRunPage"];
                 };
             };
             /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
@@ -24866,7 +24917,10 @@ export interface operations {
     };
     org_upgrade_status: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path: {
                 org: string;
@@ -24882,7 +24936,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UpgradeRun"];
+                    "application/json": components["schemas"]["UpgradeRunPage"];
                 };
             };
             /** @description `BAD_REQUEST`: the request is malformed */
@@ -24949,7 +25003,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UpgradeRun"];
+                    "application/json": components["schemas"]["UpgradeRunPage"];
                 };
             };
             /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
@@ -25654,7 +25708,10 @@ export interface operations {
     };
     package_get: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path: {
                 package: string;
@@ -25890,7 +25947,10 @@ export interface operations {
     };
     package_frontend: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path: {
                 package: string;

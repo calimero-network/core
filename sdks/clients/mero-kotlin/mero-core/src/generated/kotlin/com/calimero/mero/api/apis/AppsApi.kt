@@ -94,7 +94,7 @@ import com.calimero.mero.api.models.UndoView
 import com.calimero.mero.api.models.UpdateView
 import com.calimero.mero.api.models.UpgradeApplied
 import com.calimero.mero.api.models.UpgradePolicyBody
-import com.calimero.mero.api.models.UpgradeRun
+import com.calimero.mero.api.models.UpgradeRunPage
 import com.calimero.mero.api.models.ViewResult
 import com.calimero.mero.api.models.ViewsRequest
 import com.calimero.mero.api.models.WatchAddRequest
@@ -2597,7 +2597,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/secrets
      * The secrets an app&#39;s release declares
-     * For each secret the release the instance runs declares (its signed manifest&#39;s &#x60;secrets&#x60;): its binding, the one &#x60;host&#x60;, the path prefixes there it is attached under (&#x60;paths&#x60;, on whole segments; &#x60;/&#x60; for every path) and the one place the node attaches it (&#x60;header&#x60; with its &#x60;format&#x60;, or &#x60;bodyField&#x60;), with &#x60;binding&#x60; saying it in one line (\&quot;sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/\&quot;), its description and whether it is required, and &#x60;source&#x60;: &#x60;app&#x60; when the instance has its own value (with its &#x60;fingerprint&#x60;, the first 16 hex digits of its SHA-256, &#x60;setBy&#x60; and &#x60;setAt&#x60;), else &#x60;deployment&#x60; when the deployment it was created from holds one (&#x60;deployment_secret_set&#x60;; nothing more of it), else &#x60;operator&#x60; when the cluster operator&#39;s value of it is granted to the instance or its organization and scoped to its package, signer and the binding&#39;s host (&#x60;ops_secret_set&#x60;, &#x60;ops_secret_grant&#x60;; nothing more of it), else &#x60;cluster&#x60; (a node&#39;s operator value, if it bound one). &#x60;managed: true&#x60; when a secret of the cluster operator&#39;s of that name is scoped to the release&#39;s package and signer: then no value of the instance&#39;s own or its deployment&#39;s is used, &#x60;source&#x60; is &#x60;operator&#x60; while the secret is granted to the instance and bound to the binding&#39;s host, else &#x60;cluster&#x60;. Never a value. The owner, or whoever manages the organization&#39;s apps.  **Who:** signed in (a session or an API key).
+     * At most &#x60;MAX_SECRETS&#x60; (16) rows, the most a release declares, so not paged. For each secret the release the instance runs declares (its signed manifest&#39;s &#x60;secrets&#x60;): its binding, the one &#x60;host&#x60;, the path prefixes there it is attached under (&#x60;paths&#x60;, on whole segments; &#x60;/&#x60; for every path) and the one place the node attaches it (&#x60;header&#x60; with its &#x60;format&#x60;, or &#x60;bodyField&#x60;), with &#x60;binding&#x60; saying it in one line (\&quot;sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/\&quot;), its description and whether it is required, and &#x60;source&#x60;: &#x60;app&#x60; when the instance has its own value (with its &#x60;fingerprint&#x60;, the first 16 hex digits of its SHA-256, &#x60;setBy&#x60; and &#x60;setAt&#x60;), else &#x60;deployment&#x60; when the deployment it was created from holds one (&#x60;deployment_secret_set&#x60;; nothing more of it), else &#x60;operator&#x60; when the cluster operator&#39;s value of it is granted to the instance or its organization and scoped to its package, signer and the binding&#39;s host (&#x60;ops_secret_set&#x60;, &#x60;ops_secret_grant&#x60;; nothing more of it), else &#x60;cluster&#x60; (a node&#39;s operator value, if it bound one). &#x60;managed: true&#x60; when a secret of the cluster operator&#39;s of that name is scoped to the release&#39;s package and signer: then no value of the instance&#39;s own or its deployment&#39;s is used, &#x60;source&#x60; is &#x60;operator&#x60; while the secret is granted to the instance and bound to the binding&#39;s host, else &#x60;cluster&#x60;. Never a value. The owner, or whoever manages the organization&#39;s apps.  **Who:** signed in (a session or an API key).
      * @param app 
      * @return AppSecrets
      * @throws IllegalStateException If the request is not correctly configured
@@ -2629,7 +2629,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/secrets
      * The secrets an app&#39;s release declares
-     * For each secret the release the instance runs declares (its signed manifest&#39;s &#x60;secrets&#x60;): its binding, the one &#x60;host&#x60;, the path prefixes there it is attached under (&#x60;paths&#x60;, on whole segments; &#x60;/&#x60; for every path) and the one place the node attaches it (&#x60;header&#x60; with its &#x60;format&#x60;, or &#x60;bodyField&#x60;), with &#x60;binding&#x60; saying it in one line (\&quot;sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/\&quot;), its description and whether it is required, and &#x60;source&#x60;: &#x60;app&#x60; when the instance has its own value (with its &#x60;fingerprint&#x60;, the first 16 hex digits of its SHA-256, &#x60;setBy&#x60; and &#x60;setAt&#x60;), else &#x60;deployment&#x60; when the deployment it was created from holds one (&#x60;deployment_secret_set&#x60;; nothing more of it), else &#x60;operator&#x60; when the cluster operator&#39;s value of it is granted to the instance or its organization and scoped to its package, signer and the binding&#39;s host (&#x60;ops_secret_set&#x60;, &#x60;ops_secret_grant&#x60;; nothing more of it), else &#x60;cluster&#x60; (a node&#39;s operator value, if it bound one). &#x60;managed: true&#x60; when a secret of the cluster operator&#39;s of that name is scoped to the release&#39;s package and signer: then no value of the instance&#39;s own or its deployment&#39;s is used, &#x60;source&#x60; is &#x60;operator&#x60; while the secret is granted to the instance and bound to the binding&#39;s host, else &#x60;cluster&#x60;. Never a value. The owner, or whoever manages the organization&#39;s apps.  **Who:** signed in (a session or an API key).
+     * At most &#x60;MAX_SECRETS&#x60; (16) rows, the most a release declares, so not paged. For each secret the release the instance runs declares (its signed manifest&#39;s &#x60;secrets&#x60;): its binding, the one &#x60;host&#x60;, the path prefixes there it is attached under (&#x60;paths&#x60;, on whole segments; &#x60;/&#x60; for every path) and the one place the node attaches it (&#x60;header&#x60; with its &#x60;format&#x60;, or &#x60;bodyField&#x60;), with &#x60;binding&#x60; saying it in one line (\&quot;sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/\&quot;), its description and whether it is required, and &#x60;source&#x60;: &#x60;app&#x60; when the instance has its own value (with its &#x60;fingerprint&#x60;, the first 16 hex digits of its SHA-256, &#x60;setBy&#x60; and &#x60;setAt&#x60;), else &#x60;deployment&#x60; when the deployment it was created from holds one (&#x60;deployment_secret_set&#x60;; nothing more of it), else &#x60;operator&#x60; when the cluster operator&#39;s value of it is granted to the instance or its organization and scoped to its package, signer and the binding&#39;s host (&#x60;ops_secret_set&#x60;, &#x60;ops_secret_grant&#x60;; nothing more of it), else &#x60;cluster&#x60; (a node&#39;s operator value, if it bound one). &#x60;managed: true&#x60; when a secret of the cluster operator&#39;s of that name is scoped to the release&#39;s package and signer: then no value of the instance&#39;s own or its deployment&#39;s is used, &#x60;source&#x60; is &#x60;operator&#x60; while the secret is granted to the instance and bound to the binding&#39;s host, else &#x60;cluster&#x60;. Never a value. The owner, or whoever manages the organization&#39;s apps.  **Who:** signed in (a session or an API key).
      * @param app 
      * @return ApiResponse<AppSecrets?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -3048,7 +3048,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/undo
      * The upgrade an app may undo
-     * For whoever may read the app. &#x60;available&#x60;: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point&#39;s node answering); else &#x60;reason&#x60; says why. &#x60;apps&#x60;: the app, and the members its unit&#39;s upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * &#x60;apps&#x60; is the app and at most &#x60;MAX_USES&#x60; (16) members, so not paged. For whoever may read the app. &#x60;available&#x60;: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point&#39;s node answering); else &#x60;reason&#x60; says why. &#x60;apps&#x60;: the app, and the members its unit&#39;s upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @return UndoView
      * @throws IllegalStateException If the request is not correctly configured
@@ -3080,7 +3080,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/undo
      * The upgrade an app may undo
-     * For whoever may read the app. &#x60;available&#x60;: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point&#39;s node answering); else &#x60;reason&#x60; says why. &#x60;apps&#x60;: the app, and the members its unit&#39;s upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * &#x60;apps&#x60; is the app and at most &#x60;MAX_USES&#x60; (16) members, so not paged. For whoever may read the app. &#x60;available&#x60;: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point&#39;s node answering); else &#x60;reason&#x60; says why. &#x60;apps&#x60;: the app, and the members its unit&#39;s upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @return ApiResponse<UndoView?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -3354,7 +3354,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * An instance created with apps of its own (&#x60;links&#x60;): it moves to &#x60;version&#x60; of its package, and each member the target release&#39;s &#x60;uses&#x60; gives a release other than the one it runs moves to that release (its lock&#39;s, else the newest installed one inside the range), all under one step-up over &#x60;{ app, package, version, targets }&#x60;. Answers the run (&#x60;GET /orgs/{org}/upgrades/{run}&#x60; follows it); each app is upgraded on its own as an organization&#39;s run does. &#x60;400 NOT_A_UNIT&#x60; for an app with no members; &#x60;409 CONFLICT&#x60; when the target release creates a member the instance lacks. A version the caller may not use answers as one that is not installed, as &#x60;POST /apps&#x60; installs one (&#x60;404 NOT_FOUND&#x60;, &#x60;400 NO_REGISTRY&#x60;), and for an instance from a deployment anything but its offer that still serves &#x60;409 OUTSIDE_DEPLOYMENT&#x60;, before anything of it is read.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param appUpgradeUnitRequest 
-     * @return UpgradeRun
+     * @return UpgradeRunPage
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      * @throws UnsupportedOperationException If the API returns an informational or redirection response
@@ -3363,11 +3363,11 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun appUpgradeUnit(app: kotlin.String, appUpgradeUnitRequest: AppUpgradeUnitRequest) : UpgradeRun = withContext(Dispatchers.IO) {
+    suspend fun appUpgradeUnit(app: kotlin.String, appUpgradeUnitRequest: AppUpgradeUnitRequest) : UpgradeRunPage = withContext(Dispatchers.IO) {
         val localVarResponse = appUpgradeUnitWithHttpInfo(app = app, appUpgradeUnitRequest = appUpgradeUnitRequest)
 
         return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as UpgradeRun
+            ResponseType.Success -> (localVarResponse as Success<*>).data as UpgradeRunPage
             ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
             ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
             ResponseType.ClientError -> {
@@ -3387,16 +3387,16 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * An instance created with apps of its own (&#x60;links&#x60;): it moves to &#x60;version&#x60; of its package, and each member the target release&#39;s &#x60;uses&#x60; gives a release other than the one it runs moves to that release (its lock&#39;s, else the newest installed one inside the range), all under one step-up over &#x60;{ app, package, version, targets }&#x60;. Answers the run (&#x60;GET /orgs/{org}/upgrades/{run}&#x60; follows it); each app is upgraded on its own as an organization&#39;s run does. &#x60;400 NOT_A_UNIT&#x60; for an app with no members; &#x60;409 CONFLICT&#x60; when the target release creates a member the instance lacks. A version the caller may not use answers as one that is not installed, as &#x60;POST /apps&#x60; installs one (&#x60;404 NOT_FOUND&#x60;, &#x60;400 NO_REGISTRY&#x60;), and for an instance from a deployment anything but its offer that still serves &#x60;409 OUTSIDE_DEPLOYMENT&#x60;, before anything of it is read.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param appUpgradeUnitRequest 
-     * @return ApiResponse<UpgradeRun?>
+     * @return ApiResponse<UpgradeRunPage?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun appUpgradeUnitWithHttpInfo(app: kotlin.String, appUpgradeUnitRequest: AppUpgradeUnitRequest) : ApiResponse<UpgradeRun?> = withContext(Dispatchers.IO) {
+    suspend fun appUpgradeUnitWithHttpInfo(app: kotlin.String, appUpgradeUnitRequest: AppUpgradeUnitRequest) : ApiResponse<UpgradeRunPage?> = withContext(Dispatchers.IO) {
         val localVariableConfig = appUpgradeUnitRequestConfig(app = app, appUpgradeUnitRequest = appUpgradeUnitRequest)
 
-        return@withContext request<AppUpgradeUnitRequest, UpgradeRun>(
+        return@withContext request<AppUpgradeUnitRequest, UpgradeRunPage>(
             localVariableConfig
         )
     }

@@ -80,7 +80,7 @@ import com.calimero.mero.api.models.TeamRowsBody
 import com.calimero.mero.api.models.TeamUpdateBody
 import com.calimero.mero.api.models.TeamView
 import com.calimero.mero.api.models.UpgradePolicyBody
-import com.calimero.mero.api.models.UpgradeRun
+import com.calimero.mero.api.models.UpgradeRunPage
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -2508,7 +2508,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      * Upgrade every app of the organization (or of &#x60;team&#x60;, with &#x60;cascade&#x60; its subtree) that runs &#x60;package&#x60; to &#x60;version&#x60;, with one passkey assertion over the whole run; the organization&#39;s owner or an admin. Each app is upgraded as &#x60;POST /apps/{app}/upgrade&#x60; would; &#x60;GET /orgs/{org}/upgrades/{run}&#x60; follows it.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param orgUpgradeBody 
-     * @return UpgradeRun
+     * @return UpgradeRunPage
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      * @throws UnsupportedOperationException If the API returns an informational or redirection response
@@ -2517,11 +2517,11 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun orgUpgrade(org: kotlin.String, orgUpgradeBody: OrgUpgradeBody) : UpgradeRun = withContext(Dispatchers.IO) {
+    suspend fun orgUpgrade(org: kotlin.String, orgUpgradeBody: OrgUpgradeBody) : UpgradeRunPage = withContext(Dispatchers.IO) {
         val localVarResponse = orgUpgradeWithHttpInfo(org = org, orgUpgradeBody = orgUpgradeBody)
 
         return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as UpgradeRun
+            ResponseType.Success -> (localVarResponse as Success<*>).data as UpgradeRunPage
             ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
             ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
             ResponseType.ClientError -> {
@@ -2541,16 +2541,16 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      * Upgrade every app of the organization (or of &#x60;team&#x60;, with &#x60;cascade&#x60; its subtree) that runs &#x60;package&#x60; to &#x60;version&#x60;, with one passkey assertion over the whole run; the organization&#39;s owner or an admin. Each app is upgraded as &#x60;POST /apps/{app}/upgrade&#x60; would; &#x60;GET /orgs/{org}/upgrades/{run}&#x60; follows it.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param orgUpgradeBody 
-     * @return ApiResponse<UpgradeRun?>
+     * @return ApiResponse<UpgradeRunPage?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun orgUpgradeWithHttpInfo(org: kotlin.String, orgUpgradeBody: OrgUpgradeBody) : ApiResponse<UpgradeRun?> = withContext(Dispatchers.IO) {
+    suspend fun orgUpgradeWithHttpInfo(org: kotlin.String, orgUpgradeBody: OrgUpgradeBody) : ApiResponse<UpgradeRunPage?> = withContext(Dispatchers.IO) {
         val localVariableConfig = orgUpgradeRequestConfig(org = org, orgUpgradeBody = orgUpgradeBody)
 
-        return@withContext request<OrgUpgradeBody, UpgradeRun>(
+        return@withContext request<OrgUpgradeBody, UpgradeRunPage>(
             localVariableConfig
         )
     }
@@ -2586,7 +2586,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      * @param org 
      * @param run 
      * @param orgUpgradeRetryRequest May be absent. (optional)
-     * @return UpgradeRun
+     * @return UpgradeRunPage
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      * @throws UnsupportedOperationException If the API returns an informational or redirection response
@@ -2595,11 +2595,11 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun orgUpgradeRetry(org: kotlin.String, run: kotlin.String, orgUpgradeRetryRequest: OrgUpgradeRetryRequest? = null) : UpgradeRun = withContext(Dispatchers.IO) {
+    suspend fun orgUpgradeRetry(org: kotlin.String, run: kotlin.String, orgUpgradeRetryRequest: OrgUpgradeRetryRequest? = null) : UpgradeRunPage = withContext(Dispatchers.IO) {
         val localVarResponse = orgUpgradeRetryWithHttpInfo(org = org, run = run, orgUpgradeRetryRequest = orgUpgradeRetryRequest)
 
         return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as UpgradeRun
+            ResponseType.Success -> (localVarResponse as Success<*>).data as UpgradeRunPage
             ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
             ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
             ResponseType.ClientError -> {
@@ -2620,16 +2620,16 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      * @param org 
      * @param run 
      * @param orgUpgradeRetryRequest May be absent. (optional)
-     * @return ApiResponse<UpgradeRun?>
+     * @return ApiResponse<UpgradeRunPage?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun orgUpgradeRetryWithHttpInfo(org: kotlin.String, run: kotlin.String, orgUpgradeRetryRequest: OrgUpgradeRetryRequest?) : ApiResponse<UpgradeRun?> = withContext(Dispatchers.IO) {
+    suspend fun orgUpgradeRetryWithHttpInfo(org: kotlin.String, run: kotlin.String, orgUpgradeRetryRequest: OrgUpgradeRetryRequest?) : ApiResponse<UpgradeRunPage?> = withContext(Dispatchers.IO) {
         val localVariableConfig = orgUpgradeRetryRequestConfig(org = org, run = run, orgUpgradeRetryRequest = orgUpgradeRetryRequest)
 
-        return@withContext request<OrgUpgradeRetryRequest, UpgradeRun>(
+        return@withContext request<OrgUpgradeRetryRequest, UpgradeRunPage>(
             localVariableConfig
         )
     }
@@ -2662,10 +2662,12 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * GET /orgs/{org}/upgrades/{run}
      * An upgrade run&#39;s progress
-     * A member of the organization.  **Who:** signed in (a session or an API key).
+     * A member of the organization. The run&#39;s apps come &#x60;limit&#x60; at a time, by app id, each with its status.  **Who:** signed in (a session or an API key).
      * @param org 
      * @param run 
-     * @return UpgradeRun
+     * @param cursor  (optional)
+     * @param limit  (optional)
+     * @return UpgradeRunPage
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      * @throws UnsupportedOperationException If the API returns an informational or redirection response
@@ -2674,11 +2676,11 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun orgUpgradeStatus(org: kotlin.String, run: kotlin.String) : UpgradeRun = withContext(Dispatchers.IO) {
-        val localVarResponse = orgUpgradeStatusWithHttpInfo(org = org, run = run)
+    suspend fun orgUpgradeStatus(org: kotlin.String, run: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : UpgradeRunPage = withContext(Dispatchers.IO) {
+        val localVarResponse = orgUpgradeStatusWithHttpInfo(org = org, run = run, cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as UpgradeRun
+            ResponseType.Success -> (localVarResponse as Success<*>).data as UpgradeRunPage
             ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
             ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
             ResponseType.ClientError -> {
@@ -2695,19 +2697,21 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * GET /orgs/{org}/upgrades/{run}
      * An upgrade run&#39;s progress
-     * A member of the organization.  **Who:** signed in (a session or an API key).
+     * A member of the organization. The run&#39;s apps come &#x60;limit&#x60; at a time, by app id, each with its status.  **Who:** signed in (a session or an API key).
      * @param org 
      * @param run 
-     * @return ApiResponse<UpgradeRun?>
+     * @param cursor  (optional)
+     * @param limit  (optional)
+     * @return ApiResponse<UpgradeRunPage?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun orgUpgradeStatusWithHttpInfo(org: kotlin.String, run: kotlin.String) : ApiResponse<UpgradeRun?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = orgUpgradeStatusRequestConfig(org = org, run = run)
+    suspend fun orgUpgradeStatusWithHttpInfo(org: kotlin.String, run: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<UpgradeRunPage?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = orgUpgradeStatusRequestConfig(org = org, run = run, cursor = cursor, limit = limit)
 
-        return@withContext request<Unit, UpgradeRun>(
+        return@withContext request<Unit, UpgradeRunPage>(
             localVariableConfig
         )
     }
@@ -2717,11 +2721,21 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      *
      * @param org 
      * @param run 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun orgUpgradeStatusRequestConfig(org: kotlin.String, run: kotlin.String) : RequestConfig<Unit> {
+    fun orgUpgradeStatusRequestConfig(org: kotlin.String, run: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 
@@ -2815,7 +2829,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      * @param org 
      * @param `package` 
      * @param publisherUpgradeBody 
-     * @return UpgradeRun
+     * @return UpgradeRunPage
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      * @throws UnsupportedOperationException If the API returns an informational or redirection response
@@ -2824,11 +2838,11 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun publisherUpgrade(org: kotlin.String, `package`: kotlin.String, publisherUpgradeBody: PublisherUpgradeBody) : UpgradeRun = withContext(Dispatchers.IO) {
+    suspend fun publisherUpgrade(org: kotlin.String, `package`: kotlin.String, publisherUpgradeBody: PublisherUpgradeBody) : UpgradeRunPage = withContext(Dispatchers.IO) {
         val localVarResponse = publisherUpgradeWithHttpInfo(org = org, `package` = `package`, publisherUpgradeBody = publisherUpgradeBody)
 
         return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as UpgradeRun
+            ResponseType.Success -> (localVarResponse as Success<*>).data as UpgradeRunPage
             ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
             ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
             ResponseType.ClientError -> {
@@ -2849,16 +2863,16 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      * @param org 
      * @param `package` 
      * @param publisherUpgradeBody 
-     * @return ApiResponse<UpgradeRun?>
+     * @return ApiResponse<UpgradeRunPage?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun publisherUpgradeWithHttpInfo(org: kotlin.String, `package`: kotlin.String, publisherUpgradeBody: PublisherUpgradeBody) : ApiResponse<UpgradeRun?> = withContext(Dispatchers.IO) {
+    suspend fun publisherUpgradeWithHttpInfo(org: kotlin.String, `package`: kotlin.String, publisherUpgradeBody: PublisherUpgradeBody) : ApiResponse<UpgradeRunPage?> = withContext(Dispatchers.IO) {
         val localVariableConfig = publisherUpgradeRequestConfig(org = org, `package` = `package`, publisherUpgradeBody = publisherUpgradeBody)
 
-        return@withContext request<PublisherUpgradeBody, UpgradeRun>(
+        return@withContext request<PublisherUpgradeBody, UpgradeRunPage>(
             localVariableConfig
         )
     }

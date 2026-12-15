@@ -18,7 +18,7 @@ T = TypeVar("T", bound="SessionList")
 
 @_attrs_define
 class SessionList:
-    """`GET /auth/sessions`: the account's live sessions, latest active first.
+    """`GET /auth/sessions`: the account's live sessions, newest opened first.
 
     Attributes:
         items (list['SessionView']):

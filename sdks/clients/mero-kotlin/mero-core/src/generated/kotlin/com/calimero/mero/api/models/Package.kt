@@ -23,20 +23,21 @@
 
 package com.calimero.mero.api.models
 
-import com.calimero.mero.api.models.PackageVersionsInner
+import com.calimero.mero.api.models.PackageRelease
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * A package and the releases of it the caller may see, oldest first; `latest` is the newest of those. A release's `visibility`: `public` (everyone here uses it; a release the operator installed, the cluster's catalog, is always), `private` (members of the organizations it was installed for; none: the accounts that installed it), absent for one recorded before the node kept it. `orgs`: of a private release's organizations, only those the caller is a member of.
+ * A package and a page of the releases of it the caller may see, oldest first by version; `latest` is the newest of all of those, `next` the `cursor` of the next page (`null` on the last). A release's `visibility`: `public` (everyone here uses it; a release the operator installed, the cluster's catalog, is always), `private` (members of the organizations it was installed for; none: the accounts that installed it), absent for one recorded before the node kept it. `orgs`: of a private release's organizations, only those the caller is a member of.
  *
  * @param `package` 
  * @param signerId 
  * @param owner 
  * @param latest 
- * @param versions 
+ * @param items 
+ * @param next 
  */
 @Serializable
 
@@ -54,8 +55,11 @@ data class Package (
     @SerialName(value = "latest")
     val latest: kotlin.String,
 
-    @SerialName(value = "versions")
-    val versions: kotlin.collections.List<PackageVersionsInner>
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<PackageRelease>,
+
+    @SerialName(value = "next")
+    val next: kotlin.String?
 
 ) {
 

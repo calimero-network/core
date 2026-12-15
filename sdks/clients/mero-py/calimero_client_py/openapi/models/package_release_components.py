@@ -1,7 +1,7 @@
 from enum import Enum
 
 
-class PackageVersionsItemComponents(str, Enum):
+class PackageReleaseComponents(str, Enum):
     APP = "app"
     COMPUTEONLY = "computeOnly"
 

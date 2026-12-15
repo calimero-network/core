@@ -30,7 +30,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /auth/sessions`: the account's live sessions, latest active first.
+ * `GET /auth/sessions`: the account's live sessions, newest opened first.
  *
  * @param items 
  * @param next 

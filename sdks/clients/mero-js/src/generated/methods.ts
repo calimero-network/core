@@ -1406,8 +1406,8 @@ export function createRoutes(api: RouteClient) {
        *
        * `GET /ops/status` (`ops_status`). **Who:** the ops token.
        */
-      status: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['ops_status']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/ops/status","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_status']['responses'][200]['content']['application/json']>,
+      status: (args: NonNullable<operations['ops_status']['parameters']['query']> = {}, options?: MethodOptions): Promise<operations['ops_status']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/status","pathParams":[],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_status']['responses'][200]['content']['application/json']>,
       /**
        * Upgrade an app as the operator.
        *
@@ -1796,8 +1796,8 @@ export function createRoutes(api: RouteClient) {
        * `GET /orgs/{org}/upgrades/{run}` (`org_upgrade_status`). **Who:** signed in (a session or an API key).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
-      upgradeStatus: (args: operations['org_upgrade_status']['parameters']['path'], options?: MethodOptions): Promise<operations['org_upgrade_status']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/orgs/{org}/upgrades/{run}","pathParams":["org","run"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['org_upgrade_status']['responses'][200]['content']['application/json']>,
+      upgradeStatus: (args: operations['org_upgrade_status']['parameters']['path'] & NonNullable<operations['org_upgrade_status']['parameters']['query']>, options?: MethodOptions): Promise<operations['org_upgrade_status']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/orgs/{org}/upgrades/{run}","pathParams":["org","run"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['org_upgrade_status']['responses'][200]['content']['application/json']>,
       /**
        * An organization's usage.
        *
@@ -1829,16 +1829,16 @@ export function createRoutes(api: RouteClient) {
        *
        * `GET /packages/{package}/{version}/frontend` (`package_frontend`). **Who:** anyone.
        */
-      frontend: (args: operations['package_frontend']['parameters']['path'], options?: MethodOptions): Promise<operations['package_frontend']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/packages/{package}/{version}/frontend","pathParams":["package","version"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['package_frontend']['responses'][200]['content']['application/json']>,
+      frontend: (args: operations['package_frontend']['parameters']['path'] & NonNullable<operations['package_frontend']['parameters']['query']>, options?: MethodOptions): Promise<operations['package_frontend']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/packages/{package}/{version}/frontend","pathParams":["package","version"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['package_frontend']['responses'][200]['content']['application/json']>,
       /**
        * One package.
        *
        * `GET /packages/{package}` (`package_get`). **Who:** signed in (a session or an API key).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
-      get: (args: operations['package_get']['parameters']['path'], options?: MethodOptions): Promise<operations['package_get']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/packages/{package}","pathParams":["package"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['package_get']['responses'][200]['content']['application/json']>,
+      get: (args: operations['package_get']['parameters']['path'] & NonNullable<operations['package_get']['parameters']['query']>, options?: MethodOptions): Promise<operations['package_get']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/packages/{package}","pathParams":["package"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['package_get']['responses'][200]['content']['application/json']>,
       /**
        * Install a release from the registry.
        *

@@ -623,7 +623,7 @@ class OrgsFacade internal constructor(
         cascade: kotlin.Boolean? = null,
         migrate: kotlin.String? = null,
         passkey: PasskeyProvider? = null,
-    ): UpgradeRun =
+    ): UpgradeRunPage =
         api(passkey, null, emptySet()).organizations.orgUpgrade(org = org, orgUpgradeBody = OrgUpgradeBody(`package` = `package`, version = version, team = team, cascade = cascade, migrate = migrate))
 
     /**
@@ -646,13 +646,13 @@ class OrgsFacade internal constructor(
         run: kotlin.String,
         passkey: PasskeyProvider? = null,
         operator: DeviceSigner? = null,
-    ): UpgradeRun =
+    ): UpgradeRunPage =
         api(passkey, operator, emptySet()).organizations.orgUpgradeRetry(org = org, run = run)
 
     /**
      * An upgrade run's progress
      *
-     * A member of the organization.
+     * A member of the organization. The run's apps come `limit` at a time, by app id, each with its status.
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -663,8 +663,10 @@ class OrgsFacade internal constructor(
     suspend fun upgradeStatus(
         org: kotlin.String,
         run: kotlin.String,
-    ): UpgradeRun =
-        api(null, null, emptySet()).organizations.orgUpgradeStatus(org = org, run = run)
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): UpgradeRunPage =
+        api(null, null, emptySet()).organizations.orgUpgradeStatus(org = org, run = run, cursor = cursor, limit = limit)
 
     /**
      * An organization's usage
@@ -701,7 +703,7 @@ class OrgsFacade internal constructor(
         version: kotlin.String,
         migrate: kotlin.String? = null,
         passkey: PasskeyProvider? = null,
-    ): UpgradeRun =
+    ): UpgradeRunPage =
         api(passkey, null, emptySet()).organizations.publisherUpgrade(org = org, `package` = `package`, publisherUpgradeBody = PublisherUpgradeBody(version = version, migrate = migrate))
 
     /**

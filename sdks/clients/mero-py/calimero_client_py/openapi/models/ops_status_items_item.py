@@ -6,32 +6,41 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
-T = TypeVar("T", bound="PackageVersionsItemOrgsItem")
+from typing import cast
+
+if TYPE_CHECKING:
+    from ..models.group_status import GroupStatus
+
+
+T = TypeVar("T", bound="OpsStatusItemsItem")
 
 
 @_attrs_define
-class PackageVersionsItemOrgsItem:
+class OpsStatusItemsItem:
     """
     Attributes:
-        org_id (str):
-        name (str):
+        app (str):
+        status (GroupStatus): A Raft group's status as one node sees it: the leader (`null`: none known), whether this
+            node is it, the term, the last log index (`null`: an empty log), the applied index, and the voters and learners.
     """
 
-    org_id: str
-    name: str
+    app: str
+    status: "GroupStatus"
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        org_id = self.org_id
+        from ..models.group_status import GroupStatus
 
-        name = self.name
+        app = self.app
+
+        status = self.status.to_dict()
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
-                "orgId": org_id,
-                "name": name,
+                "app": app,
+                "status": status,
             }
         )
 
@@ -39,18 +48,20 @@ class PackageVersionsItemOrgsItem:
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
+        from ..models.group_status import GroupStatus
+
         d = dict(src_dict)
-        org_id = d.pop("orgId")
+        app = d.pop("app")
 
-        name = d.pop("name")
+        status = GroupStatus.from_dict(d.pop("status"))
 
-        package_versions_item_orgs_item = cls(
-            org_id=org_id,
-            name=name,
+        ops_status_items_item = cls(
+            app=app,
+            status=status,
         )
 
-        package_versions_item_orgs_item.additional_properties = d
-        return package_versions_item_orgs_item
+        ops_status_items_item.additional_properties = d
+        return ops_status_items_item
 
     @property
     def additional_keys(self) -> list[str]:

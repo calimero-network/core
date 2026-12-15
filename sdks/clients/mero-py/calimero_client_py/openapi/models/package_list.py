@@ -10,7 +10,7 @@ from typing import cast
 from typing import cast, Union
 
 if TYPE_CHECKING:
-    from ..models.package import Package
+    from ..models.package_summary import PackageSummary
 
 
 T = TypeVar("T", bound="PackageList")
@@ -21,16 +21,16 @@ class PackageList:
     """The packages the caller may see.
 
     Attributes:
-        items (list['Package']):
+        items (list['PackageSummary']):
         next_ (Union[None, str]):
     """
 
-    items: list["Package"]
+    items: list["PackageSummary"]
     next_: Union[None, str]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        from ..models.package import Package
+        from ..models.package_summary import PackageSummary
 
         items = []
         for items_item_data in self.items:
@@ -53,13 +53,13 @@ class PackageList:
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
-        from ..models.package import Package
+        from ..models.package_summary import PackageSummary
 
         d = dict(src_dict)
         items = []
         _items = d.pop("items")
         for items_item_data in _items:
-            items_item = Package.from_dict(items_item_data)
+            items_item = PackageSummary.from_dict(items_item_data)
 
             items.append(items_item)
 

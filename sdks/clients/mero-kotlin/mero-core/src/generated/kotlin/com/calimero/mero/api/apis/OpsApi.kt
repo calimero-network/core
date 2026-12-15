@@ -91,7 +91,7 @@ import com.calimero.mero.api.models.SignUpSet
 import com.calimero.mero.api.models.SystemRecovered
 import com.calimero.mero.api.models.Uninstalled
 import com.calimero.mero.api.models.UpgradeApplied
-import com.calimero.mero.api.models.UpgradeRun
+import com.calimero.mero.api.models.UpgradeRunPage
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -1263,7 +1263,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
      * **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param org 
      * @param orgUpgradeBody 
-     * @return UpgradeRun
+     * @return UpgradeRunPage
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      * @throws UnsupportedOperationException If the API returns an informational or redirection response
@@ -1272,11 +1272,11 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun opsOrgUpgrade(org: kotlin.String, orgUpgradeBody: OrgUpgradeBody) : UpgradeRun = withContext(Dispatchers.IO) {
+    suspend fun opsOrgUpgrade(org: kotlin.String, orgUpgradeBody: OrgUpgradeBody) : UpgradeRunPage = withContext(Dispatchers.IO) {
         val localVarResponse = opsOrgUpgradeWithHttpInfo(org = org, orgUpgradeBody = orgUpgradeBody)
 
         return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as UpgradeRun
+            ResponseType.Success -> (localVarResponse as Success<*>).data as UpgradeRunPage
             ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
             ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
             ResponseType.ClientError -> {
@@ -1296,16 +1296,16 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
      * **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param org 
      * @param orgUpgradeBody 
-     * @return ApiResponse<UpgradeRun?>
+     * @return ApiResponse<UpgradeRunPage?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun opsOrgUpgradeWithHttpInfo(org: kotlin.String, orgUpgradeBody: OrgUpgradeBody) : ApiResponse<UpgradeRun?> = withContext(Dispatchers.IO) {
+    suspend fun opsOrgUpgradeWithHttpInfo(org: kotlin.String, orgUpgradeBody: OrgUpgradeBody) : ApiResponse<UpgradeRunPage?> = withContext(Dispatchers.IO) {
         val localVariableConfig = opsOrgUpgradeRequestConfig(org = org, orgUpgradeBody = orgUpgradeBody)
 
-        return@withContext request<OrgUpgradeBody, UpgradeRun>(
+        return@withContext request<OrgUpgradeBody, UpgradeRunPage>(
             localVariableConfig
         )
     }
@@ -2234,7 +2234,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * GET /ops/quotas
      * The quotas
-     * The per-account quotas, and the per-payer overrides under &#x60;orgs&#x60;.  **Who:** the ops token.
+     * The per-account quotas, and the per-payer overrides under &#x60;orgs&#x60;, at most &#x60;MAX_ORG_QUOTAS&#x60; (10 000), so the answer is not paged.  **Who:** the ops token.
      * @return QuotaSettings
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -2265,7 +2265,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * GET /ops/quotas
      * The quotas
-     * The per-account quotas, and the per-payer overrides under &#x60;orgs&#x60;.  **Who:** the ops token.
+     * The per-account quotas, and the per-payer overrides under &#x60;orgs&#x60;, at most &#x60;MAX_ORG_QUOTAS&#x60; (10 000), so the answer is not paged.  **Who:** the ops token.
      * @return ApiResponse<QuotaSettings?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -4325,7 +4325,9 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * GET /ops/status
      * The node and the cluster
-     * Counts, Raft status and governance; never app state, names or credentials. &#x60;groups&#x60;: the app groups this node hosts; &#x60;apps&#x60; and &#x60;accounts&#x60; are counts; &#x60;rollback&#x60; is this node&#39;s rollback counter, &#x60;null&#x60; on a node without one.  **Who:** the ops token.
+     * Counts, Raft status and governance; never app state, names or credentials. &#x60;items&#x60;: the app groups this node hosts, by app id and &#x60;limit&#x60; at a time; &#x60;apps&#x60; and &#x60;accounts&#x60; are counts; &#x60;rollback&#x60; is this node&#39;s rollback counter, &#x60;null&#x60; on a node without one.  **Who:** the ops token.
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return OpsStatus
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -4335,8 +4337,8 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun opsStatus() : OpsStatus = withContext(Dispatchers.IO) {
-        val localVarResponse = opsStatusWithHttpInfo()
+    suspend fun opsStatus(cursor: kotlin.String? = null, limit: kotlin.Long? = null) : OpsStatus = withContext(Dispatchers.IO) {
+        val localVarResponse = opsStatusWithHttpInfo(cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as OpsStatus
@@ -4356,15 +4358,17 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * GET /ops/status
      * The node and the cluster
-     * Counts, Raft status and governance; never app state, names or credentials. &#x60;groups&#x60;: the app groups this node hosts; &#x60;apps&#x60; and &#x60;accounts&#x60; are counts; &#x60;rollback&#x60; is this node&#39;s rollback counter, &#x60;null&#x60; on a node without one.  **Who:** the ops token.
+     * Counts, Raft status and governance; never app state, names or credentials. &#x60;items&#x60;: the app groups this node hosts, by app id and &#x60;limit&#x60; at a time; &#x60;apps&#x60; and &#x60;accounts&#x60; are counts; &#x60;rollback&#x60; is this node&#39;s rollback counter, &#x60;null&#x60; on a node without one.  **Who:** the ops token.
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<OpsStatus?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun opsStatusWithHttpInfo() : ApiResponse<OpsStatus?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = opsStatusRequestConfig()
+    suspend fun opsStatusWithHttpInfo(cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<OpsStatus?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsStatusRequestConfig(cursor = cursor, limit = limit)
 
         return@withContext request<Unit, OpsStatus>(
             localVariableConfig
@@ -4374,11 +4378,21 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * To obtain the request config of the operation opsStatus
      *
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun opsStatusRequestConfig() : RequestConfig<Unit> {
+    fun opsStatusRequestConfig(cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 

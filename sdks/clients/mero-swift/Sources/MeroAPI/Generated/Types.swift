@@ -429,7 +429,7 @@ public protocol APIProtocol: Sendable {
     func appRun(_ input: Operations.AppRun.Input) async throws -> Operations.AppRun.Output
     /// The secrets an app's release declares
     ///
-    /// For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.
+    /// At most `MAX_SECRETS` (16) rows, the most a release declares, so not paged. For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -474,7 +474,7 @@ public protocol APIProtocol: Sendable {
     func appTransfer(_ input: Operations.AppTransfer.Input) async throws -> Operations.AppTransfer.Output
     /// The upgrade an app may undo
     ///
-    /// For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
+    /// `apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -929,7 +929,7 @@ public protocol APIProtocol: Sendable {
     func deploymentCreate(_ input: Operations.DeploymentCreate.Input) async throws -> Operations.DeploymentCreate.Output
     /// One deployment
     ///
-    /// As anyone may read it: its name, its owner's kind and name (`null` when unknown), and the releases it offers; never its managers or customers.
+    /// As anyone may read it: its name, its owner's kind and name (`null` when unknown), and the releases it offers (at most `MAX_APPS_PER_DEPLOYMENT`, 64, so not paged); never its managers or customers.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -968,7 +968,7 @@ public protocol APIProtocol: Sendable {
     func deploymentOrgs(_ input: Operations.DeploymentOrgs.Input) async throws -> Operations.DeploymentOrgs.Output
     /// A deployment's secrets
     ///
-    /// For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (`uses`, for the apps it creates), and every one it holds a value of. Each row names the deployment's apps whose release declares it or references one that does (`apps`, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16 hex digits of the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a value.
+    /// At most `MAX_APPS_PER_DEPLOYMENT` (64) apps times the secrets a release declares (`MAX_SECRETS`, 16) rows, so not paged. For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (`uses`, for the apps it creates), and every one it holds a value of. Each row names the deployment's apps whose release declares it or references one that does (`apps`, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16 hex digits of the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a value.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -1437,7 +1437,7 @@ public protocol APIProtocol: Sendable {
     func orgPolicySet(_ input: Operations.OrgPolicySet.Input) async throws -> Operations.OrgPolicySet.Output
     /// An upgrade run's progress
     ///
-    /// A member of the organization.
+    /// A member of the organization. The run's apps come `limit` at a time, by app id, each with its status.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -1516,7 +1516,7 @@ public protocol APIProtocol: Sendable {
     func packageInstall(_ input: Operations.PackageInstall.Input) async throws -> Operations.PackageInstall.Output
     /// One package
     ///
-    /// The versions the caller may see; `404` when none.
+    /// The versions the caller may see, oldest first and `limit` at a time; `404` when none.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -1550,7 +1550,7 @@ public protocol APIProtocol: Sendable {
     func packageCapabilities(_ input: Operations.PackageCapabilities.Input) async throws -> Operations.PackageCapabilities.Output
     /// A release's frontend files
     ///
-    /// Every file the node serves for the release's frontend (at `/{version}/{path}` on the package's origin), with its SHA-256 and size, and the entry. The node verified each against the publisher's signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. `404` for a release that ships no frontend or that the cluster does not hold.
+    /// The files, by path and `limit` at a time, the node serves for the release's frontend (at `/{version}/{path}` on the package's origin), with each SHA-256 and size, and the entry. The node verified each against the publisher's signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. `404` for a release that ships no frontend or that the cluster does not hold.
     ///
     /// **Who:** anyone.
     ///
@@ -2480,7 +2480,7 @@ extension APIProtocol {
     }
     /// The secrets an app's release declares
     ///
-    /// For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.
+    /// At most `MAX_SECRETS` (16) rows, the most a release declares, so not paged. For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -2569,7 +2569,7 @@ extension APIProtocol {
     }
     /// The upgrade an app may undo
     ///
-    /// For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
+    /// `apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -3444,7 +3444,7 @@ extension APIProtocol {
     }
     /// One deployment
     ///
-    /// As anyone may read it: its name, its owner's kind and name (`null` when unknown), and the releases it offers; never its managers or customers.
+    /// As anyone may read it: its name, its owner's kind and name (`null` when unknown), and the releases it offers (at most `MAX_APPS_PER_DEPLOYMENT`, 64, so not paged); never its managers or customers.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -3531,7 +3531,7 @@ extension APIProtocol {
     }
     /// A deployment's secrets
     ///
-    /// For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (`uses`, for the apps it creates), and every one it holds a value of. Each row names the deployment's apps whose release declares it or references one that does (`apps`, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16 hex digits of the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a value.
+    /// At most `MAX_APPS_PER_DEPLOYMENT` (64) apps times the secrets a release declares (`MAX_SECRETS`, 16) rows, so not paged. For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (`uses`, for the apps it creates), and every one it holds a value of. Each row names the deployment's apps whose release declares it or references one that does (`apps`, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16 hex digits of the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a value.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -4506,7 +4506,7 @@ extension APIProtocol {
     }
     /// An upgrade run's progress
     ///
-    /// A member of the organization.
+    /// A member of the organization. The run's apps come `limit` at a time, by app id, each with its status.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -4514,10 +4514,12 @@ extension APIProtocol {
     /// - Remark: Generated from `#/paths//orgs/{org}/upgrades/{run}/get(org_upgrade_status)`.
     public func orgUpgradeStatus(
         path: Operations.OrgUpgradeStatus.Input.Path,
+        query: Operations.OrgUpgradeStatus.Input.Query = .init(),
         headers: Operations.OrgUpgradeStatus.Input.Headers = .init()
     ) async throws -> Operations.OrgUpgradeStatus.Output {
         try await orgUpgradeStatus(Operations.OrgUpgradeStatus.Input(
             path: path,
+            query: query,
             headers: headers
         ))
     }
@@ -4667,7 +4669,7 @@ extension APIProtocol {
     }
     /// One package
     ///
-    /// The versions the caller may see; `404` when none.
+    /// The versions the caller may see, oldest first and `limit` at a time; `404` when none.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -4675,10 +4677,12 @@ extension APIProtocol {
     /// - Remark: Generated from `#/paths//packages/{package}/get(package_get)`.
     public func packageGet(
         path: Operations.PackageGet.Input.Path,
+        query: Operations.PackageGet.Input.Query = .init(),
         headers: Operations.PackageGet.Input.Headers = .init()
     ) async throws -> Operations.PackageGet.Output {
         try await packageGet(Operations.PackageGet.Input(
             path: path,
+            query: query,
             headers: headers
         ))
     }
@@ -4735,7 +4739,7 @@ extension APIProtocol {
     }
     /// A release's frontend files
     ///
-    /// Every file the node serves for the release's frontend (at `/{version}/{path}` on the package's origin), with its SHA-256 and size, and the entry. The node verified each against the publisher's signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. `404` for a release that ships no frontend or that the cluster does not hold.
+    /// The files, by path and `limit` at a time, the node serves for the release's frontend (at `/{version}/{path}` on the package's origin), with each SHA-256 and size, and the entry. The node verified each against the publisher's signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. `404` for a release that ships no frontend or that the cluster does not hold.
     ///
     /// **Who:** anyone.
     ///
@@ -4743,10 +4747,12 @@ extension APIProtocol {
     /// - Remark: Generated from `#/paths//packages/{package}/{version}/frontend/get(package_frontend)`.
     public func packageFrontend(
         path: Operations.PackageFrontend.Input.Path,
+        query: Operations.PackageFrontend.Input.Query = .init(),
         headers: Operations.PackageFrontend.Input.Headers = .init()
     ) async throws -> Operations.PackageFrontend.Output {
         try await packageFrontend(Operations.PackageFrontend.Input(
             path: path,
+            query: query,
             headers: headers
         ))
     }
@@ -9186,7 +9192,7 @@ public enum Components {
         /// - Remark: Generated from `#/components/schemas/PackageList`.
         public struct PackageList: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/PackageList/items`.
-            public var items: [Components.Schemas.Package]
+            public var items: [Components.Schemas.PackageSummary]
             /// - Remark: Generated from `#/components/schemas/PackageList/next`.
             public var next: Swift.String?
             /// Creates a new `PackageList`.
@@ -9195,7 +9201,7 @@ public enum Components {
             ///   - items:
             ///   - next:
             public init(
-                items: [Components.Schemas.Package],
+                items: [Components.Schemas.PackageSummary],
                 next: Swift.String? = nil
             ) {
                 self.items = items
@@ -9340,7 +9346,7 @@ public enum Components {
                 case token
             }
         }
-        /// `GET /packages/{package}/{version}/frontend`: the release's frontend entry and every file, by path relative to the frontend root, with its SHA-256 (lowercase hex) and size in bytes.
+        /// `GET /packages/{package}/{version}/frontend`: the release's frontend entry and a page of its files, by path relative to the frontend root, with each SHA-256 (lowercase hex) and size in bytes.
         ///
         /// - Remark: Generated from `#/components/schemas/FrontendDigests`.
         public struct FrontendDigests: Codable, Hashable, Sendable {
@@ -9350,31 +9356,37 @@ public enum Components {
             public var version: Swift.String
             /// - Remark: Generated from `#/components/schemas/FrontendDigests/entry`.
             public var entry: Swift.String
-            /// - Remark: Generated from `#/components/schemas/FrontendDigests/files`.
-            public var files: [Components.Schemas.FrontendFileDigest]
+            /// - Remark: Generated from `#/components/schemas/FrontendDigests/items`.
+            public var items: [Components.Schemas.FrontendFileDigest]
+            /// - Remark: Generated from `#/components/schemas/FrontendDigests/next`.
+            public var next: Swift.String?
             /// Creates a new `FrontendDigests`.
             ///
             /// - Parameters:
             ///   - package:
             ///   - version:
             ///   - entry:
-            ///   - files:
+            ///   - items:
+            ///   - next:
             public init(
                 package: Swift.String,
                 version: Swift.String,
                 entry: Swift.String,
-                files: [Components.Schemas.FrontendFileDigest]
+                items: [Components.Schemas.FrontendFileDigest],
+                next: Swift.String? = nil
             ) {
                 self.package = package
                 self.version = version
                 self.entry = entry
-                self.files = files
+                self.items = items
+                self.next = next
             }
             public enum CodingKeys: String, CodingKey {
                 case package
                 case version
                 case entry
-                case files
+                case items
+                case next
             }
         }
         /// One frontend file: its path relative to the frontend root (served at `/{version}/{path}`), its SHA-256 (lowercase hex) and its size in bytes.
@@ -10022,7 +10034,7 @@ public enum Components {
                 case code
             }
         }
-        /// `GET /auth/sessions`: the account's live sessions, latest active first.
+        /// `GET /auth/sessions`: the account's live sessions, newest opened first.
         ///
         /// - Remark: Generated from `#/components/schemas/SessionList`.
         public struct SessionList: Codable, Hashable, Sendable {
@@ -14897,6 +14909,147 @@ public enum Components {
                 case targets
             }
         }
+        /// An organization-wide upgrade run: its terms, and a page of the apps it targets by app id, each `pending`, `done` or `failed` (with its `error`), and in a unit's run the `target` release of its own; `next` is the `cursor` of the next page (`null` on the last).
+        ///
+        /// - Remark: Generated from `#/components/schemas/UpgradeRunPage`.
+        public struct UpgradeRunPage: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/UpgradeRunPage/runId`.
+            public var runId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/UpgradeRunPage/package`.
+            public var package: Swift.String
+            /// - Remark: Generated from `#/components/schemas/UpgradeRunPage/version`.
+            public var version: Swift.String
+            /// - Remark: Generated from `#/components/schemas/UpgradeRunPage/team`.
+            public var team: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/UpgradeRunPage/cascade`.
+            public var cascade: Swift.Bool
+            /// - Remark: Generated from `#/components/schemas/UpgradeRunPage/by`.
+            public var by: Swift.String
+            /// - Remark: Generated from `#/components/schemas/UpgradeRunPage/startedAt`.
+            public var startedAt: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/UpgradeRunPage/finished`.
+            public var finished: Swift.Bool
+            /// - Remark: Generated from `#/components/schemas/UpgradeRunPage/ItemsPayload`.
+            public struct ItemsPayloadPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/UpgradeRunPage/ItemsPayload/app`.
+                public var app: Swift.String
+                /// - Remark: Generated from `#/components/schemas/UpgradeRunPage/ItemsPayload/status`.
+                @frozen public enum StatusPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case pending = "pending"
+                    case done = "done"
+                    case failed = "failed"
+                }
+                /// - Remark: Generated from `#/components/schemas/UpgradeRunPage/ItemsPayload/status`.
+                public var status: Components.Schemas.UpgradeRunPage.ItemsPayloadPayload.StatusPayload
+                /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+                ///
+                /// - Remark: Generated from `#/components/schemas/UpgradeRunPage/ItemsPayload/error`.
+                public var error: OpenAPIRuntime.OpenAPIValueContainer?
+                /// - Remark: Generated from `#/components/schemas/UpgradeRunPage/ItemsPayload/target`.
+                public struct TargetPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/components/schemas/UpgradeRunPage/ItemsPayload/target/package`.
+                    public var package: Swift.String
+                    /// - Remark: Generated from `#/components/schemas/UpgradeRunPage/ItemsPayload/target/version`.
+                    public var version: Swift.String
+                    /// Creates a new `TargetPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - package:
+                    ///   - version:
+                    public init(
+                        package: Swift.String,
+                        version: Swift.String
+                    ) {
+                        self.package = package
+                        self.version = version
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case package
+                        case version
+                    }
+                }
+                /// - Remark: Generated from `#/components/schemas/UpgradeRunPage/ItemsPayload/target`.
+                public var target: Components.Schemas.UpgradeRunPage.ItemsPayloadPayload.TargetPayload?
+                /// Creates a new `ItemsPayloadPayload`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                ///   - status:
+                ///   - error: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+                ///   - target:
+                public init(
+                    app: Swift.String,
+                    status: Components.Schemas.UpgradeRunPage.ItemsPayloadPayload.StatusPayload,
+                    error: OpenAPIRuntime.OpenAPIValueContainer? = nil,
+                    target: Components.Schemas.UpgradeRunPage.ItemsPayloadPayload.TargetPayload? = nil
+                ) {
+                    self.app = app
+                    self.status = status
+                    self.error = error
+                    self.target = target
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case app
+                    case status
+                    case error
+                    case target
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/UpgradeRunPage/items`.
+            public typealias ItemsPayload = [Components.Schemas.UpgradeRunPage.ItemsPayloadPayload]
+            /// - Remark: Generated from `#/components/schemas/UpgradeRunPage/items`.
+            public var items: Components.Schemas.UpgradeRunPage.ItemsPayload
+            /// - Remark: Generated from `#/components/schemas/UpgradeRunPage/next`.
+            public var next: Swift.String?
+            /// Creates a new `UpgradeRunPage`.
+            ///
+            /// - Parameters:
+            ///   - runId:
+            ///   - package:
+            ///   - version:
+            ///   - team:
+            ///   - cascade:
+            ///   - by:
+            ///   - startedAt:
+            ///   - finished:
+            ///   - items:
+            ///   - next:
+            public init(
+                runId: Swift.String,
+                package: Swift.String,
+                version: Swift.String,
+                team: Swift.String? = nil,
+                cascade: Swift.Bool,
+                by: Swift.String,
+                startedAt: Swift.Int64,
+                finished: Swift.Bool,
+                items: Components.Schemas.UpgradeRunPage.ItemsPayload,
+                next: Swift.String? = nil
+            ) {
+                self.runId = runId
+                self.package = package
+                self.version = version
+                self.team = team
+                self.cascade = cascade
+                self.by = by
+                self.startedAt = startedAt
+                self.finished = finished
+                self.items = items
+                self.next = next
+            }
+            public enum CodingKeys: String, CodingKey {
+                case runId
+                case package
+                case version
+                case team
+                case cascade
+                case by
+                case startedAt
+                case finished
+                case items
+                case next
+            }
+        }
         /// An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to see: a member who does not manage its grants is answered neither (`grants` holds the others and their own). `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`.
         ///
         /// - Remark: Generated from `#/components/schemas/App`.
@@ -15404,7 +15557,7 @@ public enum Components {
                 case undo
             }
         }
-        /// A package and the releases of it the caller may see, oldest first; `latest` is the newest of those. A release's `visibility`: `public` (everyone here uses it; a release the operator installed, the cluster's catalog, is always), `private` (members of the organizations it was installed for; none: the accounts that installed it), absent for one recorded before the node kept it. `orgs`: of a private release's organizations, only those the caller is a member of.
+        /// A package and a page of the releases of it the caller may see, oldest first by version; `latest` is the newest of all of those, `next` the `cursor` of the next page (`null` on the last). A release's `visibility`: `public` (everyone here uses it; a release the operator installed, the cluster's catalog, is always), `private` (members of the organizations it was installed for; none: the accounts that installed it), absent for one recorded before the node kept it. `orgs`: of a private release's organizations, only those the caller is a member of.
         ///
         /// - Remark: Generated from `#/components/schemas/Package`.
         public struct Package: Codable, Hashable, Sendable {
@@ -15416,153 +15569,10 @@ public enum Components {
             public var owner: Swift.String
             /// - Remark: Generated from `#/components/schemas/Package/latest`.
             public var latest: Swift.String
-            /// - Remark: Generated from `#/components/schemas/Package/VersionsPayload`.
-            public struct VersionsPayloadPayload: Codable, Hashable, Sendable {
-                /// - Remark: Generated from `#/components/schemas/Package/VersionsPayload/version`.
-                public var version: Swift.String
-                /// - Remark: Generated from `#/components/schemas/Package/VersionsPayload/mpk`.
-                public var mpk: Swift.String
-                /// - Remark: Generated from `#/components/schemas/Package/VersionsPayload/size`.
-                public var size: Swift.Int64
-                /// - Remark: Generated from `#/components/schemas/Package/VersionsPayload/source`.
-                @frozen public enum SourcePayload: String, Codable, Hashable, Sendable, CaseIterable {
-                    case registry = "registry"
-                    case upload = "upload"
-                }
-                /// - Remark: Generated from `#/components/schemas/Package/VersionsPayload/source`.
-                public var source: Components.Schemas.Package.VersionsPayloadPayload.SourcePayload
-                /// - Remark: Generated from `#/components/schemas/Package/VersionsPayload/services`.
-                public struct ServicesPayload: Codable, Hashable, Sendable {
-                    /// A container of undocumented properties.
-                    public var additionalProperties: [String: Swift.String]
-                    /// Creates a new `ServicesPayload`.
-                    ///
-                    /// - Parameters:
-                    ///   - additionalProperties: A container of undocumented properties.
-                    public init(additionalProperties: [String: Swift.String] = .init()) {
-                        self.additionalProperties = additionalProperties
-                    }
-                    public init(from decoder: any Decoder) throws {
-                        additionalProperties = try decoder.decodeAdditionalProperties(knownKeys: [])
-                    }
-                    public func encode(to encoder: any Encoder) throws {
-                        try encoder.encodeAdditionalProperties(additionalProperties)
-                    }
-                }
-                /// - Remark: Generated from `#/components/schemas/Package/VersionsPayload/services`.
-                public var services: Components.Schemas.Package.VersionsPayloadPayload.ServicesPayload
-                /// - Remark: Generated from `#/components/schemas/Package/VersionsPayload/components`.
-                @frozen public enum ComponentsPayload: String, Codable, Hashable, Sendable, CaseIterable {
-                    case app = "app"
-                    case computeOnly = "computeOnly"
-                }
-                /// - Remark: Generated from `#/components/schemas/Package/VersionsPayload/components`.
-                public var components: Components.Schemas.Package.VersionsPayloadPayload.ComponentsPayload
-                /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
-                ///
-                /// - Remark: Generated from `#/components/schemas/Package/VersionsPayload/metadata`.
-                public var metadata: OpenAPIRuntime.OpenAPIValueContainer
-                /// - Remark: Generated from `#/components/schemas/Package/VersionsPayload/outbound`.
-                public var outbound: [Swift.String]
-                /// - Remark: Generated from `#/components/schemas/Package/VersionsPayload/installedBy`.
-                public var installedBy: Swift.String
-                /// - Remark: Generated from `#/components/schemas/Package/VersionsPayload/installedAt`.
-                public var installedAt: Swift.Int64
-                /// - Remark: Generated from `#/components/schemas/Package/VersionsPayload/visibility`.
-                @frozen public enum VisibilityPayload: String, Codable, Hashable, Sendable, CaseIterable {
-                    case _public = "public"
-                    case _private = "private"
-                }
-                /// - Remark: Generated from `#/components/schemas/Package/VersionsPayload/visibility`.
-                public var visibility: Components.Schemas.Package.VersionsPayloadPayload.VisibilityPayload?
-                /// - Remark: Generated from `#/components/schemas/Package/VersionsPayload/OrgsPayload`.
-                public struct OrgsPayloadPayload: Codable, Hashable, Sendable {
-                    /// - Remark: Generated from `#/components/schemas/Package/VersionsPayload/OrgsPayload/orgId`.
-                    public var orgId: Swift.String
-                    /// - Remark: Generated from `#/components/schemas/Package/VersionsPayload/OrgsPayload/name`.
-                    public var name: Swift.String
-                    /// Creates a new `OrgsPayloadPayload`.
-                    ///
-                    /// - Parameters:
-                    ///   - orgId:
-                    ///   - name:
-                    public init(
-                        orgId: Swift.String,
-                        name: Swift.String
-                    ) {
-                        self.orgId = orgId
-                        self.name = name
-                    }
-                    public enum CodingKeys: String, CodingKey {
-                        case orgId
-                        case name
-                    }
-                }
-                /// - Remark: Generated from `#/components/schemas/Package/VersionsPayload/orgs`.
-                public typealias OrgsPayload = [Components.Schemas.Package.VersionsPayloadPayload.OrgsPayloadPayload]
-                /// - Remark: Generated from `#/components/schemas/Package/VersionsPayload/orgs`.
-                public var orgs: Components.Schemas.Package.VersionsPayloadPayload.OrgsPayload?
-                /// Creates a new `VersionsPayloadPayload`.
-                ///
-                /// - Parameters:
-                ///   - version:
-                ///   - mpk:
-                ///   - size:
-                ///   - source:
-                ///   - services:
-                ///   - components:
-                ///   - metadata: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
-                ///   - outbound:
-                ///   - installedBy:
-                ///   - installedAt:
-                ///   - visibility:
-                ///   - orgs:
-                public init(
-                    version: Swift.String,
-                    mpk: Swift.String,
-                    size: Swift.Int64,
-                    source: Components.Schemas.Package.VersionsPayloadPayload.SourcePayload,
-                    services: Components.Schemas.Package.VersionsPayloadPayload.ServicesPayload,
-                    components: Components.Schemas.Package.VersionsPayloadPayload.ComponentsPayload,
-                    metadata: OpenAPIRuntime.OpenAPIValueContainer,
-                    outbound: [Swift.String],
-                    installedBy: Swift.String,
-                    installedAt: Swift.Int64,
-                    visibility: Components.Schemas.Package.VersionsPayloadPayload.VisibilityPayload? = nil,
-                    orgs: Components.Schemas.Package.VersionsPayloadPayload.OrgsPayload? = nil
-                ) {
-                    self.version = version
-                    self.mpk = mpk
-                    self.size = size
-                    self.source = source
-                    self.services = services
-                    self.components = components
-                    self.metadata = metadata
-                    self.outbound = outbound
-                    self.installedBy = installedBy
-                    self.installedAt = installedAt
-                    self.visibility = visibility
-                    self.orgs = orgs
-                }
-                public enum CodingKeys: String, CodingKey {
-                    case version
-                    case mpk
-                    case size
-                    case source
-                    case services
-                    case components
-                    case metadata
-                    case outbound
-                    case installedBy
-                    case installedAt
-                    case visibility
-                    case orgs
-                }
-            }
-            /// - Remark: Generated from `#/components/schemas/Package/versions`.
-            public typealias VersionsPayload = [Components.Schemas.Package.VersionsPayloadPayload]
-            /// - Remark: Generated from `#/components/schemas/Package/versions`.
-            public var versions: Components.Schemas.Package.VersionsPayload
+            /// - Remark: Generated from `#/components/schemas/Package/items`.
+            public var items: [Components.Schemas.PackageRelease]
+            /// - Remark: Generated from `#/components/schemas/Package/next`.
+            public var next: Swift.String?
             /// Creates a new `Package`.
             ///
             /// - Parameters:
@@ -15570,26 +15580,224 @@ public enum Components {
             ///   - signerId:
             ///   - owner:
             ///   - latest:
-            ///   - versions:
+            ///   - items:
+            ///   - next:
             public init(
                 package: Swift.String,
                 signerId: Swift.String,
                 owner: Swift.String,
                 latest: Swift.String,
-                versions: Components.Schemas.Package.VersionsPayload
+                items: [Components.Schemas.PackageRelease],
+                next: Swift.String? = nil
             ) {
                 self.package = package
                 self.signerId = signerId
                 self.owner = owner
                 self.latest = latest
-                self.versions = versions
+                self.items = items
+                self.next = next
             }
             public enum CodingKeys: String, CodingKey {
                 case package
                 case signerId
                 case owner
                 case latest
-                case versions
+                case items
+                case next
+            }
+        }
+        /// A package in the list: the newest release the caller sees (`latestRelease`, which is `latest`) and how many releases they see (`versionCount`); `GET /packages/{package}` pages them.
+        ///
+        /// - Remark: Generated from `#/components/schemas/PackageSummary`.
+        public struct PackageSummary: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PackageSummary/package`.
+            public var package: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PackageSummary/signerId`.
+            public var signerId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PackageSummary/owner`.
+            public var owner: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PackageSummary/latest`.
+            public var latest: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PackageSummary/latestRelease`.
+            public var latestRelease: Components.Schemas.PackageRelease
+            /// - Remark: Generated from `#/components/schemas/PackageSummary/versionCount`.
+            public var versionCount: Swift.Int64
+            /// Creates a new `PackageSummary`.
+            ///
+            /// - Parameters:
+            ///   - package:
+            ///   - signerId:
+            ///   - owner:
+            ///   - latest:
+            ///   - latestRelease:
+            ///   - versionCount:
+            public init(
+                package: Swift.String,
+                signerId: Swift.String,
+                owner: Swift.String,
+                latest: Swift.String,
+                latestRelease: Components.Schemas.PackageRelease,
+                versionCount: Swift.Int64
+            ) {
+                self.package = package
+                self.signerId = signerId
+                self.owner = owner
+                self.latest = latest
+                self.latestRelease = latestRelease
+                self.versionCount = versionCount
+            }
+            public enum CodingKeys: String, CodingKey {
+                case package
+                case signerId
+                case owner
+                case latest
+                case latestRelease
+                case versionCount
+            }
+        }
+        /// One release of a package the caller sees.
+        ///
+        /// - Remark: Generated from `#/components/schemas/PackageRelease`.
+        public struct PackageRelease: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PackageRelease/version`.
+            public var version: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PackageRelease/mpk`.
+            public var mpk: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PackageRelease/size`.
+            public var size: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/PackageRelease/source`.
+            @frozen public enum SourcePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case registry = "registry"
+                case upload = "upload"
+            }
+            /// - Remark: Generated from `#/components/schemas/PackageRelease/source`.
+            public var source: Components.Schemas.PackageRelease.SourcePayload
+            /// - Remark: Generated from `#/components/schemas/PackageRelease/services`.
+            public struct ServicesPayload: Codable, Hashable, Sendable {
+                /// A container of undocumented properties.
+                public var additionalProperties: [String: Swift.String]
+                /// Creates a new `ServicesPayload`.
+                ///
+                /// - Parameters:
+                ///   - additionalProperties: A container of undocumented properties.
+                public init(additionalProperties: [String: Swift.String] = .init()) {
+                    self.additionalProperties = additionalProperties
+                }
+                public init(from decoder: any Decoder) throws {
+                    additionalProperties = try decoder.decodeAdditionalProperties(knownKeys: [])
+                }
+                public func encode(to encoder: any Encoder) throws {
+                    try encoder.encodeAdditionalProperties(additionalProperties)
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/PackageRelease/services`.
+            public var services: Components.Schemas.PackageRelease.ServicesPayload
+            /// - Remark: Generated from `#/components/schemas/PackageRelease/components`.
+            @frozen public enum ComponentsPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case app = "app"
+                case computeOnly = "computeOnly"
+            }
+            /// - Remark: Generated from `#/components/schemas/PackageRelease/components`.
+            public var components: Components.Schemas.PackageRelease.ComponentsPayload
+            /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+            ///
+            /// - Remark: Generated from `#/components/schemas/PackageRelease/metadata`.
+            public var metadata: OpenAPIRuntime.OpenAPIValueContainer
+            /// - Remark: Generated from `#/components/schemas/PackageRelease/outbound`.
+            public var outbound: [Swift.String]
+            /// - Remark: Generated from `#/components/schemas/PackageRelease/installedBy`.
+            public var installedBy: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PackageRelease/installedAt`.
+            public var installedAt: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/PackageRelease/visibility`.
+            @frozen public enum VisibilityPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case _public = "public"
+                case _private = "private"
+            }
+            /// - Remark: Generated from `#/components/schemas/PackageRelease/visibility`.
+            public var visibility: Components.Schemas.PackageRelease.VisibilityPayload?
+            /// - Remark: Generated from `#/components/schemas/PackageRelease/OrgsPayload`.
+            public struct OrgsPayloadPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/PackageRelease/OrgsPayload/orgId`.
+                public var orgId: Swift.String
+                /// - Remark: Generated from `#/components/schemas/PackageRelease/OrgsPayload/name`.
+                public var name: Swift.String
+                /// Creates a new `OrgsPayloadPayload`.
+                ///
+                /// - Parameters:
+                ///   - orgId:
+                ///   - name:
+                public init(
+                    orgId: Swift.String,
+                    name: Swift.String
+                ) {
+                    self.orgId = orgId
+                    self.name = name
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case orgId
+                    case name
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/PackageRelease/orgs`.
+            public typealias OrgsPayload = [Components.Schemas.PackageRelease.OrgsPayloadPayload]
+            /// - Remark: Generated from `#/components/schemas/PackageRelease/orgs`.
+            public var orgs: Components.Schemas.PackageRelease.OrgsPayload
+            /// Creates a new `PackageRelease`.
+            ///
+            /// - Parameters:
+            ///   - version:
+            ///   - mpk:
+            ///   - size:
+            ///   - source:
+            ///   - services:
+            ///   - components:
+            ///   - metadata: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+            ///   - outbound:
+            ///   - installedBy:
+            ///   - installedAt:
+            ///   - visibility:
+            ///   - orgs:
+            public init(
+                version: Swift.String,
+                mpk: Swift.String,
+                size: Swift.Int64,
+                source: Components.Schemas.PackageRelease.SourcePayload,
+                services: Components.Schemas.PackageRelease.ServicesPayload,
+                components: Components.Schemas.PackageRelease.ComponentsPayload,
+                metadata: OpenAPIRuntime.OpenAPIValueContainer,
+                outbound: [Swift.String],
+                installedBy: Swift.String,
+                installedAt: Swift.Int64,
+                visibility: Components.Schemas.PackageRelease.VisibilityPayload? = nil,
+                orgs: Components.Schemas.PackageRelease.OrgsPayload
+            ) {
+                self.version = version
+                self.mpk = mpk
+                self.size = size
+                self.source = source
+                self.services = services
+                self.components = components
+                self.metadata = metadata
+                self.outbound = outbound
+                self.installedBy = installedBy
+                self.installedAt = installedAt
+                self.visibility = visibility
+                self.orgs = orgs
+            }
+            public enum CodingKeys: String, CodingKey {
+                case version
+                case mpk
+                case size
+                case source
+                case services
+                case components
+                case metadata
+                case outbound
+                case installedBy
+                case installedAt
+                case visibility
+                case orgs
             }
         }
         /// An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key; `pipelines`, only on a key made on 1.0.0-rc.45 or earlier, holds it to its `methods` (none when `null`).
@@ -27622,7 +27830,7 @@ public enum Operations {
     }
     /// The secrets an app's release declares
     ///
-    /// For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.
+    /// At most `MAX_SECRETS` (16) rows, the most a release declares, so not paged. For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -28313,7 +28521,7 @@ public enum Operations {
     }
     /// The upgrade an app may undo
     ///
-    /// For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
+    /// `apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -29478,12 +29686,12 @@ public enum Operations {
                 /// - Remark: Generated from `#/paths/apps/{app}/upgrade-unit/POST/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
                     /// - Remark: Generated from `#/paths/apps/{app}/upgrade-unit/POST/responses/200/content/application\/json`.
-                    case json(Components.Schemas.UpgradeRun)
+                    case json(Components.Schemas.UpgradeRunPage)
                     /// The associated value of the enum case if `self` is `.json`.
                     ///
                     /// - Throws: An error if `self` is not `.json`.
                     /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.UpgradeRun {
+                    public var json: Components.Schemas.UpgradeRunPage {
                         get throws {
                             switch self {
                             case let .json(body):
@@ -36371,7 +36579,7 @@ public enum Operations {
     }
     /// One deployment
     ///
-    /// As anyone may read it: its name, its owner's kind and name (`null` when unknown), and the releases it offers; never its managers or customers.
+    /// As anyone may read it: its name, its owner's kind and name (`null` when unknown), and the releases it offers (at most `MAX_APPS_PER_DEPLOYMENT`, 64, so not paged); never its managers or customers.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -37082,7 +37290,7 @@ public enum Operations {
     }
     /// A deployment's secrets
     ///
-    /// For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (`uses`, for the apps it creates), and every one it holds a value of. Each row names the deployment's apps whose release declares it or references one that does (`apps`, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16 hex digits of the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a value.
+    /// At most `MAX_APPS_PER_DEPLOYMENT` (64) apps times the secrets a release declares (`MAX_SECRETS`, 16) rows, so not paged. For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (`uses`, for the apps it creates), and every one it holds a value of. Each row names the deployment's apps whose release declares it or references one that does (`apps`, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16 hex digits of the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a value.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -42320,12 +42528,12 @@ public enum Operations {
                 /// - Remark: Generated from `#/paths/orgs/{org}/packages/{package}/upgrade/POST/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
                     /// - Remark: Generated from `#/paths/orgs/{org}/packages/{package}/upgrade/POST/responses/200/content/application\/json`.
-                    case json(Components.Schemas.UpgradeRun)
+                    case json(Components.Schemas.UpgradeRunPage)
                     /// The associated value of the enum case if `self` is `.json`.
                     ///
                     /// - Throws: An error if `self` is not `.json`.
                     /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.UpgradeRun {
+                    public var json: Components.Schemas.UpgradeRunPage {
                         get throws {
                             switch self {
                             case let .json(body):
@@ -44507,12 +44715,12 @@ public enum Operations {
                 /// - Remark: Generated from `#/paths/orgs/{org}/upgrade/POST/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
                     /// - Remark: Generated from `#/paths/orgs/{org}/upgrade/POST/responses/200/content/application\/json`.
-                    case json(Components.Schemas.UpgradeRun)
+                    case json(Components.Schemas.UpgradeRunPage)
                     /// The associated value of the enum case if `self` is `.json`.
                     ///
                     /// - Throws: An error if `self` is not `.json`.
                     /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.UpgradeRun {
+                    public var json: Components.Schemas.UpgradeRunPage {
                         get throws {
                             switch self {
                             case let .json(body):
@@ -44860,7 +45068,7 @@ public enum Operations {
     }
     /// An upgrade run's progress
     ///
-    /// A member of the organization.
+    /// A member of the organization. The run's apps come `limit` at a time, by app id, each with its status.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -44889,6 +45097,26 @@ public enum Operations {
                 }
             }
             public var path: Operations.OrgUpgradeStatus.Input.Path
+            /// - Remark: Generated from `#/paths/orgs/{org}/upgrades/{run}/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/orgs/{org}/upgrades/{run}/GET/query/cursor`.
+                public var cursor: Swift.String?
+                /// - Remark: Generated from `#/paths/orgs/{org}/upgrades/{run}/GET/query/limit`.
+                public var limit: Swift.Int64?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - cursor:
+                ///   - limit:
+                public init(
+                    cursor: Swift.String? = nil,
+                    limit: Swift.Int64? = nil
+                ) {
+                    self.cursor = cursor
+                    self.limit = limit
+                }
+            }
+            public var query: Operations.OrgUpgradeStatus.Input.Query
             /// - Remark: Generated from `#/paths/orgs/{org}/upgrades/{run}/GET/header`.
             public struct Headers: Sendable, Hashable {
                 public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.OrgUpgradeStatus.AcceptableContentType>]
@@ -44905,12 +45133,15 @@ public enum Operations {
             ///
             /// - Parameters:
             ///   - path:
+            ///   - query:
             ///   - headers:
             public init(
                 path: Operations.OrgUpgradeStatus.Input.Path,
+                query: Operations.OrgUpgradeStatus.Input.Query = .init(),
                 headers: Operations.OrgUpgradeStatus.Input.Headers = .init()
             ) {
                 self.path = path
+                self.query = query
                 self.headers = headers
             }
         }
@@ -44919,12 +45150,12 @@ public enum Operations {
                 /// - Remark: Generated from `#/paths/orgs/{org}/upgrades/{run}/GET/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
                     /// - Remark: Generated from `#/paths/orgs/{org}/upgrades/{run}/GET/responses/200/content/application\/json`.
-                    case json(Components.Schemas.UpgradeRun)
+                    case json(Components.Schemas.UpgradeRunPage)
                     /// The associated value of the enum case if `self` is `.json`.
                     ///
                     /// - Throws: An error if `self` is not `.json`.
                     /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.UpgradeRun {
+                    public var json: Components.Schemas.UpgradeRunPage {
                         get throws {
                             switch self {
                             case let .json(body):
@@ -45090,12 +45321,12 @@ public enum Operations {
                 /// - Remark: Generated from `#/paths/orgs/{org}/upgrades/{run}/retry/POST/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
                     /// - Remark: Generated from `#/paths/orgs/{org}/upgrades/{run}/retry/POST/responses/200/content/application\/json`.
-                    case json(Components.Schemas.UpgradeRun)
+                    case json(Components.Schemas.UpgradeRunPage)
                     /// The associated value of the enum case if `self` is `.json`.
                     ///
                     /// - Throws: An error if `self` is not `.json`.
                     /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.UpgradeRun {
+                    public var json: Components.Schemas.UpgradeRunPage {
                         get throws {
                             switch self {
                             case let .json(body):
@@ -46269,7 +46500,7 @@ public enum Operations {
     }
     /// One package
     ///
-    /// The versions the caller may see; `404` when none.
+    /// The versions the caller may see, oldest first and `limit` at a time; `404` when none.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -46291,6 +46522,26 @@ public enum Operations {
                 }
             }
             public var path: Operations.PackageGet.Input.Path
+            /// - Remark: Generated from `#/paths/packages/{package}/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/packages/{package}/GET/query/cursor`.
+                public var cursor: Swift.String?
+                /// - Remark: Generated from `#/paths/packages/{package}/GET/query/limit`.
+                public var limit: Swift.Int64?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - cursor:
+                ///   - limit:
+                public init(
+                    cursor: Swift.String? = nil,
+                    limit: Swift.Int64? = nil
+                ) {
+                    self.cursor = cursor
+                    self.limit = limit
+                }
+            }
+            public var query: Operations.PackageGet.Input.Query
             /// - Remark: Generated from `#/paths/packages/{package}/GET/header`.
             public struct Headers: Sendable, Hashable {
                 public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PackageGet.AcceptableContentType>]
@@ -46307,12 +46558,15 @@ public enum Operations {
             ///
             /// - Parameters:
             ///   - path:
+            ///   - query:
             ///   - headers:
             public init(
                 path: Operations.PackageGet.Input.Path,
+                query: Operations.PackageGet.Input.Query = .init(),
                 headers: Operations.PackageGet.Input.Headers = .init()
             ) {
                 self.path = path
+                self.query = query
                 self.headers = headers
             }
         }
@@ -46825,7 +47079,7 @@ public enum Operations {
     }
     /// A release's frontend files
     ///
-    /// Every file the node serves for the release's frontend (at `/{version}/{path}` on the package's origin), with its SHA-256 and size, and the entry. The node verified each against the publisher's signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. `404` for a release that ships no frontend or that the cluster does not hold.
+    /// The files, by path and `limit` at a time, the node serves for the release's frontend (at `/{version}/{path}` on the package's origin), with each SHA-256 and size, and the entry. The node verified each against the publisher's signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. `404` for a release that ships no frontend or that the cluster does not hold.
     ///
     /// **Who:** anyone.
     ///
@@ -46854,6 +47108,26 @@ public enum Operations {
                 }
             }
             public var path: Operations.PackageFrontend.Input.Path
+            /// - Remark: Generated from `#/paths/packages/{package}/{version}/frontend/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/packages/{package}/{version}/frontend/GET/query/cursor`.
+                public var cursor: Swift.String?
+                /// - Remark: Generated from `#/paths/packages/{package}/{version}/frontend/GET/query/limit`.
+                public var limit: Swift.Int64?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - cursor:
+                ///   - limit:
+                public init(
+                    cursor: Swift.String? = nil,
+                    limit: Swift.Int64? = nil
+                ) {
+                    self.cursor = cursor
+                    self.limit = limit
+                }
+            }
+            public var query: Operations.PackageFrontend.Input.Query
             /// - Remark: Generated from `#/paths/packages/{package}/{version}/frontend/GET/header`.
             public struct Headers: Sendable, Hashable {
                 public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PackageFrontend.AcceptableContentType>]
@@ -46870,12 +47144,15 @@ public enum Operations {
             ///
             /// - Parameters:
             ///   - path:
+            ///   - query:
             ///   - headers:
             public init(
                 path: Operations.PackageFrontend.Input.Path,
+                query: Operations.PackageFrontend.Input.Query = .init(),
                 headers: Operations.PackageFrontend.Input.Headers = .init()
             ) {
                 self.path = path
+                self.query = query
                 self.headers = headers
             }
         }

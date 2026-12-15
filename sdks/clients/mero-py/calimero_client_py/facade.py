@@ -1709,7 +1709,7 @@ class Apps(Group):
     def secrets(self, *, app):
         """The secrets an app's release declares (`GET /apps/{app}/secrets`, `app_secrets`).
 
-        For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.
+        At most `MAX_SECRETS` (16) rows, the most a release declares, so not paged. For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.
 
         **Who:** signed in (a session or an API key).
 
@@ -1809,7 +1809,7 @@ class Apps(Group):
     def undo_view(self, *, app):
         """The upgrade an app may undo (`GET /apps/{app}/undo`, `app_undo_view`).
 
-        For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
+        `apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
 
         **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -1913,7 +1913,7 @@ class Apps(Group):
             version: body `version`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
-        Returns: UpgradeRun
+        Returns: UpgradeRunPage
         """
         return self._run(
             _APP_UPGRADE_UNIT, (app,), {}, {"version": version}, confirm=confirm
@@ -2999,7 +2999,7 @@ class Deployments(Group):
     def get(self, *, id):
         """One deployment (`GET /deployments/{id}`, `deployment_get`).
 
-        As anyone may read it: its name, its owner's kind and name (`null` when unknown), and the releases it offers; never its managers or customers.
+        As anyone may read it: its name, its owner's kind and name (`null` when unknown), and the releases it offers (at most `MAX_APPS_PER_DEPLOYMENT`, 64, so not paged); never its managers or customers.
 
         **Who:** signed in (a session or an API key).
 
@@ -3119,7 +3119,7 @@ class Deployments(Group):
     def secrets(self, *, id):
         """A deployment's secrets (`GET /deployments/{id}/secrets`, `deployment_secrets`).
 
-        For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (`uses`, for the apps it creates), and every one it holds a value of. Each row names the deployment's apps whose release declares it or references one that does (`apps`, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16 hex digits of the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a value.
+        At most `MAX_APPS_PER_DEPLOYMENT` (64) apps times the secrets a release declares (`MAX_SECRETS`, 16) rows, so not paged. For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (`uses`, for the apps it creates), and every one it holds a value of. Each row names the deployment's apps whose release declares it or references one that does (`apps`, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16 hex digits of the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a value.
 
         **Who:** signed in (a session or an API key).
 
@@ -3890,7 +3890,7 @@ class Ops(Group):
             migrate: body `migrate`
             operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
 
-        Returns: UpgradeRun
+        Returns: UpgradeRunPage
         """
         return self._run(
             _OPS_ORG_UPGRADE,
@@ -4087,7 +4087,7 @@ class Ops(Group):
     def quotas_get(self):
         """The quotas (`GET /ops/quotas`, `ops_quotas_get`).
 
-        The per-account quotas, and the per-payer overrides under `orgs`.
+        The per-account quotas, and the per-payer overrides under `orgs`, at most `MAX_ORG_QUOTAS` (10 000), so the answer is not paged.
 
         **Who:** the ops token.
 
@@ -4704,16 +4704,20 @@ class Ops(Group):
             _OPS_SIGN_UP_SET, (), {}, {"policy": policy}, operator_proof=operator_proof
         )
 
-    def status(self):
+    def status(self, *, cursor=UNSET, limit=UNSET):
         """The node and the cluster (`GET /ops/status`, `ops_status`).
 
-        Counts, Raft status and governance; never app state, names or credentials. `groups`: the app groups this node hosts; `apps` and `accounts` are counts; `rollback` is this node's rollback counter, `null` on a node without one.
+        Counts, Raft status and governance; never app state, names or credentials. `items`: the app groups this node hosts, by app id and `limit` at a time; `apps` and `accounts` are counts; `rollback` is this node's rollback counter, `null` on a node without one.
 
         **Who:** the ops token.
 
+        Args:
+            cursor: query
+            limit: query
+
         Returns: OpsStatus
         """
-        return self._run(_OPS_STATUS, (), {}, None)
+        return self._run(_OPS_STATUS, (), {"cursor": cursor, "limit": limit}, None)
 
     def upgrade(
         self,
@@ -5500,7 +5504,7 @@ class Orgs(Group):
             migrate: body `migrate`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
-        Returns: UpgradeRun
+        Returns: UpgradeRunPage
         """
         return self._run(
             _PUBLISHER_UPGRADE,
@@ -5917,7 +5921,7 @@ class Orgs(Group):
             migrate: body `migrate`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
-        Returns: UpgradeRun
+        Returns: UpgradeRunPage
         """
         return self._run(
             _ORG_UPGRADE,
@@ -5946,7 +5950,7 @@ class Orgs(Group):
             confirm: a passkey for the step-up, a ready `confirm`, or False
             operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
 
-        Returns: UpgradeRun
+        Returns: UpgradeRunPage
         """
         return self._run(
             _ORG_UPGRADE_RETRY,
@@ -5960,18 +5964,20 @@ class Orgs(Group):
             operator_proof=operator_proof,
         )
 
-    def upgrade_status(self, *, org, run):
+    def upgrade_status(self, *, org, run, cursor=UNSET, limit=UNSET):
         """An upgrade run's progress (`GET /orgs/{org}/upgrades/{run}`, `org_upgrade_status`).
 
-        A member of the organization.
+        A member of the organization. The run's apps come `limit` at a time, by app id, each with its status.
 
         **Who:** signed in (a session or an API key).
 
         Args:
             org: path
             run: path
+            cursor: query
+            limit: query
 
-        Returns: UpgradeRun
+        Returns: UpgradeRunPage
         """
         return self._run(
             _ORG_UPGRADE_STATUS,
@@ -5979,7 +5985,7 @@ class Orgs(Group):
                 org,
                 run,
             ),
-            {},
+            {"cursor": cursor, "limit": limit},
             None,
         )
 
@@ -6117,16 +6123,18 @@ class Packages(Group):
             None,
         )
 
-    def frontend(self, *, package, version):
+    def frontend(self, *, package, version, cursor=UNSET, limit=UNSET):
         """A release's frontend files (`GET /packages/{package}/{version}/frontend`, `package_frontend`).
 
-        Every file the node serves for the release's frontend (at `/{version}/{path}` on the package's origin), with its SHA-256 and size, and the entry. The node verified each against the publisher's signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. `404` for a release that ships no frontend or that the cluster does not hold.
+        The files, by path and `limit` at a time, the node serves for the release's frontend (at `/{version}/{path}` on the package's origin), with each SHA-256 and size, and the entry. The node verified each against the publisher's signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. `404` for a release that ships no frontend or that the cluster does not hold.
 
         **Who:** anyone.
 
         Args:
             package: path
             version: path
+            cursor: query
+            limit: query
 
         Returns: FrontendDigests
         """
@@ -6136,23 +6144,27 @@ class Packages(Group):
                 package,
                 version,
             ),
-            {},
+            {"cursor": cursor, "limit": limit},
             None,
         )
 
-    def get(self, *, package):
+    def get(self, *, package, cursor=UNSET, limit=UNSET):
         """One package (`GET /packages/{package}`, `package_get`).
 
-        The versions the caller may see; `404` when none.
+        The versions the caller may see, oldest first and `limit` at a time; `404` when none.
 
         **Who:** signed in (a session or an API key).
 
         Args:
             package: path
+            cursor: query
+            limit: query
 
         Returns: Package
         """
-        return self._run(_PACKAGE_GET, (package,), {}, None)
+        return self._run(
+            _PACKAGE_GET, (package,), {"cursor": cursor, "limit": limit}, None
+        )
 
     def install(self, *, package, version, org=UNSET):
         """Install a release from the registry (`POST /packages/install`, `package_install`).
