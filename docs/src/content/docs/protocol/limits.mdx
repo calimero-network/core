@@ -197,9 +197,12 @@ The payer of an instance created from a deployment's offer is the deployment's o
 The customer organization that created the instance is not charged, and its own quota and override do not limit the instance.
 The payer of an app made from a release directly is its own organization.
 A `POST /ops/quotas` override with `org` names a payer in that form, so one override for a developer covers all of its customers' instances.
-This is who Calimero Cloud bills too, so the quota follows whoever pays.
+Calimero Cloud bills an instance's usage to the same owner, so the quotas follow who is billed.
+The `org` label of the `calimero_app_*` metrics still names the customer organization.
 A cluster counts instances this way once its cluster version is 1.0.2 or newer (`deploymentQuotaPayer`); before that, every app counts against its own organization.
 When the cluster reaches 1.0.2, or a deployment changes owner, the bytes and runs of its instances are counted against the new payer.
+A payer already over its quota after such a change is not evicted: only new charges and runs are refused.
+A customer's `GET /auth/usage` file bytes no longer include its deployment instances' files.
 
 | Quota | Default |
 | --- | --- |

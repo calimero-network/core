@@ -57,7 +57,7 @@ The cut is small today: the system modules, `types` and `proof` depend on each o
 rest of the node through about 30 uses, all movable: rejection codes held in `node.rs`
 (`REJECTED`, `QUOTA_EXCEEDED`, …), limits held in `component`, `job_node` and `api`
 (`MAX_SECRET_VALUE_BYTES`, `RUNS_PER_JOB_NODE`, `MAX_UNIT_DEPTH`, …), two small types
-(`SecretValue`, `PackageOrigin`), `usage::payer`, `log_safe::cbor` and one metrics hook.
+(`SecretValue`, `PackageOrigin`), `usage::app_org`, `log_safe::cbor` and one metrics hook.
 
 ### 3. Areas own their tables
 
