@@ -787,6 +787,7 @@ async fn fall_behind(p: &mut Plugin, leader: usize, writer: usize) -> Behind {
     let org = node.sys(|s| s.apps.records[&p.source].org.clone());
     let behind = Behind {
         at_leader: p.c.client(leader),
+        at_writer: p.c.client(writer),
         url: node.config.public_url.clone(),
         groups: [
             calimero_node::node::SYSTEM_GROUP,
@@ -797,9 +798,9 @@ async fn fall_behind(p: &mut Plugin, leader: usize, writer: usize) -> Behind {
     for g in behind.groups {
         calimero_node::testing::hold_raft(&behind.url, g, true);
     }
-    let at_writer = p.c.client(writer);
-    let _s = at_writer.sign_in(&mut p.pk).await.unwrap();
-    let _org = at_writer
+    let _s = behind.at_writer.sign_in(&mut p.pk).await.unwrap();
+    let _org = behind
+        .at_writer
         .orgs()
         .create("another", None, None)
         .await
@@ -809,6 +810,7 @@ async fn fall_behind(p: &mut Plugin, leader: usize, writer: usize) -> Behind {
 
 struct Behind {
     at_leader: Client,
+    at_writer: Client,
     url: String,
     groups: [u64; 2],
 }
@@ -1006,6 +1008,74 @@ async fn an_install_keeping_methods_is_refused_below_the_cluster_version_that_br
         },
     )
     .await;
+}
+
+/// A grant taken back through another node stops a message whose delivery starts on a leader
+/// that has not applied the revocation yet: the grant is read after the wait for a fresh state,
+/// not before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_grant_revoked_while_the_leader_lags_stops_the_message_it_delivers() {
+    let (mut p, leader, writer) = plugin_led_apart_from_root(&["recordWho"]).await;
+    let (source, target) = (p.source.clone(), p.target.clone());
+    p.warm_up().await;
+    p.grant().await;
+    p.until_alice_is_named().await;
+    let dirs: Vec<_> = p.c.configs.iter().map(|c| c.data_dir.clone()).collect();
+    for dir in &dirs {
+        calimero_node::testing::pause_xcalls(dir, true);
+    }
+    let _r = who_call(
+        &p.alice,
+        &source,
+        "relayWho",
+        json!({ "app": target, "key": "stale" }),
+    )
+    .await;
+    let behind = fall_behind(&mut p, leader, writer).await;
+    let _ok = behind
+        .at_writer
+        .apps()
+        .undelegate(&source, &target)
+        .await
+        .unwrap();
+    for dir in &dirs {
+        calimero_node::testing::pause_xcalls(dir, false);
+    }
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    behind.catch_up();
+    let dead = p.dead_letters(1).await;
+    let reason = dead[0]["reason"].as_str().unwrap();
+    assert!(reason.starts_with(DELEGATION_REQUIRED), "{reason}");
+    assert_eq!(p.stored("stale").await, Value::Null);
+}
+
+/// A grant follows the release that runs: once an upgrade stops listing a method, a call of it
+/// runs as the app whatever the person granted before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_grant_does_not_outlive_the_method_the_release_lists() {
+    let mut p = Plugin::start(&["recordWho"], true).await;
+    let (source, target) = (p.source.clone(), p.target.clone());
+    p.publish_plugin("1.0.1", &[]).await;
+    p.grant().await;
+    p.until_alice_is_named().await;
+    let _upgraded = p
+        .alice
+        .apps()
+        .upgrade(
+            &source,
+            typed(json!({ "version": "1.0.1" })),
+            Some(&mut p.pk),
+        )
+        .await
+        .unwrap();
+    let _r = who_call(
+        &p.alice,
+        &source,
+        "callWho",
+        json!({ "app": target, "key": "after" }),
+    )
+    .await;
+    assert_eq!(p.stored("after").await, json!(p.as_app()));
 }
 
 /// A release recorded before its methods were kept is judged by its manifest once the

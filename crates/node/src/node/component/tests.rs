@@ -878,23 +878,20 @@ fn an_outbox_row_records_the_declaration_only_of_the_release_that_ran() {
     assert_eq!(declared_in(&s, "src", "dst", "send", "bundle-older"), None);
 }
 
-/// A manifest that cannot be read for a release the state kept no methods of lists nothing
-/// when the node refuses it (`4xx`), so a message runs as the app as before; a failure that
-/// may pass is retried, and an unreadable `uses` is never taken as "nothing listed".
+/// A manifest the node cannot read for a release whose record kept no methods refuses the
+/// call, whatever the failure: an unreadable listing is never taken as "nothing listed".
 #[test]
-fn an_unreadable_manifest_lists_nothing_only_on_a_client_error() {
+fn an_unreadable_manifest_refuses_the_call() {
     let listed = || Ok(vec!["send".to_owned()]);
     assert!(listed_by_manifest(listed(), "send").unwrap());
     assert!(!listed_by_manifest(listed(), "read").unwrap());
-    assert!(!listed_by_manifest(Err(ApiError::not_found("no such release")), "send").unwrap());
-    assert!(
-        listed_by_manifest(Err(ApiError::unavailable("no peer holds the blob")), "send").is_err()
-    );
-    assert!(listed_by_manifest(
-        Err(ApiError::internal("the release's uses are not readable")),
-        "send"
-    )
-    .is_err());
+    for e in [
+        ApiError::not_found("no such release"),
+        ApiError::unavailable("no peer holds the blob"),
+        ApiError::internal("the release's uses are not readable"),
+    ] {
+        assert!(listed_by_manifest(Err(e), "send").is_err());
+    }
 }
 
 /// A state that cannot catch up judges nothing: no grant, no listed method and no unlisted one
@@ -909,6 +906,8 @@ fn a_call_is_judged_only_on_a_fresh_state() {
     assert_eq!(verdict(true, true, true), Verdict::Person);
     assert_eq!(verdict(false, false, true), Verdict::App);
     assert_eq!(verdict(false, true, true), Verdict::Refuse);
+    // A grant does not outlive the method the release lists.
+    assert_eq!(verdict(true, false, true), Verdict::App);
 }
 
 /// A grant the person's reach or key no longer backs is refused with its own words, and both
@@ -930,5 +929,26 @@ fn a_grant_that_no_longer_reaches_is_refused_with_its_own_message() {
     for e in [never, lost] {
         assert_eq!(e.code, DELEGATION_REQUIRED);
         assert_eq!(*e.details, json!({ "target": "dst", "method": "send" }));
+    }
+}
+
+/// A key past its expiry reaches nothing through a grant, as at the request gate, so an action
+/// started with it before it expired cannot call on as the person after.
+#[test]
+fn an_expired_key_reaches_nothing() {
+    let mut s = calling_state(Value::Null);
+    let key = |expires_at: u64| -> crate::types::ApiKeyRecord {
+        serde_json::from_value(json!({
+            "keyId": "k", "account": "alice", "label": "", "expiresAt": expires_at,
+        }))
+        .unwrap()
+    };
+    let person = Caller::ApiKey {
+        key: "k".into(),
+        account: "alice".into(),
+    };
+    for (expires_at, reaches) in [(1, false), (u64::MAX, true)] {
+        let _prev = s.accounts.api_keys.insert("k".into(), key(expires_at));
+        assert_eq!(key_reaches(&s, &person, "dst", "send", false), reaches);
     }
 }

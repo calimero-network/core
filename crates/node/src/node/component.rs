@@ -4530,43 +4530,47 @@ impl Node {
             return Ok(as_app());
         };
         let org_id = self.sys(|s| s.apps.records.get(target).map(|t| t.org.clone()));
-        let org = org_id.as_deref().and_then(|o| self.org_of(o));
-        // An anonymous caller holds no account, so no grant.
-        let (delegated, reaches) = match person.account() {
-            Some(account) => self.sys(|s| {
-                (
-                    s.delegates(account, source, target, method),
-                    s.apps
-                        .records
-                        .get(target)
-                        .is_some_and(|t| s.may_reach(t, Some(account), org.as_ref()))
-                        && key_reaches(s, person, target, method, write),
-                )
-            }),
-            None => (false, false),
+        // The grant, the person's reach and the organization, read as of now.
+        let grant = || {
+            let org = org_id.as_deref().and_then(|o| self.org_of(o));
+            match person.account() {
+                // An anonymous caller holds no account, so no grant.
+                None => (false, false),
+                Some(account) => self.sys(|s| {
+                    (
+                        s.delegates(account, source, target, method),
+                        s.apps
+                            .records
+                            .get(target)
+                            .is_some_and(|t| s.may_reach(t, Some(account), org.as_ref()))
+                            && key_reaches(s, person, target, method, write),
+                    )
+                }),
+            }
         };
-        let granted = delegated && reaches;
-        let rolled_out = self.feature_logged(Feature::DeclaredXcalls);
-        if !rolled_out {
-            return Ok(if granted {
+        if !self.feature_logged(Feature::DeclaredXcalls) {
+            let (delegated, reaches) = grant();
+            return Ok(if delegated && reaches {
                 (person.clone(), Some(source.to_owned()))
             } else {
                 as_app()
             });
         }
-        if declared == Some(false) && !granted {
+        // A grant follows the release that runs: a method it does not list is the app's.
+        if declared == Some(false) {
             return Ok(as_app());
         }
         let fresh = match &org_id {
             Some(id) => self.caught_up_within_read_wait(id).await,
             None => self.sys_fresh().await,
         };
+        // Read after the wait, so a grant taken back or a person removed meanwhile is seen.
+        let (delegated, reaches) = grant();
         let declared = match declared {
             Some(declared) => declared,
-            None if granted => true,
             None => self.declares(source, target, method).await?,
         };
-        match verdict(granted, declared, fresh) {
+        match verdict(delegated && reaches, declared, fresh) {
             Verdict::Person => Ok((person.clone(), Some(source.to_owned()))),
             Verdict::App => Ok(as_app()),
             Verdict::Stale => Err(ApiError::unavailable(
@@ -4632,26 +4636,22 @@ enum Verdict {
     Refuse,
 }
 
-/// The call's outcome from its facts: a grant is judged only on a fresh state, as is every
-/// listed method, and so is an unlisted one whose release the state could not tie to the run.
+/// The call's outcome from its facts: everything but "not listed" is judged on a fresh state,
+/// and a method the release does not list is the app's whatever was granted.
 fn verdict(granted: bool, declared: bool, fresh: bool) -> Verdict {
     match (granted, declared, fresh) {
-        (_, _, false) => Verdict::Stale,
-        (true, _, true) => Verdict::Person,
-        (false, false, true) => Verdict::App,
+        (_, true, false) => Verdict::Stale,
+        (_, false, false) => Verdict::Stale,
+        (_, false, true) => Verdict::App,
+        (true, true, true) => Verdict::Person,
         (false, true, true) => Verdict::Refuse,
     }
 }
 
-/// Whether a manifest read lists `method`: a release whose manifest cannot be found or
-/// opened (a `4xx`) lists nothing, as before xcalls were judged; an error that may pass
-/// (`5xx`) is the caller's to retry.
+/// Whether a manifest read lists `method`; a manifest that cannot be read is an error, never
+/// "nothing listed", so a release the state kept no methods of is not run as the app unjudged.
 fn listed_by_manifest(read: Result<Vec<String>, ApiError>, method: &str) -> Result<bool, ApiError> {
-    match read {
-        Ok(listed) => Ok(listed.iter().any(|m| m == method)),
-        Err(e) if e.status < 500 => Ok(false),
-        Err(e) => Err(e),
-    }
+    read.map(|listed| listed.iter().any(|m| m == method))
 }
 
 /// [`Node::declared_by`] on a state: only a release whose bundle is the one that ran judges.
@@ -4700,7 +4700,10 @@ fn key_reaches(
         .values()
         .find(|k| &k.key_id == key && &k.account == account)
         .is_some_and(|k| {
-            crate::api::key_scoped_to(k, target) && k.calls(method) && !(write && k.read_only)
+            k.expires_at > crate::types::now_secs()
+                && crate::api::key_scoped_to(k, target)
+                && k.calls(method)
+                && !(write && k.read_only)
         })
 }
 
