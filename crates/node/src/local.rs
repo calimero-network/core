@@ -194,6 +194,7 @@ fn node_configs(dir: &Path, ops_token: &str, options: &Options) -> eyre::Result<
             outbound: None,
             governance: Default::default(),
             apps_domain: Some(options.apps_domain.clone()),
+            origin_dns: None,
             attestation_verifier_url: None,
             operator_key: None,
         };

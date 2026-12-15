@@ -725,6 +725,10 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
             .transpose()?
             .flatten(),
         apps_domain,
+        origin_dns: (!dev).then(|| {
+            Arc::new(calimero_node::origin_proof::SystemDns)
+                as Arc<dyn calimero_node::origin_proof::TxtLookup>
+        }),
         attestation_verifier_url,
         governance: Governance {
             releases: authority(args.release_approvals),

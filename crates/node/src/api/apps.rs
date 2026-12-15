@@ -2593,14 +2593,15 @@ async fn app_origin_add(
     let origin = body.origin;
     let rp_id = super::origins::registrable(&node, &origin, body.rp_id.as_deref())?;
     manages_instance(&node, &account, &app).await?;
-    node.sys(|s| {
+    let org = node.sys(|s| s.apps.records.get(&app).map(|r| r.org.clone()));
+    let new = node.sys(|s| {
         match s.packages.package_origins.get(&origin) {
             Some(o) if o.app.as_deref() != Some(app.as_str()) => {
                 return Err(super::origins::taken(
                     "another package or app registered that origin",
                 ))
             }
-            Some(_) => return Ok(()),
+            Some(_) => return Ok(false),
             None => {}
         }
         if s.origins_of_app(&app).count() >= crate::origins::MAX_ORIGINS_PER_APP {
@@ -2634,8 +2635,11 @@ async fn app_origin_add(
                 "this cluster holds as many origins as it takes",
             ));
         }
-        Ok(())
+        Ok(true)
     })?;
+    if let (true, Some(org)) = (new, org) {
+        super::origins::proven(&node, &origin, &format!("org:{org}")).await?;
+    }
     // Before the passkey step-up: a node that could not apply it refuses it anyway.
     let consent = consent(
         &node,
