@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 #
 # Tests the pin rules of scripts/upgrade-path.sh: a pin behind the newest published tag
-# warns, and is an error on the release-cut PR (PIN_BEHIND_FATAL=true), and a `hard-cutover:` pin is an error once compat.yaml names a baseline unless
-# the line moves the major, or once the cut that carries the cutover is published.
-# GitHub is a local bare repository (git's url.insteadOf).
+# warns, and is an error on a release cut (PIN_BEHIND_FATAL=true). A `hard-cutover:` pin is
+# an error once compat.yaml names a baseline unless the line moves the major, or once the cut
+# that carries the cutover is published. GitHub is a local bare repository (url.insteadOf).
 #
 #   bash scripts/tests/upgrade-path-pin.test.sh
 
@@ -53,7 +53,7 @@ run() { # pin line, compat file, extra env...; the script's output lands in $ROO
     GITHUB_STEP_SUMMARY="$ROOT/summary" "$@" bash "$REPO/scripts/upgrade-path.sh" >"$ROOT/out" 2>&1
 }
 
-# rc.0 is behind rc.2 and untagged, so an ordinary PR's run goes on to the fetch, which finds no tag.
+# rc.0 is behind rc.2 and untagged: an ordinary PR goes on to a fetch that finds no tag.
 run "1.0.0-rc.0" "$ROOT/before.yaml"
 rc=$?
 [ "$rc" -eq 0 ] && grep -q "::warning::.*1.0.0-rc.2 is tagged" "$ROOT/out" && ! grep -q "::error" "$ROOT/out" &&
@@ -72,6 +72,12 @@ chmod +x "$ROOT/bin/curl"
 run "1.0.0-rc.2" "$ROOT/before.yaml" PIN_BEHIND_FATAL=true PATH="$ROOT/bin:$PATH"
 grep -q "could not be downloaded" "$ROOT/out" && ! grep -q "is tagged" "$ROOT/out"
 check "a current pin passes the pin rule on the release-cut PR" $?
+
+# A behind pin only warns, so an upgrade that then fails to run still fails the job.
+run "1.0.0-rc.1" "$ROOT/before.yaml" PATH="$ROOT/bin:$PATH"
+rc=$?
+[ "$rc" -eq 1 ] && grep -q "::warning::.*1.0.0-rc.2 is tagged" "$ROOT/out" && grep -q "could not be downloaded" "$ROOT/out"
+check "a behind pin on an ordinary PR still fails when the upgrade run fails" $?
 
 # A pin ahead of every tag is not behind: it goes on to the fetch, which finds no such tag.
 run "1.0.0-rc.9" "$ROOT/before.yaml" PIN_BEHIND_FATAL=true

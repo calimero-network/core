@@ -45,6 +45,8 @@ jobs:
     outputs:
       rust: ${{ steps.decide.outputs.rust }}
       upgrade_path: ${{ steps.decide.outputs.upgrade_path }}
+      # Whether the change cuts a release (scripts/is-release-cut.sh).
+      release_cut: ${{ steps.decide.outputs.release_cut }}
       standalone_apps: ${{ steps.decide.outputs.standalone_apps }}
       # The tests a PR and its queue entry run (a nextest filterset; empty runs every test).
       test_filter: ${{ steps.decide.outputs.test_filter }}
@@ -89,6 +91,7 @@ jobs:
           FROM: ${{ github.event.before || github.event.merge_group.base_sha }}
           TO: ${{ github.event.merge_group.head_sha || github.sha }}
           HEAD_REF: ${{ github.event.merge_group.head_ref }}
+          SUBJECT: ${{ github.event.pull_request.title || github.event.merge_group.head_commit.message }}
         run: |
           set -uo pipefail
           # Every failure below leaves `files` empty, and ci-scope.py runs every
@@ -114,6 +117,7 @@ jobs:
           [ -n "$files" ] || echo "::notice::could not list this change's files; every job runs"
           out="$RUNNER_TEMP/scope"
           printf '%s\n' "$files" | python3 scripts/ci-scope.py > "$out"
+          echo "release_cut=$(printf '%s\n' "$files" | scripts/is-release-cut.sh)" >> "$out"
 
           # A queue entry whose tree is exactly one its PR's CI passed on (master did not
           # move since, and no other entry is ahead of it or batched with it) runs nothing
@@ -294,11 +298,15 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/tests/upgrade-path-cache-marker.test.sh
 
-      # A pin behind the newest tag fails only the release-cut PR; a cutover pin once
+      # A pin behind the newest tag fails only a release cut; a cutover pin once
       # compat.yaml has a baseline fails.
       - name: Test the upgrade path's pin rules
         if: ${{ !cancelled() }}
         run: bash scripts/tests/upgrade-path-pin.test.sh
+
+      - name: Test the release-cut detection
+        if: ${{ !cancelled() }}
+        run: bash scripts/tests/is-release-cut.test.sh
 
       # ci-scope.py scopes jobs by this closure; one it misses is a source change
       # whose gate never runs.
@@ -945,7 +953,7 @@ jobs:
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
           NODES: ${{ matrix.nodes }}
           # A pin behind the newest release is an error only on the PR that cuts a release.
-          PIN_BEHIND_FATAL: "${{ startsWith(github.event.pull_request.title, 'chore(release): cut ') }}"
+          PIN_BEHIND_FATAL: ${{ needs.scope.outputs.release_cut }}
         run: scripts/upgrade-path.sh
 
       - name: Upload the results

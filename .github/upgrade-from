@@ -5,7 +5,8 @@
 #
 # Keep it at the latest published release: once a cut's GitHub assets are up,
 # release.yml opens `chore(release): upgrade path from X`, which sets this to its tag
-# (RELEASING.md, "The upgrade path pin"). The job warns when a newer release exists, and fails on the PR that cuts a release.
+# (RELEASING.md, "The upgrade path pin"). The job warns when a newer release exists,
+# and fails on the change that cuts a release.
 #
 # A change that cannot keep old data readable and ships no migration is a hard
 # cutover: replace the version line with `hard-cutover: <PR> <why>` in that PR, title

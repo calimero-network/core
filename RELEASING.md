@@ -352,7 +352,8 @@ The rules are in [the compatibility page](docs/src/content/docs/operate/compatib
 - A hard cutover ships only in a major release once 1.0.0 is promoted.
   `compat.py check` refuses a break after `baseline` on a version that does not move the major, and `scripts/check-api-compat.py` refuses a new `[[cutover]]` entry there.
 - A route under a version prefix (`/v1/...`) is refused by `scripts/check-api-compat.py`.
-- `Upgrade path` warns on a pin behind the newest published tag, and fails the release-cut PR (`chore(release): cut ...`, which the workflow passes as `PIN_BEHIND_FATAL`) until the pin names it.
+- `Upgrade path` warns on a pin behind the newest published tag, and fails a release cut, as a pull request or a merge-queue entry, until the pin names it.
+  A cut is a change titled `chore(release): cut ...`, or one that moves `Cargo.toml` to a version with no GitHub Release (`scripts/is-release-cut.sh`, shared with `E2E`); the workflow passes the verdict as `PIN_BEHIND_FATAL`.
   An upgrade that loses data fails on any PR.
 - `Upgrade path` fails on a `hard-cutover:` pin once `compat.yaml` names a `baseline` (unless that line moves the major), and on one whose cut is already published (the pin must put a version back).
 
