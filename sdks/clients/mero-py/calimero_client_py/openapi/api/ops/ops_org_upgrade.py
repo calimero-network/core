@@ -103,7 +103,10 @@ def sync_detailed(
 ) -> Response[Union[Error, UpgradeRunPage]]:
     """An operator's upgrade run
 
-     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
+     The run's first apps come with the answer; `GET /ops/orgs/{org}/upgrades/{run}` follows it page by
+    page.
+
+    **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
     `nonce`.
 
@@ -140,7 +143,10 @@ def sync(
 ) -> Optional[Union[Error, UpgradeRunPage]]:
     """An operator's upgrade run
 
-     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
+     The run's first apps come with the answer; `GET /ops/orgs/{org}/upgrades/{run}` follows it page by
+    page.
+
+    **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
     `nonce`.
 
@@ -172,7 +178,10 @@ async def asyncio_detailed(
 ) -> Response[Union[Error, UpgradeRunPage]]:
     """An operator's upgrade run
 
-     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
+     The run's first apps come with the answer; `GET /ops/orgs/{org}/upgrades/{run}` follows it page by
+    page.
+
+    **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
     `nonce`.
 
@@ -207,7 +216,10 @@ async def asyncio(
 ) -> Optional[Union[Error, UpgradeRunPage]]:
     """An operator's upgrade run
 
-     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
+     The run's first apps come with the answer; `GET /ops/orgs/{org}/upgrades/{run}` follows it page by
+    page.
+
+    **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
     `nonce`.
 

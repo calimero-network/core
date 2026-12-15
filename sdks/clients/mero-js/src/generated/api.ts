@@ -2643,9 +2643,33 @@ export interface paths {
         put?: never;
         /**
          * An operator's upgrade run
-         * @description **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+         * @description The run's first apps come with the answer; `GET /ops/orgs/{org}/upgrades/{run}` follows it page by page.
+         *
+         *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
          */
         post: operations["ops_org_upgrade"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ops/orgs/{org}/upgrades/{run}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * An operator's upgrade run's progress
+         * @description The run's apps come `limit` at a time, by app id, each with its status, as `GET /orgs/{org}/upgrades/{run}` answers a member.
+         *
+         *     **Who:** the ops token.
+         */
+        get: operations["ops_org_upgrade_status"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3247,7 +3271,7 @@ export interface paths {
         };
         /**
          * One organization
-         * @description As the directory records it, with only the teams the caller reaches or manages and the people they see; and its `mode` (from its app teams), the accounts that may approve its releases (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. All its teams (at most `MAX_TEAMS_PER_ORG`) are in every page; its people (`members`, `capabilities`, `memberMetadata`, `allApps`) come `limit` at a time, by account, and `next` is the `cursor` of the next page, `null` on the last.
+         * @description As the directory records it, with only the teams the caller reaches or manages and the people they see; and its `mode` (from its app teams), the accounts that may approve its releases (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. All its teams (at most `MAX_TEAMS_PER_ORG`) are in every page; its people (`members`, `capabilities`, `memberMetadata`, `allApps`) come `limit` at a time, by account (the caller's own rows are in every page), and `next` is the `cursor` of the next page, `null` on the last.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -18925,6 +18949,68 @@ export interface operations {
             };
             /** @description `OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`. */
             428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_org_upgrade_status: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                org: string;
+                run: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpgradeRunPage"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

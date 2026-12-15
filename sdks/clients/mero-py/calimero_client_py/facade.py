@@ -124,6 +124,7 @@ from .openapi.api.ops import ops_managed_package_set as _ops_managed_package_set
 from .openapi.api.ops import ops_managed_packages as _ops_managed_packages
 from .openapi.api.ops import ops_metrics as _ops_metrics
 from .openapi.api.ops import ops_org_upgrade as _ops_org_upgrade
+from .openapi.api.ops import ops_org_upgrade_status as _ops_org_upgrade_status
 from .openapi.api.ops import ops_orgs as _ops_orgs
 from .openapi.api.ops import ops_outbound as _ops_outbound
 from .openapi.api.ops import ops_package_install as _ops_package_install
@@ -3382,6 +3383,12 @@ _OPS_ORG_UPGRADE = Operation(
     answer="json",
     operator=True,
 )
+_OPS_ORG_UPGRADE_STATUS = Operation(
+    _ops_org_upgrade_status,
+    "ops_org_upgrade_status",
+    body="none",
+    answer="json",
+)
 _OPS_ORGS = Operation(
     _ops_orgs,
     "ops_orgs",
@@ -3879,6 +3886,8 @@ class Ops(Group):
     ):
         """An operator's upgrade run (`POST /ops/orgs/{org}/upgrade`, `ops_org_upgrade`).
 
+        The run's first apps come with the answer; `GET /ops/orgs/{org}/upgrades/{run}` follows it page by page.
+
         **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 
         Args:
@@ -3904,6 +3913,31 @@ class Ops(Group):
                 "migrate": migrate,
             },
             operator_proof=operator_proof,
+        )
+
+    def org_upgrade_status(self, *, org, run, cursor=UNSET, limit=UNSET):
+        """An operator's upgrade run's progress (`GET /ops/orgs/{org}/upgrades/{run}`, `ops_org_upgrade_status`).
+
+        The run's apps come `limit` at a time, by app id, each with its status, as `GET /orgs/{org}/upgrades/{run}` answers a member.
+
+        **Who:** the ops token.
+
+        Args:
+            org: path
+            run: path
+            cursor: query
+            limit: query
+
+        Returns: UpgradeRunPage
+        """
+        return self._run(
+            _OPS_ORG_UPGRADE_STATUS,
+            (
+                org,
+                run,
+            ),
+            {"cursor": cursor, "limit": limit},
+            None,
         )
 
     def orgs(self, *, cursor=UNSET, limit=UNSET):
@@ -5180,7 +5214,7 @@ class Orgs(Group):
     def get(self, *, org, cursor=UNSET, limit=UNSET):
         """One organization (`GET /orgs/{org}`, `org_get`).
 
-        As the directory records it, with only the teams the caller reaches or manages and the people they see; and its `mode` (from its app teams), the accounts that may approve its releases (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. All its teams (at most `MAX_TEAMS_PER_ORG`) are in every page; its people (`members`, `capabilities`, `memberMetadata`, `allApps`) come `limit` at a time, by account, and `next` is the `cursor` of the next page, `null` on the last.
+        As the directory records it, with only the teams the caller reaches or manages and the people they see; and its `mode` (from its app teams), the accounts that may approve its releases (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. All its teams (at most `MAX_TEAMS_PER_ORG`) are in every page; its people (`members`, `capabilities`, `memberMetadata`, `allApps`) come `limit` at a time, by account (the caller's own rows are in every page), and `next` is the `cursor` of the next page, `null` on the last.
 
         **Who:** signed in (a session or an API key).
 

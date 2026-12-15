@@ -275,6 +275,8 @@ class OpsFacade internal constructor(
     /**
      * An operator's upgrade run
      *
+     * The run's first apps come with the answer; `GET /ops/orgs/{org}/upgrades/{run}` follows it page by page.
+     *
      * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
      *
      * `POST /ops/orgs/{org}/upgrade` (`ops_org_upgrade`).
@@ -293,6 +295,25 @@ class OpsFacade internal constructor(
         operator: DeviceSigner? = null,
     ): UpgradeRunPage =
         api(null, operator, emptySet()).ops.opsOrgUpgrade(org = org, orgUpgradeBody = OrgUpgradeBody(`package` = `package`, version = version, team = team, cascade = cascade, migrate = migrate))
+
+    /**
+     * An operator's upgrade run's progress
+     *
+     * The run's apps come `limit` at a time, by app id, each with its status, as `GET /orgs/{org}/upgrades/{run}` answers a member.
+     *
+     * **Who:** the ops token.
+     *
+     * `GET /ops/orgs/{org}/upgrades/{run}` (`ops_org_upgrade_status`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun orgUpgradeStatus(
+        org: kotlin.String,
+        run: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): UpgradeRunPage =
+        api(null, null, emptySet()).ops.opsOrgUpgradeStatus(org = org, run = run, cursor = cursor, limit = limit)
 
     /**
      * Each organization's approved releases

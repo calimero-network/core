@@ -38,7 +38,7 @@ export async function allPages<T>(
     const page = await fetchPage({ cursor });
     items.push(...page.items);
     if (page.next === null) return items;
-    if (seen.has(page.next)) throw new Error(`the node repeated cursor ${page.next}`);
+    if (seen.has(page.next)) throw new Error(`the node repeated cursor ${page.next} (a node of an older release ignores cursor)`);
     seen.add(page.next);
     cursor = page.next;
   }

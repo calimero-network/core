@@ -179,6 +179,7 @@ Generated from core's `docs/public/openapi.json`.
 | `managed_packages(cursor=…, limit=…)` | `GET /ops/managed-packages` | The packages the operator manages. *Refusals:* `400 BAD_CURSOR` |
 | `metrics()` | `GET /ops/metrics` | Prometheus metrics |
 | `org_upgrade(org, package, version, team=…, cascade=…, migrate=…, operator_proof=None)` | `POST /ops/orgs/{org}/upgrade` | An operator's upgrade run. **operator**. *Refusals:* `415 UNSUPPORTED_MEDIA_TYPE` |
+| `org_upgrade_status(org, run, cursor=…, limit=…)` | `GET /ops/orgs/{org}/upgrades/{run}` | An operator's upgrade run's progress |
 | `orgs(cursor=…, limit=…)` | `GET /ops/orgs` | Each organization's approved releases |
 | `outbound(package, prefixes=…, replace=…, operator_proof=None)` | `POST /ops/outbound` | Approve outbound prefixes. **operator**. *Refusals:* `415 UNSUPPORTED_MEDIA_TYPE` |
 | `package_install(package, version)` | `POST /ops/packages/install` | Install a release from the registry as the operator. *Refusals:* `400 BAD_BUNDLE`, `400 COMPUTE_ABI_MISMATCH`, `400 PUBLIC_VIEW_NEEDS_EGRESS`, `400 UNSUPPORTED_BUNDLE`, `415 UNSUPPORTED_MEDIA_TYPE`, `422 COMPILE_TIMEOUT`, `429 TOO_MANY_COMPILES`, `503 BUSY` |

@@ -1260,7 +1260,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * POST /ops/orgs/{org}/upgrade
      * An operator&#39;s upgrade run
-     * **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * The run&#39;s first apps come with the answer; &#x60;GET /ops/orgs/{org}/upgrades/{run}&#x60; follows it page by page.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param org 
      * @param orgUpgradeBody 
      * @return UpgradeRunPage
@@ -1293,7 +1293,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * POST /ops/orgs/{org}/upgrade
      * An operator&#39;s upgrade run
-     * **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * The run&#39;s first apps come with the answer; &#x60;GET /ops/orgs/{org}/upgrades/{run}&#x60; follows it page by page.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param org 
      * @param orgUpgradeBody 
      * @return ApiResponse<UpgradeRunPage?>
@@ -1327,6 +1327,96 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
         return RequestConfig(
             method = RequestMethod.POST,
             path = "/ops/orgs/{org}/upgrade".replace("{"+"org"+"}", encodeURIComponent(org.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /ops/orgs/{org}/upgrades/{run}
+     * An operator&#39;s upgrade run&#39;s progress
+     * The run&#39;s apps come &#x60;limit&#x60; at a time, by app id, each with its status, as &#x60;GET /orgs/{org}/upgrades/{run}&#x60; answers a member.  **Who:** the ops token.
+     * @param org 
+     * @param run 
+     * @param cursor  (optional)
+     * @param limit  (optional)
+     * @return UpgradeRunPage
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun opsOrgUpgradeStatus(org: kotlin.String, run: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : UpgradeRunPage = withContext(Dispatchers.IO) {
+        val localVarResponse = opsOrgUpgradeStatusWithHttpInfo(org = org, run = run, cursor = cursor, limit = limit)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as UpgradeRunPage
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /ops/orgs/{org}/upgrades/{run}
+     * An operator&#39;s upgrade run&#39;s progress
+     * The run&#39;s apps come &#x60;limit&#x60; at a time, by app id, each with its status, as &#x60;GET /orgs/{org}/upgrades/{run}&#x60; answers a member.  **Who:** the ops token.
+     * @param org 
+     * @param run 
+     * @param cursor  (optional)
+     * @param limit  (optional)
+     * @return ApiResponse<UpgradeRunPage?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun opsOrgUpgradeStatusWithHttpInfo(org: kotlin.String, run: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<UpgradeRunPage?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsOrgUpgradeStatusRequestConfig(org = org, run = run, cursor = cursor, limit = limit)
+
+        return@withContext request<Unit, UpgradeRunPage>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation opsOrgUpgradeStatus
+     *
+     * @param org 
+     * @param run 
+     * @param cursor  (optional)
+     * @param limit  (optional)
+     * @return RequestConfig
+     */
+    fun opsOrgUpgradeStatusRequestConfig(org: kotlin.String, run: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/ops/orgs/{org}/upgrades/{run}".replace("{"+"org"+"}", encodeURIComponent(org.toString())).replace("{"+"run"+"}", encodeURIComponent(run.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,

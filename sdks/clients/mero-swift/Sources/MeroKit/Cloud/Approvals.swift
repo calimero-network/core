@@ -146,7 +146,8 @@ public func allPages<Item>(
         all += page.items
         guard let next = page.next else { return all }
         guard seen.insert(next).inserted else {
-            throw AccountError.protocolViolation("the node repeated cursor \(next)")
+            throw AccountError.protocolViolation(
+                "the node repeated cursor \(next) (a node of an older release ignores cursor)")
         }
         cursor = next
     }

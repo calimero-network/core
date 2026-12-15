@@ -1116,6 +1116,13 @@ export function createRoutes(api: RouteClient) {
       orgUpgrade: (args: operations['ops_org_upgrade']['parameters']['path'] & operations['ops_org_upgrade']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['ops_org_upgrade']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/ops/orgs/{org}/upgrade","pathParams":["org"],"query":[],"body":"fields","optionalBody":false,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_org_upgrade']['responses'][200]['content']['application/json']>,
       /**
+       * An operator's upgrade run's progress.
+       *
+       * `GET /ops/orgs/{org}/upgrades/{run}` (`ops_org_upgrade_status`). **Who:** the ops token.
+       */
+      orgUpgradeStatus: (args: operations['ops_org_upgrade_status']['parameters']['path'] & NonNullable<operations['ops_org_upgrade_status']['parameters']['query']>, options?: MethodOptions): Promise<operations['ops_org_upgrade_status']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/orgs/{org}/upgrades/{run}","pathParams":["org","run"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_org_upgrade_status']['responses'][200]['content']['application/json']>,
+      /**
        * Approve outbound prefixes.
        *
        * `POST /ops/outbound` (`ops_outbound`). **Who:** the ops token.

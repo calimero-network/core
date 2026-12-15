@@ -172,7 +172,7 @@ suspend fun <T> allPages(fetch: suspend (cursor: String?) -> Pair<List<T>, Strin
         val (page, next) = fetch(cursor)
         items += page
         cursor = next
-        check(cursor == null || seen.add(cursor)) { "the node repeated cursor $cursor" }
+        check(cursor == null || seen.add(cursor)) { "the node repeated cursor $cursor (a node of an older release ignores cursor)" }
     } while (cursor != null)
     return items
 }
