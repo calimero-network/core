@@ -6,6 +6,8 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
+from typing import Union
+
 T = TypeVar("T", bound="PackageHandover")
 
 
@@ -18,12 +20,14 @@ class PackageHandover:
         cluster (str):
         signer_id (str):
         generation (int):
+        org (Union[Unset, str]):
     """
 
     package: str
     cluster: str
     signer_id: str
     generation: int
+    org: Union[Unset, str] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -35,6 +39,8 @@ class PackageHandover:
 
         generation = self.generation
 
+        org = self.org
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -45,6 +51,8 @@ class PackageHandover:
                 "generation": generation,
             }
         )
+        if org is not UNSET:
+            field_dict["org"] = org
 
         return field_dict
 
@@ -59,11 +67,14 @@ class PackageHandover:
 
         generation = d.pop("generation")
 
+        org = d.pop("org", UNSET)
+
         package_handover = cls(
             package=package,
             cluster=cluster,
             signer_id=signer_id,
             generation=generation,
+            org=org,
         )
 
         package_handover.additional_properties = d

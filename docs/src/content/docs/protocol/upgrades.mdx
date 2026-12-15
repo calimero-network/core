@@ -204,13 +204,15 @@ Two paths move a pinned instance, one for each case.
 
 **A signed handover (a planned rotation).**
 The package's current key signs a statement that hands the package to a new key, and the new key signs the same statement to take it, so a handover to a key nobody holds, or to a point no signature verifies under, is refused.
-The statement is six lines: `calimero-package-handover/v1`, this cluster's name, the package, the current key, the new key and the handover generation (`GET /packages/{package}/handover` answers the cluster, the current key and the generation).
+The statement is seven lines: `calimero-package-handover/v1`, this cluster's name, the package, the current key, the new key, the handover generation and the organization the old key is bound to (empty if none).
+`GET /packages/{package}/handover` answers the cluster, the current key, the generation and, to that organization's members only, the organization, so only they can have the statement signed for a bound package.
 The statement names the cluster's name because the log holds no other identifier of it that every replica and every signer can read.
 Anyone who may install packages carries it: `POST /packages/{package}/handover { to, publicKey, signature, toPublicKey, toSignature }`.
 The log checks both signatures, so the statement needs no passkey of the publisher.
 Afterwards releases the new key signs are accepted and the old key's are refused, and every pinned instance of the package follows with no owner action: it stays pinned to the package, and its record's signer becomes the new key at its next move.
-The publisher organization binding of the old key moves to the new key with the handover, so the package's manager does not fall back to its first installer; a new key already bound to another organization is refused.
-The passkeys users made on the package's own host stay valid there under the new key.
+The publisher organization binding of the old key moves to the new key with the handover, so the package's manager does not fall back to its first installer; the new key's signature names that organization, so it consents to the binding it receives, and a new key already bound to another organization is refused.
+The submitter needs no role in the organization: both keys' signatures are the authority.
+The passkeys users made on the package's own host under earlier keys stay valid under the new key's frontend: users' site passkeys carry over, so a new key's holder serves the same sign-in as the old one.
 Handovers chain (A to B, then B to C).
 Each statement names the generation it was signed for, and the generation only rises (it survives the package being uninstalled and installed again), so a replayed handover, one signed by any key but the current one, one that names the current key, one for another package and one for another cluster are refused.
 A package takes any number of handovers; only the last 16 earlier keys are kept for pinned instances to follow, so an instance that has not moved across more than 16 rotations has to be moved by its owner.
@@ -221,8 +223,8 @@ A package an operator manages as a catalog entry stays pinned only while its key
 **An owner-approved move (a lost key).**
 When the key is lost nothing can sign a handover.
 The new publisher ships its releases under a package of their own (a package cannot change signer while it has versions), and an owner or admin of each instance's organization moves it explicitly: `POST /apps/{app}/upgrade { package, version, moveLineage: true }`.
-The update is red (`movesLineage`): the consent page and the update view name the old package and signer and the new ones, and the passkey statement names the exact target package, version and signer, so a confirmation for one move approves no other.
-Where the app's policy asks for a second approver, another owner or admin first approves the same target (`POST /apps/{app}/upgrade-approvals { package, version }`), and the move is applied by the other.
+The update is red (`movesLineage`): the consent page and the update view name the old package and signer and the new ones, and the passkey statement names the exact target package, version and signer (and the release's own signer when a handover made it another key than the one the instance is pinned to), so a confirmation for one move approves no other.
+Where the app's policy asks for a second approver, another owner or admin first approves the same target (`POST /apps/{app}/upgrade-approvals { package, version }`), which is refused unless the instance's owner may use the release, and the move is applied by the other.
 The move is per instance and never in bulk: an organization's or publisher's run, an upgrade key, an auto-update and the operator never make it, and neither does the publisher, and the target must be a release the person moving it may use.
 Versions of unrelated packages are not compared: the instance is pinned to the new package and its signer from then on, with the floor at the target, and moves only forward from there.
 Below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`.

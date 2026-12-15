@@ -1368,7 +1368,7 @@ fn components() -> Vec<Component> {
         component(
             "PackageHandover",
             "Who signs a package now and the generation the next handover signs.",
-            "{ package: string, cluster: string, signerId: string, generation: uint }",
+            "{ package: string, cluster: string, signerId: string, generation: uint, org?: string }",
         )
         .of::<super::packages::PackageHandover>(),
         component(
@@ -2423,11 +2423,11 @@ fn operations() -> Vec<Op> {
             .about("The cluster's governance and the deadlines set on mero-tee releases, oldest release first: after `after` (RFC 3339; `afterSecs` Unix seconds) a scope that has not approved that release (or a newer one) starts no new work.")
             .ok("#ClusterReleases"),
         get("/packages/{package}/handover", "package_handover_state", SignedIn, "Who signs a package and what its next handover signs")
-            .about("For anyone who sees the package: the cluster's name, the package's current signing key (`did:key`) and the handover generation. The current key signs `calimero-package-handover/v1`, the cluster, the package, the current key, the new key and the generation, each on its own line.")
+            .about("For anyone who sees the package: the cluster's name, the package's current signing key (`did:key`) and the handover generation. The current key signs `calimero-package-handover/v1`, the cluster, the package, the current key, the new key, the generation and the organization the old key is bound to (`org`, shown to that organization's members; empty when unbound), each on its own line.")
             .ok("#PackageHandover")
             .errors(&[(404, "NOT_FOUND")]),
         post("/packages/{package}/handover", "package_handover", SignedIn, "Hand a package to a new signing key")
-            .about("The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`: it holds the key it takes), carried by anyone who may install packages. Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances follow with no owner action. Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or a key bound to another organization than the old key. The new key takes over the old key's publisher binding. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.")
+            .about("The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`: it holds the key it takes), carried by anyone who may install packages. Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances follow with no owner action. Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or a key bound to another organization than the old key. The new key takes over the old key's publisher binding, and its signature names that organization. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.")
             .json::<super::packages::HandoverBody>("#HandoverBody")
             .ok("#PackageHandover")
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE")]),

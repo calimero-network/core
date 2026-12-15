@@ -712,6 +712,11 @@ async fn package_handover(
         &state.signer_id,
         &body.to,
         state.generation,
+        &node.sys(|s| {
+            s.publisher_of_signer(&state.signer_id)
+                .cloned()
+                .unwrap_or_default()
+        }),
     );
     if !proof.proves(&state.signer_id, &message) || !to_proof.proves(&body.to, &message) {
         return Err(ApiError::forbidden(

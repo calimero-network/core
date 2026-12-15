@@ -1534,7 +1534,7 @@ public protocol APIProtocol: Sendable {
     func packageUninstall(_ input: Operations.PackageUninstall.Input) async throws -> Operations.PackageUninstall.Output
     /// Who signs a package and what its next handover signs
     ///
-    /// For anyone who sees the package: the cluster's name, the package's current signing key (`did:key`) and the handover generation. The current key signs `calimero-package-handover/v1`, the cluster, the package, the current key, the new key and the generation, each on its own line.
+    /// For anyone who sees the package: the cluster's name, the package's current signing key (`did:key`) and the handover generation. The current key signs `calimero-package-handover/v1`, the cluster, the package, the current key, the new key, the generation and the organization the old key is bound to (`org`, shown to that organization's members; empty when unbound), each on its own line.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -1543,7 +1543,7 @@ public protocol APIProtocol: Sendable {
     func packageHandoverState(_ input: Operations.PackageHandoverState.Input) async throws -> Operations.PackageHandoverState.Output
     /// Hand a package to a new signing key
     ///
-    /// The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`: it holds the key it takes), carried by anyone who may install packages. Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances follow with no owner action. Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or a key bound to another organization than the old key. The new key takes over the old key's publisher binding. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    /// The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`: it holds the key it takes), carried by anyone who may install packages. Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances follow with no owner action. Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or a key bound to another organization than the old key. The new key takes over the old key's publisher binding, and its signature names that organization. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -4657,7 +4657,7 @@ extension APIProtocol {
     }
     /// Who signs a package and what its next handover signs
     ///
-    /// For anyone who sees the package: the cluster's name, the package's current signing key (`did:key`) and the handover generation. The current key signs `calimero-package-handover/v1`, the cluster, the package, the current key, the new key and the generation, each on its own line.
+    /// For anyone who sees the package: the cluster's name, the package's current signing key (`did:key`) and the handover generation. The current key signs `calimero-package-handover/v1`, the cluster, the package, the current key, the new key, the generation and the organization the old key is bound to (`org`, shown to that organization's members; empty when unbound), each on its own line.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -4674,7 +4674,7 @@ extension APIProtocol {
     }
     /// Hand a package to a new signing key
     ///
-    /// The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`: it holds the key it takes), carried by anyone who may install packages. Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances follow with no owner action. Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or a key bound to another organization than the old key. The new key takes over the old key's publisher binding. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    /// The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`: it holds the key it takes), carried by anyone who may install packages. Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances follow with no owner action. Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or a key bound to another organization than the old key. The new key takes over the old key's publisher binding, and its signature names that organization. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -9202,6 +9202,8 @@ public enum Components {
             public var signerId: Swift.String
             /// - Remark: Generated from `#/components/schemas/PackageHandover/generation`.
             public var generation: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/PackageHandover/org`.
+            public var org: Swift.String?
             /// Creates a new `PackageHandover`.
             ///
             /// - Parameters:
@@ -9209,22 +9211,26 @@ public enum Components {
             ///   - cluster:
             ///   - signerId:
             ///   - generation:
+            ///   - org:
             public init(
                 package: Swift.String,
                 cluster: Swift.String,
                 signerId: Swift.String,
-                generation: Swift.Int64
+                generation: Swift.Int64,
+                org: Swift.String? = nil
             ) {
                 self.package = package
                 self.cluster = cluster
                 self.signerId = signerId
                 self.generation = generation
+                self.org = org
             }
             public enum CodingKeys: String, CodingKey {
                 case package
                 case cluster
                 case signerId
                 case generation
+                case org
             }
         }
         /// Which organization publishes the packages a signing key signs.
@@ -46094,7 +46100,7 @@ public enum Operations {
     }
     /// Who signs a package and what its next handover signs
     ///
-    /// For anyone who sees the package: the cluster's name, the package's current signing key (`did:key`) and the handover generation. The current key signs `calimero-package-handover/v1`, the cluster, the package, the current key, the new key and the generation, each on its own line.
+    /// For anyone who sees the package: the cluster's name, the package's current signing key (`did:key`) and the handover generation. The current key signs `calimero-package-handover/v1`, the cluster, the package, the current key, the new key, the generation and the organization the old key is bound to (`org`, shown to that organization's members; empty when unbound), each on its own line.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -46226,7 +46232,7 @@ public enum Operations {
     }
     /// Hand a package to a new signing key
     ///
-    /// The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`: it holds the key it takes), carried by anyone who may install packages. Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances follow with no owner action. Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or a key bound to another organization than the old key. The new key takes over the old key's publisher binding. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    /// The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`: it holds the key it takes), carried by anyone who may install packages. Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances follow with no owner action. Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or a key bound to another organization than the old key. The new key takes over the old key's publisher binding, and its signature names that organization. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
     ///
     /// **Who:** signed in (a session or an API key).
     ///

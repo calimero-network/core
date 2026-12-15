@@ -114,8 +114,8 @@ def sync_detailed(
     by `to` are accepted and the old key's are not, and the package's pinned instances follow with no
     owner action. Refused `403` unless the current key signed it, `409` when it names the current key, a
     key that is not a `did:key`, or a key bound to another organization than the old key. The new key
-    takes over the old key's publisher binding. A package takes any number of handovers. `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    takes over the old key's publisher binding, and its signature names that organization. A package
+    takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
 
     **Who:** signed in (a session or an API key).
 
@@ -157,8 +157,8 @@ def sync(
     by `to` are accepted and the old key's are not, and the package's pinned instances follow with no
     owner action. Refused `403` unless the current key signed it, `409` when it names the current key, a
     key that is not a `did:key`, or a key bound to another organization than the old key. The new key
-    takes over the old key's publisher binding. A package takes any number of handovers. `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    takes over the old key's publisher binding, and its signature names that organization. A package
+    takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
 
     **Who:** signed in (a session or an API key).
 
@@ -195,8 +195,8 @@ async def asyncio_detailed(
     by `to` are accepted and the old key's are not, and the package's pinned instances follow with no
     owner action. Refused `403` unless the current key signed it, `409` when it names the current key, a
     key that is not a `did:key`, or a key bound to another organization than the old key. The new key
-    takes over the old key's publisher binding. A package takes any number of handovers. `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    takes over the old key's publisher binding, and its signature names that organization. A package
+    takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
 
     **Who:** signed in (a session or an API key).
 
@@ -236,8 +236,8 @@ async def asyncio(
     by `to` are accepted and the old key's are not, and the package's pinned instances follow with no
     owner action. Refused `403` unless the current key signed it, `409` when it names the current key, a
     key that is not a `did:key`, or a key bound to another organization than the old key. The new key
-    takes over the old key's publisher binding. A package takes any number of handovers. `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    takes over the old key's publisher binding, and its signature names that organization. A package
+    takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
 
     **Who:** signed in (a session or an API key).
 
