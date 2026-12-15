@@ -838,10 +838,13 @@ jobs:
           python3 scripts/tests/check-compat-door-test.py
 
       - name: No route, field, WIT or ABI version dropped
+        env:
+          # Only a release cut may set compat.yaml's baseline.
+          RELEASE_CUT: ${{ needs.scope.outputs.release_cut == 'true' && 'true' || '' }}
         run: |
           # In CI the checkout is the merge commit; locally, the merge base with origin/master.
           if [ -n "${GITHUB_ACTIONS:-}" ]; then base="HEAD^1"; fi
-          python3 scripts/check-api-compat.py ${base:+--base "$base"}
+          python3 scripts/check-api-compat.py ${base:+--base "$base"} ${RELEASE_CUT:+--release-cut}
 
   # Every app under apps/ and Rust client under sdks/clients/ is its own workspace, whose lockfile
   # no other build updates: each must match its manifests, and change only when they need it to.

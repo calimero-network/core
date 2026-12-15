@@ -351,16 +351,21 @@ The rules are in [the compatibility page](docs/src/content/docs/operate/compatib
   `scripts/check-api-compat.py` refuses a removal before both (`MIN_DEPRECATION_RELEASES`, `MIN_DEPRECATION_DAYS`).
 - A hard cutover ships only in a major release once 1.0.0 is promoted.
   `compat.py check` refuses a break after `baseline` on a version that does not move the major, and `scripts/check-api-compat.py` refuses a new `[[cutover]]` entry there.
-- A route under a version prefix (`/v1/...`) is refused by `scripts/check-api-compat.py`.
+  A `[[cutover]]` allows a removal after the baseline only if its `since` is after the baseline, so the entries from the release candidates allow nothing.
+  Only a release cut may change `baseline`.
+- A route, or a `.nest(...)`, under a version prefix (`/v1/...`) is refused by `scripts/check-api-compat.py`.
+- A new or edited `[[deprecated]]` entry carries the day of the change as its `date`, so the 90 days cannot be backdated.
 - `Upgrade path` warns on a pin behind the newest published tag, and fails a release cut, as a pull request or a merge-queue entry, until the pin names it.
   A cut is a change titled `chore(release): cut ...`, or one that moves `Cargo.toml` to a version with no GitHub Release (`scripts/is-release-cut.sh`, shared with `E2E`); the workflow passes the verdict as `PIN_BEHIND_FATAL`.
   An upgrade that loses data fails on any PR.
 - `Upgrade path` fails on a `hard-cutover:` pin once `compat.yaml` names a `baseline` (unless that line moves the major), and on one whose cut is already published (the pin must put a version back).
 
-The cut that promotes 1.0.0 turns the last two on:
+Promoting 1.0.0 is a dispatch of `release.yml` with no pull request, so nothing sets `baseline` for it.
+Until a pull request does, `Upgrade path` fails every PR once 1.0.0 is the newest tag (`compat.py baseline`): the first change after the promotion sets `baseline: "1.0.0"`.
+The cut that promotes 1.0.0 turns the rules above on:
 
 1. Fill `upgrade_from` with every build production clusters run.
-2. Set `baseline: "1.0.0"`.
+2. Set `baseline: "1.0.0"` in that cut's pull request, the only kind that may change it.
 3. Pin `.github/upgrade-from` to a version, not a `hard-cutover:` line.
    `compat.py check` and `Upgrade path` then hold every later line to the rules above.
 

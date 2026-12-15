@@ -113,5 +113,22 @@ check "a cutover pin fails once the cut carrying it is published" $?
 run "hard-cutover: 1 x" "$ROOT/major.yaml"
 check "a cutover pin passes on a line that moves the major" $?
 
+# A remote whose newest tag is 1.0.0 (the stub curl refuses the download, so a run that passes
+# the baseline rule ends there).
+GH2="$ROOT/gh2/calimero-network/core.git"
+git init -q --bare "$GH2"
+git -C "$ROOT/src" -c tag.gpgsign=false tag 1.0.0
+git -C "$ROOT/src" push -q "$GH2" --tags
+promoted() { run "$1" "$2" GIT_CONFIG_KEY_0="url.$ROOT/gh2/.insteadOf" PATH="$ROOT/bin:$PATH"; }
+
+promoted "1.0.0" "$ROOT/before.yaml"
+rc=$?
+[ "$rc" -eq 1 ] && grep -q "compat.yaml has no baseline" "$ROOT/out" && ! grep -q "fetch-release" "$ROOT/out"
+check "a published 1.0.0 with no baseline fails every PR" $?
+
+promoted "1.0.0" "$ROOT/minor.yaml"
+grep -q "could not be downloaded" "$ROOT/out" && ! grep -q "has no baseline" "$ROOT/out"
+check "a published 1.0.0 with a baseline passes the baseline rule" $?
+
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

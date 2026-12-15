@@ -127,7 +127,8 @@ jobs:
           # A PR that cuts a release runs everything: release.yml publishes on its merge,
           # before the push run could fail (scripts/is-release-cut.sh says what a cut is).
           release_cut=false
-          if [ "$EVENT" = pull_request ] && [ "$(printf '%s\n' "$files" | SUBJECT="$PR_TITLE" scripts/is-release-cut.sh)" = true ]; then
+          # A crash of the script counts as a cut: the stricter reading.
+          if [ "$EVENT" = pull_request ] && [ "$(printf '%s\n' "$files" | SUBJECT="$PR_TITLE" scripts/is-release-cut.sh || echo true)" = true ]; then
             release_cut=true
             all=true
           fi

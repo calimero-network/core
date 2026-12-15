@@ -22,6 +22,8 @@
 #   route = "...", field = "...", wit = "0.6.0" or abi = 2   # what it removes
 #   pr    = 4999                                              # the PR that removes it
 #   why   = "..."                                             # what breaks, and for whom
+#   since = "2.0.0-rc.1"   # the release that ships it; once compat.yaml has a baseline an entry
+#                          # allows a removal only when this is after the baseline
 
 # 1.0.0 is a hard cutover from the release candidates: every route and field they deprecated is
 # removed, and the WIT starts again at 1.0.0. The entries for what the candidates removed are

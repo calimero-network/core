@@ -16,6 +16,11 @@
         Which part of the version this line moves from `baseline`: major, or `minor
         or patch` (the branch decides: a freeze moves the minor, a hotfix the patch).
 
+    compat.py baseline [--newest TAG]
+        Exit 1 when TAG (the newest published version) is a final release from 1.0.0 on and
+        `baseline` is still null: promoting 1.0.0 does not set it, so the major-only rules
+        would stay off.
+
     compat.py cutover-pin [--newest TAG]
         Exit 1 when a `hard-cutover:` pin in .github/upgrade-from is refused: `baseline`
         is set and this line does not move the major, or TAG (the newest published
@@ -141,6 +146,13 @@ def part(data: dict) -> str:
     return "major" if after else "minor or patch"
 
 
+def baseline_unset_problems(data: dict, newest: str) -> list[str]:
+    """Promoting 1.0.0 sets no baseline by itself: with a final release published and none set, the major-only rules are off."""
+    if newest and CLEAN_RE.match(newest) and key(newest) >= key("1.0.0") and data["baseline"] is None:
+        return [f"{newest} is published and compat.yaml has no baseline: set `baseline` to it (RELEASING.md, \"The compatibility promise\")"]
+    return []
+
+
 def cutover_pin_problems(data: dict, newest: str) -> list[str]:
     """Why a `hard-cutover:` pin is refused: a baseline and no major move, or the cut that carries the break already published."""
     problems = []
@@ -200,6 +212,8 @@ def main(argv: list[str]) -> int:
     up = sub.add_parser("upgrade-from")
     up.add_argument("--json", action="store_true")
     sub.add_parser("part")
+    base = sub.add_parser("baseline")
+    base.add_argument("--newest", default="", help="the newest published version tag")
     pin = sub.add_parser("cutover-pin")
     pin.add_argument("--newest", default="", help="the newest published version tag")
     for name in ("cutovers", "notes"):
@@ -222,6 +236,11 @@ def main(argv: list[str]) -> int:
         if args.cmd == "upgrade-from":
             print(json.dumps(data["upgrade_from"]) if args.json else "\n".join(data["upgrade_from"]))
             return 0
+        if args.cmd == "baseline":
+            problems = baseline_unset_problems(data, args.newest)
+            for p in problems:
+                print(f"::error file=compat.yaml::{p}")
+            return 1 if problems else 0
         if args.cmd == "part":
             print(part(data))
             return 0
