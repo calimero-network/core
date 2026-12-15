@@ -40,7 +40,7 @@ const READS_ALLOWED: &[(&str, &str, &str)] = &[
     ("api/packages.rs", "s.packages.records.values().filter_map(|p| package_json(s, p, crate::system::OPERATOR, false))", "ops_package_list: the operator's"),
     ("api/passkeys.rs", "s.packages.records.get(package)?.latest_where(|v| {", "app_name: a name only from a release open to anyone"),
     ("api/upgrades.rs", "let v = s.packages.records.get(&to.package)?.versions.get(&to.version)?;", "auto_upgrade: the leader's own pass, judged by auto_update_allows"),
-    ("api/upgrades.rs", "&& s.packages.records.get(&package).and_then(|pk| s.publisher_of_signer(&pk.signer_id))", "publisher_upgrade: the package's own publisher"),
+    ("api/upgrades.rs", "&& s.packages.records.get(&package).and_then(|pk| s.publisher_for_package(&package, &pk.signer_id))", "publisher_upgrade: the package's own publisher"),
     ("api/upgrades.rs", "s.packages.records.get(&release.at.package).and_then(|p| p.versions.get(&release.at.version))", "refuse_off_unit_range: the release the unit's instance runs"),
     ("consent_page.rs", "let v = s.packages.records.get(package)?.versions.get(version)?;", "requested_release: a unit member's target from unit_plan"),
     ("consent_page.rs", "node.sys(|s| s.packages.records.get(p)?.versions.get(v).cloned())", "target_manifest_hash: the target upgrade_app resolved"),
