@@ -322,7 +322,7 @@ pub struct Config {
     pub apps_domain: Option<String>,
     /// Where a registered origin's TXT proof is looked up (`None`: none is asked for, as on a
     /// development node).
-    pub origin_dns: Option<Arc<dyn crate::origin_proof::TxtLookup>>,
+    pub origin_dns: Option<crate::origin_proof::OriginDns>,
     /// The independent attestation verifier's base URL
     /// (`--attestation-verifier-url`, checked by `consent_page::verifier_base`):
     /// the consent page links there to check this node's TDX attestation and

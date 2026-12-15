@@ -725,10 +725,10 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
             .transpose()?
             .flatten(),
         apps_domain,
-        origin_dns: (!dev).then(|| {
-            Arc::new(calimero_node::origin_proof::SystemDns)
-                as Arc<dyn calimero_node::origin_proof::TxtLookup>
-        }),
+        origin_dns: (!dev)
+            .then(calimero_node::origin_proof::OriginDns::system)
+            .transpose()
+            .map_err(|_| eyre::eyre!("the system's DNS configuration could not be read"))?,
         attestation_verifier_url,
         governance: Governance {
             releases: authority(args.release_approvals),

@@ -2593,7 +2593,9 @@ async fn app_origin_add(
     let origin = body.origin;
     let rp_id = super::origins::registrable(&node, &origin, body.rp_id.as_deref())?;
     manages_instance(&node, &account, &app).await?;
-    let org = node.sys(|s| s.apps.records.get(&app).map(|r| r.org.clone()));
+    let org = node
+        .sys(|s| s.apps.records.get(&app).map(|r| r.org.clone()))
+        .ok_or_else(|| ApiError::not_found("no such app"))?;
     let new = node.sys(|s| {
         match s.packages.package_origins.get(&origin) {
             Some(o) if o.app.as_deref() != Some(app.as_str()) => {
@@ -2637,7 +2639,7 @@ async fn app_origin_add(
         }
         Ok(true)
     })?;
-    if let (true, Some(org)) = (new, org) {
+    if new {
         super::origins::proven(&node, &origin, &format!("org:{org}")).await?;
     }
     // Before the passkey step-up: a node that could not apply it refuses it anyway.

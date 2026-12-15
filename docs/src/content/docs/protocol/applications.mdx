@@ -405,13 +405,18 @@ authorizes, `calimero-origin=org:{org}` for an instance's origin and
 `calimero-origin=package:{package}` for a package's. The node expects the value its
 authenticated request implies, never one taken from the record, so a record for another org or
 package proves nothing. The proposing node looks the record up before it asks for the passkey
-step-up (an answer of at most 16 records of 512 bytes, within 5 seconds) and refuses
+step-up (an answer of at most 16 records of 512 bytes, within 5 seconds, and at most 8 lookups at once per node, past which it answers `503` too) and refuses
 `422 ORIGIN_NOT_PROVEN` naming the record to publish, or `503 ORIGIN_PROOF_UNAVAILABLE` when the
 lookup fails or times out. Apply does not look anything up: it is deterministic, so the check
 is the proposing node's, and the entry is unchanged. The record is read at registration only: a
 domain that changes hands is the new owner's to reclaim from a registrar who removes it. A
 `localhost` name needs none, and a `--dev` node asks for none. An origin registered before this
 check stays as it is.
+
+The check has three limits.
+It is plain DNS: the answer is not DNSSEC-validated, so whoever can forge the node's resolver's answers can forge a proof.
+During a rollout a node on an earlier release registers an origin with no proof, and that entry replicates to every node.
+A package's record names a package, not a cluster, so whoever installs a public package first on their own cluster can register a domain that publishes `package:{name}` there.
 
 A custom domain's sessions are only as safe as its DNS: whoever controls the
 name can serve their own page there and use its passkeys, though only for

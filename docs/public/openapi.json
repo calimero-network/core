@@ -88,6 +88,9 @@
     "INIT_FAILED": {
       "$ref": "#/components/schemas/InitFailed"
     },
+    "ORIGIN_PROOF_UNAVAILABLE": {
+      "$ref": "#/components/schemas/RetryAfter"
+    },
     "NOT_LEADER": {
       "$ref": "#/components/schemas/NotLeader"
     },
@@ -5523,7 +5526,7 @@
             ]
           },
           "503": {
-            "description": "`ORIGIN_PROOF_UNAVAILABLE`",
+            "description": "`ORIGIN_PROOF_UNAVAILABLE`. `details` of `ORIGIN_PROOF_UNAVAILABLE`: a `RetryAfter`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5533,7 +5536,12 @@
             },
             "x-calimero-codes": [
               "ORIGIN_PROOF_UNAVAILABLE"
-            ]
+            ],
+            "x-calimero-details": {
+              "ORIGIN_PROOF_UNAVAILABLE": {
+                "$ref": "#/components/schemas/RetryAfter"
+              }
+            }
           }
         }
       },
@@ -31204,7 +31212,7 @@
             ]
           },
           "503": {
-            "description": "`ORIGIN_PROOF_UNAVAILABLE`",
+            "description": "`ORIGIN_PROOF_UNAVAILABLE`. `details` of `ORIGIN_PROOF_UNAVAILABLE`: a `RetryAfter`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -31214,7 +31222,12 @@
             },
             "x-calimero-codes": [
               "ORIGIN_PROOF_UNAVAILABLE"
-            ]
+            ],
+            "x-calimero-details": {
+              "ORIGIN_PROOF_UNAVAILABLE": {
+                "$ref": "#/components/schemas/RetryAfter"
+              }
+            }
           }
         }
       },
@@ -39616,7 +39629,7 @@
         "required": [
           "retryAfter"
         ],
-        "description": "`details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE`, `503 BYTES_UNAVAILABLE`, `429 TOO_MANY_BODIES` or a `429 RATE_LIMITED` that carries `Retry-After`: the seconds to wait before sending the same request (with the same idempotency key) again."
+        "description": "`details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE`, `503 BYTES_UNAVAILABLE`, `503 ORIGIN_PROOF_UNAVAILABLE`, `429 TOO_MANY_BODIES` or a `429 RATE_LIMITED` that carries `Retry-After`: the seconds to wait before sending the same request (with the same idempotency key) again."
       },
       "ServiceRefused": {
         "type": "object",

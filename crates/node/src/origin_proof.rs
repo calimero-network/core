@@ -6,9 +6,11 @@
 //! for a package). The expected value comes from the authenticated request, never from the record.
 
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
+use tokio::sync::Semaphore;
 
 use crate::error::ApiError;
 use crate::origins::{is_localhost, origin_host};
@@ -23,6 +25,11 @@ pub const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 pub const MAX_TXT_RECORDS: usize = 16;
 /// The longest TXT record read, in bytes; a longer one cannot be a proof.
 pub const MAX_TXT_BYTES: usize = 512;
+
+/// How many lookups a node runs at once; past it a registration is refused as busy.
+pub const MAX_CONCURRENT_LOOKUPS: usize = 8;
+/// What a busy or failed lookup tells the caller to wait, in seconds.
+pub const RETRY_AFTER_SECS: u32 = 5;
 
 /// The lookup could not be completed (no resolver, a network error, a server failure).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,12 +47,20 @@ pub enum Unproven {
     Missing,
     /// The lookup failed or ran out of time.
     Unavailable,
+    /// The node's lookups are all in use.
+    Busy,
 }
 
 /// The name a domain's proof record sits at.
 #[must_use]
 pub fn record_name(host: &str) -> String {
     format!("{RECORD_LABEL}.{host}")
+}
+
+/// [`record_name`] fully qualified, so a resolver never tries its search domains.
+#[must_use]
+pub fn fqdn(host: &str) -> String {
+    format!("{}.", record_name(host.trim_end_matches('.')))
 }
 
 /// The value of the record that authorizes `subject` (`org:{id}`, `package:{name}`).
@@ -75,7 +90,7 @@ async fn verify_within(
     if is_localhost(&host) {
         return Ok(());
     }
-    let answer = tokio::time::timeout(limit, lookup.txt(&record_name(&host)))
+    let answer = tokio::time::timeout(limit, lookup.txt(&fqdn(&host)))
         .await
         .map_err(|_| Unproven::Unavailable)?
         .map_err(|LookupFailed| Unproven::Unavailable)?;
@@ -105,26 +120,89 @@ pub fn refusal(why: &Unproven, origin: &str, subject: &str) -> ApiError {
                 record_value(subject)
             ),
         ),
-        Unproven::Unavailable => ApiError::new(
+        Unproven::Unavailable | Unproven::Busy => ApiError::new(
             503,
             "ORIGIN_PROOF_UNAVAILABLE",
-            "the origin's domain could not be checked in time; try again",
-        ),
+            "the origin's domain could not be checked now; try again",
+        )
+        .with_retry_after(RETRY_AFTER_SECS),
     }
 }
 
-/// The system's resolver, with the lookup bounded by [`LOOKUP_TIMEOUT`] in [`verify`].
-#[derive(Debug, Clone, Copy)]
-pub struct SystemDns;
+/// A node's way to prove origins: a resolver and the bound on lookups in flight.
+#[derive(Clone, Debug)]
+pub struct OriginDns {
+    lookup: Arc<dyn TxtLookup>,
+    slots: Arc<Semaphore>,
+}
+
+impl OriginDns {
+    #[must_use]
+    pub fn new(lookup: Arc<dyn TxtLookup>) -> Self {
+        Self::with_slots(lookup, MAX_CONCURRENT_LOOKUPS)
+    }
+
+    #[must_use]
+    pub fn with_slots(lookup: Arc<dyn TxtLookup>, slots: usize) -> Self {
+        Self {
+            lookup,
+            slots: Arc::new(Semaphore::new(slots)),
+        }
+    }
+
+    /// The system's resolver, read once here.
+    ///
+    /// # Errors
+    /// [`LookupFailed`] when the system's DNS configuration cannot be read.
+    pub fn system() -> Result<Self, LookupFailed> {
+        Ok(Self::new(Arc::new(SystemDns::new()?)))
+    }
+
+    /// [`verify`] under the node's cap; a `localhost` name takes no slot.
+    ///
+    /// # Errors
+    /// [`Unproven`], [`Unproven::Busy`] when every slot is taken.
+    pub async fn verify(&self, origin: &str, subject: &str) -> Result<(), Unproven> {
+        let local = origin_host(origin).is_ok_and(|h| is_localhost(&h));
+        let _slot = if local {
+            None
+        } else {
+            Some(
+                Arc::clone(&self.slots)
+                    .try_acquire_owned()
+                    .map_err(|_| Unproven::Busy)?,
+            )
+        };
+        verify(self.lookup.as_ref(), origin, subject).await
+    }
+}
+
+/// The system's resolver, built once; each lookup is bounded by [`LOOKUP_TIMEOUT`] in [`verify`].
+#[derive(Clone)]
+pub struct SystemDns(hickory_resolver::TokioResolver);
+
+impl fmt::Debug for SystemDns {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SystemDns")
+    }
+}
+
+impl SystemDns {
+    /// # Errors
+    /// [`LookupFailed`] when the system's DNS configuration cannot be read.
+    pub fn new() -> Result<Self, LookupFailed> {
+        hickory_resolver::TokioResolver::builder_tokio()
+            .and_then(hickory_resolver::ResolverBuilder::build)
+            .map(Self)
+            .map_err(|_| LookupFailed)
+    }
+}
 
 impl TxtLookup for SystemDns {
     fn txt(&self, name: &str) -> BoxFuture<'_, Result<Vec<String>, LookupFailed>> {
         let name = name.to_owned();
         Box::pin(async move {
-            let resolver = hickory_resolver::TokioResolver::builder_tokio()
-                .and_then(hickory_resolver::ResolverBuilder::build)
-                .map_err(|_| LookupFailed)?;
-            match resolver.txt_lookup(name).await {
+            match self.0.txt_lookup(name).await {
                 Ok(found) => Ok(found
                     .answers()
                     .iter()
@@ -183,7 +261,7 @@ mod tests {
 
     fn zone(records: &[&str]) -> Zone {
         let txt = records.iter().map(|r| (*r).to_owned()).collect();
-        Zone(BTreeMap::from([(record_name("app.example.com"), txt)]))
+        Zone(BTreeMap::from([(fqdn("app.example.com"), txt)]))
     }
 
     #[tokio::test]
@@ -285,5 +363,35 @@ mod tests {
             (e.status, e.code.as_str()),
             (503, "ORIGIN_PROOF_UNAVAILABLE")
         );
+    }
+
+    #[test]
+    fn the_name_looked_up_is_fully_qualified_once() {
+        assert_eq!(fqdn("app.example.com"), "_calimero.app.example.com.");
+        assert_eq!(fqdn("app.example.com."), "_calimero.app.example.com.");
+    }
+
+    #[derive(Debug, Default)]
+    struct Counts(std::sync::atomic::AtomicUsize);
+
+    impl TxtLookup for Counts {
+        fn txt(&self, _: &str) -> BoxFuture<'_, Result<Vec<String>, LookupFailed>> {
+            let _n = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Ok(vec!["calimero-origin=org:acme".to_owned()]) })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_full_node_refuses_the_next_proof_without_a_lookup() {
+        let counts = Arc::new(Counts::default());
+        let dns = OriginDns::with_slots(counts.clone(), 1);
+        let held = Arc::clone(&dns.slots).try_acquire_owned().unwrap();
+        assert_eq!(dns.verify(ORIGIN, "org:acme").await, Err(Unproven::Busy));
+        assert_eq!(counts.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let e = refusal(&Unproven::Busy, ORIGIN, "org:acme");
+        assert_eq!((e.status, e.retry_after), (503, Some(RETRY_AFTER_SECS)));
+        drop(held);
+        assert_eq!(dns.verify(ORIGIN, "org:acme").await, Ok(()));
+        assert_eq!(dns.verify("http://a.localhost:1", "org:x").await, Ok(()));
     }
 }

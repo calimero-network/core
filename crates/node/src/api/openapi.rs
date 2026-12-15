@@ -533,6 +533,7 @@ const ERROR_DETAILS: &[(&str, &str)] = &[
     ("FOLLOW_UP_FAILED", "FollowUpFailed"),
     ("FILES_UNAVAILABLE", "RetryAfter"),
     ("INIT_FAILED", "InitFailed"),
+    ("ORIGIN_PROOF_UNAVAILABLE", "RetryAfter"),
     ("NOT_LEADER", "NotLeader"),
     ("OPERATOR_SIGNATURE_REQUIRED", "OperatorSignatureRequired"),
     ("PART_CONFLICT", "UploadPosition"),
@@ -1887,7 +1888,7 @@ fn components() -> Vec<Component> {
         ),
         component(
             "RetryAfter",
-            "`details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE`, `503 BYTES_UNAVAILABLE`, `429 TOO_MANY_BODIES` or a `429 RATE_LIMITED` that carries `Retry-After`: the seconds to wait before sending the same request (with the same idempotency key) again.",
+            "`details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE`, `503 BYTES_UNAVAILABLE`, `503 ORIGIN_PROOF_UNAVAILABLE`, `429 TOO_MANY_BODIES` or a `429 RATE_LIMITED` that carries `Retry-After`: the seconds to wait before sending the same request (with the same idempotency key) again.",
             "{ retryAfter: uint }",
         ),
         component(
@@ -4865,6 +4866,11 @@ mod tests {
             crate::node::upload_refusal(409, "UPLOAD_INCOMPLETE", "m", 1),
             crate::node::files_unavailable(),
             crate::node::bytes_unavailable(),
+            crate::origin_proof::refusal(
+                &crate::origin_proof::Unproven::Unavailable,
+                "https://a.example",
+                "org:o",
+            ),
             ApiError::at_cap("TOO_MANY_BODIES", "m"),
             ApiError::at_cap("RATE_LIMITED", "m"),
             crate::packages::of_service(ApiError::unsupported_bundle(), "svc", false),

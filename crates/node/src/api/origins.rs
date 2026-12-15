@@ -204,13 +204,13 @@ pub(super) async fn add(
     Ok(Json(out))
 }
 
-/// Refuse unless `origin`'s domain names `subject` in a TXT record (nothing is asked on a node
-/// with no `origin_dns`).
+/// Refuse unless `origin`'s domain names `subject` in a TXT record (a node with no `origin_dns`
+/// asks none). `internal/system` proposals come from attested nodes and skip this edge check.
 pub(super) async fn proven(node: &Node, origin: &str, subject: &str) -> Result<(), ApiError> {
     let Some(dns) = &node.config.origin_dns else {
         return Ok(());
     };
-    origin_proof::verify(dns.as_ref(), origin, subject)
+    dns.verify(origin, subject)
         .await
         .map_err(|why| origin_proof::refusal(&why, origin, subject))
 }

@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use calimero_node::origin_proof::{LookupFailed, TxtLookup};
+use calimero_node::origin_proof::{fqdn, LookupFailed, OriginDns, TxtLookup};
 use futures_util::future::BoxFuture;
 use serde_json::json;
 
@@ -18,7 +18,6 @@ use crate::harness::{home_org, signed_up, typed, wire, Cluster};
 
 const KV: &str = "com.test.kv";
 const SITE: &str = "https://flags.acme.example";
-const RECORD: &str = "_calimero.flags.acme.example";
 
 /// A zone every node of the cluster reads; a name set to `None` fails its lookup.
 #[derive(Debug, Default, Clone)]
@@ -40,7 +39,10 @@ impl TxtLookup for Zone {
 
 async fn cluster(zone: &Zone) -> Cluster {
     let zone = zone.clone();
-    Cluster::start_with(3, move |cfg| cfg.origin_dns = Some(Arc::new(zone.clone()))).await
+    Cluster::start_with(3, move |cfg| {
+        cfg.origin_dns = Some(OriginDns::new(Arc::new(zone.clone())))
+    })
+    .await
 }
 
 /// An instance's origin is registered once its org's record is published, and not for another
@@ -74,7 +76,10 @@ async fn an_instances_origin_needs_its_orgs_record() {
         "no record"
     );
 
-    zone.set(RECORD, Some(&["calimero-origin=org:someone-else"]));
+    zone.set(
+        &fqdn("flags.acme.example"),
+        Some(&["calimero-origin=org:someone-else"]),
+    );
     let e = alice
         .apps()
         .origin_add(&store, SITE, None, Some(&mut pk))
@@ -86,7 +91,7 @@ async fn an_instances_origin_needs_its_orgs_record() {
         "another org"
     );
 
-    zone.set(RECORD, None);
+    zone.set(&fqdn("flags.acme.example"), None);
     let e = alice
         .apps()
         .origin_add(&store, SITE, None, Some(&mut pk))
@@ -98,7 +103,10 @@ async fn an_instances_origin_needs_its_orgs_record() {
         "lookup failure"
     );
 
-    zone.set(RECORD, Some(&[&format!("calimero-origin=org:{org}")]));
+    zone.set(
+        &fqdn("flags.acme.example"),
+        Some(&[&format!("calimero-origin=org:{org}")]),
+    );
     let added = wire(
         alice
             .apps()
@@ -133,7 +141,10 @@ async fn a_packages_origin_needs_its_packages_record() {
         "{e}"
     );
 
-    zone.set(RECORD, Some(&[&format!("calimero-origin=package:{KV}")]));
+    zone.set(
+        &fqdn("flags.acme.example"),
+        Some(&[&format!("calimero-origin=package:{KV}")]),
+    );
     let added = wire(
         alice
             .packages()
