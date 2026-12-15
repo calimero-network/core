@@ -10,6 +10,11 @@ The mero-kms client a TEE node fetches its keys with. It was merod's (`src/kms`,
   `fetch_storage_key` and `probe_storage_key` take the policy, not an option,
   and there is no config allowlist and no `USE_ENV_POLICY` bypass (both were
   removed; a set `USE_ENV_POLICY` is only warned about).
+- **TCB statuses**: a release policy's list must be `["uptodate"]`; `enforce_attestation_policy`
+  refuses any other unless the signed policy carries `policy.tcb_recovery_acknowledged: true`
+  (an emergency TCB-recovery release, which the next normal release drops). Peers and clients
+  take no list from a release and accept `UpToDate` only; mero-js and mero-kotlin read the
+  same field beside their lists.
 - **Trust model** (a TDX node on mero-tee's image): the image's root filesystem,
   merod and its init script included, is behind dm-verity, and its root hash is
   on the kernel command line, which RTMR2 measures, so the quote names the code
