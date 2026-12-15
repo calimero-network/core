@@ -113,7 +113,8 @@ impl Feature {
             | Self::ManagedPackages
             | Self::DeploymentGrants => "1.0.0",
             // Above 1.0.0, which every build before them advertises (`supported`).
-            Self::CallEgressRows | Self::PageKeyRetention | Self::DeclaredXcalls => "1.0.1",
+            Self::CallEgressRows | Self::PageKeyRetention => "1.0.1",
+            Self::DeclaredXcalls => "1.0.2",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -374,6 +375,9 @@ mod tests {
     const V1_0: &str = "1.0.0";
     const V1_1: &str = "1.1.0";
     const V1_2: &str = "1.2.0";
+    // The newest cluster version a published release advertises, and the features it knows.
+    const NEWEST_SHIPPED: &str = "1.0.1";
+    const KNOWN_TO_IT: usize = 7;
 
     /// A machine with nodes 1..=`nodes` registered.
     fn registered(nodes: u64) -> SystemMachine {
@@ -647,5 +651,20 @@ mod tests {
         );
         let names: std::collections::BTreeSet<&str> = FEATURES.iter().map(|f| f.name()).collect();
         assert_eq!(names.len(), FEATURES.len());
+    }
+
+    /// A feature the newest published release does not implement is gated above what that
+    /// release advertises: otherwise its nodes log the version and never apply the feature.
+    #[test]
+    fn a_new_feature_needs_more_than_the_newest_shipped_release_advertises() {
+        for f in &FEATURES[KNOWN_TO_IT..] {
+            assert_eq!(
+                compare_versions(f.since(), NEWEST_SHIPPED),
+                std::cmp::Ordering::Greater,
+                "{} is gated at {}, which a shipped release advertises",
+                f.name(),
+                f.since()
+            );
+        }
     }
 }
