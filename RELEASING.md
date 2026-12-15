@@ -620,7 +620,7 @@ stay open. Core's own `chore(release): upgrade path from X` pull requests are th
   lockfiles only: it does not regenerate the ABIs or clients, so staging builds
   run the committed (production) ABIs and clients and skip the ABI comparison.
 - `main`'s committed pins move only at `promotion`, and only to the set staging
-  tested: dispatch `fleet-bump.yml` with `mode: promotion`, `only: apps`,
+  tested: dispatch `fleet-bump.yml` with `mode: promotion`, `only: apps,sylence`,
   `surfaces: cargo`, `dry_run: false` and the promoted version `X`. It refuses,
   writing nothing, unless every core-version pin in `pins/staging/pins.toml` is
   `X` (the pins production carries at its core version, as apps'
