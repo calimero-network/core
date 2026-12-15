@@ -763,41 +763,40 @@ async fn a_message_is_judged_by_the_release_that_sent_it() {
     assert_eq!(p.stored("sent").await, Value::Null);
 }
 
-/// A node that cannot catch up its system state does not run a method as the app because its
-/// own copy lists nothing: a newer release may list it, so the call answers that it cannot judge.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_replica_that_cannot_catch_up_does_not_run_an_unlisted_method_as_the_app() {
-    // A node that does not lead root, so holding it back holds back no root write.
-    let (mut p, leader, writer) = 'cluster: {
-        for _ in 0..12 {
-            let p = Plugin::start(&[], true).await;
-            let node = |i: usize| &p.c.nodes[i].as_ref().unwrap().node;
-            if let Some(leader) =
-                p.c.app_leader(&p.source)
-                    .filter(|i| !node(*i).system.status().is_leader)
-            {
-                let writer = (0..3).find(|i| *i != leader).unwrap();
-                break 'cluster (p, leader, writer);
-            }
+/// A plugin whose app leader does not lead root (so holding it back holds back no root write),
+/// and the node that writes root meanwhile.
+async fn plugin_led_apart_from_root(declared: &[&str]) -> (Plugin, usize, usize) {
+    for _ in 0..12 {
+        let p = Plugin::start(declared, true).await;
+        let node = |i: usize| &p.c.nodes[i].as_ref().unwrap().node;
+        if let Some(leader) =
+            p.c.app_leader(&p.source)
+                .filter(|i| !node(*i).system.status().is_leader)
+        {
+            let writer = (0..3).find(|i| *i != leader).unwrap();
+            return (p, leader, writer);
         }
-        panic!("no cluster whose app leader does not lead root");
-    };
-    let (source, target) = (p.source.clone(), p.target.clone());
-    let node = p.c.nodes[leader].as_ref().unwrap().node.clone();
-    let org = node.sys(|s| s.apps.records[&source].org.clone());
-    let dir = node.config.data_dir.clone();
-    let groups = [
-        calimero_node::node::SYSTEM_GROUP,
-        node.sys(|s| s.tenant_groups[&org]),
-    ];
-    eprintln!("T {} {:?}", 0, std::time::Instant::now());
-    let at_leader = p.c.client(leader);
-    let _s = at_leader.sign_in(&mut p.pk).await.unwrap();
-    for g in groups {
-        calimero_log::testing::hold_apply(&dir, g);
     }
-    eprintln!("T {} {:?}", 1, std::time::Instant::now());
-    // A write the others apply and this node, held, does not.
+    panic!("no cluster whose app leader does not lead root");
+}
+
+/// Holds root's and the plugin's tenant group's apply on `leader`, then writes root through
+/// `writer`: `leader` is left behind by a write it has not applied.
+async fn fall_behind(p: &mut Plugin, leader: usize, writer: usize) -> Behind {
+    let node = p.c.nodes[leader].as_ref().unwrap().node.clone();
+    let org = node.sys(|s| s.apps.records[&p.source].org.clone());
+    let behind = Behind {
+        at_leader: p.c.client(leader),
+        dir: node.config.data_dir.clone(),
+        groups: [
+            calimero_node::node::SYSTEM_GROUP,
+            node.sys(|s| s.tenant_groups[&org]),
+        ],
+    };
+    let _s = behind.at_leader.sign_in(&mut p.pk).await.unwrap();
+    for g in behind.groups {
+        calimero_log::testing::hold_apply(&behind.dir, g);
+    }
     let at_writer = p.c.client(writer);
     let _s = at_writer.sign_in(&mut p.pk).await.unwrap();
     let _org = at_writer
@@ -805,7 +804,31 @@ async fn a_replica_that_cannot_catch_up_does_not_run_an_unlisted_method_as_the_a
         .create("another", None, None)
         .await
         .unwrap();
-    eprintln!("T {} {:?}", 2, std::time::Instant::now());
+    behind
+}
+
+struct Behind {
+    at_leader: Client,
+    dir: std::path::PathBuf,
+    groups: [u64; 2],
+}
+
+impl Behind {
+    fn catch_up(&self) {
+        for g in self.groups {
+            calimero_log::testing::release_apply(&self.dir, g);
+        }
+    }
+}
+
+/// A node that cannot catch up its system state does not run a method as the app because its
+/// own copy lists nothing: a newer release may list it, so the call answers that it cannot judge.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_replica_that_cannot_catch_up_does_not_run_an_unlisted_method_as_the_app() {
+    let (mut p, leader, writer) = plugin_led_apart_from_root(&[]).await;
+    let (source, target) = (p.source.clone(), p.target.clone());
+    let behind = fall_behind(&mut p, leader, writer).await;
+    let at_leader = &behind.at_leader;
     let args = json!({ "app": target, "key": "behind" });
     // The client retries a 503 for a long while: one attempt's wait is enough to see it refused.
     let answered = tokio::time::timeout(
@@ -815,11 +838,6 @@ async fn a_replica_that_cannot_catch_up_does_not_run_an_unlisted_method_as_the_a
             .call(&source, "callWho", Some(args.clone()), None, None, None),
     )
     .await;
-    eprintln!("T {} {:?}", 3, std::time::Instant::now());
-    for g in groups {
-        calimero_log::testing::release_apply(&dir, g);
-    }
-    eprintln!("T {} {:?}", 4, std::time::Instant::now());
     assert!(
         !matches!(answered, Ok(Ok(_))),
         "ran on a state that cannot be judged"
@@ -829,10 +847,35 @@ async fn a_replica_that_cannot_catch_up_does_not_run_an_unlisted_method_as_the_a
         Value::Null,
         "the calendar ran it as the plugin"
     );
-    eprintln!("T {} {:?}", 5, std::time::Instant::now());
+    behind.catch_up();
     // Caught up, the same call runs, as the app: this release lists nothing.
-    let _r = who_call(&at_leader, &source, "callWho", args).await;
+    let _r = who_call(at_leader, &source, "callWho", args).await;
     assert_eq!(p.stored("behind").await, json!(p.as_app()));
+}
+
+/// A message whose row records that its release does not list the method runs as the app at a
+/// delivery that cannot catch up its state: the row, not the replica's copy, says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_message_recorded_as_not_listed_is_delivered_by_a_replica_that_cannot_catch_up() {
+    let (mut p, leader, writer) = plugin_led_apart_from_root(&[]).await;
+    let (source, target) = (p.source.clone(), p.target.clone());
+    let dirs: Vec<_> = p.c.configs.iter().map(|c| c.data_dir.clone()).collect();
+    for dir in &dirs {
+        calimero_node::testing::pause_xcalls(dir, true);
+    }
+    let _r = who_call(
+        &p.alice,
+        &source,
+        "relayWho",
+        json!({ "app": target, "key": "queued" }),
+    )
+    .await;
+    let behind = fall_behind(&mut p, leader, writer).await;
+    for dir in &dirs {
+        calimero_node::testing::pause_xcalls(dir, false);
+    }
+    assert_eq!(p.delivered("queued").await, json!(p.as_app()));
+    behind.catch_up();
 }
 
 /// A release recorded before its methods were kept is judged by its manifest: the declared
