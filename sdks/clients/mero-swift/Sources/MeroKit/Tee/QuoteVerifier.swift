@@ -401,7 +401,6 @@ public enum TeeTrust {
         "OutOfDateConfigurationNeeded",
     ]
 
-    /// DCAP's spelling of a TCB status, whatever its case.
     /// A release's TCB list is `["uptodate"]`, or `["uptodate", "outofdate"]` when it carries a
     /// non-blank `tcb_recovery_ack` (an emergency TCB recovery). Nothing else.
     static func requireTcbRecoveryAck(_ statuses: [String], ack: String?, source: String) throws {
@@ -415,6 +414,7 @@ public enum TeeTrust {
         }
     }
 
+    /// DCAP's spelling of a TCB status, whatever its case.
     static func tcbStatus(_ status: String) -> String? {
         tcbStatuses.first { $0.lowercased() == status.lowercased() }
     }
