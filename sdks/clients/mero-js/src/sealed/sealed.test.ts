@@ -490,7 +490,7 @@ describe('createSealedFetch', () => {
 
     it.each([
       ['malformed', 'opaque-cookie'],
-      ['over-long', `1.${'a'.repeat(100)}`],
+      ['over-long', `${'1'.repeat(21)}.${'a'.repeat(64)}`],
     ])('never echoes a %s cookie', async (_name, bad) => {
       const node = await StandInNode.start(() => ok());
       let refused = false;
