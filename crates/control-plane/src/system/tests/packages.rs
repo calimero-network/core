@@ -1906,6 +1906,7 @@ fn handover_in(
 /// `lineage_fixture` with package `p` and the pinned instance `kv` signed by key 1.
 fn handover_fixture() -> SystemMachine {
     let mut m = lineage_fixture();
+    *m.state.cluster_version = Some("1.0.2".into());
     let a = did(&key(1));
     m.state.packages.records.get_mut("p").unwrap().signer_id = a.clone();
     m.state
@@ -1964,6 +1965,45 @@ fn a_handover_moves_a_package_and_its_pinned_instances_to_the_new_key() {
     assert_eq!(kv.bundle, "b-1.3.0");
     assert_eq!(kv.lineage.as_ref().unwrap().signer_id, did(&b));
     assert_eq!(kv.lineage.as_ref().unwrap().floor, "1.3.0");
+}
+
+/// A handover is refused below the cluster version that brings it, from the development key, and
+/// for a bound package by anyone who does not hold its organization's release approvals.
+#[test]
+fn a_handover_is_refused_below_its_version_from_the_dev_key_and_without_the_orgs_approval() {
+    let (ka, a) = publisher_key(7);
+    let (_kb, b) = publisher_key(8);
+    let mut m = publishing(&a, "publisher");
+    let _ok = m
+        .run_unproven(bind(&ka, &a, ("pub", "pub"), 0, "pam"))
+        .unwrap();
+    let cmd = |actor: &str| handover_in("pub", "test", ("p", &a, &b, 0), &ka, actor);
+    assert_eq!(
+        m.run_unproven(cmd("pam")).unwrap_err(),
+        super::super::packages::HANDOVER_NOT_ACTIVE,
+        "below the cluster version"
+    );
+    *m.state.cluster_version = Some("1.0.2".into());
+    assert_eq!(
+        m.run_unproven(cmd("bob")).unwrap_err(),
+        super::super::packages::NEEDS_APPROVE_RELEASES,
+        "a member who does not hold the organization's approvals"
+    );
+    assert_eq!(m.state.packages.records["p"].generation(), 0);
+    let _ok = m.run_unproven(cmd("pam")).unwrap();
+
+    let mut m = handover_fixture();
+    let dev = calimero_bundle::DEV_SIGNER_ID;
+    let seed: [u8; 32] = calimero_identity::sha256(b"calimero-dev-signing-key-v1");
+    let dev_key = ed25519_dalek::SigningKey::from_bytes(&seed);
+    assert_eq!(did(&dev_key), dev, "the well-known development key");
+    m.state.packages.records.get_mut("p").unwrap().signer_id = dev.into();
+    let here = m.cluster.clone();
+    assert_eq!(
+        m.run_unproven(handover(&here, ("p", dev, &b, 0), &dev_key, "alice"))
+            .unwrap_err(),
+        super::super::packages::HANDOVER_FROM_DEV
+    );
 }
 
 /// A chain A to B, then B to C, leaves C signing and an instance pinned to A following it.
@@ -2264,6 +2304,7 @@ fn a_handover_carries_the_publisher_binding_to_the_new_key() {
     let (kb, b) = publisher_key(8);
     let bound = || {
         let mut m = publishing(&a, "publisher");
+        *m.state.cluster_version = Some("1.0.2".into());
         let _ok = m
             .run_unproven(bind(&ka, &a, ("pub", "pub"), 0, "pam"))
             .unwrap();
@@ -2328,6 +2369,7 @@ fn a_handover_carries_the_publisher_binding_to_the_new_key() {
     );
 
     let mut m = publishing(&a, "publisher");
+    *m.state.cluster_version = Some("1.0.2".into());
     let _ok = m
         .run_unproven(handover("test", ("p", &a, &b, 0), &ka, "pam"))
         .unwrap();

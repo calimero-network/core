@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
-use super::{compare_versions, SystemCmd, SystemState, MAX_RELEASE_VERSION_BYTES};
+use super::{compare_versions, PackageRecord, SystemCmd, SystemState, MAX_RELEASE_VERSION_BYTES};
 
 /// An entry shape a node on an earlier release cannot apply as this one does.
 /// A new command, or a new field with new meaning, adds one here with the
@@ -346,6 +346,14 @@ impl SystemCmd {
             Self::NoteOperatorSecretUse { .. } => vec![Feature::OperatorSecretLimits],
             Self::SetManagedPackage { .. } => vec![Feature::ManagedPackages],
             Self::HandOverPackage { .. } => vec![Feature::PackageHandover],
+            Self::ImportHolder { slice, .. }
+                if slice
+                    .packages
+                    .values()
+                    .any(PackageRecord::has_handover_state) =>
+            {
+                vec![Feature::PackageHandover]
+            }
             Self::UpgradeApp {
                 class: Some(class), ..
             }

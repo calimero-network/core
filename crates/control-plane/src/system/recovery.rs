@@ -795,6 +795,14 @@ fn import_holder(
     at: u64,
 ) -> Result<Value, Rejection> {
     check_importable(state, &holder, &slice, &public_key)?;
+    if slice
+        .packages
+        .values()
+        .any(PackageRecord::has_handover_state)
+        && !state.cluster_brings(super::cluster_version::Feature::PackageHandover)
+    {
+        return Err(super::packages::HANDOVER_NOT_ACTIVE);
+    }
     check_imported_apps(state, &slice, seed, &apps)?;
     // A passkey another account here holds would sign in as either.
     let incoming: Vec<&SliceAccount> = slice
@@ -829,8 +837,13 @@ fn import_holder(
         }
     }
     add_imported_accounts(state, &incoming);
-    for (name, package) in slice.packages {
-        let _kept = state.packages.records.entry(name).or_insert(package);
+    for (name, mut package) in slice.packages {
+        if !state.packages.records.contains_key(&name) {
+            if let Some(retired) = state.packages.retired_handovers.remove(&name) {
+                package.handovers = package.generation().max(retired);
+            }
+            let _new = state.packages.records.insert(name, package);
+        }
     }
     if let Some(org) = slice.org {
         let org_id = org.org_id.clone();

@@ -806,6 +806,12 @@ impl PackageVersion {
 }
 
 impl PackageRecord {
+    /// Whether a handover left its mark: a count, earlier keys or per-version signers.
+    #[must_use]
+    pub fn has_handover_state(&self) -> bool {
+        self.handovers > 0 || !self.previous_signers.is_empty() || !self.version_signers.is_empty()
+    }
+
     /// The generation the next handover signs: never below the keys kept, never lowered.
     #[must_use]
     pub fn generation(&self) -> u64 {
@@ -7464,7 +7470,7 @@ pub enum SystemCmd {
     /// A package's current signing key hands it to `to`: releases signed by `to` are accepted
     /// from then on, the old key's no longer, and the package's pinned instances follow. The
     /// proof is `from`'s signature over [`package_handover_message`] at the package's current
-    /// generation. Anyone signed in may carry the statement; the key's signature is the authority.
+    /// generation. The keys' signatures are the authority; a bound package's carrier also holds its `APPROVE_RELEASES`.
     HandOverPackage {
         package: String,
         from: String,

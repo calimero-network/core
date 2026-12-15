@@ -209,9 +209,12 @@ The statement is seven lines: `calimero-package-handover/v1`, this cluster's nam
 The statement names the cluster's name because the log holds no other identifier of it that every replica and every signer can read.
 Anyone who may install packages carries it: `POST /packages/{package}/handover { to, publicKey, signature, toPublicKey, toSignature }`.
 The log checks both signatures, so the statement needs no passkey of the publisher.
-Afterwards releases the new key signs are accepted and the old key's are refused, and every pinned instance of the package follows with no owner action: it stays pinned to the package, and its record's signer becomes the new key at its next move.
+Afterwards releases the new key signs are accepted and the old key's are refused, and every pinned instance of the package keeps taking its updates: it stays pinned to the package, and its record's signer becomes the new key at its next move.
+Crossing from a release the old key signed to one the new key signed is red, as below, so that first update needs its owner's approval.
 The publisher organization binding of the old key moves to the new key with the handover, so the package's manager does not fall back to its first installer; the new key's signature names that organization, so it consents to the binding it receives, and a new key already bound to another organization is refused.
-The submitter needs no role in the organization: both keys' signatures are the authority.
+For a package whose key is bound to an organization the submitter must hold that organization's `APPROVE_RELEASES`, as binding a key does, so a departed member's key cannot move the binding to a fresh key; both keys' signatures are the authority otherwise.
+A handover is refused below cluster version 1.0.2, and so is an import (`ImportHolder`) whose slice carries handover state; an import keeps the package's count at least at the one a removed package of that name left.
+A package signed with the development key is not handed over.
 The passkeys users made on the package's own host under earlier keys stay valid under the new key's frontend: users' site passkeys carry over, so a new key's holder serves the same sign-in as the old one.
 Handovers chain (A to B, then B to C).
 Each statement names the generation it was signed for, and the generation only rises (it survives the package being uninstalled and installed again), so a replayed handover, one signed by any key but the current one, one that names the current key, one for another package and one for another cluster are refused.
@@ -907,7 +910,7 @@ Code: `system.rs` (`SystemState::within_lineage`), `system/apps.rs` (`SystemStat
 - `CreateApp` and `UpgradeApp` set `AppRecord::lineage` from the release that governs the instance, and never clear it; the classifier's `pinsLineage` (`Release::pinned`) is judged at apply from `PackageVersion::lineage`.
 - `on_lineage` (package and signer, any order) judges an undo; `ships_on_lineage` and `restores_older` a restore (never below the floor); `imported_lineage` an `ImportHolder`'s record.
 - `HandOverPackage` (`system/packages.rs`) checks the current key's signature over `package_handover_message` and pushes the old key onto `PackageRecord::previous_signers`; `signs_lineage` accepts any of them, and `upgrade_app` rewrites an instance's pin to the key now.
-- `lineage_after` judges a move off the lineage: a person's `UpgradeApp` whose class has `movesLineage`, with `lineageMove` active, to a release of another package no older than the floor; `authorize_upgrade` requires the passkey statement to name `{ package, version, signer }` in `moveLineage`.
+- `lineage_after` judges a move off the lineage: a person's `UpgradeApp` whose class has `movesLineage`, with `lineageMove` active, to a release of another package (versions of unrelated packages are not compared; the target must be semver and becomes the floor); `authorize_upgrade` requires the passkey statement to name `{ package, version, signer }` in `moveLineage`.
 - `within_lineage` runs before the step-up, in `run_upgrade` before `__upgrade` reaches the group, and in `UpgradeApp`'s apply, without an operator exemption.
 
 ### Runtime requirements

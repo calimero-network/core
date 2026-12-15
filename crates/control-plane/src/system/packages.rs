@@ -14,6 +14,7 @@
     clippy::wildcard_imports,
     reason = "the arms moved here from `system.rs` read its items"
 )]
+use super::cluster_version::Feature;
 use super::*;
 
 /// The packages area's tables. [`SystemState`] holds them flattened (`packages`), so the state's rows
@@ -169,6 +170,16 @@ const BAD_HANDOVER_TARGET: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "a package is handed to the did:key of an Ed25519 key, not the development key",
 );
+/// A handover, or an import that brings one, before the cluster version that brings it.
+pub(super) const HANDOVER_NOT_ACTIVE: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "package handovers are not active at this cluster version",
+);
+/// A handover from the public development key, which anyone signs with.
+pub(super) const HANDOVER_FROM_DEV: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a package signed with the development key is not handed over",
+);
 /// A handover to a key another organization already publishes through.
 const HANDOVER_TO_ANOTHER_PUBLISHER: Rejection = Rejection::new(
     RejectionKind::Rejected,
@@ -180,7 +191,7 @@ const BAD_HANDOVER_PROOF: Rejection = Rejection::new(
     "the proof is not the current key's signature over this handover",
 );
 /// A binding by someone without `APPROVE_RELEASES` in the organization.
-const NEEDS_APPROVE_RELEASES: Rejection = Rejection::new(
+pub(super) const NEEDS_APPROVE_RELEASES: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "binding a publisher key needs APPROVE_RELEASES in the organization",
 );
@@ -722,6 +733,9 @@ fn hand_over_package(
     if cluster != here {
         return Err(OTHER_CLUSTER);
     }
+    if !state.cluster_brings(Feature::PackageHandover) {
+        return Err(HANDOVER_NOT_ACTIVE);
+    }
     if !state.accounts.records.contains_key(&actor) {
         return Err(UNKNOWN_ACCOUNT);
     }
@@ -733,6 +747,9 @@ fn hand_over_package(
     if record.signer_id != from {
         return Err(NOT_THE_CURRENT_KEY);
     }
+    if from == calimero_bundle::DEV_SIGNER_ID {
+        return Err(HANDOVER_FROM_DEV);
+    }
     if to == from {
         return Err(HANDOVER_TO_SAME_KEY);
     }
@@ -741,6 +758,12 @@ fn hand_over_package(
     }
     let generation = record.generation();
     let org = state.publisher_of_signer(&from).cloned();
+    if org
+        .as_deref()
+        .is_some_and(|org| !state.holds_approve_releases(org, &actor))
+    {
+        return Err(NEEDS_APPROVE_RELEASES);
+    }
     let message = package_handover_message(
         here,
         &package,
