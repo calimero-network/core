@@ -3770,9 +3770,10 @@ fn a_move_under_a_second_approver_policy_is_approved_then_applied() {
         ONE_APPROVAL
     );
     *m.state.cluster_version = Some("1.0.0".into());
-    assert!(
+    assert_eq!(
         m.run_unproven(approve("alice", "q", "1.2.0", moves_class()))
-            .is_err(),
+            .unwrap_err(),
+        crate::system::OUTSIDE_LINEAGE,
         "below the cluster version"
     );
     *m.state.cluster_version = Some("1.0.2".into());
@@ -3897,6 +3898,101 @@ fn a_move_is_refused_for_admins_outside_the_org_and_into_another_orgs_private_pa
     assert_eq!(
         m.state.apps.records["kv"].lineage.as_ref().unwrap().package,
         "q"
+    );
+}
+
+/// `kv`'s policy asks a second approver; eve is an admin of its organization.
+fn second_approver_with_eve(m: &mut SystemMachine) {
+    let _ok = m.run_unproven(account("eve")).unwrap();
+    if let Some(o) = m.state.orgs.records.get_mut("org") {
+        let _prev = o.members.insert("eve".into(), crate::types::OrgRole::Admin);
+        let _prev = o.app_upgrade_policies.insert(
+            "kv".into(),
+            crate::types::UpgradePolicy {
+                second_approver: true,
+                ..crate::types::UpgradePolicy::default()
+            },
+        );
+    }
+}
+
+/// `actor`'s first approval of the move of `kv` to `q@version`.
+fn approve_move_to_q(actor: &str, version: &str) -> SystemCmd {
+    SystemCmd::ApproveUpgrade {
+        app_id: "kv".into(),
+        package: "q".into(),
+        version: version.into(),
+        targets: std::collections::BTreeMap::new(),
+        class: moves_class(),
+        actor: actor.into(),
+        at: 5,
+        consent: Value::Null,
+        standing: None,
+    }
+}
+
+/// Hands `q` to `new` as a handover leaves it: its versions keep the key that signed them.
+fn hand_q_to(m: &mut SystemMachine, new: &str) {
+    let record = m.state.packages.records.get_mut("q").unwrap();
+    let old = std::mem::replace(&mut record.signer_id, new.to_owned());
+    for version in record.versions.keys() {
+        let _kept = record
+            .version_signers
+            .entry(version.clone())
+            .or_insert_with(|| old.clone());
+    }
+    record.previous_signers.push(old);
+    record.handovers = 1;
+}
+
+/// An approval of a move is refused while the instance's owner may not use the release, so it
+/// cannot sit in the pending slot.
+#[test]
+fn a_move_is_not_approved_onto_a_release_its_owner_may_not_use() {
+    let (mut m, _alice) = moving_lineage_fixture();
+    second_approver_with_eve(&mut m);
+    own_org(&mut m, "eve");
+    let _ok = m.run_unproven(install_private_q("1.5.0", "eve")).unwrap();
+    assert_eq!(
+        m.run_unproven(approve_move_to_q("eve", "1.5.0"))
+            .unwrap_err(),
+        super::apps::RELEASE_NOT_USABLE
+    );
+    let _ok = m.run_unproven(approve_move_to_q("eve", "1.2.0")).unwrap();
+}
+
+/// The statement of a move names the release's own signer when a handover made it another key
+/// than the one the instance is pinned to.
+#[test]
+fn a_move_statement_names_both_keys_after_a_handover() {
+    let (mut m, _alice) = moving_lineage_fixture();
+    let release = |version: &str| crate::system::PackageRef {
+        package: "q".into(),
+        version: version.into(),
+        service: None,
+        compute: false,
+    };
+    let before = m.state.lineage_move_args(&release("1.2.0")).unwrap();
+    assert!(before.get("releaseSigner").is_none(), "{before}");
+    hand_q_to(&mut m, "did:key:q2");
+    let after = m.state.lineage_move_args(&release("1.2.0")).unwrap();
+    assert_eq!(after["signer"], "did:key:q2");
+    assert_eq!(after["releaseSigner"], "did:key:q");
+}
+
+/// A handover of the target package between the first approval and the move leaves the approved
+/// class as the log derives it, and the instance is pinned to the key signing the package now.
+#[test]
+fn a_handover_between_approval_and_move_leaves_the_class_and_pins_the_new_key() {
+    let (mut m, _alice) = moving_lineage_fixture();
+    second_approver_with_eve(&mut m);
+    let _ok = m.run_unproven(approve_move_to_q("alice", "1.2.0")).unwrap();
+    hand_q_to(&mut m, "did:key:q2");
+    let _ok = m.run_unproven(move_kv_to_q("eve", "1.2.0")).unwrap();
+    let lineage = m.state.apps.records["kv"].lineage.clone().unwrap();
+    assert_eq!(
+        (lineage.package.as_str(), lineage.signer_id.as_str()),
+        ("q", "did:key:q2")
     );
 }
 

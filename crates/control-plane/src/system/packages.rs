@@ -47,9 +47,8 @@ pub struct Packages {
     /// empty, so state from before reads and writes as it did.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub package_origins: TrackedMap<String, crate::origins::PackageOrigin>,
-    /// Packages removed at their last uninstall after a handover, and how many handovers
-    /// each had: the generation the package starts at if it is installed again, so a
-    /// statement signed before is never valid twice. Left out when empty.
+    /// The handover count of a package removed after one, taken back by its reinstall; kept
+    /// until then, as dropping it would let a spent statement be signed again.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub retired_handovers: TrackedMap<String, u64>,
 }

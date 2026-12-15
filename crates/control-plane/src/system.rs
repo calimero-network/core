@@ -4389,12 +4389,20 @@ impl SystemState {
     }
 
     /// What the owner's passkey states of a move to `release` off a lineage (`moveLineage` in the
-    /// `__upgrade` statement): the target's package, version and signer. `None` when its package
-    /// is not installed.
+    /// `__upgrade` statement): the target's package, version and the signer the instance is
+    /// pinned to, plus the release's own signer when a handover made it another. `None` when
+    /// its package is not installed.
     #[must_use]
     pub fn lineage_move_args(&self, release: &PackageRef) -> Option<Value> {
-        let signer = &self.packages.records.get(&release.package)?.signer_id;
-        Some(json!({ "package": release.package, "version": release.version, "signer": signer }))
+        let record = self.packages.records.get(&release.package)?;
+        let mut args = json!({
+            "package": release.package, "version": release.version, "signer": record.signer_id,
+        });
+        let built = record.signer_of(&release.version);
+        if built != record.signer_id {
+            args["releaseSigner"] = json!(built);
+        }
+        Some(args)
     }
 
     /// Where `app`'s move to `release` leaves its lineage: `None` when it stays on it

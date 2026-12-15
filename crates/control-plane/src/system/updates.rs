@@ -248,6 +248,7 @@ fn approve_upgrade(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rej
     if state.logged_release(&package, &version).is_none() || !usable {
         return Err(RELEASE_NOT_INSTALLED);
     }
+    let owner_may_not_use = state.release_used(&package, &version, &app.owner).is_none();
     if state
         .running(app)
         .is_some_and(|running| running.package != package)
@@ -259,6 +260,9 @@ fn approve_upgrade(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rej
         }
         if !state.cluster_brings(super::cluster_version::Feature::LineageMove) {
             return Err(super::OUTSIDE_LINEAGE);
+        }
+        if owner_may_not_use {
+            return Err(super::apps::RELEASE_NOT_USABLE);
         }
     }
     check_unit_targets(state, app, &targets)?;
