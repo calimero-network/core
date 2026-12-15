@@ -61,9 +61,9 @@ pinned=$(grep -v '^[[:space:]]*#' "$PIN_FILE" | grep -v '^[[:space:]]*$' | head 
 FROM_SET="${FROM:-}"
 FROM="${FROM:-$pinned}"
 
-# The newest published version tag (empty when GitHub cannot be reached), and whether the
-# pin is behind it.
-{ read -r newest; read -r behind; } < <(git ls-remote --tags --refs "https://github.com/${REPO:-calimero-network/core}.git" |
+# The newest published version tag, the newest final one, and whether the pin is behind the
+# newest tag; a fourth line says `failed` when GitHub is unreachable.
+tags=$(git ls-remote --tags --refs "https://github.com/${REPO:-calimero-network/core}.git" |
   awk -F/ '{print $3}' | python3 -I -c '
 import re, sys
 def key(v):
@@ -71,13 +71,23 @@ def key(v):
     return None if not m else (int(m[1]), int(m[2]), int(m[3]), 1 if m[4] is None else 0, int(m[4] or 0))
 tags = [t.strip() for t in sys.stdin if key(t.strip())]
 newest = max(tags, key=key) if tags else ""
+finals = [t for t in tags if key(t)[3]]
 pin = key(sys.argv[1])
 print(newest)
-print("behind" if newest and pin and key(newest) > pin else "")' "$pinned" ||
-  { echo "::warning::The newest-release lookup failed, so the check that the pin is not behind it is skipped." >&2; printf '\n\n'; })
+print(max(finals, key=key) if finals else "")
+print("behind" if newest and pin and key(newest) > pin else "")
+print("found")' "$pinned") ||
+  { echo "::warning::The newest-release lookup failed, so the check that the pin is not behind it is skipped." >&2; tags=$'\n\n\nfailed'; }
+{ read -r newest; read -r final; read -r behind; read -r lookup_failed; } <<<"$tags"
 
-# A published 1.0.0 with no baseline in compat.yaml leaves the major-only rules off.
-python3 -I scripts/release/compat.py --compat "$COMPAT_FILE" baseline --newest "$newest"
+# The baseline rule reads the newest final release: with a final 1.0.0 or later published, a
+# baseline that is null or from an earlier major is a warning, and an error on the release-cut
+# PR, as is a failed lookup.
+fatal=()
+[ "${PIN_BEHIND_FATAL:-}" = true ] && fatal=(--fatal)
+lookup=(--newest "$final")
+[ "$lookup_failed" = failed ] && lookup=()
+python3 -I scripts/release/compat.py --compat "$COMPAT_FILE" baseline ${lookup[@]+"${lookup[@]}"} ${fatal[@]+"${fatal[@]}"}
 
 case "$FROM" in
   hard-cutover:*)

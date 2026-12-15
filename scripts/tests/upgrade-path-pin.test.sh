@@ -129,16 +129,55 @@ GH2="$ROOT/gh2/calimero-network/core.git"
 git init -q --bare "$GH2"
 git -C "$ROOT/src" -c tag.gpgsign=false tag 1.0.0
 git -C "$ROOT/src" push -q "$GH2" --tags
-promoted() { run "$1" "$2" GIT_CONFIG_KEY_0="url.$ROOT/gh2/.insteadOf" PATH="$ROOT/bin:$PATH"; }
+promoted() { run "$1" "$2" GIT_CONFIG_KEY_0="url.$ROOT/gh2/.insteadOf" PATH="$ROOT/bin:$PATH" "${@:3}"; }
 
 promoted "1.0.0" "$ROOT/before.yaml"
+grep -q "::warning.*compat.yaml has no baseline" "$ROOT/out" && ! grep -q "::error.*has no baseline" "$ROOT/out" &&
+  grep -q "could not be downloaded" "$ROOT/out"
+check "a published 1.0.0 with no baseline warns on an ordinary PR and goes on" $?
+
+promoted "1.0.0" "$ROOT/before.yaml" PIN_BEHIND_FATAL=true
 rc=$?
-[ "$rc" -eq 1 ] && grep -q "compat.yaml has no baseline" "$ROOT/out" && ! grep -q "fetch-release" "$ROOT/out"
-check "a published 1.0.0 with no baseline fails every PR" $?
+[ "$rc" -eq 1 ] && grep -q "::error.*compat.yaml has no baseline" "$ROOT/out" && ! grep -q "fetch-release" "$ROOT/out"
+check "a published 1.0.0 with no baseline fails the release-cut PR" $?
 
 promoted "1.0.0" "$ROOT/minor.yaml"
 grep -q "could not be downloaded" "$ROOT/out" && ! grep -q "has no baseline" "$ROOT/out"
 check "a published 1.0.0 with a baseline passes the baseline rule" $?
+
+# A baseline from an earlier major than the newest final release is stale: it warns, and fails a cut.
+compat "$ROOT/stale.yaml" '"1.0.0"' 1.1.0 ""
+GH3="$ROOT/gh3/calimero-network/core.git"
+git init -q --bare "$GH3"
+git -C "$ROOT/src" -c tag.gpgsign=false tag 2.0.0
+git -C "$ROOT/src" -c tag.gpgsign=false tag 2.1.0-rc.1
+git -C "$ROOT/src" push -q "$GH3" --tags
+newer() { run "$1" "$2" GIT_CONFIG_KEY_0="url.$ROOT/gh3/.insteadOf" PATH="$ROOT/bin:$PATH" "${@:3}"; }
+
+newer "2.0.0" "$ROOT/stale.yaml"
+grep -q "::warning.*earlier major" "$ROOT/out" && ! grep -q "::error.*earlier major" "$ROOT/out" &&
+  grep -q "could not be downloaded" "$ROOT/out"
+check "a baseline behind the newest major warns on an ordinary PR and goes on" $?
+
+newer "2.0.0" "$ROOT/stale.yaml" PIN_BEHIND_FATAL=true
+rc=$?
+[ "$rc" -eq 1 ] && grep -q "::error.*earlier major" "$ROOT/out" && ! grep -q "fetch-release" "$ROOT/out"
+check "a baseline behind the newest major fails the release-cut PR" $?
+
+# The newest tag here is a candidate of the next minor: the baseline rule reads the newest final tag.
+GH4="$ROOT/gh4/calimero-network/core.git"
+git init -q --bare "$GH4"
+git -C "$ROOT/src" -c tag.gpgsign=false tag 1.1.0-rc.1
+git -C "$ROOT/src" push -q "$GH4" 1.0.0 1.1.0-rc.1
+run "1.1.0-rc.1" "$ROOT/before.yaml" GIT_CONFIG_KEY_0="url.$ROOT/gh4/.insteadOf" PATH="$ROOT/bin:$PATH" PIN_BEHIND_FATAL=true
+rc=$?
+[ "$rc" -eq 1 ] && grep -q "::error.*compat.yaml has no baseline" "$ROOT/out"
+check "a newest candidate tag does not hide a published final release with no baseline" $?
+
+run "1.0.0-rc.1" "$ROOT/before.yaml" GIT_CONFIG_KEY_0="url.$ROOT/nowhere/.insteadOf" PIN_BEHIND_FATAL=true
+rc=$?
+[ "$rc" -eq 1 ] && grep -q "::error.*lookup failed, so the baseline cannot be checked" "$ROOT/out"
+check "a failed tag lookup fails the release-cut PR, as the baseline cannot be checked" $?
 
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

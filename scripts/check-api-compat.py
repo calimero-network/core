@@ -56,6 +56,7 @@ COMPAT = "compat.yaml"
 # A deprecated route or field stays at least this many releases and this many days, whichever is longer.
 MIN_DEPRECATION_RELEASES = 3
 MIN_DEPRECATION_DAYS = 90
+DATE_SLACK_DAYS = 7  # a new entry's date may precede the change by this much: CI re-dates its merge commit
 
 METHODS = ("get", "post", "put", "delete", "patch")
 METHOD_RE = re.compile(r"\b(" + "|".join(METHODS) + r")\s*\(")
@@ -400,13 +401,25 @@ def baseline_of(tree: Tree) -> str | None:
 
 
 def baseline_problems(base: Tree, head: Tree, current: str, release_cut: bool) -> list[str]:
-    """The baseline is the base's: only a release cut sets it. Against it, a version below its
-    major is wrong, and one in its major takes no new cutover."""
+    """The baseline is the base's: any change sets it once from null, to a final version of the
+    version's major or above, and after that only a release cut moves it, forward. Against it, a
+    version below its major is wrong, and one in its major takes no new cutover."""
     baseline, problems = baseline_of(base), []
-    if baseline_of(head) != baseline and not release_cut:
-        problems.append(
-            f"compat.yaml's baseline changed: it was {baseline} and is {baseline_of(head)}; only a release cut sets it (RELEASING.md)"
-        )
+    new = baseline_of(head)
+    if new != baseline:
+        final = new is not None and re.fullmatch(r"\d+\.\d+\.\d+", new) is not None
+        forward = final and (baseline is None or (version_key(baseline) or ()) < version_key(new))
+        if release_cut and not forward:
+            problems.append(
+                f"a release cut may only move the baseline forward to a final version: it was {baseline} and is {new}"
+            )
+        elif not release_cut and not (baseline is None and final):
+            problems.append(
+                f"compat.yaml's baseline changed: it was {baseline} and is {new}; once set, "
+                "only a release cut changes it (RELEASING.md)"
+            )
+        elif baseline is None and version_key(new)[0] < (version_key(current) or (0,))[0]:
+            problems.append(f"the first baseline is below the version's major: {new} is below {current}")
     now, then = version_key(current), version_key(baseline) if baseline else None
     if then is None or now is None:
         return problems
@@ -419,14 +432,26 @@ def baseline_problems(base: Tree, head: Tree, current: str, release_cut: bool) -
     return problems
 
 
+def staged_cutover_problems(base: Tree, head: Tree, current: str) -> list[str]:
+    """A new cutover names the version it ships in, so one cannot be staged for a later release."""
+    old = load_entries(base.read(DEPRECATIONS))[1]
+    version = current.split("-")[0].split("+")[0]
+    return [
+        f"{DEPRECATIONS}: cutover {c.get('route') or c.get('field') or c.get('wit') or c.get('abi')!r}: `since` is {c['since']}, "
+        f"and a new cutover ships in this version ({version})"
+        for c in load_entries(head.read(DEPRECATIONS))[1]
+        if c not in old and "since" in c and str(c["since"]).split("-")[0].split("+")[0] != version
+    ]
+
+
 def dated_today_problems(base: Tree, head: Tree, day: datetime.date) -> list[str]:
-    """A new or edited deprecation carries the day of the change, so its days cannot be backdated."""
+    """A new or edited deprecation is dated within DATE_SLACK_DAYS before the change, so its days cannot be backdated."""
     old = load_entries(base.read(DEPRECATIONS))[0]
     return [
         f"{DEPRECATIONS}: deprecated {(d.get('route') or d.get('field'))!r}: `date` is {d.get('date')}, "
-        f"and a new or edited entry carries the day of the change, {day}"
+        f"and a new or edited entry is dated the day of the change ({day}) or up to {DATE_SLACK_DAYS} days before"
         for d in load_entries(head.read(DEPRECATIONS))[0]
-        if d not in old and d.get("date") != day
+        if d not in old and not (type(d.get("date")) is datetime.date and 0 <= (day - d["date"]).days <= DATE_SLACK_DAYS)
     ]
 
 
@@ -462,6 +487,7 @@ def compare(
         if VERSIONED_ROUTE_RE.match(r):
             problems.append(f"versioned route: {r}: the API has no version prefix; it changes additively (docs: operate/compatibility)")
     problems += baseline_problems(base, head, current, release_cut)
+    problems += staged_cutover_problems(base, head, current)
 
     old_wit, new_wit = base.read(WIT), head.read(WIT)
     if old_wit and new_wit:

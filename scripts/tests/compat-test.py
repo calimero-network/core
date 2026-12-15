@@ -135,13 +135,26 @@ class BaselineUnset(unittest.TestCase):
         self.assertEqual(compat.baseline_unset_problems(data(), ""), [])
         self.assertEqual(compat.baseline_unset_problems(data(baseline="1.0.0"), "1.0.1"), [])
 
-    def test_the_subcommand_exits_1_for_it(self):
+    def test_a_baseline_behind_the_newest_major_is_refused(self):
+        self.assertTrue(compat.baseline_unset_problems(data(baseline="1.0.0"), "2.0.0"))
+        self.assertTrue(compat.baseline_unset_problems(data(baseline="1.0.0"), "3.1.0"))
+        self.assertEqual(compat.baseline_unset_problems(data(baseline="1.0.0"), "1.9.0"), [])
+        self.assertEqual(compat.baseline_unset_problems(data(baseline="2.0.0"), "2.0.0"), [])
+
+    def test_a_failed_lookup_is_a_problem_not_an_empty_answer(self):
+        self.assertTrue(compat.baseline_unset_problems(data(), None))
+        self.assertEqual(compat.baseline_unset_problems(data(), ""), [])
+
+    def test_the_subcommand_warns_unless_fatal(self):
         import yaml
 
         path = Path(tempfile.mkstemp(suffix=".yaml")[1])
         path.write_text(yaml.safe_dump(BASE))
-        self.assertEqual(compat.main(["--compat", str(path), "baseline", "--newest", "1.0.0"]), 1)
-        self.assertEqual(compat.main(["--compat", str(path), "baseline", "--newest", "1.0.0-rc.9"]), 0)
+        self.assertEqual(compat.main(["--compat", str(path), "baseline", "--newest", "1.0.0"]), 0)
+        self.assertEqual(compat.main(["--compat", str(path), "baseline", "--newest", "1.0.0", "--fatal"]), 1)
+        self.assertEqual(compat.main(["--compat", str(path), "baseline", "--newest", "1.0.0-rc.9", "--fatal"]), 0)
+        self.assertEqual(compat.main(["--compat", str(path), "baseline", "--fatal"]), 1)
+        self.assertEqual(compat.main(["--compat", str(path), "baseline"]), 0)
 
 
 class Crossed(unittest.TestCase):
