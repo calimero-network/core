@@ -20,7 +20,6 @@ import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
 import org.bouncycastle.util.encoders.Base64
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -243,22 +242,13 @@ class NodeReleaseTest {
 
     // ---- trustSignedRelease -----------------------------------------------------------------
 
+    // The signed fixtures predate tcb_recovery_ack and list outofdate, so they are refused once their
+    // signature and floor pass; the rule itself is tested on unsigned releases in QuoteVerifierTest.
     @Test
-    fun `trusts one profile of a signed release at or above the minimum`() {
-        val trusted = trustSignedRelease(signed("2.3.87"), "locked-read-only", minReleaseVersion = "2.3.86")
-        val image =
-            Json
-                .parseToJsonElement(r87.publishedMrtds)
-                .jsonObject
-                .getValue("profiles")
-                .jsonObject
-                .getValue("locked-read-only")
-                .jsonObject
-        val reg = { k: String -> (image[k] as JsonPrimitive).content }
-        assertEquals(listOf(TrustedMeasurements(reg("mrtd"), reg("rtmr0"), reg("rtmr1"), reg("rtmr2"), reg("rtmr3"))), trusted.allowedMeasurements)
-        assertTrue("UpToDate" in trusted.allowedTcbStatuses)
+    fun `refuses a shipped release that lists outofdate without an acknowledgement`() {
+        assertRefuses("tcb_recovery_ack") { trustSignedRelease(signed("2.3.87"), "locked-read-only", minReleaseVersion = "2.3.86") }
         assertRefuses("not a production profile") { trustSignedRelease(signed("2.3.87"), "debug", minReleaseVersion = "2.3.87") }
-        assertNotNull(trustSignedRelease(signed("2.3.87"), "debug", minReleaseVersion = "2.3.87", allowDebugProfile = true))
+        assertRefuses("tcb_recovery_ack") { trustSignedRelease(signed("2.3.87"), "debug", minReleaseVersion = "2.3.87", allowDebugProfile = true) }
     }
 
     @Test
@@ -267,8 +257,8 @@ class NodeReleaseTest {
             trustSignedRelease(signed("2.3.86"), "locked-read-only", minReleaseVersion = "2.3.87")
         }
         assertRefuses("older than the minimum") { trustSignedRelease(signed("2.3.87"), "locked-read-only", minReleaseVersion = "2.3.100") }
-        trustSignedRelease(signed("2.3.87"), "locked-read-only", minReleaseVersion = "2.3.87-rc.1")
-        trustSignedRelease(signed("2.3.87"), "locked-read-only", minReleaseVersion = "2.3.9")
+        assertRefuses("tcb_recovery_ack") { trustSignedRelease(signed("2.3.87"), "locked-read-only", minReleaseVersion = "2.3.87-rc.1") }
+        assertRefuses("tcb_recovery_ack") { trustSignedRelease(signed("2.3.87"), "locked-read-only", minReleaseVersion = "2.3.9") }
     }
 
     @Test
@@ -353,7 +343,7 @@ class NodeReleaseTest {
     ) = createSignedReleaseVerifier(SignedReleaseVerifierOptions(release, minReleaseVersion, "locked-read-only", dcapVerify = GENUINE, now = { AT }))
 
     @Test
-    fun `verifies the quote against the signed release, and refuses an image not of it`() {
+    fun `asks for the signed release when it verifies a quote, and refuses one that lists outofdate unacknowledged`() {
         var asked = 0
         val verify =
             verifier {
@@ -361,7 +351,7 @@ class NodeReleaseTest {
                 signed("2.3.87")
             }
         assertTrue(verify.includeCollateral)
-        assertRefuses("are not an image this verifier trusts") { runBlocking { verify.verify(args) } }
+        assertRefuses("tcb_recovery_ack") { runBlocking { verify.verify(args) } }
         assertEquals(1, asked)
     }
 

@@ -12,6 +12,7 @@ import com.calimero.mero.tee.TCB_STATUSES
 import com.calimero.mero.tee.TeeTrustException
 import com.calimero.mero.tee.createQuoteVerifier
 import com.calimero.mero.tee.jsonString
+import com.calimero.mero.tee.requireTcbRecoveryAck
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -56,7 +57,10 @@ data class AgentPolicy(
     companion object {
         /** Read the policy's JSON (`allowed_mrtd`, …); a missing list reads as empty. */
         fun fromJson(o: JsonObject): AgentPolicy {
-            fun list(key: String) = (o[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
+            fun list(key: String) =
+                (o[key] as? JsonArray)
+                    ?.map { (it as? JsonPrimitive)?.takeIf { s -> s.isString }?.content ?: throw TeeTrustException("The agent policy's $key holds a non-string") }
+                    .orEmpty()
 
             fun text(key: String) = (o[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
             return AgentPolicy(
@@ -139,18 +143,6 @@ private fun checkLists(policy: AgentPolicy) {
     lists.firstOrNull { it.second.isEmpty() }?.let { throw TeeTrustException("The agent policy's ${it.first} is empty, so no agent would be accepted") }
 }
 
-private fun checkTcbRecovery(policy: AgentPolicy) {
-    val listed = policy.allowedTcbStatuses.map { it.trim().lowercase() }.toSet()
-    val acknowledged = !policy.tcbRecoveryAck.isNullOrBlank()
-    val known = listed.all { it == "uptodate" || it == "outofdate" }
-    if ("uptodate" !in listed || !known || ("outofdate" in listed && !acknowledged)) {
-        throw TeeTrustException(
-            "The agent policy allows TCB statuses ${policy.allowedTcbStatuses}; only [\"uptodate\"], or with a " +
-                "tcb_recovery_ack [\"uptodate\", \"outofdate\"], is accepted",
-        )
-    }
-}
-
 private fun tcbStatus(value: String): String =
     TCB_STATUSES.firstOrNull { it.equals(value.trim(), ignoreCase = true) }
         ?: throw TeeTrustException("The agent policy allows an unknown TCB status ${jsonString(value)}")
@@ -173,7 +165,7 @@ fun agentQuoteVerifier(
     now: () -> Long = System::currentTimeMillis,
 ): QuoteVerifier {
     checkLists(policy)
-    checkTcbRecovery(policy)
+    requireTcbRecoveryAck(policy.allowedTcbStatuses, policy.tcbRecoveryAck, "The agent policy")
     return createQuoteVerifier(
         QuoteVerifierOptions(
             dcapVerify = dcapVerify,

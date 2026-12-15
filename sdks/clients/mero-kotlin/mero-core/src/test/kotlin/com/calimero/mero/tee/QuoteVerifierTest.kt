@@ -12,6 +12,7 @@ import com.calimero.mero.tee.TeeFixtures.QUOTE_B64
 import com.calimero.mero.tee.TeeFixtures.SAMPLE_TD
 import com.calimero.mero.tee.TeeFixtures.SUFFIX
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import org.bouncycastle.util.encoders.Base64
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -267,9 +268,11 @@ class QuoteVerifierTest {
         rtmr3: String,
         statuses: List<String> = listOf("uptodate", "outofdate"),
         role: String? = "node",
+        ack: String? = if ("outofdate" in statuses) "tcb recovery" else null,
     ) = PublishedMrtds(
         role = role,
         tag = tag,
+        tcbRecoveryAck = ack,
         profiles =
             mapOf(
                 "locked-read-only" to PublishedProfile(IMAGE.mrtd, IMAGE.rtmr0, IMAGE.rtmr1, IMAGE.rtmr2, rtmr3, statuses),
@@ -309,6 +312,31 @@ class QuoteVerifierTest {
     }
 
     @Test
+    fun `refuses a wider TCB list the release does not acknowledge`() {
+        val wider = listOf("uptodate", "outofdate")
+        assertRefuses("tcb_recovery_ack") { trustedMeasurementsFromReleases(listOf(release("2.3.78", IMAGE.rtmr3, wider, ack = null)), "locked-read-only") }
+        assertRefuses("tcb_recovery_ack") { trustedMeasurementsFromReleases(listOf(release("2.3.78", IMAGE.rtmr3, wider, ack = "  ")), "locked-read-only") }
+        val trusted = trustedMeasurementsFromReleases(listOf(release("2.3.78", IMAGE.rtmr3, wider, ack = "tcb recovery")), "locked-read-only")
+        assertEquals(listOf("UpToDate", "OutOfDate"), trusted.allowedTcbStatuses)
+    }
+
+    @Test
+    fun `never accepts another status or a list without uptodate, even acknowledged`() {
+        for (list in listOf(listOf("uptodate", "outofdate", "revoked"), listOf("uptodate", "swhardeningneeded"), listOf("outofdate"))) {
+            assertRefuses("tcb_recovery_ack") {
+                trustedMeasurementsFromReleases(listOf(release("2.3.78", IMAGE.rtmr3, list, ack = "tcb recovery")), "locked-read-only")
+            }
+        }
+    }
+
+    @Test
+    fun `reads the release's tcb_recovery_ack`() {
+        val json = """{"role":"node","tag":"2.3.78","tcb_recovery_ack":"tcb recovery","profiles":{}}"""
+        assertEquals("tcb recovery", PublishedMrtds.fromJson(Json.parseToJsonElement(json)).tcbRecoveryAck)
+        assertEquals(null, PublishedMrtds.fromJson(Json.parseToJsonElement("""{"tcb_recovery_ack":true,"profiles":{}}""")).tcbRecoveryAck)
+    }
+
+    @Test
     fun `accepts only the TCB statuses every release accepts`() {
         val trusted =
             trustedMeasurementsFromReleases(listOf(release("2.3.76", IMAGE.rtmr3, listOf("uptodate")), release("2.3.78", IMAGE.rtmr3)), "locked-read-only")
@@ -320,10 +348,10 @@ class QuoteVerifierTest {
         assertRefuses("No release") { trustedMeasurementsFromReleases(emptyList(), "locked-read-only") }
         assertRefuses("has no profile \"prod\"") { trustedMeasurementsFromReleases(listOf(release("2.3.78", IMAGE.rtmr3)), "prod") }
         assertRefuses("not of a node image") { trustedMeasurementsFromReleases(listOf(release("2.3.78", IMAGE.rtmr3, role = "kms")), "locked-read-only") }
-        assertRefuses("does not know") {
+        assertRefuses("tcb_recovery_ack") {
             trustedMeasurementsFromReleases(listOf(release("2.3.78", IMAGE.rtmr3, listOf("sometimes"))), "locked-read-only")
         }
-        assertRefuses("no TCB status in common") {
+        assertRefuses("tcb_recovery_ack") {
             trustedMeasurementsFromReleases(
                 listOf(release("2.3.76", IMAGE.rtmr3, listOf("uptodate")), release("2.3.78", IMAGE.rtmr3, listOf("outofdate"))),
                 "locked-read-only",

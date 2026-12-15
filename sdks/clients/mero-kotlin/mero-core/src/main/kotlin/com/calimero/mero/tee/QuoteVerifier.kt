@@ -454,6 +454,8 @@ data class PublishedMrtds(
     val role: String? = null,
     val tag: String? = null,
     val profiles: Map<String, PublishedProfile>,
+    /** A reason, set by an emergency TCB recovery release: its lists may add `outofdate`. */
+    val tcbRecoveryAck: String? = null,
 ) {
     companion object {
         /** Read the file's JSON; a profile whose registers are not strings is left out. */
@@ -464,10 +466,13 @@ data class PublishedMrtds(
                 val p = value as? JsonObject ?: return@forEach
                 val registers = listOf("mrtd", "rtmr0", "rtmr1", "rtmr2", "rtmr3").map { p.string(it) }
                 if (registers.any { it == null }) return@forEach
-                val statuses = (p["allowed_tcb_statuses"] as? JsonArray)?.map { (it as? JsonPrimitive)?.content.orEmpty() }
+                val statuses =
+                    (p["allowed_tcb_statuses"] as? JsonArray)?.map {
+                        (it as? JsonPrimitive)?.takeIf { s -> s.isString }?.content ?: refuse("The release's allowed_tcb_statuses holds a non-string")
+                    }
                 profiles[name] = PublishedProfile(registers[0]!!, registers[1]!!, registers[2]!!, registers[3]!!, registers[4]!!, statuses)
             }
-            return PublishedMrtds(o.string("role"), o.string("tag"), profiles)
+            return PublishedMrtds(o.string("role"), o.string("tag"), profiles, o.string("tcb_recovery_ack"))
         }
     }
 }
@@ -549,7 +554,9 @@ fun trustedMeasurementsFromReleases(
                         "operates the node. Trust ${jsonString(PRODUCTION_PROFILE)}, or pass allowDebugProfile to test",
                 )
             }
-            val accepted = (image.allowedTcbStatuses ?: listOf("uptodate")).map { tcbStatus(it, name) }
+            val listed = image.allowedTcbStatuses ?: listOf("uptodate")
+            requireTcbRecoveryAck(listed, release.tcbRecoveryAck, name)
+            val accepted = listed.map { tcbStatus(it, name) }
             statuses = statuses?.filter { it in accepted } ?: accepted
             TrustedMeasurements(image.mrtd, image.rtmr0, image.rtmr1, image.rtmr2, image.rtmr3)
         }

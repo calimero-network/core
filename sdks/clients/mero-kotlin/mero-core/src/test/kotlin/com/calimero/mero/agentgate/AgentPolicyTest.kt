@@ -85,6 +85,12 @@ class AgentPolicyTest {
     }
 
     @Test
+    fun `refuses a policy whose list holds something other than strings`() {
+        val json = """{"allowed_tcb_statuses":["uptodate",7],"allowed_mrtd":["aa"]}"""
+        assertRefuses("allowed_tcb_statuses") { AgentPolicy.fromJson(Json.parseToJsonElement(json) as JsonObject) }
+    }
+
+    @Test
     fun `reads the acknowledgement from the policy's JSON`() {
         val json = """{"allowed_tcb_statuses":["uptodate","outofdate"],"tcb_recovery_ack":"tcb recovery"}"""
         val read = AgentPolicy.fromJson(Json.parseToJsonElement(json) as JsonObject)
