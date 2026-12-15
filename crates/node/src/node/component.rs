@@ -3713,8 +3713,8 @@ impl Node {
             key: format!("action:{}", record.id),
             handle: tokio::runtime::Handle::current(),
             read_only: false,
-            // An action serves no one when it runs: its calls name no person.
-            person: None,
+            // An action serves who started it, as the call that started it did.
+            person: served(&record.caller),
             ran: prepared.hash.clone(),
             deadline,
             ahead: None,
@@ -4434,9 +4434,11 @@ impl calimero_app_host::ActionHost for NodeAction {
     }
 }
 
-/// The person a run's calls to other apps may run as (`Node::as_person`, with their grant):
-/// its own caller when that is an account or an API key, and none for anyone else. A run
-/// another app called passes no one on: only a person's own grant lets an app act as them.
+/// Whom a run's calls to other apps may run as ([`Node::caller_for`], with their grant): its
+/// own caller when that is an account or an API key. An anonymous caller (public, or a
+/// visitor through a link) is carried too, to be refused what needs a grant it cannot hold.
+/// A run another app called, and the platform's own, pass no one on: only a person's own
+/// grant lets an app act as them.
 fn forwarded(caller: &calimero_app_host::Caller) -> Option<Caller> {
     use calimero_app_host::Caller as H;
     match caller {
@@ -4447,7 +4449,20 @@ fn forwarded(caller: &calimero_app_host::Caller) -> Option<Caller> {
             key: key_id.clone(),
             account: account.clone(),
         }),
-        H::App(_) | H::Public | H::System | H::Visitor { .. } => None,
+        H::Public => Some(Caller::Public),
+        H::Visitor { link, key } => Some(Caller::Visitor {
+            link: link.clone(),
+            key: key.clone(),
+        }),
+        H::App(_) | H::System => None,
+    }
+}
+
+/// [`forwarded`] for the caller an action's record names.
+fn served(caller: &Caller) -> Option<Caller> {
+    match caller {
+        Caller::App { .. } | Caller::System => None,
+        other => Some(other.clone()),
     }
 }
 
@@ -4511,25 +4526,25 @@ impl Node {
                 None,
             )
         };
-        let Some(person) = person.filter(|p| p.is_person()) else {
+        let Some(person) = person.filter(|p| served(p).is_some()) else {
             return Ok(as_app());
-        };
-        let account = match person {
-            Caller::Account { account } | Caller::ApiKey { account, .. } => account.clone(),
-            _ => return Ok(as_app()),
         };
         let org_id = self.sys(|s| s.apps.records.get(target).map(|t| t.org.clone()));
         let org = org_id.as_deref().and_then(|o| self.org_of(o));
-        let (delegated, reaches) = self.sys(|s| {
-            (
-                s.delegates(&account, source, target, method),
-                s.apps
-                    .records
-                    .get(target)
-                    .is_some_and(|t| s.may_reach(t, Some(&account), org.as_ref()))
-                    && key_reaches(s, person, target, method, write),
-            )
-        });
+        // An anonymous caller holds no account, so no grant.
+        let (delegated, reaches) = match person.account() {
+            Some(account) => self.sys(|s| {
+                (
+                    s.delegates(account, source, target, method),
+                    s.apps
+                        .records
+                        .get(target)
+                        .is_some_and(|t| s.may_reach(t, Some(account), org.as_ref()))
+                        && key_reaches(s, person, target, method, write),
+                )
+            }),
+            None => (false, false),
+        };
         let granted = delegated && reaches;
         let rolled_out = self.feature_logged(Feature::DeclaredXcalls);
         if !rolled_out {

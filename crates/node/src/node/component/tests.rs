@@ -730,24 +730,47 @@ fn a_resume_charges_nothing_as_its_files_move_with_their_charge() {
     assert_eq!(new_file_bytes(&cmd), Some(0));
 }
 
-/// A timer, an action's system follow-up and a run another app called serve no person, so
-/// their calls to other apps run as the app whatever the release lists; only an account or
-/// an API key is passed on.
+/// A timer, an action's system follow-up and a run another app called serve no one, so their
+/// calls to other apps run as the app whatever the release lists; an account, an API key and
+/// an anonymous caller are passed on.
 #[test]
 fn only_a_person_is_forwarded_to_the_apps_a_run_calls() {
     use calimero_app_host::Caller as H;
+    for caller in [H::System, H::App("a".into())] {
+        assert_eq!(forwarded(&caller), None, "{caller:?}");
+    }
+    assert!(forwarded(&H::Account("acc".into())).is_some());
+    // An anonymous caller is carried on, to be refused what needs a grant it cannot hold.
+    assert_eq!(forwarded(&H::Public), Some(Caller::Public));
+    assert_eq!(
+        forwarded(&H::Visitor {
+            link: "l".into(),
+            key: "k".into()
+        }),
+        Some(Caller::Visitor {
+            link: "l".into(),
+            key: "k".into()
+        })
+    );
+}
+
+/// An action serves who its record names, as the call that started it did.
+#[test]
+fn an_action_serves_who_its_record_names() {
+    assert_eq!(served(&Caller::System), None);
+    assert_eq!(served(&Caller::App { app: "a".into() }), None);
     for caller in [
-        H::System,
-        H::Public,
-        H::App("a".into()),
-        H::Visitor {
+        Caller::Account {
+            account: "acc".into(),
+        },
+        Caller::Public,
+        Caller::Visitor {
             link: "l".into(),
             key: "k".into(),
         },
     ] {
-        assert_eq!(forwarded(&caller), None, "{caller:?}");
+        assert_eq!(served(&caller), Some(caller.clone()));
     }
-    assert!(forwarded(&H::Account("acc".into())).is_some());
 }
 
 /// A system state with the app `src`, whose release's `uses` is `uses` (`null`: it keeps no

@@ -294,7 +294,7 @@ pub fn xcall_with_bytes<T: Serialize + ?Sized>(
 /// `XcallFailed` with the fields of the failure: the target's app error (`code`,
 /// `fields`), a refusal (`error`, `message`, and `details` where it has some) or a timeout
 /// (`message`); `BadOutput` when the result is not a `T`; `BadArgs` when `args` do not
-/// serialize. A run serving a person that calls a method this release lists under
+/// serialize. A run serving a person (or an anonymous caller) that calls a method this release lists under
 /// `uses.<ref>.methods` is refused `error: "DELEGATION_REQUIRED"` (`details.target`,
 /// `details.method`) unless the person granted it, and is not run as this app instead
 /// ([As the person](https://calimero-network.github.io/core/protocol/xcall/#as-the-person)).

@@ -888,6 +888,84 @@ async fn a_message_recorded_as_not_listed_is_delivered_by_a_replica_that_cannot_
     behind.catch_up();
 }
 
+/// A visitor through a public link holds no grant: a listed method is refused them as it is a
+/// member without one, and an unlisted one runs as the app.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_public_link_visitor_is_refused_a_listed_method() {
+    let mut p = Plugin::start(&["recordWho"], true).await;
+    let (source, target) = (p.source.clone(), p.target.clone());
+    let made = p
+        .alice
+        .apps()
+        .public_link_create(&source, Some("Link"), None, None, Some(&mut p.pk))
+        .await
+        .map(wire)
+        .unwrap();
+    let token = made["token"].as_str().unwrap().to_owned();
+    let visitor = calimero_client::visitor::Visitor::new(&token, [7; 32]);
+    let at = p.c.client(1);
+    at.use_visitor(visitor).await;
+    let e = at
+        .apps()
+        .call(
+            &source,
+            "visitWho",
+            Some(json!({ "app": target, "key": "visited" })),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+    let calimero_client::Error::Api { details, .. } = e else {
+        panic!("not an app error: {e}");
+    };
+    assert_delegation_required(&details["fields"], &target, "recordWho");
+    assert_eq!(p.stored("visited").await, Value::Null);
+}
+
+/// Starts the `whoAction` of `source` for `target` as `alice` and waits for what it wrote under `key`.
+async fn acted(alice: &Client, source: &str, target: &str, key: &str) -> Value {
+    let args = json!({ "app": target, "key": key });
+    let _id = alice
+        .apps()
+        .call(source, "startWho", Some(args), None, None, None)
+        .await
+        .unwrap();
+    crate::harness::poll::eventually(
+        crate::harness::poll::EVENTUALLY,
+        "the action wrote",
+        || async {
+            let seen = strong_view(alice, source, "enrichment", json!({ "key": key })).await;
+            if seen.is_null() {
+                Err(seen)
+            } else {
+                Ok(seen)
+            }
+        },
+    )
+    .await
+}
+
+/// An action serves who started it: a listed method the person has not granted is refused it,
+/// and granted it runs as them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_action_calls_a_listed_method_only_with_the_starters_grant() {
+    let mut p = Plugin::start(&["recordWho", "whoView"], true).await;
+    let (source, target) = (p.source.clone(), p.target.clone());
+    let refused = acted(&p.alice, &source, &target, "refused").await;
+    assert!(
+        refused.as_str().unwrap().contains(DELEGATION_REQUIRED),
+        "{refused}"
+    );
+    p.grant().await;
+    p.until_alice_is_named().await;
+    assert_eq!(
+        acted(&p.alice, &source, &target, "granted").await,
+        json!(p.as_alice())
+    );
+}
+
 /// A release recorded before its methods were kept is judged by its manifest once the
 /// cluster version brings the feature: the declared method is refused, the undeclared one
 /// runs as the app. Below it nothing is refused, whichever node leads the source app.

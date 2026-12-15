@@ -127,8 +127,11 @@ person's events works unchanged under a scheduling plugin.
   A synchronous call, view or batch request fails with `XcallFailed`, whose fields are `{ "error": "DELEGATION_REQUIRED", "message": ..., "details": { "target": ..., "method": ... } }`.
   A message is dead-lettered at its delivery with the same code, and the source's `onXcallFailed` hears it.
   Each request of a batch is judged alone.
+- **Anonymous callers hold no grant.**
+  A caller without an account (public, or a visitor through a public link) is served as a person is: a method the release lists is refused them with the same `DELEGATION_REQUIRED`, never run as the source app.
+  An action serves whoever started it, so its calls are judged the same way.
 - **Everything else runs as the source app.**
-  A method the release does not list, and a run that serves no person (a timer, an action, a run another app called), call as `Caller::App(<source>)`.
+  A method the release does not list, and a run that serves no one (a timer, a run another app called, the platform's own), call as `Caller::App(<source>)`.
   Only a method listed under `methods` is held to the person's grant.
 - **The target's checks apply to the person.** A method that needs the person's
   passkey confirmation is refused (`ConfirmRequired`); a plugin never confirms for
