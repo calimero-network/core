@@ -37,8 +37,9 @@ The app layer takes the 1.0 words. The 0.x names still work as deprecated aliase
 | `listContexts`, `listContextEntries`, `createContext`, `createServiceContext`, `joinContext`, `removeContext`, `setContextName`, `contextMetadata` | `listInstances`, `listInstanceEntries`, `createInstance`, `createServiceInstance`, `joinInstance`, `removeInstance`, `setInstanceName`, `instanceMetadata` |
 | parameters and fields `namespaceId`, `contextId`, `contextIds` | `orgId`, `instanceId`, `instanceIds` |
 
-An invite link carries `{"invitation":"inv_…","orgId":"<org>","instanceId"?,"name"?}`. Links and
-persisted invitations with the 0.x keys `namespaceId` and `contextId` are still read.
+An invite link carries `{"invitation":"inv_…","orgId":"<org>","instanceId"?,"name"?}` and, for the
+deprecation window, the 0.x keys `namespaceId` and `contextId` beside them.
+Both key sets are written and read, so a build from before the rename opens a link written now and the reverse.
 
 Other changes:
 
