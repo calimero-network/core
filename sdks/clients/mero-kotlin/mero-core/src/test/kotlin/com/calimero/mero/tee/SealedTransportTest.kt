@@ -337,8 +337,8 @@ class SealedTransportTest {
     }
 
     @Test
-    fun `never echoes a cookie of the wrong shape or length`() {
-        for (bad in listOf("opaque-cookie", "12." + "A".repeat(64), "1." + "a".repeat(100))) {
+    fun `never echoes a cookie of the wrong shape`() {
+        for (bad in listOf("opaque-cookie", "12." + "A".repeat(64), "1".repeat(21) + "." + "a".repeat(64))) {
             val node = StandInNode { _, _ -> ok() }
             node.handshakeCookie = bad
             val sealed = SealedTransport(base, node.transportKey, FakeNet(node::handle).client)
