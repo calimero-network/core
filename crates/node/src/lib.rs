@@ -43,6 +43,7 @@ pub mod log_safe;
 pub mod membership;
 pub mod metrics;
 pub mod node;
+pub mod origin_proof;
 pub mod origins;
 pub mod packages;
 pub mod peer_tls;

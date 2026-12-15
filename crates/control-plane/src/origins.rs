@@ -130,7 +130,8 @@ impl Refusal {
 }
 
 /// Whether `host` is `localhost` or a name under it.
-fn is_localhost(host: &str) -> bool {
+#[must_use]
+pub fn is_localhost(host: &str) -> bool {
     host == "localhost" || host.ends_with(".localhost")
 }
 
