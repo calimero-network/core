@@ -2272,10 +2272,8 @@ fn a_handover_statement_stays_spent_after_the_package_is_removed() {
     );
 }
 
-/// A handover moves the package, not the organization binding: the new key is unbound like any
-/// new key until an `APPROVE_RELEASES` holder binds it, whoever carried the handover.
-#[test]
-fn a_handover_does_not_carry_the_publisher_binding_to_the_new_key() {
+/// `publishing` with `p` signed by key 7, bound to `pub`, and handed to key 8, the new key unbound.
+fn handed_over_in_a_window() -> (SystemMachine, ed25519_dalek::SigningKey, String) {
     let (ka, a) = publisher_key(7);
     let (kb, b) = publisher_key(8);
     let mut m = publishing(&a, "publisher");
@@ -2283,44 +2281,127 @@ fn a_handover_does_not_carry_the_publisher_binding_to_the_new_key() {
     let _ok = m
         .run_unproven(bind(&ka, &a, ("pub", "pub"), 0, "pam"))
         .unwrap();
-    // bob has left the organization: his handover still moves the package, and binds nothing.
-    if let Some(o) = m.state.orgs.records.get_mut("pub") {
-        let _gone = o.members.remove("bob");
-    }
-    let _ok = m
-        .run_unproven(handover("test", ("p", &a, &b, 0), &ka, "bob"))
-        .unwrap();
-    assert_eq!(m.state.publisher_of_signer(&b), None, "B starts unbound");
-    assert_eq!(m.state.binding_generation(&b), 0);
-    assert_eq!(
-        m.state.publisher_of_signer(&a),
-        Some(&"pub".to_owned()),
-        "the old key signs other packages still"
-    );
-    assert!(
-        !m.state.reclaims_instance_origins("p"),
-        "management waits for the new key's binding"
-    );
-
-    let _ok = m
-        .run_unproven(bind(&kb, &b, ("pub", "pub"), 0, "pam"))
-        .unwrap();
-    assert_eq!(m.state.publisher_of_signer(&b), Some(&"pub".to_owned()));
-    assert!(m.state.reclaims_instance_origins("p"));
-
-    let mut m = publishing(&a, "publisher");
-    *m.state.cluster_version = Some("1.0.2".into());
-    let _ok = m
-        .run_unproven(bind(&kb, &b, ("cust", "cust"), 0, "cora"))
-        .unwrap();
     let _ok = m
         .run_unproven(handover("test", ("p", &a, &b, 0), &ka, "pam"))
         .unwrap();
-    assert_eq!(
-        m.state.publisher_of_signer(&b),
-        Some(&"cust".to_owned()),
-        "a key bound elsewhere stays there"
+    (m, kb, b)
+}
+
+/// Until the previous key's organization binds the new key, it keeps governing the package:
+/// the new key is no one's to bind elsewhere, and the first installer gains nothing.
+#[test]
+fn a_handed_over_key_is_bound_by_the_previous_organization_only() {
+    let (mut m, kb, b) = handed_over_in_a_window();
+    assert_eq!(m.state.publisher_of_signer(&b), Some(&"pub".to_owned()));
+    assert_eq!(m.state.binding_generation(&b), 0);
+    assert!(
+        m.run_unproven(bind(&kb, &b, ("cust", "cust"), 0, "cora"))
+            .is_err(),
+        "another organization cannot take the handed-over key"
     );
+    assert_eq!(m.state.publisher_of_signer(&b), Some(&"pub".to_owned()));
+    let _ok = m
+        .run_unproven(bind(&kb, &b, ("pub", "pub"), 0, "pam"))
+        .unwrap();
+    assert_eq!(m.state.packages.publishers[&b].org, "pub");
+    assert!(
+        m.run_unproven(bind(&kb, &b, ("cust", "cust"), 1, "cora"))
+            .is_err(),
+        "nor can it be moved after the binding"
+    );
+}
+
+/// A package is not handed to a key already bound to an organization other than the one
+/// governing it.
+#[test]
+fn a_handover_to_a_key_bound_elsewhere_is_refused() {
+    let (ka, a) = publisher_key(7);
+    let (kb, b) = publisher_key(8);
+    let mut m = publishing(&a, "publisher");
+    *m.state.cluster_version = Some("1.0.2".into());
+    let _ok = m
+        .run_unproven(bind(&ka, &a, ("pub", "pub"), 0, "pam"))
+        .unwrap();
+    let _ok = m
+        .run_unproven(bind(&kb, &b, ("cust", "cust"), 0, "cora"))
+        .unwrap();
+    assert!(m
+        .run_unproven(handover("test", ("p", &a, &b, 0), &ka, "pam"))
+        .is_err());
+    assert_eq!(m.state.packages.records["p"].signer_id, a);
+}
+
+/// A handover to a key already bound to the organization governing the package goes through.
+#[test]
+fn a_handover_to_a_key_bound_to_the_same_organization_is_allowed() {
+    let (ka, a) = publisher_key(7);
+    let (kb, b) = publisher_key(8);
+    let mut m = publishing(&a, "publisher");
+    *m.state.cluster_version = Some("1.0.2".into());
+    for (k, s) in [(&ka, &a), (&kb, &b)] {
+        let _ok = m
+            .run_unproven(bind(k, s, ("pub", "pub"), 0, "pam"))
+            .unwrap();
+    }
+    let _ok = m
+        .run_unproven(handover("test", ("p", &a, &b, 0), &ka, "pam"))
+        .unwrap();
+    assert_eq!(m.state.packages.records["p"].signer_id, b);
+}
+
+/// In the window after a handover the previous organization manages the package's origins and
+/// the first installer does not.
+#[test]
+fn the_previous_organization_manages_origins_in_the_window() {
+    let (mut m, _kb, _b) = handed_over_in_a_window();
+    m.state.packages.records.get_mut("p").unwrap().owner = "dan".into();
+    assert!(m.state.manages_package("p", "pam"));
+    assert!(!m.state.manages_package("p", "dan"));
+    assert!(m.state.reclaims_instance_origins("p"));
+}
+
+/// In the window after a handover the previous organization's approvals still gate the
+/// package's instances.
+#[test]
+fn the_previous_organizations_approvals_gate_installs_in_the_window() {
+    let (m, _kb, _b) = handed_over_in_a_window();
+    let publisher = m.state.orgs.records["pub"].approved_releases.clone();
+    assert_ne!(publisher, m.state.orgs.records["cust"].approved_releases);
+    assert_eq!(
+        m.state.approved_releases(&m.state.apps.records["inst"]),
+        Some(&publisher)
+    );
+}
+
+/// A package the operator manages is not handed over: the management is keyed by the signer.
+#[test]
+fn a_package_the_operator_manages_is_not_handed_over() {
+    let mut m = handover_fixture();
+    let (a, b) = (key(1), key(2));
+    let _prev = m
+        .state
+        .approvals
+        .managed_packages
+        .insert("p".into(), did(&a));
+    let here = m.cluster.clone();
+    assert!(m
+        .run_unproven(handover(&here, ("p", &did(&a), &did(&b), 0), &a, "alice"))
+        .is_err());
+    assert!(m.state.operator_manages("p", &did(&a)));
+}
+
+/// A handover's proof of the taking key is bounded like the other fields.
+#[test]
+fn an_oversized_taker_proof_is_refused_as_too_long() {
+    let mut m = handover_fixture();
+    let (a, b) = (key(1), key(2));
+    let here = m.cluster.clone();
+    let mut cmd = handover(&here, ("p", &did(&a), &did(&b), 0), &a, "alice");
+    if let SystemCmd::HandOverPackage { to_proof, .. } = &mut cmd {
+        to_proof.signature = "A".repeat(crate::system::MAX_BINDING_FIELD_BYTES + 1);
+    }
+    let refused = m.run_unproven(cmd).unwrap_err();
+    assert!(refused.message().contains("128 bytes"), "{refused}");
 }
 
 /// A release signed by the key a handover brought in is a signer change for an instance on

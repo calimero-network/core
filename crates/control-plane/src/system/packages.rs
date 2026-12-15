@@ -185,6 +185,11 @@ const BAD_HANDOVER_PROOF: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "the proof is not the current key's signature over this handover",
 );
+/// A binding, or a handover, that would move a package's governance to another organization.
+const OTHER_ORG_GOVERNS: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "the organization the package was handed from governs it and binds its new key",
+);
 /// A binding by someone without `APPROVE_RELEASES` in the organization.
 const NEEDS_APPROVE_RELEASES: Rejection = Rejection::new(
     RejectionKind::Rejected,
@@ -680,6 +685,9 @@ fn bind_publisher(state: &mut SystemState, here: &str, cmd: SystemCmd) -> Result
     if !state.holds_approve_releases(&org, &actor) {
         return Err(NEEDS_APPROVE_RELEASES);
     }
+    if state.handed_from_org(&signer_id).is_some_and(|o| *o != org) {
+        return Err(OTHER_ORG_GOVERNS);
+    }
     let generation = state.binding_generation(&signer_id);
     let message = publisher_binding_message(here, &org, &signer_id, generation);
     if !proof.proves(&signer_id, &message) {
@@ -719,9 +727,16 @@ fn hand_over_package(
         // SAFETY: `apply` sends only a `HandOverPackage` here.
         unreachable!("hand_over_package applies a HandOverPackage")
     };
-    if [&package, &from, &to, &cluster]
-        .iter()
-        .any(|f| f.len() > MAX_BINDING_FIELD_BYTES)
+    if [
+        &package,
+        &from,
+        &to,
+        &cluster,
+        &to_proof.public_key,
+        &to_proof.signature,
+    ]
+    .iter()
+    .any(|f| f.len() > MAX_BINDING_FIELD_BYTES)
     {
         return Err(BINDING_FIELD_TOO_LONG);
     }
@@ -750,6 +765,14 @@ fn hand_over_package(
     }
     if !calimero_bundle::is_signer_id_did_key(&to) || to == calimero_bundle::DEV_SIGNER_ID {
         return Err(BAD_HANDOVER_TARGET);
+    }
+    if state.operator_manages(&package, &from) {
+        return Err(crate::system::OPERATOR_MANAGED);
+    }
+    if let Some(bound) = state.publisher_of_signer(&to) {
+        if state.publisher_of_signer(&from) != Some(bound) {
+            return Err(OTHER_ORG_GOVERNS);
+        }
     }
     let generation = record.generation();
     let message = package_handover_message(here, &package, &from, &to, generation);

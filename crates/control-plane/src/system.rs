@@ -2834,11 +2834,32 @@ impl SystemState {
     /// that proved it holds the key and still exists.
     #[must_use]
     pub fn publisher_of_signer(&self, signer: &str) -> Option<&OrgId> {
+        self.bound_org(signer)
+            .or_else(|| self.handed_from_org(signer))
+    }
+
+    fn bound_org(&self, signer: &str) -> Option<&OrgId> {
         self.packages
             .publishers
             .get(signer)
             .map(|b| &b.org)
             .filter(|o| self.orgs.records.contains_key(o.as_str()))
+    }
+
+    /// The organization of the nearest earlier key of a package `signer` was handed: it
+    /// governs the package until it binds `signer` itself.
+    #[must_use]
+    pub fn handed_from_org(&self, signer: &str) -> Option<&OrgId> {
+        self.packages
+            .records
+            .values()
+            .filter(|p| p.signer_id == signer)
+            .find_map(|p| {
+                p.previous_signers
+                    .iter()
+                    .rev()
+                    .find_map(|s| self.bound_org(s))
+            })
     }
 
     /// The generation the next binding of `signer` signs.
