@@ -2470,6 +2470,27 @@ mod tests {
         enforce_release_policy(&policy, &result, false).expect("and it admits an OutOfDate KMS");
     }
 
+    #[test]
+    fn the_tcb_list_shape_needs_uptodate_and_an_ack_for_outofdate() {
+        let list = |statuses: &[&str]| statuses.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let ack = Some("tcb recovery");
+        assert!(enforce_tcb_list_shape(&list(&["uptodate"]), None).is_ok());
+        assert!(enforce_tcb_list_shape(&list(&["uptodate", "outofdate"]), ack).is_ok());
+        for (statuses, ack) in [
+            (list(&["uptodate", "outofdate"]), None),
+            (list(&["uptodate", "outofdate"]), Some("  ")),
+            (list(&["uptodate", "outofdate", "revoked"]), ack),
+            (list(&["uptodate", "swhardeningneeded"]), ack),
+            (list(&["outofdate"]), ack),
+            (list(&["outofdate"]), None),
+        ] {
+            assert!(
+                enforce_tcb_list_shape(&statuses, ack).is_err(),
+                "{statuses:?} with {ack:?} must be refused"
+            );
+        }
+    }
+
     /// An acknowledgement widens the list to `uptodate` plus `outofdate` and
     /// nothing else: a blank one, a status beyond those two, or a list without
     /// `uptodate` is refused.

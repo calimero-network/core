@@ -799,7 +799,7 @@ jobs:
       # mock-attestation is default-off so it never reaches a release binary; the workspace tests skip it.
       - name: Cargo test (mock-attestation)
         if: ${{ !cancelled() }}
-        run: cargo test -p calimero-tee-attestation --features mock-attestation -- --nocapture
+        run: cargo test -p calimero-tee-attestation -p calimero-kms-client --features calimero-tee-attestation/mock-attestation,calimero-kms-client/mock-attestation -- --nocapture
 
   # What earlier releases' clients, peers and apps rely on (docs: operate/compatibility): no
   # route or JSON field of the API removed without a deprecation or a declared cutover, and
