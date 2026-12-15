@@ -210,6 +210,15 @@ def json_keys(src: str) -> set[str]:
 # ----------------------------------------------------------------------------- surfaces
 
 
+def nests(tree: Tree) -> set[str]:
+    """`NEST PATH` of every `.nest("PATH", ..)` whose path is a literal."""
+    found: set[str] = set()
+    for f in tree.files(ROUTE_DIR):
+        if f.endswith(".rs"):
+            found |= {f"NEST {m[1]}" for m in re.finditer(r'\.nest\s*\(\s*"([^"]+)"', without_tests(tree.read(f) or ""))}
+    return found
+
+
 def routes(tree: Tree) -> set[str]:
     out: set[str] = set()
     for f in tree.files(ROUTE_DIR):
@@ -335,7 +344,9 @@ def check_entries(text: str | None) -> list[str]:
             problems.append(f"{name}: name the `route`, `field`, `wit` version or `abi` version it removes")
         if not isinstance(c.get("pr"), int) or not c.get("why"):
             problems.append(f"{name}: needs `pr` (the PR number) and `why`")
-        extra = set(c) - {"route", "field", "wit", "abi", "pr", "why"}
+        if "since" in c and version_key(str(c["since"])) is None:
+            problems.append(f"{name}: `since` must be a release version")
+        extra = set(c) - {"route", "field", "wit", "abi", "pr", "why", "since"}
         if extra:
             problems.append(f"{name}: unknown keys {sorted(extra)}")
     return problems
@@ -347,10 +358,24 @@ def aged(d: dict, removed_on: datetime.date) -> bool:
     return type(day) is datetime.date and day + datetime.timedelta(days=MIN_DEPRECATION_DAYS) <= removed_on
 
 
+def ships_after(cutover: dict, baseline: str | None) -> bool:
+    """A cutover counts once it ships after the baseline: one from before it has been promoted past."""
+    if baseline is None:
+        return True
+    since, base = version_key(str(cutover.get("since", ""))), version_key(baseline)
+    return since is not None and base is not None and since > base
+
+
 def allowed(
-    kind: str, name: object, current: str, deprecated: list[dict], cutovers: list[dict], removed_on: datetime.date | None = None
+    kind: str,
+    name: object,
+    current: str,
+    deprecated: list[dict],
+    cutovers: list[dict],
+    removed_on: datetime.date | None = None,
+    baseline: str | None = None,
 ) -> bool:
-    if any(c.get(kind) == name for c in cutovers):
+    if any(c.get(kind) == name and ships_after(c, baseline) for c in cutovers):
         return True
     now = version_key(current)
     removed_on = removed_on or datetime.date.today()
@@ -369,24 +394,56 @@ def workspace_version(tree: Tree) -> str:
     return str(doc.get("workspace", {}).get("metadata", {}).get("workspaces", {}).get("version", ""))
 
 
-def new_cutovers_in_a_minor(base: Tree, head: Tree, current: str) -> list[str]:
-    """A cutover entry the change adds, once compat.yaml names a baseline and this version has not moved the major."""
-    baseline = (yaml.safe_load(head.read(COMPAT) or "") or {}).get("baseline")
+def baseline_of(tree: Tree) -> str | None:
+    baseline = (yaml.safe_load(tree.read(COMPAT) or "") or {}).get("baseline")
+    return None if baseline is None else str(baseline)
+
+
+def baseline_problems(base: Tree, head: Tree, current: str, release_cut: bool) -> list[str]:
+    """The baseline is the base's: only a release cut sets it. Against it, a version below its
+    major is wrong, and one in its major takes no new cutover."""
+    baseline, problems = baseline_of(base), []
+    if baseline_of(head) != baseline and not release_cut:
+        problems.append(
+            f"compat.yaml's baseline changed: it was {baseline} and is {baseline_of(head)}; only a release cut sets it (RELEASING.md)"
+        )
+    now, then = version_key(current), version_key(baseline) if baseline else None
+    if then is None or now is None:
+        return problems
     old = load_entries(base.read(DEPRECATIONS))[1]
     added = [c for c in load_entries(head.read(DEPRECATIONS))[1] if c not in old]
-    now, then = version_key(current), version_key(str(baseline)) if baseline else None
-    if not added or then is None or now is None or now[0] != then[0]:
-        return []
-    return [f"a new cutover ships only in a major release: compat.yaml's baseline is {baseline}, and {current} does not move the major"]
+    if now[0] < then[0]:
+        problems.append(f"a version below the baseline: {current} is below compat.yaml's baseline {baseline}")
+    elif added and now[0] == then[0]:
+        problems.append(f"a new cutover ships only in a major release: compat.yaml's baseline is {baseline}, and {current} does not move the major")
+    return problems
 
 
-def compare(base: Tree, head: Tree, released: Tree | None = None, removed_on: datetime.date | None = None) -> list[str]:
+def dated_today_problems(base: Tree, head: Tree, day: datetime.date) -> list[str]:
+    """A new or edited deprecation carries the day of the change, so its days cannot be backdated."""
+    old = load_entries(base.read(DEPRECATIONS))[0]
+    return [
+        f"{DEPRECATIONS}: deprecated {(d.get('route') or d.get('field'))!r}: `date` is {d.get('date')}, "
+        f"and a new or edited entry carries the day of the change, {day}"
+        for d in load_entries(head.read(DEPRECATIONS))[0]
+        if d not in old and d.get("date") != day
+    ]
+
+
+def compare(
+    base: Tree,
+    head: Tree,
+    released: Tree | None = None,
+    removed_on: datetime.date | None = None,
+    release_cut: bool = False,
+) -> list[str]:
     head_entries = head.read(DEPRECATIONS)
     problems = check_entries(head_entries)
     # Only the base's deprecations allow a removal: an entry the change writes or edits cannot age itself.
     deprecated = load_entries(base.read(DEPRECATIONS))[0]
     cutovers = load_entries(base.read(DEPRECATIONS), head_entries)[1]
     current = workspace_version(head)
+    baseline = baseline_of(base)
     how = (
         f"deprecate it first (a `[[deprecated]]` entry in {DEPRECATIONS}, removable "
         f"{MIN_DEPRECATION_RELEASES} releases and {MIN_DEPRECATION_DAYS} days later) or declare a hard cutover (`[[cutover]]`, "
@@ -394,16 +451,17 @@ def compare(base: Tree, head: Tree, released: Tree | None = None, removed_on: da
     )
 
     for r in sorted(routes(base) - routes(head)):
-        if not allowed("route", r, current, deprecated, cutovers, removed_on):
+        if not allowed("route", r, current, deprecated, cutovers, removed_on, baseline):
             problems.append(f"route removed: {r}: {how}")
     for f in sorted(fields(base) - fields(head)):
-        if not allowed("field", f, current, deprecated, cutovers, removed_on):
+        if not allowed("field", f, current, deprecated, cutovers, removed_on, baseline):
             problems.append(f"JSON field no longer in the API: {f!r}: {how}")
 
-    for r in sorted(routes(head) - routes(base)):
+    problems += dated_today_problems(base, head, removed_on or datetime.date.today())
+    for r in sorted((routes(head) | nests(head)) - (routes(base) | nests(base))):
         if VERSIONED_ROUTE_RE.match(r):
             problems.append(f"versioned route: {r}: the API has no version prefix; it changes additively (docs: operate/compatibility)")
-    problems += new_cutovers_in_a_minor(base, head, current)
+    problems += baseline_problems(base, head, current, release_cut)
 
     old_wit, new_wit = base.read(WIT), head.read(WIT)
     if old_wit and new_wit:
@@ -424,7 +482,7 @@ def compare(base: Tree, head: Tree, released: Tree | None = None, removed_on: da
                     f"{WIT}: {len(removed)} line(s) removed or changed (first: {removed[0]!r}) in a patch bump "
                     f"({label}); a patch is additive only, so components built on the earlier patch still link"
                 )
-            if removed and nv[:2] != ov[:2] and not allowed("wit", label.split("@")[1], current, [], cutovers):
+            if removed and nv[:2] != ov[:2] and not allowed("wit", label.split("@")[1], current, [], cutovers, None, baseline):
                 problems.append(
                     f"{WIT}: {label} drops what components built on {'.'.join(map(str, ov))} import; "
                     f"declare it as a `[[cutover]] wit = \"{label.split('@')[1]}\"` and `!` in the PR title"
@@ -432,7 +490,7 @@ def compare(base: Tree, head: Tree, released: Tree | None = None, removed_on: da
     old_supported, _ = abi_versions(base)
     supported, sdk_abi = abi_versions(head)
     for v in sorted(old_supported - supported):
-        if not allowed("abi", v, current, [], cutovers):
+        if not allowed("abi", v, current, [], cutovers, None, baseline):
             problems.append(f"{ABI_HOST}: SUPPORTED_ABI_VERSIONS drops {v}, which apps built so far declare: {how}")
     if sdk_abi is not None and supported and sdk_abi not in supported:
         problems.append(f"{ABI_SDK}: ABI_VERSION {sdk_abi} is not in {ABI_HOST}'s SUPPORTED_ABI_VERSIONS {sorted(supported)}")
@@ -469,6 +527,7 @@ def release_tree(version: str) -> Tree | None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--base", help="the revision this tree merges into (default: merge base with origin/master)")
+    parser.add_argument("--release-cut", action="store_true", help="this change cuts a release: it may set compat.yaml's baseline")
     parser.add_argument("--list", action="store_true", help="print this tree's routes, fields, WIT and ABI versions")
     args = parser.parse_args()
     head = Tree(None)
@@ -484,7 +543,7 @@ def main() -> int:
     base = Tree(args.base or default_base())
     # The base names the release: a head that lowers its own version cannot choose an older one.
     released = release_tree(workspace_version(base)) if base.read(WIT) != head.read(WIT) else None
-    problems = compare(base, head, released, head_date())
+    problems = compare(base, head, released, head_date(), args.release_cut)
     for p in problems:
         print(f"::error::{p}" if "GITHUB_ACTIONS" in os.environ else p, file=sys.stderr)
     if not problems:
