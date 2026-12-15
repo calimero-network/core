@@ -29,9 +29,9 @@ const POLICY_ASSET_STEM: &str = "kms-attestation-policy";
 pub struct KmsAttestationPolicy {
     /// Allowed TCB statuses (normalized to lowercase).
     pub allowed_tcb_statuses: Vec<String>,
-    /// The release names a TCB-recovery exception: it may allow statuses beyond
-    /// `uptodate`. Without it any other list is refused.
-    pub tcb_recovery_acknowledged: bool,
+    /// The release's `tcb_recovery_ack` (a non-blank reason): it may add
+    /// `outofdate` to the list. Without it only `uptodate` is accepted.
+    pub tcb_recovery_ack: Option<String>,
     /// Allowed MRTD values (hex, lowercase, no 0x prefix).
     pub allowed_mrtd: Vec<String>,
     /// Allowed RTMR0-3 values (hex, lowercase, no 0x prefix).
@@ -61,6 +61,9 @@ struct PolicyJson {
     /// The release the file belongs to, without the `mero-kms-v` prefix.
     #[serde(default)]
     tag: Option<String>,
+    /// Read only as a string; anything else is no acknowledgement.
+    #[serde(default)]
+    tcb_recovery_ack: Option<serde_json::Value>,
     #[serde(default)]
     policy: PolicySection,
     #[serde(default)]
@@ -77,8 +80,6 @@ struct PolicyJson {
 /// absent.
 #[derive(Debug, Deserialize, Default)]
 struct PolicySection {
-    #[serde(default)]
-    tcb_recovery_acknowledged: bool,
     #[serde(default)]
     kms_allowed_tcb_statuses: Vec<String>,
     #[serde(default)]
@@ -301,8 +302,14 @@ fn policy_from_root(root: PolicyJson) -> EyreResult<KmsAttestationPolicy> {
         })
         .unwrap_or_default();
     let profile = root.profile.clone();
+    let tcb_recovery_ack = root
+        .tcb_recovery_ack
+        .as_ref()
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|ack| !ack.is_empty())
+        .map(str::to_owned);
     let PolicySection {
-        tcb_recovery_acknowledged,
         kms_allowed_tcb_statuses,
         kms_allowed_mrtd,
         kms_allowed_rtmr0,
@@ -381,7 +388,7 @@ fn policy_from_root(root: PolicyJson) -> EyreResult<KmsAttestationPolicy> {
 
     Ok(KmsAttestationPolicy {
         allowed_tcb_statuses,
-        tcb_recovery_acknowledged,
+        tcb_recovery_ack,
         allowed_mrtd,
         allowed_rtmr0,
         allowed_rtmr1,
@@ -694,7 +701,7 @@ mod tests {
         // The node allowlists describe the nodes a KMS serves, not the KMS.
         assert!(!policy.allowed_mrtd.contains(&node_mrtd.to_owned()));
         assert_eq!(policy.allowed_tcb_statuses, vec!["uptodate", "outofdate"]);
-        assert!(!policy.tcb_recovery_acknowledged);
+        assert_eq!(policy.tcb_recovery_ack, None);
         let kms_rtmr3 = raw["policy"]["kms_allowed_rtmr3"][0].as_str().unwrap();
         assert_eq!(policy.allowed_rtmr3, vec![kms_rtmr3.to_owned()]);
         // What a node reports of the KMS it accepted names the signed file.
@@ -705,12 +712,19 @@ mod tests {
     #[test]
     fn a_policy_acknowledging_a_tcb_recovery_is_read() {
         let mut raw: serde_json::Value = serde_json::from_str(PUBLISHED_POLICY).unwrap();
-        raw["policy"]["tcb_recovery_acknowledged"] = serde_json::json!(true);
-        let policy = parse_policy_json_for_release(&raw.to_string(), "2.3.69", None).unwrap();
-        assert!(policy.tcb_recovery_acknowledged);
-
-        raw["policy"]["tcb_recovery_acknowledged"] = serde_json::json!("yes");
-        assert!(parse_policy_json_for_release(&raw.to_string(), "2.3.69", None).is_err());
+        for (ack, read) in [
+            (
+                serde_json::json!("emergency recovery"),
+                Some("emergency recovery"),
+            ),
+            (serde_json::json!("  padded  "), Some("padded")),
+            (serde_json::json!("   "), None),
+            (serde_json::json!(true), None),
+        ] {
+            raw["tcb_recovery_ack"] = ack;
+            let policy = parse_policy_json_for_release(&raw.to_string(), "2.3.69", None).unwrap();
+            assert_eq!(policy.tcb_recovery_ack.as_deref(), read);
+        }
     }
 
     #[test]
