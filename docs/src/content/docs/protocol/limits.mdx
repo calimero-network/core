@@ -196,13 +196,14 @@ Stored file bytes, concurrent compute runs and reserved compute fuel count again
 The payer of an instance created from a deployment's offer is the deployment's owner: its organization's id, or `account:{id}` for an account.
 The customer organization that created the instance is not charged, and its own quota and override do not limit the instance.
 The payer of an app made from a release directly is its own organization.
-A `POST /ops/quotas` override with `org` names a payer in that form, so one override for a developer covers all of its customers' instances.
+A developer's customers share one limit per quota, the cluster default unless raised.
+A developer with many customers gets its limit raised with one `POST /ops/quotas` override with `org` naming its payer in that form, which covers all of its customers' instances.
 Calimero Cloud bills an instance's usage to the same owner, so the quotas follow who is billed.
 The `org` label of the `calimero_app_*` metrics still names the customer organization.
 A cluster counts instances this way once its cluster version is 1.0.2 or newer (`deploymentQuotaPayer`); before that, every app counts against its own organization.
 When the cluster reaches 1.0.2, or a deployment changes owner, the bytes and runs of its instances are counted against the new payer.
-A payer already over its quota after such a change is not evicted: only new charges and runs are refused.
-A customer's `GET /auth/usage` file bytes no longer include its deployment instances' files.
+A payer already over its quota after such a change is not evicted: nothing is removed or stopped, and only new uploads and runs are refused.
+A customer's `GET /auth/usage` file bytes no longer include its deployment instances' files, and the developer's include those of all its customers.
 
 | Quota | Default |
 | --- | --- |
