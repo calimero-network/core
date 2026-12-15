@@ -66,7 +66,10 @@ fn leaving_an_open_team_sticks_until_someone_lets_you_back_in() {
 /// owner's and admins' alone, whatever capability a member holds.
 #[test]
 fn manage_package_lets_a_member_approve_outbound_but_not_upgrade() {
-    const MANAGE_PACKAGE: u32 = 1 << 4;
+    use crate::types::caps::MANAGE_PACKAGE;
+    // A grant written under the old name is the same bit.
+    #[allow(deprecated)]
+    const OLD_NAME: u32 = crate::types::caps::MANAGE_APPLICATION;
     let mut m = SystemMachine::default();
     let _ok = m.run_authorized(genesis(all(Authority::Owner))).unwrap();
     for who in ["alice", "bob", "carol", "dave", "erin", "frank"] {
@@ -80,7 +83,7 @@ fn manage_package_lets_a_member_approve_outbound_but_not_upgrade() {
                 "alice": "owner", "bob": "member", "carol": "member",
                 "dave": "admin", "frank": "member"
             },
-            "capabilities": { "bob": MANAGE_PACKAGE },
+            "capabilities": { "bob": OLD_NAME },
             "teams": { "t": {
                 "teamId": "t", "name": "T", "join": "invite",
                 "members": { "frank": false },
