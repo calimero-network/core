@@ -115,7 +115,8 @@ as it did. Under that, it answers a handshake that has no valid cookie with
 `503 busy` and a cookie, and does no work: no token and no key exchange, so a
 flood that never reads the answers does not drain the budget. A client that
 answers the cookie opens its session in one more round trip. A flood that
-answers it too, from many addresses, still spends the budget; the node sees
+answers it too still spends the budget, even from one address: a cookie is bound to the
+handshake and not to a source, so one host can collect many and use each once. The node sees
 no client address, so per-address limits belong at the operator's TLS front.
 
 The `transport_pk` the client puts in the handshake is the key it attested; a
