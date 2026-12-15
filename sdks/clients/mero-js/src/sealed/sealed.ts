@@ -51,6 +51,9 @@ export const HANDSHAKE_PATH = '/sealed/handshake';
 export const SEALED_PATH = '/sealed';
 /** Carries the cookie a loaded node hands out with its busy refusal, and back with the resend. */
 export const HANDSHAKE_COOKIE_HEADER = 'x-calimero-handshake-cookie';
+/** The shape of a cookie worth echoing: a counter, a dot, a 32-byte MAC in hex. */
+const HANDSHAKE_COOKIE_SHAPE = /^[0-9]+\.[0-9a-f]{64}$/;
+const HANDSHAKE_COOKIE_MAX_LEN = 96;
 /** Content type of every sealed body. */
 export const SEALED_CONTENT_TYPE = 'application/vnd.calimero.sealed';
 
@@ -330,7 +333,7 @@ async function handshakeOnce(
     });
   let response = await post();
   const cookie = response.status === 503 ? response.headers.get(HANDSHAKE_COOKIE_HEADER) : null;
-  if (cookie) {
+  if (cookie && cookie.length <= HANDSHAKE_COOKIE_MAX_LEN && HANDSHAKE_COOKIE_SHAPE.test(cookie)) {
     // The same bytes, at once: the node binds the cookie to this message.
     await response.body?.cancel();
     response = await post(cookie);
