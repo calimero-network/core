@@ -192,6 +192,15 @@ Per account or per organization (the payer), set by the operator
 checked at apply ([The system group](/protocol/system-group/#quotas)); a
 refusal is `429 QUOTA_EXCEEDED`.
 
+Stored file bytes, concurrent compute runs and reserved compute fuel count against the payer of each app.
+The payer of an instance created from a deployment's offer is the deployment's owner: its organization's id, or `account:{id}` for an account.
+The customer organization that created the instance is not charged, and its own quota and override do not limit the instance.
+The payer of an app made from a release directly is its own organization.
+A `POST /ops/quotas` override with `org` names a payer in that form, so one override for a developer covers all of its customers' instances.
+This is who Calimero Cloud bills too, so the quota follows whoever pays.
+A cluster counts instances this way once its cluster version is 1.0.2 or newer (`deploymentQuotaPayer`); before that, every app counts against its own organization.
+When the cluster reaches 1.0.2, or a deployment changes owner, the bytes and runs of its instances are counted against the new payer.
+
 | Quota | Default |
 | --- | --- |
 | Apps owned | 100 |
@@ -199,9 +208,9 @@ refusal is `429 QUOTA_EXCEEDED`.
 | API keys | 50 |
 | Organizations owned | 20 |
 | Accounts on the cluster | 100 000 |
-| Stored file bytes per organization (`maxFileBytesPerOrg`) | 50 GB |
-| Concurrent compute runs per organization (`maxConcurrentRunsPerOrg`) | 4 |
-| Reserved compute fuel per organization (`computeFuelPerOrg`) | 10 times `MAX_COMPUTE_FUEL` |
+| Stored file bytes per payer (`maxFileBytesPerOrg`; a deployment's instances count against its owner) | 50 GB |
+| Concurrent compute runs per payer (`maxConcurrentRunsPerOrg`; a deployment's instances count against its owner) | 4 |
+| Reserved compute fuel per payer (`computeFuelPerOrg`; a deployment's instances count against its owner) | 10 times `MAX_COMPUTE_FUEL` |
 | Teams per organization, app teams included (`maxTeamsPerOrg`) | 1000 (`MAX_TEAMS_PER_ORG`) |
 | Metadata bytes per organization: its own, its members' and its teams', as JSON (`maxMetadataBytesPerOrg`) | 1 MiB (`MAX_METADATA_BYTES_PER_ORG`) |
 | Metadata bytes of the organizations one account owns, summed (`maxMetadataBytesPerAccount`) | 2 MiB (`MAX_METADATA_BYTES_PER_ACCOUNT`) |
@@ -263,7 +272,7 @@ Live in the system state and are checked at apply, so every node enforces the sa
 are `429 QUOTA_EXCEEDED`.
 `maxFileBytesPerOrg` counts the plaintext bytes of a component's files.
 `Apps::app_file_bytes` holds them per app, and `payer_file_bytes` is its sum per payer
-(`usage::payer`), kept in step by `set_app_file_bytes`.
+(`SystemState::quota_payer`), kept in step by `set_app_file_bytes`.
 `SystemCmd::ChargeFileBytes { app_id, delta }` refuses a charge past the quota and floors a release
 at 0.
 `DeleteApp`, `DeleteOrg` and `DeleteTeam` free an app's files through `remove_app`.
@@ -272,6 +281,8 @@ decimal string in JSON, a number refused, `system::decimal_u64`).
 It is charged to the app's developer, `usage::developer` (#4839), the same identity usage is billed
 to: the owner of the deployment an app was created from, else the app's organization or owner.
 So two payers' instances of one developer's deployment share one cap.
+Since `Feature::DeploymentQuotaPayer`, `SystemState::quota_payer` gives the file, run and fuel quotas the same identity.
+`SetClusterVersion` and `AcceptDeployment` call `requota` to count the held bytes and runs again.
 The fuel lives in the app groups' usage books, so it is checked where a client's call, a delivered
 xcall or a synchronous xcall runs (`Node::fuel_quota_refusal`, from `call_local_component`, after
 the idempotent replay and the delivered-xcall check, before the run); an action's own calls are not
