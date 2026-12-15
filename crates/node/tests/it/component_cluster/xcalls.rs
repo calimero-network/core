@@ -966,6 +966,48 @@ async fn an_action_calls_a_listed_method_only_with_the_starters_grant() {
     );
 }
 
+/// An install whose release keeps the methods it calls as the person is refused
+/// `409 FEATURE_NOT_ACTIVE` while the cluster version is below `declaredXcalls`, so no path
+/// proposes it to replicas that would drop them; once the version is raised it is not refused for that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_install_keeping_methods_is_refused_below_the_cluster_version_that_brings_them() {
+    let p = Plugin::start(&["recordWho"], false).await;
+    let node = p.c.nodes[0].as_ref().unwrap().node.clone();
+    let install = || {
+        let release = serde_json::from_value(json!({
+            "version": "9.0.0", "mpk": "", "mpkSize": 0, "source": "upload",
+            "services": {}, "installedBy": "alice", "installedAt": 0,
+            "uses": { "cal": { "package": "com.test.d-cal", "range": "^1", "methods": ["recordWho"] } },
+        }))
+        .unwrap();
+        calimero_node::system::SystemCmd::InstallPackage {
+            package: "com.test.d-plugin".into(),
+            signer_id: String::new(),
+            release,
+        }
+    };
+    let e = node.sys_write(&install()).await.unwrap_err();
+    assert_eq!(
+        (e.status, e.code.as_str()),
+        (409, "FEATURE_NOT_ACTIVE"),
+        "{e}"
+    );
+    for c in &p.c.configs {
+        calimero_node::testing::advertise_cluster_version(&c.public_url, None);
+    }
+    crate::harness::poll::eventually(
+        crate::harness::poll::EVENTUALLY,
+        "the cluster version brings the feature",
+        || async {
+            match node.sys_write(&install()).await {
+                Err(e) if e.code == "FEATURE_NOT_ACTIVE" => Err(e.to_string()),
+                _ => Ok(()),
+            }
+        },
+    )
+    .await;
+}
+
 /// A release recorded before its methods were kept is judged by its manifest once the
 /// cluster version brings the feature: the declared method is refused, the undeclared one
 /// runs as the app. Below it nothing is refused, whichever node leads the source app.
