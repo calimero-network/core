@@ -15,12 +15,13 @@ import kotlinx.serialization.json.put
  * In a link it travels as `base58(deflate(json))` in the `invitation` query parameter:
  *
  * ```json
- * {"invitation": "inv_…", "orgId": "<orgId>", "instanceId": "<appId, optional>", "name": "<org name, optional>"}
+ * {"invitation": "inv_…", "orgId": "<orgId>", "instanceId": "<appId, optional>", "name": "<org name, optional>",
+ *  "namespaceId": "<orgId>", "contextId": "<appId, optional>"}
  * ```
  *
  * `invitation` is the token string, which is all `POST /invites/{token}/redeem` needs. [decode]
- * refuses a payload where it is an object, and reads the keys `namespaceId` and `contextId` that
- * 0.x links carried in place of `orgId` and `instanceId`.
+ * refuses a payload where it is an object. It writes and reads both `orgId`/`instanceId` and the
+ * 0.x keys `namespaceId`/`contextId`, so builds before and after the rename read each other's links.
  */
 data class OrgInvitation(
     /** The organization it opens. */
@@ -43,7 +44,11 @@ data class OrgInvitation(
         buildJsonObject {
             put("invitation", token)
             put("orgId", orgId)
-            instanceId?.let { put("instanceId", it) }
+            put("namespaceId", orgId)
+            instanceId?.let {
+                put("instanceId", it)
+                put("contextId", it)
+            }
             name?.let { put("name", it) }
         }
 
