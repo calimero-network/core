@@ -329,8 +329,10 @@ public struct AppInstanceEvent: Hashable, Sendable {
 /// ```
 ///
 /// `invitation` is the token string, which is all `POST /invites/{token}/redeem`
-/// needs. Decoding refuses a payload where it is an object. As `Codable` it is this
-/// same JSON, so an app that embeds one in a payload of its own keeps working.
+/// needs. Decoding refuses a payload where it is an object, and reads the keys
+/// `namespaceId` and `contextId` that 0.x links carried in place of `orgId` and
+/// `instanceId`. As `Codable` it is this same JSON, so an app that embeds one in
+/// a payload of its own, written by an older build or this one, keeps working.
 public struct OrgInvitation: Codable, Hashable, Sendable, CustomStringConvertible {
     /// The organization it opens.
     public let orgId: String
@@ -351,17 +353,22 @@ public struct OrgInvitation: Codable, Hashable, Sendable, CustomStringConvertibl
     enum CodingKeys: String, CodingKey {
         case token = "invitation"
         case orgId, instanceId, name
+        // The keys 0.x links and persisted invitations carry; read, never written.
+        case namespaceId, contextId
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let token = try c.decode(String.self, forKey: .token)
-        let org = try c.decode(String.self, forKey: .orgId)
+        let org =
+            try c.decodeIfPresent(String.self, forKey: .orgId) ?? c.decode(String.self, forKey: .namespaceId)
         guard !token.isEmpty, !org.isEmpty else {
             throw DecodingError.dataCorruptedError(forKey: .token, in: c, debugDescription: "empty invitation")
         }
         self.init(
-            orgId: org, token: token, instanceId: try c.decodeIfPresent(String.self, forKey: .instanceId),
+            orgId: org, token: token,
+            instanceId: try c.decodeIfPresent(String.self, forKey: .instanceId)
+                ?? c.decodeIfPresent(String.self, forKey: .contextId),
             name: try c.decodeIfPresent(String.self, forKey: .name))
     }
 
