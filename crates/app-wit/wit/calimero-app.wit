@@ -50,8 +50,9 @@ interface storage {
 }
 
 // For a migration run: `storage` reads the old state (writes to it trap HostDenied) and `rebuild`
-// writes the new keyspace, which the node commits with the new code or not at all. A write past
-// the run's limits is `limit-exceeded`, as in `put-checked`; every other refusal traps.
+// writes the new keyspace, which the node commits in batches and switches to in one entry, or
+// abandons. A write past the run's limits is `limit-exceeded`, as in `put-checked`; every other
+// refusal traps.
 // Migrations are refused today, so no run is given this interface.
 interface rebuild {
   use storage.{cursor, limit-exceeded};
