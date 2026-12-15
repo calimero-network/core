@@ -294,7 +294,8 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/tests/upgrade-path-cache-marker.test.sh
 
-      # A pin behind the newest tag, or a cutover pin once compat.yaml has a baseline, fails.
+      # A pin behind the newest tag fails only the release-cut PR; a cutover pin once
+      # compat.yaml has a baseline fails.
       - name: Test the upgrade path's pin rules
         if: ${{ !cancelled() }}
         run: bash scripts/tests/upgrade-path-pin.test.sh
@@ -943,6 +944,8 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO: "false"
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
           NODES: ${{ matrix.nodes }}
+          # A pin behind the newest release is an error only on the PR that cuts a release.
+          PIN_BEHIND_FATAL: "${{ startsWith(github.event.pull_request.title, 'chore(release): cut ') }}"
         run: scripts/upgrade-path.sh
 
       - name: Upload the results

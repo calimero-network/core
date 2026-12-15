@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Tests the pin rules of scripts/upgrade-path.sh: a pin behind the newest published tag is
-# an error, and a `hard-cutover:` pin is an error once compat.yaml names a baseline unless
+# Tests the pin rules of scripts/upgrade-path.sh: a pin behind the newest published tag
+# warns, and is an error on the release-cut PR (PIN_BEHIND_FATAL=true), and a `hard-cutover:` pin is an error once compat.yaml names a baseline unless
 # the line moves the major, or once the cut that carries the cutover is published.
 # GitHub is a local bare repository (git's url.insteadOf).
 #
@@ -53,13 +53,28 @@ run() { # pin line, compat file, extra env...; the script's output lands in $ROO
     GITHUB_STEP_SUMMARY="$ROOT/summary" "$@" bash "$REPO/scripts/upgrade-path.sh" >"$ROOT/out" 2>&1
 }
 
-run "1.0.0-rc.1" "$ROOT/before.yaml"
+# rc.0 is behind rc.2 and untagged, so an ordinary PR's run goes on to the fetch, which finds no tag.
+run "1.0.0-rc.0" "$ROOT/before.yaml"
 rc=$?
-[ "$rc" -eq 1 ] && grep -q "1.0.0-rc.2 is tagged" "$ROOT/out" && ! grep -q "fetch-release" "$ROOT/out"
-check "a pin behind the newest tag fails" $?
+[ "$rc" -eq 0 ] && grep -q "::warning::.*1.0.0-rc.2 is tagged" "$ROOT/out" && ! grep -q "::error" "$ROOT/out" &&
+  grep -q "not tagged yet" "$ROOT/summary"
+check "a pin behind the newest tag warns and goes on, on an ordinary PR" $?
+
+run "1.0.0-rc.0" "$ROOT/before.yaml" PIN_BEHIND_FATAL=true
+rc=$?
+[ "$rc" -eq 1 ] && grep -q "::error::.*1.0.0-rc.2 is tagged" "$ROOT/out" && ! grep -q "fetch-release" "$ROOT/out"
+check "a pin behind the newest tag fails on the release-cut PR" $?
+
+# The pin is the newest tag: the run reaches the download, which the stub curl refuses.
+mkdir "$ROOT/bin"
+printf '#!/bin/sh\nexit 22\n' >"$ROOT/bin/curl"
+chmod +x "$ROOT/bin/curl"
+run "1.0.0-rc.2" "$ROOT/before.yaml" PIN_BEHIND_FATAL=true PATH="$ROOT/bin:$PATH"
+grep -q "could not be downloaded" "$ROOT/out" && ! grep -q "is tagged" "$ROOT/out"
+check "a current pin passes the pin rule on the release-cut PR" $?
 
 # A pin ahead of every tag is not behind: it goes on to the fetch, which finds no such tag.
-run "1.0.0-rc.9" "$ROOT/before.yaml"
+run "1.0.0-rc.9" "$ROOT/before.yaml" PIN_BEHIND_FATAL=true
 rc=$?
 [ "$rc" -eq 0 ] && ! grep -q "is tagged" "$ROOT/out" && grep -q "not tagged yet" "$ROOT/summary"
 check "a pin that is not behind is not an error" $?

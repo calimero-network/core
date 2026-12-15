@@ -11,7 +11,8 @@
 #
 # Steps: read the pinned release (a `hard-cutover:` line reports the cutover and stops, and
 # is an error once compat.yaml names a baseline unless the line moves the major; a pin behind
-# the newest tag is an error);
+# the newest tag is a warning, and an error with PIN_BEHIND_FATAL=true, which the workflow sets
+# on the release-cut PR);
 # fetch its merod, meroctl (and mero-sign, for a release that shipped it) and kv fixture (scripts/fetch-release.sh) and build
 # its compute fixture from its tag (scripts/build-release-fixtures.sh); build this tree's
 # merod and meroctl, and kv with that meroctl (signed as kv 2.0.0, the app upgrade) and the compute
@@ -87,11 +88,16 @@ case "$FROM" in
     ;;
 esac
 
-# The pin (not an explicit FROM, which runs another build on purpose) must be the newest
-# published version tag.
+# The pin (not an explicit FROM, which runs another build on purpose) should be the newest
+# published version tag: a warning, and an error on the release-cut PR (PIN_BEHIND_FATAL=true,
+# set by the workflow).
 if [ -z "$FROM_SET" ] && [ "$behind" = behind ]; then
-  echo "::error::$PIN_FILE pins $pinned, and $newest is tagged: set the pin to it (RELEASING.md, \"The upgrade path pin\")."
-  exit 1
+  msg="$PIN_FILE pins $pinned, and $newest is tagged: set the pin to it (RELEASING.md, \"The upgrade path pin\")."
+  if [ "${PIN_BEHIND_FATAL:-}" = true ]; then
+    echo "::error::$msg"
+    exit 1
+  fi
+  echo "::warning::$msg"
 fi
 
 rc=0
