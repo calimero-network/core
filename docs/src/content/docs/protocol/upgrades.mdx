@@ -210,8 +210,10 @@ Anyone who may install packages carries it: `POST /packages/{package}/handover {
 The log checks both signatures, so the statement needs no passkey of the publisher.
 Afterwards releases the new key signs are accepted and the old key's are refused, and every pinned instance of the package keeps taking its updates: it stays pinned to the package, and its record's signer becomes the new key at its next move.
 Crossing from a release the old key signed to one the new key signed is red, as below, so that first update needs its owner's approval.
-The handover moves the package, not the publisher organization binding: the new key starts unbound, like any new key, until an organization admin who holds `APPROVE_RELEASES` binds it (`POST /orgs/{org}/publishers`).
-Until then the package's manager falls back to its first installer, and a departed member's key that carries a handover binds nothing.
+The handover moves the package, not the publisher organization binding.
+Until the old key's organization binds the new key, that organization keeps governing the package: its approvals gate the instances and its `MANAGE_APPLICATION` holders manage the origins.
+Only an `APPROVE_RELEASES` holder of that organization may bind the new key (`POST /orgs/{org}/publishers`), and a handover to a key bound to another organization is refused.
+A package the operator manages is not handed over.
 A handover is refused below cluster version 1.0.2, and so is an import (`ImportHolder`) whose slice carries handover state; an import keeps the package's count at least at the one a removed package of that name left.
 A package signed with the development key is not handed over.
 The passkeys users made on the package's own host under earlier keys stay valid under the new key's frontend: users' site passkeys carry over, so a new key's holder serves the same sign-in as the old one.
