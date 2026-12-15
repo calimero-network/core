@@ -73,6 +73,18 @@ impl CookieKey {
     }
 }
 
+/// Whether `cookie` has the shape a node issues: a window of at most 20 digits,
+/// a dot and a MAC in lower-case hex. A client echoes nothing else.
+pub(crate) fn is_well_formed(cookie: &str) -> bool {
+    let Some((window, mac)) = cookie.split_once('.') else {
+        return false;
+    };
+    (1..=20).contains(&window.len())
+        && window.bytes().all(|b| b.is_ascii_digit())
+        && mac.len() == 64
+        && mac.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,5 +107,6 @@ mod tests {
         assert!(key.verify(&cookie, b"another", 1_000).is_none());
         assert!(CookieKey::random().verify(&cookie, body, 1_000).is_none());
         assert!(key.verify("garbage", body, 1_000).is_none());
+        assert!(is_well_formed(&cookie));
     }
 }

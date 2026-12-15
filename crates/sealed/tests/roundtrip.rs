@@ -5,6 +5,7 @@
     reason = "a test's panic is its report; clippy.toml exempts #[test] fns, not their helpers"
 )]
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use axum::body::Bytes;
@@ -753,10 +754,11 @@ async fn post_answering_cookie(http: &reqwest::Client, handshake: &Url, body: &[
     }
 }
 
-/// A node whose anonymous budget is 20 a second, burst 40, and 35
-/// handshakes already past it: under half its burst by three quarters of a
-/// second of refill, with five tokens left. The exact refill is pinned by
-/// the unit tests in `server.rs`, which set the clock.
+/// A node whose anonymous budget is 20 a second, burst 40, and 38
+/// handshakes already past it: under half its burst by nine tenths of a
+/// second of refill, with two tokens left, which each test below spends at
+/// most one of. Where the refill itself is the point, the unit tests in
+/// `server.rs` set the clock.
 async fn node_under_load() -> (Url, Arc<SealedTransport>, reqwest::Client, Url) {
     let (url, transport, _h) = serve(SealedOptions {
         handshakes_per_second: Some(20),
@@ -765,7 +767,7 @@ async fn node_under_load() -> (Url, Arc<SealedTransport>, reqwest::Client, Url) 
     .await;
     let http = reqwest::Client::new();
     let handshake = url.join("sealed/handshake").unwrap();
-    for i in 0..35u8 {
+    for i in 0..38u8 {
         let mut body = garbage_handshake(&transport);
         body.push(i);
         assert_eq!(post_answering_cookie(&http, &handshake, &body).await, 400);
@@ -847,12 +849,19 @@ async fn a_cookie_is_bound_to_its_handshake_and_spent_by_it() {
 #[tokio::test]
 async fn a_client_answers_a_cookie_at_once() {
     let (url, transport, http, _handshake) = node_under_load().await;
+    let asked = transport.metrics().cookie_replies.load(Ordering::Relaxed);
     let client = Client::with_key(url.clone(), http.clone(), transport.public_key());
     let req = http.get(url.join("caller").unwrap()).build().unwrap();
     let outcome = tokio::time::timeout(std::time::Duration::from_millis(900), client.execute(req))
         .await
         .expect("opened without waiting out a busy");
     assert_eq!(outcome.unwrap().status(), 200);
+    let after = transport.metrics().cookie_replies.load(Ordering::Relaxed);
+    assert_eq!(
+        after,
+        asked + 1,
+        "the node asked for a cookie and got it back"
+    );
 }
 
 /// A cookie is spent by a handshake the node admits, not by one it refuses

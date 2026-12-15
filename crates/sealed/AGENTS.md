@@ -62,7 +62,8 @@ The sealed transport (wire format v2) between clients and the node.
   HMAC-SHA256(node key, label || window || handshake body)}`, a window is 10
   seconds, and a cookie is good for its window and the next. The client sends
   the same handshake bytes again at once with the cookie, once; a node below
-  the threshold never asks, so nothing changes there. A cookie is bound to
+  the threshold never asks, so nothing changes there. Behind a load balancer the resend should reach the same node
+  (a sticky route), else it is answered with a fresh cookie and the usual busy retry. A cookie is bound to
   its handshake, and spent by a handshake the node admits (so the set holds at
   most the tokens the bucket gave in the span a cookie lives, `seen_cookies_cap`),
   not by one refused `busy`. The key is random per process, so a restart voids

@@ -298,8 +298,7 @@ impl core::fmt::Debug for SealedTransport {
 }
 
 impl SealedTransport {
-    /// A new transport key, with the transport's metrics registered against
-    /// `registry`.
+    /// A new transport key.
     #[must_use]
     pub fn generate(options: &SealedOptions) -> Self {
         let mut secret = Zeroizing::new([0u8; 32]);
@@ -342,6 +341,11 @@ impl SealedTransport {
             unsealed_allowed,
             metrics,
         }
+    }
+
+    #[must_use]
+    pub const fn metrics(&self) -> &SealedMetrics {
+        &self.metrics
     }
 
     #[must_use]
@@ -1327,9 +1331,13 @@ fn header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::sync::atomic::Ordering;
+    use std::time::Instant;
 
-    use super::{unix_secs, Admission, PeerProofKey, SealedOptions, SealedTransport};
+    use axum::body::Body;
+    use axum::extract::Request;
+
+    use super::{handshake, unix_secs, Admission, PeerProofKey, SealedOptions, SealedTransport};
 
     /// A peer proof counts once, under this cluster's key, while it is fresh:
     /// one a relay saw and sends again, one under another cluster's key and
@@ -1356,13 +1364,17 @@ mod tests {
         assert!(!keyless.proves_peer(Some(&key.prove(now, body)), body));
     }
 
-    /// A node with 20 handshakes a second (burst 40, load at 20 tokens) holding `tokens`.
-    fn node_holding(tokens: f64) -> SealedTransport {
+    /// A node with 20 handshakes a second (burst 40, load at 20 tokens) holding
+    /// `tokens` as of `now`, so a test that passes `now` on sees no refill.
+    fn node_holding(tokens: f64, now: Instant) -> SealedTransport {
         let transport = SealedTransport::generate(&SealedOptions {
             handshakes_per_second: Some(20),
             ..SealedOptions::default()
         });
-        transport.handshakes.lock().unwrap().tokens = tokens;
+        let mut limit = transport.handshakes.lock().unwrap();
+        limit.tokens = tokens;
+        limit.refilled = now;
+        drop(limit);
         transport
     }
 
@@ -1374,15 +1386,15 @@ mod tests {
     /// nothing; at the threshold the node asks for none.
     #[test]
     fn under_load_a_handshake_is_asked_for_a_cookie_and_costs_nothing() {
-        let transport = node_holding(5.0);
         let now = Instant::now();
+        let transport = node_holding(5.0, now);
         let asked = transport.admit_anonymous_at(None, b"body", 1_000, now);
         assert!(matches!(asked, Err(Admission::Cookie)));
-        assert!((tokens(&transport) - 5.0).abs() < 0.5);
+        assert!((tokens(&transport) - 5.0).abs() < 1e-9);
 
-        let transport = node_holding(20.0);
+        let transport = node_holding(20.0, now);
         assert!(transport
-            .admit_anonymous_at(None, b"body", 1_000, Instant::now())
+            .admit_anonymous_at(None, b"body", 1_000, now)
             .is_ok());
     }
 
@@ -1390,8 +1402,8 @@ mod tests {
     /// the admission itself and not only the cookie's own check.
     #[test]
     fn an_expired_cookie_is_not_admitted_and_a_live_one_is() {
-        let transport = node_holding(5.0);
         let now = Instant::now();
+        let transport = node_holding(5.0, now);
         let cookie = transport.cookie_key.issue(1_000, b"body");
         let late = transport.admit_anonymous_at(Some(&cookie), b"body", 1_025, now);
         assert!(matches!(late, Err(Admission::Cookie)));
@@ -1404,9 +1416,9 @@ mod tests {
     /// expired it is admitted.
     #[test]
     fn a_full_seen_set_refuses_a_new_cookie_until_one_expires() {
-        let mut transport = node_holding(5.0);
-        transport.seen_cookies_cap = 1;
         let now = Instant::now();
+        let mut transport = node_holding(5.0, now);
+        transport.seen_cookies_cap = 1;
         let first = transport.cookie_key.issue(1_000, b"one");
         let second = transport.cookie_key.issue(1_000, b"two");
         assert!(transport
@@ -1415,7 +1427,7 @@ mod tests {
         let before = tokens(&transport);
         let refused = transport.admit_anonymous_at(Some(&second), b"two", 1_001, now);
         assert!(matches!(refused, Err(Admission::Cookie)));
-        assert!((tokens(&transport) - before).abs() < 0.5);
+        assert!((tokens(&transport) - before).abs() < 1e-9);
         let later = transport.cookie_key.issue(1_030, b"two");
         assert!(transport
             .admit_anonymous_at(Some(&later), b"two", 1_030, now)
@@ -1425,12 +1437,27 @@ mod tests {
     /// A cookie refused `busy` for want of a token is not remembered.
     #[test]
     fn a_cookie_refused_busy_is_not_remembered() {
-        let transport = node_holding(0.5);
         let now = Instant::now();
+        let transport = node_holding(0.5, now);
         let cookie = transport.cookie_key.issue(1_000, b"body");
         let refused = transport.admit_anonymous_at(Some(&cookie), b"body", 1_000, now);
         assert!(matches!(refused, Err(Admission::Busy)));
         assert!(transport.seen_cookies.lock().unwrap().is_empty());
-        let _later = now + Duration::from_secs(1);
+    }
+
+    /// A cookie reply is counted as one, and not as a refusal.
+    #[tokio::test]
+    async fn a_cookie_reply_counts_apart_from_refusals() {
+        let transport = node_holding(0.0, Instant::now());
+        let body = [&[2u8][..], &transport.public_key(), &[0u8; 48]].concat();
+        let request = Request::builder().body(Body::from(body)).unwrap();
+        let response = handshake(&transport, request).await.unwrap();
+        assert_eq!(response.status(), 503);
+        assert!(response
+            .headers()
+            .contains_key("x-calimero-handshake-cookie"));
+        let metrics = transport.metrics();
+        assert_eq!(metrics.cookie_replies.load(Ordering::Relaxed), 1);
+        assert_eq!(metrics.refusals.load(Ordering::Relaxed), 0);
     }
 }
