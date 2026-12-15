@@ -2335,39 +2335,46 @@ impl SystemState {
             }
         }
 
-        // The target pays from here on: its quotas (its own override where it
-        // has one) hold what the app holds. A move that leaves its quota payer
-        // as it is (a deployment's instance) changes no quota.
+        // The target pays from here on: its quotas (its own override where it has one)
+        // hold what the app holds, in each scope it enters: a new payer's pool, a new
+        // customer's share of a developer's pool.
         let moved = AppRecord {
             org: to_org.to_owned(),
             ..app.clone()
         };
-        let stays_with_owner = self.quota_payer(&moved) == self.quota_payer(app);
         let held = self.apps.app_file_bytes.get(app_id).copied().unwrap_or(0);
-        if !stays_with_owner {
-            let (max_runs, max_fuel, max_bytes) = self.payer_quotas(to_org);
-            if self.file_bytes(to_org).saturating_add(held) > max_bytes {
+        let (from_payer, to_payer) = (self.quota_payer(app), self.quota_payer(&moved));
+        let mut scopes = Vec::new();
+        if from_payer != to_payer {
+            scopes.push((to_payer.clone(), self.payer_quotas(&to_payer)));
+        }
+        if let Some(customer) = self.customer_of(&moved) {
+            if self.customer_of(app).as_deref() != Some(customer.as_str()) {
+                let key = crate::usage::share_key(&to_payer, &customer);
+                scopes.push((key, self.payer_quotas(&customer)));
+            }
+        }
+        let granted = |slots: &mut dyn Iterator<Item = &RunSlot>| {
+            slots
+                .filter(|slot| slot.granted)
+                .fold((0u32, 0u64), |(n, f), slot| {
+                    (n.saturating_add(1), f.saturating_add(slot.fuel))
+                })
+        };
+        let (runs, fuel) = self
+            .compute
+            .runs
+            .get(app_id)
+            .map_or((0, 0), |r| granted(&mut r.values()));
+        for (key, (max_runs, max_fuel, max_bytes)) in scopes {
+            if self.file_bytes(&key).saturating_add(held) > max_bytes {
                 return Err(Rejection::quota("file bytes"));
             }
-            let granted = |slots: &mut dyn Iterator<Item = &RunSlot>| {
-                slots
-                    .filter(|slot| slot.granted)
-                    .fold((0u32, 0u64), |(n, f), slot| {
-                        (n.saturating_add(1), f.saturating_add(slot.fuel))
-                    })
-            };
-            let (runs, fuel) = self
-                .compute
-                .runs
-                .get(app_id)
-                .map_or((0, 0), |r| granted(&mut r.values()));
             let (target_runs, target_fuel) = granted(
                 &mut self
-                    .compute
-                    .runs
-                    .values()
-                    .flat_map(BTreeMap::values)
-                    .filter(|slot| slot.payer == to_org),
+                    .slots()
+                    .filter(|(id, slot)| self.slot_keys(id, slot).contains(&key))
+                    .map(|(_, slot)| slot),
             );
             if runs > 0
                 && (target_runs.saturating_add(runs) > max_runs

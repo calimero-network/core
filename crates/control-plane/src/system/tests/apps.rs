@@ -3391,11 +3391,20 @@ fn moving_instance(version: &str) -> SystemMachine {
     m
 }
 
+fn allow_new(m: &mut SystemMachine, bytes: u64) {
+    let quotas = crate::system::OrgQuotas {
+        max_file_bytes: Some(bytes),
+        ..crate::system::OrgQuotas::default()
+    };
+    let _prev = m.state.fleet.org_quotas.insert("new".into(), quotas);
+}
+
 /// A move changes no payer of a deployment's instance: its bytes and runs stay with the
-/// developer, and the target's own quota does not judge it.
+/// developer, within the target's own limit for its share of the pool.
 #[test]
 fn moving_an_instance_leaves_its_bytes_and_runs_with_the_developer() {
     let mut m = moving_instance("1.0.2");
+    allow_new(&mut m, 100);
     let _ok = m
         .run_unproven(move_app("oa", "new", "alice", false, Value::Null))
         .unwrap();
@@ -3403,6 +3412,17 @@ fn moving_an_instance_leaves_its_bytes_and_runs_with_the_developer() {
     assert_eq!(s.apps.records["oa"].org.as_str(), "new");
     assert_eq!((s.file_bytes("dev"), s.file_bytes("new")), (100, 0));
     assert_eq!(s.compute.runs["oa"]["r"].payer, "dev");
+}
+
+/// The target customer's cap judges the instance's bytes though its payer stays the developer.
+#[test]
+fn an_instance_over_the_target_customers_cap_does_not_move() {
+    let mut m = moving_instance("1.0.2");
+    let e = m
+        .run_unproven(move_app("oa", "new", "alice", false, Value::Null))
+        .unwrap_err();
+    assert!(e.is_quota(), "{e}");
+    assert_eq!(m.state.apps.records["oa"].org.as_str(), "org");
 }
 
 /// Before the feature (or on a tenant that has not seen it yet) the target judges the move
@@ -3439,11 +3459,14 @@ fn moving_a_direct_app_takes_its_bytes_and_runs_to_the_target() {
 }
 
 /// The accounting a sharded move carries from root is loaded for the judgment and put back: an
-/// instance the developer pays for passes the target's own quota, and the tenant keeps none of it.
+/// instance the developer pays for passes the target's own cap, and the tenant keeps none of it.
 #[test]
 fn a_moved_instance_is_judged_by_roots_accounting_and_the_tenant_keeps_none() {
     for (version, moves) in [("1.0.2", true), ("1.0.1", false)] {
         let mut m = moving_instance(version);
+        if moves {
+            allow_new(&mut m, 100);
+        }
         m.state.set_app_file_bytes("oa", 0);
         let _gone = m.state.compute.runs.remove("oa");
         let payer = if moves { "dev" } else { "org" };

@@ -19,3 +19,10 @@ pub fn deployer_payer(owner: &crate::system::Deployer) -> String {
         crate::system::Deployer::Account(account) => format!("account:{account}"),
     }
 }
+
+/// The key under which `customer`'s share of `developer`'s pool is counted in `payer_file_bytes`
+/// and in the queue's load (`\0` is not in an organization's id or `account:{id}`).
+#[must_use]
+pub fn share_key(developer: &str, customer: &str) -> String {
+    format!("{developer}\0{customer}")
+}

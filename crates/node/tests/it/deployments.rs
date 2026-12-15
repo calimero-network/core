@@ -2026,17 +2026,6 @@ async fn an_instances_quotas_count_against_its_deployments_developer() {
         .unwrap();
     let developer = format!("account:{alice_id}");
 
-    let ops = c.client(1);
-    ops.use_api_key("ops-secret").await;
-    let _ok = ops
-        .ops()
-        .quotas_set(
-            typed(json!({ "org": developer, "maxFileBytes": 100 })),
-            Some(&harness::operator_sign),
-        )
-        .await
-        .unwrap();
-
     let nodes: Vec<_> = c.nodes.iter().flatten().map(|r| &r.node).collect();
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while !nodes
@@ -2049,17 +2038,38 @@ async fn an_instances_quotas_count_against_its_deployments_developer() {
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    // The operator lowers the developer's pool once the crossing has seeded it.
+    let ops = c.client(1);
+    ops.use_api_key("ops-secret").await;
+    let _ok = ops
+        .ops()
+        .quotas_set(
+            typed(json!({ "org": developer, "maxFileBytes": 100 })),
+            Some(&harness::operator_sign),
+        )
+        .await
+        .unwrap();
+    // The customer's own limit caps its share of that pool.
+    let _ok = ops
+        .ops()
+        .quotas_set(
+            typed(json!({ "org": globex, "maxFileBytes": 60 })),
+            Some(&harness::operator_sign),
+        )
+        .await
+        .unwrap();
+
     let charge = |app: &str, delta: i64| SystemCmd::ChargeFileBytes {
         app_id: app.to_owned(),
         delta,
     };
-    let _ok = nodes[0].sys_write(&charge(&inst, 100)).await.unwrap();
+    let _ok = nodes[0].sys_write(&charge(&inst, 60)).await.unwrap();
     let refused = nodes[0].sys_write(&charge(&inst, 1)).await.unwrap_err();
     assert_eq!(refused.code, "QUOTA_EXCEEDED");
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while !nodes
         .iter()
-        .all(|n| n.sys(|s| (s.file_bytes(&developer), s.file_bytes(&globex))) == (100, 0))
+        .all(|n| n.sys(|s| (s.file_bytes(&developer), s.file_bytes(&globex))) == (60, 0))
     {
         assert!(std::time::Instant::now() < deadline, "a replica disagrees");
         tokio::time::sleep(Duration::from_millis(100)).await;

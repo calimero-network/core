@@ -1367,14 +1367,27 @@ fn without_the_feature_a_run_counts_against_the_customer_org() {
 }
 
 #[test]
-fn a_customer_with_no_runs_of_its_own_still_runs_its_instances_for_the_developer() {
+fn a_customer_at_its_run_cap_waits_while_another_customer_of_the_developer_runs() {
     let mut m = deployment_runs("1.0.2");
-    set_org(&mut m, "x", runs_cap(0));
+    set_org(&mut m, "dev", runs_cap(3));
+    set_org(&mut m, "x", runs_cap(1));
     m.run(acquire_as("a1", "r1", "dev")).unwrap();
-    assert_eq!(granted(&m), pairs(&[("a1", "r1")]));
-    // Its own apps still count against it.
+    m.run(acquire_as("a1", "r2", "dev")).unwrap();
+    m.run(acquire_as("b1", "r3", "dev")).unwrap();
+    assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("b1", "r3")]));
+    assert_eq!(m.state.wait_reason("a1", "r2"), Some("PAYER_AT_RUN_QUOTA"));
+    m.run(release("a1", "r1")).unwrap();
+    assert_eq!(granted(&m), pairs(&[("a1", "r2"), ("b1", "r3")]));
+}
+
+#[test]
+fn a_customers_own_apps_do_not_count_against_its_cap_in_the_pool() {
+    let mut m = deployment_runs("1.0.2");
+    set_org(&mut m, "dev", runs_cap(3));
+    set_org(&mut m, "x", runs_cap(1));
     m.run(acquire("a3", "r3", 1)).unwrap();
-    assert_eq!(granted(&m), pairs(&[("a1", "r1")]));
+    m.run(acquire_as("a1", "r1", "dev")).unwrap();
+    assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("a3", "r3")]));
 }
 
 fn replicas(m: &mut SystemMachine, n: u64) {
@@ -1412,8 +1425,8 @@ fn logging_the_version_counts_held_runs_against_the_developer() {
     let _ok = log_version(&mut m, "1.0.2", 4).unwrap();
     assert_eq!(m.state.compute.runs["a1"]["r1"].payer, "dev");
     assert_eq!(m.state.compute.runs["b1"]["r2"].payer, "dev");
-    // Granted runs stay, and the developer's cap now holds the next one back.
-    assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("b1", "r2")]));
+    // Granted runs stay; the operator then lowers the developer's pool, which holds the next back.
+    set_org(&mut m, "dev", runs_cap(1));
     m.run(acquire_as("a1", "r3", "dev")).unwrap();
     assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("b1", "r2")]));
     m.run(release("a1", "r1")).unwrap();
@@ -1448,16 +1461,19 @@ fn logging_the_version_counts_a_queued_run_against_the_developer_too() {
     replicas(&mut m, 4);
     m.run(acquire_as("a1", "r1", "x")).unwrap();
     m.run(acquire_as("a2", "r2", "x")).unwrap();
-    m.run(acquire_as("b1", "r3", "y")).unwrap();
-    assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("b1", "r3")]));
+    assert_eq!(granted(&m), pairs(&[("a1", "r1")]));
 
+    // The queued run is the developer's now; x's own cap of one still holds it back.
     let _ok = log_version(&mut m, "1.0.2", 4).unwrap();
     assert_eq!(m.state.compute.runs["a2"]["r2"].payer, "dev");
-    // Under the developer's one run, not x's: freeing one of two still leaves it waiting.
+    assert_eq!(granted(&m), pairs(&[("a1", "r1")]));
+    set_org(&mut m, "x", runs_cap(2));
+    assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("a2", "r2")]));
+    set_org(&mut m, "dev", runs_cap(2));
+    m.run(acquire_as("b1", "r3", "dev")).unwrap();
+    assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("a2", "r2")]));
     m.run(release("a1", "r1")).unwrap();
-    assert_eq!(granted(&m), pairs(&[("b1", "r3")]));
-    m.run(release("b1", "r3")).unwrap();
-    assert_eq!(granted(&m), pairs(&[("a2", "r2")]));
+    assert_eq!(granted(&m), pairs(&[("a2", "r2"), ("b1", "r3")]));
 }
 
 /// The version already logged is refused (`NOT_FORWARD`) before anything is counted again.

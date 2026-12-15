@@ -196,8 +196,14 @@ Stored file bytes, concurrent compute runs and reserved compute fuel count again
 The payer of an instance created from a deployment's offer is the deployment's owner: its organization's id, or `account:{id}` for an account.
 The customer organization that created the instance is not charged, and its own quota and override do not limit the instance.
 The payer of an app made from a release directly is its own organization.
-A developer's customers share one limit per quota, the cluster default unless raised.
-A developer with many customers gets its limit raised with one `POST /ops/quotas` override with `org` naming its payer in that form, which covers all of its customers' instances.
+A developer's customers share one pool per quota, the developer's limit.
+Inside the pool each customer organization is also capped at its own limit (the cluster default, or its `POST /ops/quotas` override), counted apart from the customer's own apps.
+So one customer cannot use the whole pool: a customer at its cap is refused `429 QUOTA_EXCEEDED` for new uploads and runs, or its runs wait, while the other customers of that developer go on.
+A move of an instance to another organization is judged by that organization's cap.
+When the cluster reaches 1.0.2, each developer's limits are set to the sum of its customers' current limits (an override counted, each customer organization once however many instances it has), plus its own limit if it keeps apps of its own.
+So no developer's pool shrinks at the crossing, and no customer's cap changes.
+The operator lowers or raises a developer's pool afterwards with one `POST /ops/quotas` override with `org` naming its payer in that form, and a customer's cap with one naming the customer.
+A deployment that changes owner seeds nothing: its new owner's limits apply, the cluster default unless set.
 Calimero Cloud bills an instance's usage to the same owner, so the quotas follow who is billed.
 The `org` label of the `calimero_app_*` metrics still names the customer organization.
 A cluster counts instances this way once its cluster version is 1.0.2 or newer (`deploymentQuotaPayer`); before that, every app counts against its own organization.

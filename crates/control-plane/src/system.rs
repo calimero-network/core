@@ -2428,19 +2428,56 @@ impl SystemState {
             .filter(|n| n.role == NodeRole::Job)
     }
 
+    /// The owner of the deployment `app` was created from, once the feature is logged: who
+    /// pays its per-payer quotas.
+    fn paying_owner(&self, app: &AppRecord) -> Option<&Deployer> {
+        let d = app.deployment.as_ref()?;
+        self.cluster_brings(cluster_version::Feature::DeploymentQuotaPayer)
+            .then(|| self.deployments.records.get(d).map(|d| &d.owner))
+            .flatten()
+    }
+
     /// Who `app` counts against for the per-payer quotas: its deployment's owner when
     /// the feature is logged, else its organization ([`crate::usage::app_org`]).
     #[must_use]
     pub fn quota_payer(&self, app: &AppRecord) -> String {
-        let deployment = app
-            .deployment
-            .as_ref()
-            .filter(|_| self.cluster_brings(cluster_version::Feature::DeploymentQuotaPayer))
-            .and_then(|d| self.deployments.records.get(d));
-        deployment.map_or_else(
-            || crate::usage::app_org(app),
-            |d| crate::usage::deployer_payer(&d.owner),
-        )
+        self.paying_owner(app)
+            .map_or_else(|| crate::usage::app_org(app), crate::usage::deployer_payer)
+    }
+
+    /// The organization whose own limits cap `app` inside its payer's pool: its own, for an
+    /// instance of a deployment whose owner pays.
+    #[must_use]
+    pub fn customer_of(&self, app: &AppRecord) -> Option<String> {
+        self.paying_owner(app).map(|_| crate::usage::app_org(app))
+    }
+
+    /// The scope of `app`'s files that has the least room: its payer's pool, or its customer's
+    /// share of it. `(key in payer_file_bytes, bytes held, bytes allowed)`.
+    #[must_use]
+    pub fn file_room(&self, app: &AppRecord) -> (String, u64, u64) {
+        let payer = self.quota_payer(app);
+        let pool = (self.file_bytes(&payer), self.payer_quotas(&payer).2);
+        let share = self.customer_of(app).map(|c| {
+            let key = crate::usage::share_key(&payer, &c);
+            (key.clone(), self.file_bytes(&key), self.payer_quotas(&c).2)
+        });
+        let room = |(_, used, quota): &(String, u64, u64)| quota.saturating_sub(*used);
+        let pool = (payer, pool.0, pool.1);
+        match share {
+            Some(share) if room(&share) < room(&pool) => share,
+            _ => pool,
+        }
+    }
+
+    /// The `payer_file_bytes` keys `app`'s files count under: its payer's, and its customer's
+    /// share of it.
+    pub fn share_keys(&self, app: &AppRecord) -> Vec<String> {
+        let payer = self.quota_payer(app);
+        let share = self
+            .customer_of(app)
+            .map(|c| crate::usage::share_key(&payer, &c));
+        std::iter::once(payer).chain(share).collect()
     }
 
     /// Counts the compute runs of `app_id` against its `quota_payer`, and grants what that frees.
@@ -2464,14 +2501,62 @@ impl SystemState {
         true
     }
 
+    /// Gives each developer the sum of its customers' current limits, so that counting their
+    /// instances against it takes nothing from its total; see `limits.mdx`, "Quotas".
+    fn seed_developer_limits(&mut self) {
+        let mut pools: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for app in self.apps.records.values() {
+            let owner = app
+                .deployment
+                .as_ref()
+                .and_then(|d| self.deployments.records.get(d))
+                .map(|d| crate::usage::deployer_payer(&d.owner));
+            if let Some(developer) = owner {
+                let _new = pools
+                    .entry(developer)
+                    .or_default()
+                    .insert(crate::usage::app_org(app));
+            }
+        }
+        for (developer, pool) in &mut pools {
+            let keeps_own_apps = self
+                .apps
+                .records
+                .values()
+                .any(|a| a.deployment.is_none() && crate::usage::app_org(a) == *developer);
+            if keeps_own_apps {
+                let _new = pool.insert(developer.clone());
+            }
+        }
+        for (developer, pool) in pools {
+            let (mut runs, mut fuel, mut bytes) = (0_u32, 0_u64, 0_u64);
+            for payer in &pool {
+                let (r, f, b) = limits_of(&self.fleet.quotas, &self.fleet.org_quotas, payer);
+                (runs, fuel, bytes) = (
+                    runs.saturating_add(r),
+                    fuel.saturating_add(f),
+                    bytes.saturating_add(b),
+                );
+            }
+            let seeded = OrgQuotas {
+                max_concurrent_runs: Some(runs),
+                compute_fuel: Some(fuel),
+                max_file_bytes: Some(bytes),
+            };
+            let _prev = self.fleet.org_quotas.insert(developer, seeded);
+        }
+    }
+
     /// Counts every app's file bytes and compute runs against `quota_payer` again, after
     /// something that moves it (the feature turning on, a deployment changing hands).
     fn requota(&mut self) {
         let mut sums = BTreeMap::new();
         for (id, bytes) in self.apps.app_file_bytes.iter() {
             if let Some(app) = self.apps.records.get(id) {
-                let total: &mut u64 = sums.entry(self.quota_payer(app)).or_default();
-                *total = total.saturating_add(*bytes);
+                for key in self.share_keys(app) {
+                    let total: &mut u64 = sums.entry(key).or_default();
+                    *total = total.saturating_add(*bytes);
+                }
             }
         }
         let _old = self.apps.payer_file_bytes.replace(sums);
@@ -2544,12 +2629,14 @@ impl SystemState {
         let Some(app) = self.apps.records.get(app_id) else {
             return;
         };
-        let payer = self.quota_payer(app);
+        let keys = self.share_keys(app);
         let before = self.apps.app_file_bytes.get(app_id).copied().unwrap_or(0);
-        let total = self.apps.payer_file_bytes.entry(payer.clone()).or_default();
-        *total = total.saturating_sub(before).saturating_add(now);
-        if *total == 0 {
-            let _gone = self.apps.payer_file_bytes.remove(&payer);
+        for key in keys {
+            let total = self.apps.payer_file_bytes.entry(key.clone()).or_default();
+            *total = total.saturating_sub(before).saturating_add(now);
+            if *total == 0 {
+                let _gone = self.apps.payer_file_bytes.remove(&key);
+            }
         }
         if now == 0 {
             let _gone = self.apps.app_file_bytes.remove(app_id);
@@ -2645,20 +2732,57 @@ impl SystemState {
         self.compute.runs.get(app)?.get(run)
     }
 
+    pub(crate) fn slots(&self) -> impl Iterator<Item = (&String, &RunSlot)> {
+        self.compute
+            .runs
+            .iter()
+            .flat_map(|(app, runs)| runs.values().map(move |slot| (app, slot)))
+    }
+
+    /// The keys `slot`'s load counts under: its payer, and its customer's share of that pool.
+    pub(crate) fn slot_keys(&self, app: &str, slot: &RunSlot) -> Vec<String> {
+        let share = self
+            .apps
+            .records
+            .get(app)
+            .and_then(|a| self.customer_of(a))
+            .map(|c| crate::usage::share_key(&slot.payer, &c));
+        std::iter::once(slot.payer.clone()).chain(share).collect()
+    }
+
+    /// The `(runs, fuel, file bytes)` limits `slot`'s load is judged against, by key: its
+    /// payer's, and its customer's own limits for its share of the pool.
+    fn slot_limits(&self, app: &str, slot: &RunSlot) -> Vec<(String, (u32, u64, u64))> {
+        let customer = self.apps.records.get(app).and_then(|a| self.customer_of(a));
+        let mut limits = vec![(slot.payer.clone(), self.payer_quotas(&slot.payer))];
+        if let Some(c) = customer {
+            let key = crate::usage::share_key(&slot.payer, &c);
+            limits.push((key, self.payer_quotas(&c)));
+        }
+        limits
+    }
+
+    /// The most fuel one run of `app` may ask: the least of its payer's and its customer's.
+    #[must_use]
+    pub fn fuel_cap(&self, app: &AppRecord) -> u64 {
+        let payer = self.payer_quotas(&self.quota_payer(app)).1;
+        self.customer_of(app)
+            .map_or(payer, |c| payer.min(self.payer_quotas(&c).1))
+    }
+
     /// The granted runs each pool holds, and the `(runs, fuel)` each payer holds.
     fn held(&self) -> (BTreeMap<String, usize>, BTreeMap<String, (u32, u64)>) {
         let mut granted_in: BTreeMap<String, usize> = BTreeMap::new();
         let mut load: BTreeMap<String, (u32, u64)> = BTreeMap::new();
-        for slot in self.compute.runs.values().flat_map(BTreeMap::values) {
-            if slot.refused || !slot.granted {
-                continue;
-            }
+        for (app, slot) in self.slots().filter(|(_, s)| s.granted && !s.refused) {
             *granted_in
                 .entry(self.slot_pool(slot).to_owned())
                 .or_default() += 1;
-            let held = load.entry(slot.payer.clone()).or_default();
-            held.0 += 1;
-            held.1 = held.1.saturating_add(slot.fuel);
+            for key in self.slot_keys(app, slot) {
+                let held = load.entry(key).or_default();
+                held.0 += 1;
+                held.1 = held.1.saturating_add(slot.fuel);
+            }
         }
         (granted_in, load)
     }
@@ -2704,15 +2828,18 @@ impl SystemState {
         let pool = self.slot_pool(slot);
         let capacity = self.pool_capacity(pool);
         let (granted_in, load) = self.held();
-        let (max_runs, max_fuel, _) = self.payer_quotas(&slot.payer);
-        let (runs, fuel) = load.get(&slot.payer).copied().unwrap_or_default();
+        let limits = self.slot_limits(app, slot);
+        let held = |key: &String| load.get(key).copied().unwrap_or_default();
         if capacity == 0 {
             Some("NO_CAPACITY")
         } else if granted_in.get(pool).copied().unwrap_or(0) >= capacity {
             Some("POOL_FULL")
-        } else if runs >= max_runs {
+        } else if limits.iter().any(|(k, l)| held(k).0 >= l.0) {
             Some("PAYER_AT_RUN_QUOTA")
-        } else if fuel.saturating_add(slot.fuel) > max_fuel {
+        } else if limits
+            .iter()
+            .any(|(k, l)| held(k).1.saturating_add(slot.fuel) > l.1)
+        {
             Some("PAYER_AT_FUEL_QUOTA")
         } else {
             None
@@ -2722,33 +2849,54 @@ impl SystemState {
     /// Grants waiting runs up to the job nodes' places, to the payers in turn (longest served
     /// first); a payer at a quota is passed over for the pass. Granted runs stay.
     fn grant_runs(&mut self) {
-        for slot in self
+        let over: Vec<(String, String)> = self
             .compute
             .runs
-            .values_mut()
-            .flat_map(BTreeMap::values_mut)
-        {
-            let fuel = limits_of(&self.fleet.quotas, &self.fleet.org_quotas, &slot.payer).1;
-            slot.refused |= !slot.granted && slot.fuel > fuel;
-        }
-        let (mut granted_in, mut load) = self.held();
-        let mut waiting: BTreeMap<String, Vec<WaitingRun>> = BTreeMap::new();
-        for (app, runs) in &*self.compute.runs {
-            for (run, slot) in runs.iter().filter(|(_, s)| !s.refused && !s.granted) {
-                waiting.entry(slot.payer.clone()).or_default().push((
-                    slot.seq,
-                    app.clone(),
-                    run.clone(),
-                    slot.fuel,
-                    self.slot_pool(slot).to_owned(),
-                ));
+            .iter()
+            .flat_map(|(app, runs)| runs.iter().map(move |(run, slot)| (app, run, slot)))
+            .filter(|(app, _, slot)| {
+                let cap = self.apps.records.get(*app).map_or_else(
+                    || self.payer_quotas(&slot.payer).1,
+                    |record| self.fuel_cap(record),
+                );
+                !slot.granted && slot.fuel > cap
+            })
+            .map(|(app, run, _)| (app.clone(), run.clone()))
+            .collect();
+        for (app, run) in over {
+            if let Some(slot) = self
+                .compute
+                .runs
+                .get_mut(&app)
+                .and_then(|r| r.get_mut(&run))
+            {
+                slot.refused = true;
             }
         }
-        let mut waiting: BTreeMap<String, VecDeque<_>> = waiting
+        let (mut granted_in, mut load) = self.held();
+        // Waiting runs by group: a customer's share of a pool, or a payer's own runs.
+        let mut waiting: BTreeMap<String, (String, Vec<WaitingRun>)> = BTreeMap::new();
+        for (app, runs) in &*self.compute.runs {
+            for (run, slot) in runs.iter().filter(|(_, s)| !s.refused && !s.granted) {
+                let group = self.slot_keys(app, slot).pop().unwrap_or_default();
+                waiting
+                    .entry(group)
+                    .or_insert_with(|| (slot.payer.clone(), Vec::new()))
+                    .1
+                    .push((
+                        slot.seq,
+                        app.clone(),
+                        run.clone(),
+                        slot.fuel,
+                        self.slot_pool(slot).to_owned(),
+                    ));
+            }
+        }
+        let mut waiting: BTreeMap<String, (String, VecDeque<_>)> = waiting
             .into_iter()
-            .map(|(payer, mut runs)| {
+            .map(|(group, (payer, mut runs))| {
                 runs.sort();
-                (payer, runs.into())
+                (group, (payer, runs.into()))
             })
             .collect();
         let mut grants = Vec::new();
@@ -2756,28 +2904,39 @@ impl SystemState {
         loop {
             let next = waiting
                 .iter()
-                .filter(|(payer, _)| !passed.contains(*payer))
-                .filter_map(|(payer, queue)| {
+                .filter(|(group, _)| !passed.contains(*group))
+                .filter_map(|(group, (payer, queue))| {
                     let served = self.compute.run_served.get(payer).copied().unwrap_or(0);
-                    Some((served, queue.front()?.0, payer.clone()))
+                    Some((served, queue.front()?.0, group.clone()))
                 })
                 .min();
-            let Some((_, _, payer)) = next else { break };
-            let Some((_, app, run, fuel, pool)) =
-                waiting.get_mut(&payer).and_then(VecDeque::pop_front)
-            else {
+            let Some((_, _, group)) = next else { break };
+            let Some((payer, queue)) = waiting.get_mut(&group) else {
                 break;
             };
-            // A full pool stays full for this pass: the run waits, the payer's next may go.
+            let payer = payer.clone();
+            let Some((_, app, run, fuel, pool)) = queue.pop_front() else {
+                break;
+            };
+            // A full pool stays full for this pass: the run waits, the group's next may go.
             let used = granted_in.entry(pool.clone()).or_default();
             if *used >= self.pool_capacity(&pool) {
                 continue;
             }
-            let (max_runs, max_fuel, _) = self.payer_quotas(&payer);
-            let held = load.entry(payer.clone()).or_default();
-            if held.0 < max_runs && held.1.saturating_add(fuel) <= max_fuel {
-                held.0 += 1;
-                held.1 += fuel;
+            let Some(slot) = self.run_slot(&app, &run) else {
+                continue;
+            };
+            let limits = self.slot_limits(&app, slot);
+            let fits = limits.iter().all(|(key, (max_runs, max_fuel, _))| {
+                let held = load.get(key).copied().unwrap_or_default();
+                held.0 < *max_runs && held.1.saturating_add(fuel) <= *max_fuel
+            });
+            if fits {
+                for (key, _) in limits {
+                    let held = load.entry(key).or_default();
+                    held.0 += 1;
+                    held.1 += fuel;
+                }
                 *used += 1;
                 *self.compute.run_grants += 1;
                 let _prev = self
@@ -2786,7 +2945,7 @@ impl SystemState {
                     .insert(payer, *self.compute.run_grants);
                 grants.push((app, run));
             } else {
-                let _new = passed.insert(payer);
+                let _new = passed.insert(group);
             }
         }
         for (app, run) in grants {

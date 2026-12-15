@@ -104,7 +104,13 @@ fn the_file_quota_defaults_to_fifty_gigabytes_and_reads_from_old_state() {
 fn assert_totals_are_sums(s: &SystemState) {
     let mut sums = std::collections::BTreeMap::new();
     for (id, bytes) in &*s.apps.app_file_bytes {
-        let payer = s.quota_payer(&s.apps.records[id]);
+        let app = &s.apps.records[id];
+        let payer = s.quota_payer(app);
+        if let Some(customer) = s.customer_of(app) {
+            *sums
+                .entry(crate::usage::share_key(&payer, &customer))
+                .or_insert(0u64) += bytes;
+        }
         *sums.entry(payer).or_insert(0u64) += bytes;
     }
     assert_eq!(s.apps.payer_file_bytes, sums);
@@ -297,4 +303,67 @@ fn transferring_an_instance_keeps_its_runs_with_the_developer() {
         .unwrap();
     assert_eq!(m.state.compute.runs["inst"]["r"].payer, "dev");
     assert_eq!(m.state.compute.runs["own"]["r"].payer, "cust");
+}
+
+/// Instances `i1` and `i2` of one deployment owned by `dev`, in orgs `c1` and `c2`; the
+/// developer's pool holds 1000 bytes and each customer's own limit is 100.
+fn shared_pool() -> SystemMachine {
+    let mut m = machine_with_apps(1_000, &[("i1", Some("c1")), ("i2", Some("c2"))]);
+    for id in ["i1", "i2"] {
+        m.state.apps.records.get_mut(id).unwrap().deployment = Some("d".into());
+    }
+    let _prev = m.state.deployments.records.insert(
+        "d".into(),
+        serde_json::from_value(json!({
+            "id": "d", "name": "labs", "owner": { "org": "dev" }, "apps": {},
+            "createdBy": "alice", "createdAt": 0
+        }))
+        .unwrap(),
+    );
+    for (org, bytes) in [("dev", 1000), ("c1", 100), ("c2", 100)] {
+        let quotas = OrgQuotas {
+            max_file_bytes: Some(bytes),
+            ..OrgQuotas::default()
+        };
+        let _prev = m.state.fleet.org_quotas.insert(org.into(), quotas);
+    }
+    *m.state.cluster_version = Some(DEPLOYMENT_QUOTAS.into());
+    m
+}
+
+#[test]
+fn one_customer_filling_its_cap_leaves_the_rest_of_the_pool_to_the_others() {
+    let mut m = shared_pool();
+    let _ok = m.run_unproven(charge("i1", 100)).unwrap();
+    let refused = m.run_unproven(charge("i1", 1)).unwrap_err();
+    assert!(refused.is_quota(), "{refused}");
+    let _ok = m.run_unproven(charge("i2", 100)).unwrap();
+    assert_eq!(m.state.file_bytes("dev"), 200);
+    assert_totals_are_sums(&m.state);
+}
+
+#[test]
+fn the_developers_pool_still_bounds_its_customers_together() {
+    let mut m = shared_pool();
+    let quotas = OrgQuotas {
+        max_file_bytes: Some(150),
+        ..OrgQuotas::default()
+    };
+    let _prev = m.state.fleet.org_quotas.insert("dev".into(), quotas);
+    let _ok = m.run_unproven(charge("i1", 100)).unwrap();
+    let _ok = m.run_unproven(charge("i2", 50)).unwrap();
+    let refused = m.run_unproven(charge("i2", 1)).unwrap_err();
+    assert!(refused.is_quota(), "{refused}");
+}
+
+#[test]
+fn a_customers_override_sets_its_cap_in_the_pool() {
+    let mut m = shared_pool();
+    let quotas = OrgQuotas {
+        max_file_bytes: Some(300),
+        ..OrgQuotas::default()
+    };
+    let _prev = m.state.fleet.org_quotas.insert("c1".into(), quotas);
+    let _ok = m.run_unproven(charge("i1", 300)).unwrap();
+    assert_totals_are_sums(&m.state);
 }
