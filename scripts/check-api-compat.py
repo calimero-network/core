@@ -23,8 +23,8 @@ compat.yaml names a `baseline` and the version has not moved the major.
 
 A removal passes when `crates/node/api-deprecations.toml` allows it: a `[[deprecated]]`
 entry whose `remove_after` release is this tree's version or earlier and whose `date` is
-at least 90 days before the change, or a `[[cutover]]` entry naming it. Entries are read from both trees, so the change that removes a route
-may drop its entry. The policy: docs/src/content/docs/operate/compatibility.mdx.
+at least 90 days before the change, as the base tree has it, or a `[[cutover]]` entry naming
+it, read from either tree. A deprecation written or edited in the same change allows nothing. The policy: docs/src/content/docs/operate/compatibility.mdx.
 
     python3 scripts/check-api-compat.py                  # against the merge base with origin/master
     python3 scripts/check-api-compat.py --base HEAD^1    # CI: the PR's merge commit against its base

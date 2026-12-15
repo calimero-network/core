@@ -3,8 +3,8 @@
 #
 # `scripts/check-api-compat.py` (ci-checks' `Compatibility` job) compares the routes and JSON
 # field names of a change with the base it merges into, and fails one that removes either
-# unless an entry here allows it. Entries are read from both sides, so the change that removes
-# a route may drop its entry.
+# unless an entry here allows it. A [[deprecated]] entry counts only as the base has it, so one
+# written or edited in the same change allows nothing; [[cutover]] entries are read from both sides.
 #
 # [[deprecated]]: a route or field still served, with the RFC 9745 `Deprecation` header on a
 # route's answers (`build.rs` reads the routes for `api::deprecation`).
