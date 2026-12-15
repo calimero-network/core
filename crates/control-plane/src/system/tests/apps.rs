@@ -3354,3 +3354,66 @@ fn an_instance_invite_gives_nothing_once_its_creator_no_longer_manages_the_insta
     let _ok = m.run(redeem("inv_alice", "carol")).unwrap();
     assert!(m.state.apps.records["oa"].access.names("carol"));
 }
+
+/// `oa`, an instance of deployment `d` owned by org `dev`, holding 100 file bytes and a
+/// granted run, in a machine on cluster version `version`; the target `new` allows 10 bytes.
+fn moving_instance(version: &str) -> SystemMachine {
+    let (mut m, _alice, _bob) = moving();
+    let _prev = m
+        .state
+        .orgs
+        .records
+        .get_mut("new")
+        .unwrap()
+        .members
+        .insert("bob".into(), OrgRole::Member);
+    m.state.apps.records.get_mut("oa").unwrap().deployment = Some("d".into());
+    let _prev = m.state.deployments.records.insert(
+        "d".into(),
+        serde_json::from_value(json!({
+            "id": "d", "name": "labs", "owner": { "org": "dev" }, "apps": {},
+            "createdBy": "alice", "createdAt": 0
+        }))
+        .unwrap(),
+    );
+    *m.state.cluster_version = Some(version.into());
+    let ten = crate::system::OrgQuotas {
+        max_file_bytes: Some(10),
+        ..crate::system::OrgQuotas::default()
+    };
+    let _prev = m.state.fleet.org_quotas.insert("new".into(), ten);
+    m.state.set_app_file_bytes("oa", 100);
+    let payer = m.state.quota_payer(&m.state.apps.records["oa"]);
+    let _prev = m
+        .state
+        .compute
+        .runs
+        .insert("oa".into(), granted_run(&payer));
+    m
+}
+
+/// A move changes no payer of a deployment's instance: its bytes and runs stay with the
+/// developer, and the target's own quota does not judge it.
+#[test]
+fn moving_an_instance_leaves_its_bytes_and_runs_with_the_developer() {
+    let mut m = moving_instance("1.0.2");
+    let _ok = m
+        .run_unproven(move_app("oa", "new", "alice", false, Value::Null))
+        .unwrap();
+    let s = &m.state;
+    assert_eq!(s.apps.records["oa"].org.as_str(), "new");
+    assert_eq!((s.file_bytes("dev"), s.file_bytes("new")), (100, 0));
+    assert_eq!(s.compute.runs["oa"]["r"].payer, "dev");
+}
+
+/// Before the feature (or on a tenant that has not seen it yet) the target judges the move
+/// by its own quota: the stricter answer, never a looser one.
+#[test]
+fn without_the_feature_the_target_judges_an_instances_move() {
+    let mut m = moving_instance("1.0.1");
+    let e = m
+        .run_unproven(move_app("oa", "new", "alice", false, Value::Null))
+        .unwrap_err();
+    assert!(e.is_quota(), "{e}");
+    assert_eq!(m.state.apps.records["oa"].org.as_str(), "org");
+}

@@ -1506,13 +1506,7 @@ fn transfer_app(
     }
     state.forget_app_origins(&app_id);
     state.forget_operator_grants(&Grantee::App(app_id.clone()));
-    let payer = state.apps.records.get(&app_id).map(crate::usage::payer);
-    if let (Some(payer), Some(runs)) = (payer, state.compute.runs.get_mut(&app_id)) {
-        for slot in runs.values_mut() {
-            slot.payer.clone_from(&payer);
-        }
-        state.grant_runs();
-    }
+    state.repay_slots(&app_id);
     Ok(Value::Null)
 }
 
@@ -2344,8 +2338,7 @@ impl SystemState {
         // The target pays from here on: its quotas (its own override where it
         // has one) hold what the app holds. An instance of a deployment stays with the
         // deployment's owner, so a move changes no quota for it.
-        let stays_with_owner = app.deployment.is_some()
-            && self.cluster_brings(super::cluster_version::Feature::DeploymentQuotaPayer);
+        let stays_with_owner = self.owner_pays(app);
         let held = self.apps.app_file_bytes.get(app_id).copied().unwrap_or(0);
         if !stays_with_owner {
             let (max_runs, max_fuel, max_bytes) = self.payer_quotas(to_org);
@@ -2509,12 +2502,7 @@ impl SystemState {
             let _approval = o.pending_upgrades.remove(app_id);
         }
         self.set_app_file_bytes(app_id, held);
-        if let Some(slots) = self.compute.runs.get_mut(app_id) {
-            for slot in slots.values_mut() {
-                to_org.clone_into(&mut slot.payer);
-            }
-            self.grant_runs();
-        }
+        self.repay_slots(app_id);
         let mut revoked = 0usize;
         if let Some(team) = leaves_team.as_deref() {
             let from = from.as_str();

@@ -243,3 +243,58 @@ fn a_deployment_changing_hands_moves_its_instances_bytes_with_it() {
     assert_eq!(m.state.file_bytes("cust"), 10);
     assert_totals_are_sums(&m.state);
 }
+
+fn slot(payer: &str) -> crate::system::RunSlot {
+    crate::system::RunSlot {
+        payer: payer.into(),
+        fuel: 1,
+        seq: 1,
+        granted: true,
+        refused: false,
+        pool: String::new(),
+    }
+}
+
+#[test]
+fn transferring_an_instance_keeps_its_runs_with_the_developer() {
+    let mut m = deployment_machine(json!({ "org": "dev" }), DEPLOYMENT_QUOTAS);
+    let _ok = m.run_unproven(genesis(all(Authority::Owner))).unwrap();
+    let _ok = m.run_unproven(account("bob")).unwrap();
+    let _prev = m
+        .state
+        .orgs
+        .records
+        .get_mut("cust")
+        .unwrap()
+        .members
+        .insert("bob".into(), crate::types::OrgRole::Member);
+    for app in ["inst", "own"] {
+        let _prev = m
+            .state
+            .compute
+            .runs
+            .entry(app.into())
+            .or_default()
+            .insert("r".into(), slot("stale"));
+    }
+    let _ok = m
+        .run_unproven(SystemCmd::TransferApp {
+            app_id: "inst".into(),
+            to: "bob".into(),
+            actor: "alice".into(),
+            consent: serde_json::Value::Null,
+            org: None,
+        })
+        .unwrap();
+    let _ok = m
+        .run_unproven(SystemCmd::TransferApp {
+            app_id: "own".into(),
+            to: "bob".into(),
+            actor: "alice".into(),
+            consent: serde_json::Value::Null,
+            org: None,
+        })
+        .unwrap();
+    assert_eq!(m.state.compute.runs["inst"]["r"].payer, "dev");
+    assert_eq!(m.state.compute.runs["own"]["r"].payer, "cust");
+}

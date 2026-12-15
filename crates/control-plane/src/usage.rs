@@ -4,13 +4,13 @@
 
 use crate::types::AppRecord;
 
-/// Who an app's usage is billed to: its organization's id.
+/// The organization an app belongs to, in a payer's form: its id.
 #[must_use]
-pub fn payer(app: &AppRecord) -> String {
+pub fn app_org(app: &AppRecord) -> String {
     app.org.clone()
 }
 
-/// A deployment owner in [`payer`]'s form: an organization's id, or `account:{id}` (`:` is
+/// A deployment owner in [`app_org`]'s form: an organization's id, or `account:{id}` (`:` is
 /// not base64url, so it never collides with an organization's id).
 #[must_use]
 pub fn deployer_payer(owner: &crate::system::Deployer) -> String {

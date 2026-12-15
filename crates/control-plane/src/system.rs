@@ -2428,18 +2428,47 @@ impl SystemState {
             .filter(|n| n.role == NodeRole::Job)
     }
 
-    /// Who `app` counts against for the per-payer quotas: the owner of the deployment it was
-    /// created from once [`cluster_version::Feature::DeploymentQuotaPayer`] is logged, else
-    /// its organization ([`crate::usage::payer`]).
+    /// Whether `app`'s deployment owner, not its organization, pays its per-payer quotas.
+    #[must_use]
+    pub fn owner_pays(&self, app: &AppRecord) -> bool {
+        app.deployment.is_some()
+            && self.cluster_brings(cluster_version::Feature::DeploymentQuotaPayer)
+    }
+
+    /// Who `app` counts against for the per-payer quotas: its deployment's owner when
+    /// [`Self::owner_pays`], else its organization ([`crate::usage::app_org`]).
     #[must_use]
     pub fn quota_payer(&self, app: &AppRecord) -> String {
-        let owner = app
+        let deployment = app
             .deployment
             .as_ref()
-            .filter(|_| self.cluster_brings(cluster_version::Feature::DeploymentQuotaPayer))
-            .and_then(|d| self.deployments.records.get(d))
-            .map(|d| &d.owner);
-        owner.map_or_else(|| crate::usage::payer(app), crate::usage::deployer_payer)
+            .filter(|_| self.owner_pays(app))
+            .and_then(|d| self.deployments.records.get(d));
+        deployment.map_or_else(
+            || crate::usage::app_org(app),
+            |d| crate::usage::deployer_payer(&d.owner),
+        )
+    }
+
+    /// Counts the compute runs of `app_id` against its `quota_payer`, and grants what that frees.
+    fn repay_slots(&mut self, app_id: &str) {
+        if self.set_slot_payers(app_id) {
+            self.grant_runs();
+        }
+    }
+
+    /// Sets the payer of `app_id`'s run slots to its `quota_payer`: whether it has any.
+    fn set_slot_payers(&mut self, app_id: &str) -> bool {
+        let Some(payer) = self.apps.records.get(app_id).map(|a| self.quota_payer(a)) else {
+            return false;
+        };
+        let Some(slots) = self.compute.runs.get_mut(app_id) else {
+            return false;
+        };
+        for slot in slots.values_mut() {
+            slot.payer.clone_from(&payer);
+        }
+        true
     }
 
     /// Counts every app's file bytes and compute runs against `quota_payer` again, after
@@ -2453,22 +2482,9 @@ impl SystemState {
             }
         }
         let _old = self.apps.payer_file_bytes.replace(sums);
-        let payers: Vec<(AppId, String)> = self
-            .compute
-            .runs
-            .keys()
-            .filter_map(|id| Some((id.clone(), self.quota_payer(self.apps.records.get(id)?))))
-            .collect();
-        for (id, payer) in payers {
-            for slot in self
-                .compute
-                .runs
-                .get_mut(&id)
-                .into_iter()
-                .flat_map(BTreeMap::values_mut)
-            {
-                slot.payer.clone_from(&payer);
-            }
+        let apps: Vec<AppId> = self.compute.runs.keys().cloned().collect();
+        for id in &apps {
+            let _had = self.set_slot_payers(id);
         }
         self.grant_runs();
     }
@@ -6929,7 +6945,7 @@ pub enum SystemCmd {
         delta: i64,
     },
     /// Queues a compute run of `app` and grants what the job nodes and quotas allow; a queued run
-    /// answers its state. `payer` is the app's ([`crate::usage::payer`]).
+    /// answers its state. `payer` is the app's ([`SystemState::quota_payer`]).
     AcquireRun {
         app: AppId,
         run: String,

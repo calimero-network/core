@@ -57,10 +57,8 @@ pub enum Feature {
     /// A page session's idempotency key (`page:`) takes the retention class of the key it wraps,
     /// for an entry the leader marked (`CallEntry::page_key`): an older node gives it its own.
     PageKeyRetention,
-    /// An instance of a deployment counts against the deployment owner's per-payer quotas
-    /// (file bytes, concurrent runs, compute fuel), not its own organization's
-    /// (`SystemState::quota_payer`). An apply rule, judged at the entry's position; no
-    /// command is refused for it.
+    /// A deployment's instances count against its owner's per-payer quotas, not their
+    /// organization's (`SystemState::quota_payer`). An apply rule; nothing is refused.
     DeploymentQuotaPayer,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]

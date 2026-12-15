@@ -3044,6 +3044,63 @@ fn an_app_moved_to_a_deleted_organization_is_removed_on_root() {
     );
 }
 
+/// Root's half of a move leaves a deployment instance's bytes and runs with the developer,
+/// and moves a direct app's to the target.
+#[test]
+fn root_keeps_a_moved_instances_runs_with_the_developer() {
+    let (mut root, mut tenant) = root_and_acme_tenant();
+    tenant.apps.records.get_mut("notes").unwrap().deployment = Some("d".into());
+    let _prev = root.state.deployments.records.insert(
+        "d".into(),
+        serde_json::from_value(json!({
+            "id": "d", "name": "labs", "owner": { "org": "dev" }, "apps": {},
+            "createdBy": "alice", "createdAt": 0
+        }))
+        .unwrap(),
+    );
+    *root.state.cluster_version = Some("1.0.2".into());
+    let mirror = |root: &mut SystemMachine, tenant: &SystemState, base, through| {
+        let records = super::tenant_sync::mirror_diff("acme", &root.state, tenant);
+        root.run_unproven(SystemCmd::MirrorTenant {
+            org: "acme".into(),
+            group: root.state.tenant_groups["acme"],
+            base,
+            through,
+            records,
+        })
+        .unwrap()
+    };
+    let _ok = mirror(&mut root, &tenant, 0, 9);
+    root.state.set_app_file_bytes("notes", 100);
+    let slot = crate::system::RunSlot {
+        payer: "dev".into(),
+        fuel: 1,
+        seq: 1,
+        granted: true,
+        refused: false,
+        pool: String::new(),
+    };
+    let _prev = root
+        .state
+        .compute
+        .runs
+        .entry("notes".into())
+        .or_default()
+        .insert("r".into(), slot);
+
+    let acme = root.state.orgs.records["acme"].clone();
+    let _prev = root.state.orgs.records.insert("other".into(), acme);
+    root.state.orgs.records.get_mut("other").unwrap().org_id = "other".into();
+    super::orgs::bind_tenant_group(&mut root.state, "other");
+    let _gone = tenant.apps.records.remove("notes");
+    let _prev = tenant.apps.moved_out.insert("notes".into(), "other".into());
+    let _ok = mirror(&mut root, &tenant, 9, 12);
+    let s = &root.state;
+    assert_eq!(s.apps.records["notes"].org.as_str(), "other");
+    assert_eq!((s.file_bytes("dev"), s.file_bytes("other")), (100, 0));
+    assert_eq!(s.compute.runs["notes"]["r"].payer, "dev");
+}
+
 /// Creating and deleting organizations in a loop keeps no more tenant groups
 /// alive than the owner's quota: a deleted organization counts against
 /// `maxOrgsPerAccount` for `DELETED_ORG_HOLD_SECS`, while every node drops its

@@ -1365,3 +1365,77 @@ fn without_the_feature_a_run_counts_against_the_customer_org() {
     m.run(acquire_as("b1", "r2", "y")).unwrap();
     assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("b1", "r2")]));
 }
+
+#[test]
+fn a_customer_with_no_runs_of_its_own_still_runs_its_instances_for_the_developer() {
+    let mut m = deployment_runs("1.0.2");
+    set_org(&mut m, "x", runs_cap(0));
+    m.run(acquire_as("a1", "r1", "dev")).unwrap();
+    assert_eq!(granted(&m), pairs(&[("a1", "r1")]));
+    // Its own apps still count against it.
+    m.run(acquire("a3", "r3", 1)).unwrap();
+    assert_eq!(granted(&m), pairs(&[("a1", "r1")]));
+}
+
+fn replicas(m: &mut SystemMachine, n: u64) {
+    for id in 1..=n {
+        m.run_authorized(SystemCmd::RegisterNode {
+            node: serde_json::from_value(
+                json!({ "id": id, "addr": format!("http://n{id}"), "role": "replica" }),
+            )
+            .unwrap(),
+            proof: serde_json::Value::Null,
+        })
+        .unwrap();
+    }
+}
+
+fn log_version(
+    m: &mut SystemMachine,
+    version: &str,
+    nodes: u64,
+) -> Result<serde_json::Value, Rejection> {
+    m.run_authorized(SystemCmd::SetClusterVersion {
+        version: version.into(),
+        nodes: (1..=nodes).map(|id| (id, version.to_owned())).collect(),
+    })
+}
+
+#[test]
+fn logging_the_version_counts_held_runs_against_the_developer() {
+    let mut m = deployment_runs("1.0.1");
+    replicas(&mut m, 4);
+    m.run(acquire_as("a1", "r1", "x")).unwrap();
+    m.run(acquire_as("b1", "r2", "y")).unwrap();
+    assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("b1", "r2")]));
+
+    let _ok = log_version(&mut m, "1.0.2", 4).unwrap();
+    assert_eq!(m.state.compute.runs["a1"]["r1"].payer, "dev");
+    assert_eq!(m.state.compute.runs["b1"]["r2"].payer, "dev");
+    // Granted runs stay, and the developer's cap now holds the next one back.
+    assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("b1", "r2")]));
+    m.run(acquire_as("a1", "r3", "dev")).unwrap();
+    assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("b1", "r2")]));
+    m.run(release("a1", "r1")).unwrap();
+    m.run(release("b1", "r2")).unwrap();
+    assert_eq!(granted(&m), pairs(&[("a1", "r3")]));
+}
+
+/// A version logged after the feature is on counts nothing again.
+#[test]
+fn a_later_version_leaves_the_counts_as_they_are() {
+    let mut m = deployment_runs("1.0.1");
+    replicas(&mut m, 4);
+    let _ok = log_version(&mut m, "1.0.2", 4).unwrap();
+    m.run(acquire_as("a1", "r1", "dev")).unwrap();
+    m.state
+        .compute
+        .runs
+        .get_mut("a1")
+        .unwrap()
+        .get_mut("r1")
+        .unwrap()
+        .payer = "marked".into();
+    let _ok = log_version(&mut m, "1.0.3", 4).unwrap();
+    assert_eq!(m.state.compute.runs["a1"]["r1"].payer, "marked");
+}

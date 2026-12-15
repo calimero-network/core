@@ -879,7 +879,7 @@ async fn runs_that_meet_on_a_job_node_all_complete_without_a_lost_attempt() {
 async fn a_slot_whose_run_is_not_active_is_released() {
     let rig = Rig::start(&[JOB_A]).await;
     let leader = rig.leader();
-    let payer = leader.sys(|s| calimero_node::usage::payer(&s.apps.records[&rig.app]));
+    let payer = leader.sys(|s| s.quota_payer(&s.apps.records[&rig.app]));
     let _ok = leader
         .sys_write(&calimero_node::system::SystemCmd::AcquireRun {
             app: rig.app.clone(),
