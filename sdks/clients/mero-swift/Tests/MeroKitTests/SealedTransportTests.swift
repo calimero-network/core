@@ -319,7 +319,7 @@ final class SealedTransportTests: XCTestCase {
     func testResendsTheSameHandshakeWithTheCookieTheNodeSent() async throws {
         let node = SealedStandInNode { _ in .ok() }
         let seen = recordHandshakes(node) { n in
-            n == 0 ? self.busy(cookie: validCookie) : nil
+            n == 0 ? self.busy(cookie: self.validCookie) : nil
         }
         let (_, response) = try await transport(node).data(for: request("/admin-api/health"))
         XCTAssertEqual(response.statusCode, 200)
@@ -334,7 +334,7 @@ final class SealedTransportTests: XCTestCase {
         let node = SealedStandInNode { _ in .ok() }
         let seen = recordHandshakes(node) { n in
             switch n {
-            case 0: return self.busy(cookie: validCookie)
+            case 0: return self.busy(cookie: self.validCookie)
             case 1: return self.busy(cookie: "2." + String(repeating: "b", count: 64))
             default: return nil
             }
