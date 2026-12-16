@@ -39,6 +39,22 @@ import { callWithBody, type BodyData, type CallBodyOptions, type MethodResult } 
 import { viewStream, type StreamedView, type ViewStreamOptions } from './view-stream.js';
 import { signRecovery } from './recovery-key.js';
 import { Updates } from './updates.js';
+import {
+  ACCOUNT_PAGE_STORAGE_KEY,
+  accountPageReturn,
+  forgetSealKey,
+  holdSealKey,
+  newSealKey,
+  openAccountPageBox,
+  readOpened,
+  sealKeyFor,
+  withoutAccountPageReturn,
+  type AccountPageRequest,
+  type AccountPageReturn,
+  type AccountPageStarted,
+  type OpenAccountPageOptions,
+  type StoredAccountPage,
+} from './account-page.js';
 import { ViewWatches, type WatchHandle, type WatchHost, type WatchViewOptions } from './watches.js';
 import { allPages, pageParams, type PageOptions } from './paging.js';
 import { verifyAppCluster, type AttestedCluster } from './receipts.js';
@@ -1009,6 +1025,121 @@ export class CalimeroClient {
     }
     navigate(started.url);
     return started;
+  }
+
+  /**
+   * Send the person to the node's account page to sign up or sign in
+   * ([The account page](https://calimero-network.github.io/core/protocol/consent-page/#the-account-page)):
+   * the passkey is made and used there, on the node's own origin, so it is the
+   * account's and also approves on the consent page; a passkey made on the
+   * app's own page never does. Needs a holder ({@link CalimeroClientOptions.holder}):
+   * the session is bound to it. A fresh one-time seal key is made, the
+   * request (`POST /account/requests`, `deployments.accountPageCreate`) names
+   * it and the holder's key, and the page is opened with `navigate` (by
+   * default `window.location.assign`; a popup: `url => window.open(url)`).
+   * The request id and the seal key are kept in this tab (`sessionStorage`,
+   * and memory for a popup's return) for {@link finishAccountPage}. A node
+   * without the page answers `404` (`NotFound`): fall back to signing in
+   * here. Answers the node's answer.
+   */
+  async openAccountPage(
+    request: AccountPageRequest,
+    navigateOrOptions: ((url: string) => void) | OpenAccountPageOptions = {},
+  ): Promise<AccountPageStarted> {
+    const options = typeof navigateOrOptions === 'function' ? { navigate: navigateOrOptions } : navigateOrOptions;
+    const holder = this.transport.holder;
+    if (!holder) throw new Error('the account page binds the session to a holder key; give the client a `holder`');
+    const navigate =
+      options.navigate ??
+      ((url: string) => {
+        const w = (globalThis as { window?: { location: { assign(url: string): void } } }).window;
+        if (!w) throw new Error('no window to open the account page in; pass `navigate`');
+        w.location.assign(url);
+      });
+    const seal = await newSealKey();
+    const started = await this.deployments.accountPageCreate({
+      ...request,
+      holderKey: await holder.publicKey(),
+      sealKey: seal.publicKey,
+    });
+    // Opened in this app's window (or its pop-up): only a web page is ever navigated to.
+    if (!isWebUrl(started.url)) {
+      throw new CalimeroError(200, 'ACCOUNT_PAGE_BAD_URL', 'the account page URL is not an http(s) URL', {
+        requestId: started.requestId,
+      });
+    }
+    holdSealKey(started.requestId, seal.privateKey);
+    try {
+      const stored: StoredAccountPage = {
+        requestId: started.requestId,
+        sealKey: await crypto.subtle.exportKey('jwk', seal.privateKey),
+      };
+      consentStorage()?.setItem(ACCOUNT_PAGE_STORAGE_KEY, JSON.stringify(stored));
+    } catch {
+      // No storage here: a redirect cannot come back to this request; a popup still can.
+    }
+    navigate(started.url);
+    return started;
+  }
+
+  /**
+   * On the page the account page sent the person back to
+   * (`returnTo#state=…&box=…`, or `&cancelled=1`): open the sealed session
+   * with the seal key {@link openAccountPage} kept, and use it, as `signUp`
+   * does. `null` when the URL carries no return. With the default `href`
+   * (`location.href`) the fragment is then removed with `history.replaceState`.
+   *
+   * Throws `CalimeroError`:
+   * - `ACCOUNT_PAGE_NOT_STARTED`: the URL names a request this tab did not start;
+   * - `ACCOUNT_PAGE_UNREADABLE`: the box does not open with this tab's key for
+   *   that request, or is not a session this client reads. Do not act on it.
+   */
+  async finishAccountPage(options: { href?: string } = {}): Promise<AccountPageReturn | null> {
+    const g = globalThis as {
+      location?: { href: string };
+      history?: { state: unknown; replaceState(state: unknown, unused: string, url?: string): void };
+    };
+    const href = options.href ?? g.location?.href;
+    if (href === undefined) throw new Error('no page to read the account page return from; pass `href`');
+    const returned = accountPageReturn(href);
+    if (!returned) return null;
+    if (options.href === undefined && g.history) g.history.replaceState(g.history.state, '', withoutAccountPageReturn(href));
+    let stored: StoredAccountPage | undefined;
+    try {
+      const raw = consentStorage()?.getItem(ACCOUNT_PAGE_STORAGE_KEY);
+      stored = raw ? (JSON.parse(raw) as StoredAccountPage) : undefined;
+    } catch {
+      stored = undefined;
+    }
+    const { requestId } = returned;
+    const key = await sealKeyFor(requestId, stored);
+    if (!key) {
+      throw new CalimeroError(200, 'ACCOUNT_PAGE_NOT_STARTED', 'this page started no such account request', { requestId });
+    }
+    const forget = () => {
+      forgetSealKey(requestId);
+      try {
+        if (stored?.requestId === requestId) consentStorage()?.removeItem(ACCOUNT_PAGE_STORAGE_KEY);
+      } catch {
+        // Nothing kept.
+      }
+    };
+    if ('cancelled' in returned) {
+      forget();
+      return { status: 'cancelled', requestId };
+    }
+    let opened: Extract<AccountPageReturn, { status: 'signedIn' }>;
+    try {
+      opened = readOpened(await openAccountPageBox(key, requestId, returned.box));
+    } catch (e) {
+      throw new CalimeroError(200, 'ACCOUNT_PAGE_UNREADABLE', 'the account page answer does not open with this page\'s key', {
+        requestId,
+        reason: e instanceof Error ? e.message : String(e),
+      });
+    }
+    forget();
+    this.useSession(opened.session);
+    return opened;
   }
 
   /**
