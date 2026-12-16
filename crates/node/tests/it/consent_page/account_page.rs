@@ -11,14 +11,14 @@ use harness::ops_signed;
 
 /// The app's two keys: the non-extractable holder key its session is bound to, and the
 /// one-time key the answer is sealed to.
-struct AppKeys {
+struct HandoffKeys {
     holder: ring::signature::EcdsaKeyPair,
     holder_public: String,
     seal: Option<agreement::EphemeralPrivateKey>,
     seal_public: String,
 }
 
-impl AppKeys {
+impl HandoffKeys {
     fn new() -> Self {
         use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
         let rng = ring::rand::SystemRandom::new();
@@ -96,7 +96,7 @@ fn now() -> u64 {
 )]
 async fn request(
     c: &Cluster,
-    keys: &AppKeys,
+    keys: &HandoffKeys,
     back: &str,
     mode: &str,
     extra: Value,
@@ -258,7 +258,7 @@ async fn a_passkey_made_on_the_account_page_approves_on_the_consent_page() {
         .await
         .unwrap();
 
-    let mut keys = AppKeys::new();
+    let mut keys = HandoffKeys::new();
     let made = request(&c, &keys, &back, "signUp", json!({ "name": "carol" }))
         .await
         .unwrap();
@@ -289,7 +289,7 @@ async fn a_passkey_made_on_the_account_page_approves_on_the_consent_page() {
     );
 
     // Sealed to the app's key: another key does not open it, the app's does.
-    let mut other = AppKeys::new();
+    let mut other = HandoffKeys::new();
     assert_eq!(other.open(redirect), None, "another key opens nothing");
     let opened = keys.open(redirect).expect("the app's key opens it");
     assert_eq!(opened["v"], 1, "{opened}");
@@ -319,7 +319,7 @@ async fn a_passkey_made_on_the_account_page_approves_on_the_consent_page() {
 
     // The refresh token is the holder key's: another key's proof does not refresh it.
     let token = session.refresh_token.clone();
-    let thief = AppKeys::new();
+    let thief = HandoffKeys::new();
     let e = post(
         &c.client(2),
         "auth/refresh",
@@ -375,7 +375,7 @@ async fn a_passkey_made_on_the_account_page_approves_on_the_consent_page() {
     assert!(result["outcome"]["appId"].is_string(), "{result}");
 
     // The same passkey signs in on the account page, and on the app's own page.
-    let mut keys = AppKeys::new();
+    let mut keys = HandoffKeys::new();
     let made = request(&c, &keys, &back, "signIn", json!({}))
         .await
         .unwrap();
@@ -411,7 +411,7 @@ async fn a_passkey_made_on_the_account_page_approves_on_the_consent_page() {
             .contains("account page"),
         "says what to do: {refused}"
     );
-    let keys = AppKeys::new();
+    let keys = HandoffKeys::new();
     let made = request(&c, &keys, &back, "signIn", json!({}))
         .await
         .unwrap();
@@ -427,7 +427,7 @@ async fn a_passkey_made_on_the_account_page_approves_on_the_consent_page() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_account_request_is_held_to_the_packages_own_origins() {
     let (c, alice, _alice_pk, app_origin, back) = served().await;
-    let keys = AppKeys::new();
+    let keys = HandoffKeys::new();
     let code = |e: calimero_client::Error| e.code().map(str::to_owned).unwrap_or_default();
     for bad in [
         "https://evil.example/".to_owned(),
@@ -600,7 +600,7 @@ async fn the_account_page_follows_the_sign_up_policy() {
     })
     .await;
     let (c, _alice, _pk, _app_origin, back) = publish(c).await;
-    let keys = AppKeys::new();
+    let keys = HandoffKeys::new();
     let e = request(&c, &keys, &back, "signUp", json!({}))
         .await
         .unwrap_err();
@@ -619,7 +619,7 @@ async fn the_account_page_follows_the_sign_up_policy() {
     let ops = c.client(0);
     ops.use_api_key("ops-secret").await;
     let _i = invite(&ops, "sup_carol_00000000000").await;
-    let mut keys = AppKeys::new();
+    let mut keys = HandoffKeys::new();
     let made = request(
         &c,
         &keys,
@@ -640,7 +640,7 @@ async fn the_account_page_follows_the_sign_up_policy() {
     // The invite is spent: another request with it is refused.
     let e = request(
         &c,
-        &AppKeys::new(),
+        &HandoffKeys::new(),
         &back,
         "signUp",
         json!({ "invite": "sup_carol_00000000000" }),
