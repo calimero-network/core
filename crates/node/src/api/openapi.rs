@@ -3400,6 +3400,11 @@ fn operations() -> Vec<Op> {
             .json::<super::InstallBody>("{ package: string, version: string }")
             .ok("#PackageInstalled")
             .errors(&[(400, "BAD_BUNDLE"), (400, "COMPUTE_ABI_MISMATCH"), (400, "PUBLIC_VIEW_NEEDS_EGRESS"), (400, "UNSUPPORTED_BUNDLE"), (413, "TOO_LARGE"), (422, "COMPILE_TIMEOUT"), (429, "TOO_MANY_COMPILES"), (503, "BUSY")]),
+        get("/ops/packages/{package}", "ops_package_get", Ops, "One package the operator installed")
+            .about("The releases the operator installed, oldest first and `limit` at a time, each with its `.mpk` digest, service bundles, outbound prefixes and installer, in the shape `GET /packages/{package}` answers an account; `404` when the operator installed none of it.")
+            .query::<super::PageQuery>(PAGE)
+            .ok("#Package")
+            .errors(&[(404, "NOT_FOUND")]),
         delete("/ops/packages/{package}", "ops_package_uninstall", Ops, "Uninstall what the operator installed").ok("#Uninstalled"),
         delete("/ops/packages/{package}/{version}", "ops_package_version_uninstall", Ops, "Uninstall one operator-installed version").ok("#Uninstalled"),
         get("/ops/quotas", "ops_quotas_get", Ops, "The quotas")

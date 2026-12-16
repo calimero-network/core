@@ -352,6 +352,24 @@ class OpsFacade internal constructor(
         api(null, operator, emptySet()).ops.opsOutbound(opsOutboundRequest = OpsOutboundRequest(`package` = `package`, prefixes = prefixes, replace = replace))
 
     /**
+     * One package the operator installed
+     *
+     * The releases the operator installed, oldest first and `limit` at a time, each with its `.mpk` digest, service bundles, outbound prefixes and installer, in the shape `GET /packages/{package}` answers an account; `404` when the operator installed none of it.
+     *
+     * **Who:** the ops token.
+     *
+     * `GET /ops/packages/{package}` (`ops_package_get`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun packageGet(
+        `package`: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): Package =
+        api(null, null, emptySet()).ops.opsPackageGet(`package` = `package`, cursor = cursor, limit = limit)
+
+    /**
      * Install a release from the registry as the operator
      *
      * **Who:** the ops token.

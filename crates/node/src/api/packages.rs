@@ -584,6 +584,32 @@ async fn ops_package_list(
     Ok(Json(PackageList { items, next }))
 }
 
+/// A page of one package's releases the operator installed, as [`package_get`] answers an
+/// account: an older release the operator pins is listed with what it declares.
+async fn ops_package_get(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(package): Path<String>,
+    Query(q): Query<PageQuery>,
+) -> ApiResult<Json<PackageVersions>> {
+    let (limit, after) = (q.limit()?, q.after()?);
+    operator(&node, &headers)?;
+    node.sys_fresh().await;
+    let who = crate::system::OPERATOR;
+    node.sys(|s| {
+        package_versions(
+            s,
+            s.package_used(&package, who, false)?,
+            who,
+            false,
+            after.as_deref(),
+            limit,
+        )
+    })
+    .map(Json)
+    .ok_or_else(|| ApiError::not_found("no such package"))
+}
+
 /// The operator uninstalls a package it installed.
 async fn ops_package_uninstall(
     State(node): State<Arc<Node>>,
@@ -754,7 +780,10 @@ pub(super) fn routes() -> Router<Arc<Node>> {
             post(ops_package_upload).get(ops_package_list),
         )
         .route("/ops/packages/install", post(ops_package_install))
-        .route("/ops/packages/{package}", delete(ops_package_uninstall))
+        .route(
+            "/ops/packages/{package}",
+            get(ops_package_get).delete(ops_package_uninstall),
+        )
         .route(
             "/ops/packages/{package}/{version}",
             delete(ops_package_version_uninstall),

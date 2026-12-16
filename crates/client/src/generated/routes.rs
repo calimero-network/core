@@ -2373,6 +2373,28 @@ impl Ops<'_> {
         route::json(self.client.transport(), req, None, operator, false).await
     }
 
+    /// One package the operator installed.
+    ///
+    /// `GET /ops/packages/{package}` (`ops_package_get`). Who: the ops token.
+    pub async fn package_get(
+        self,
+        package: &str,
+        cursor: Option<&str>,
+        limit: Option<u64>,
+    ) -> Result<Package> {
+        let mut req = Request::new(
+            Method::GET,
+            format!("ops/packages/{}", route::segment(package)),
+        );
+        if let Some(v) = cursor {
+            req = req.query("cursor", v);
+        }
+        if let Some(v) = limit {
+            req = req.query("limit", v.to_string());
+        }
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
     /// Install a release from the registry as the operator.
     ///
     /// `POST /ops/packages/install` (`ops_package_install`). Who: the ops token.

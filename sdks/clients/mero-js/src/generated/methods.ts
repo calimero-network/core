@@ -1131,6 +1131,13 @@ export function createRoutes(api: RouteClient) {
       outbound: (args: operations['ops_outbound']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['ops_outbound']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/ops/outbound","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_outbound']['responses'][200]['content']['application/json']>,
       /**
+       * One package the operator installed.
+       *
+       * `GET /ops/packages/{package}` (`ops_package_get`). **Who:** the ops token.
+       */
+      packageGet: (args: operations['ops_package_get']['parameters']['path'] & NonNullable<operations['ops_package_get']['parameters']['query']>, options?: MethodOptions): Promise<operations['ops_package_get']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/packages/{package}","pathParams":["package"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_package_get']['responses'][200]['content']['application/json']>,
+      /**
        * Install a release from the registry as the operator.
        *
        * `POST /ops/packages/install` (`ops_package_install`). **Who:** the ops token.

@@ -127,6 +127,7 @@ from .openapi.api.ops import ops_org_upgrade as _ops_org_upgrade
 from .openapi.api.ops import ops_org_upgrade_status as _ops_org_upgrade_status
 from .openapi.api.ops import ops_orgs as _ops_orgs
 from .openapi.api.ops import ops_outbound as _ops_outbound
+from .openapi.api.ops import ops_package_get as _ops_package_get
 from .openapi.api.ops import ops_package_install as _ops_package_install
 from .openapi.api.ops import ops_package_list as _ops_package_list
 from .openapi.api.ops import ops_package_uninstall as _ops_package_uninstall
@@ -3398,6 +3399,12 @@ _OPS_ORGS = Operation(
 _OPS_OUTBOUND = Operation(
     _ops_outbound, "ops_outbound", body=OpsOutboundBody, answer="json", operator=True
 )
+_OPS_PACKAGE_GET = Operation(
+    _ops_package_get,
+    "ops_package_get",
+    body="none",
+    answer="json",
+)
 _OPS_PACKAGE_INSTALL = Operation(
     _ops_package_install,
     "ops_package_install",
@@ -3974,6 +3981,24 @@ class Ops(Group):
             {},
             {"package": package, "prefixes": prefixes, "replace": replace},
             operator_proof=operator_proof,
+        )
+
+    def package_get(self, *, package, cursor=UNSET, limit=UNSET):
+        """One package the operator installed (`GET /ops/packages/{package}`, `ops_package_get`).
+
+        The releases the operator installed, oldest first and `limit` at a time, each with its `.mpk` digest, service bundles, outbound prefixes and installer, in the shape `GET /packages/{package}` answers an account; `404` when the operator installed none of it.
+
+        **Who:** the ops token.
+
+        Args:
+            package: path
+            cursor: query
+            limit: query
+
+        Returns: Package
+        """
+        return self._run(
+            _OPS_PACKAGE_GET, (package,), {"cursor": cursor, "limit": limit}, None
         )
 
     def package_install(self, *, package, version):

@@ -74,6 +74,7 @@ import com.calimero.mero.api.models.OpsStatus
 import com.calimero.mero.api.models.OpsUpgradeRequest
 import com.calimero.mero.api.models.OrgUpgradeBody
 import com.calimero.mero.api.models.OutboundApproved
+import com.calimero.mero.api.models.Package
 import com.calimero.mero.api.models.PackageInstalled
 import com.calimero.mero.api.models.PackageList
 import com.calimero.mero.api.models.Placement
@@ -1575,6 +1576,93 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
         return RequestConfig(
             method = RequestMethod.POST,
             path = "/ops/outbound",
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /ops/packages/{package}
+     * One package the operator installed
+     * The releases the operator installed, oldest first and &#x60;limit&#x60; at a time, each with its &#x60;.mpk&#x60; digest, service bundles, outbound prefixes and installer, in the shape &#x60;GET /packages/{package}&#x60; answers an account; &#x60;404&#x60; when the operator installed none of it.  **Who:** the ops token.
+     * @param `package` 
+     * @param cursor  (optional)
+     * @param limit  (optional)
+     * @return Package
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun opsPackageGet(`package`: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : Package = withContext(Dispatchers.IO) {
+        val localVarResponse = opsPackageGetWithHttpInfo(`package` = `package`, cursor = cursor, limit = limit)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as Package
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /ops/packages/{package}
+     * One package the operator installed
+     * The releases the operator installed, oldest first and &#x60;limit&#x60; at a time, each with its &#x60;.mpk&#x60; digest, service bundles, outbound prefixes and installer, in the shape &#x60;GET /packages/{package}&#x60; answers an account; &#x60;404&#x60; when the operator installed none of it.  **Who:** the ops token.
+     * @param `package` 
+     * @param cursor  (optional)
+     * @param limit  (optional)
+     * @return ApiResponse<Package?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun opsPackageGetWithHttpInfo(`package`: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<Package?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsPackageGetRequestConfig(`package` = `package`, cursor = cursor, limit = limit)
+
+        return@withContext request<Unit, Package>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation opsPackageGet
+     *
+     * @param `package` 
+     * @param cursor  (optional)
+     * @param limit  (optional)
+     * @return RequestConfig
+     */
+    fun opsPackageGetRequestConfig(`package`: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/ops/packages/{package}".replace("{"+"package"+"}", encodeURIComponent(`package`.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,
