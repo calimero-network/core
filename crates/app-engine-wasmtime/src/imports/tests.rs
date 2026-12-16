@@ -22,6 +22,10 @@ fn the_compute_world_allows_job_files_and_wasi_but_no_state_or_http() {
     assert!(allowed(World::Compute, "calimero:app/files@1.1.0"));
     assert!(allowed(World::Compute, "wasi:random/random@0.2.12"));
     assert!(allowed(World::Compute, "wasi:cli/stdin@0.2.9"));
+    assert!(allowed(
+        World::Compute,
+        "wasi:sockets/ip-name-lookup@0.2.12"
+    ));
     assert!(!allowed(World::Compute, "calimero:app/job@1.2.0"));
     assert!(!allowed(World::Compute, "calimero:app/job@2.0.0"));
     for import in [
@@ -49,6 +53,8 @@ fn imports_match_the_lists_with_older_patches_only() {
         "wasi:cli/stdin@0.2.0",
         "wasi:http/types@0.2.10",
         "wasi:random/insecure-seed@0.2.9",
+        "wasi:sockets/tcp@0.2.12",
+        "wasi:sockets/tcp@0.2.9",
     ] {
         assert!(allowed(World::App, accepted), "{accepted}");
     }
@@ -69,8 +75,7 @@ fn imports_match_the_lists_with_older_patches_only() {
         "wasi:cli/stdin@0.2.13",
         "wasi:cli/stdin@0.3.0",
         "wasi:cli/stdin",
-        "wasi:sockets/tcp@0.2.12",
-        "wasi:sockets/tcp@0.2.9",
+        "wasi:sockets/tcp@0.2.13",
         "wasi:random/insecure@0.2.12",
     ] {
         assert!(!allowed(World::App, refused), "{refused}");

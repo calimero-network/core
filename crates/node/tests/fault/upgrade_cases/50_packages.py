@@ -594,3 +594,8 @@ not_covered("Packages", "Origins a release's page may connect to (`frontend.conn
 not_covered("Packages", "One compile running or waiting per account at install and raw bundle upload (`429 TOO_MANY_COMPILES`)",
             "a node-local admission limit that stores nothing and logs nothing, so a roll carries no data of it to read "
             "back; `tests/it/slow_compile.rs`'s `one_account_filling_the_compile_queue_leaves_room_for_another` covers it")
+
+not_covered("Packages", "A release whose component imports `wasi:sockets` installs, and every socket call it makes is refused",
+            "which imports a component may have is decided by the engine at install and stores nothing beyond the "
+            "release the suite's packages already carry, so a roll has no new data of it to read back; the engine test "
+            "`a_component_importing_sockets_installs_and_every_socket_call_is_refused` covers it")

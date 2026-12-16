@@ -90,6 +90,21 @@ impl Wit {
         &self.resolve.interfaces[*id].functions
     }
 
+    /// Every interface of the vendored package `namespace:name` (`wasi:sockets`), qualified.
+    pub fn package_interfaces(&self, namespace: &str, name: &str) -> BTreeSet<String> {
+        let (_, package) = self
+            .resolve
+            .packages
+            .iter()
+            .find(|(_, p)| p.name.namespace == namespace && p.name.name == name)
+            .unwrap_or_else(|| panic!("no package {namespace}:{name} in the wit directory"));
+        package
+            .interfaces
+            .values()
+            .map(|id| self.qualified(*id))
+            .collect()
+    }
+
     /// `namespace:package/interface@version`, the spelling of the allow-lists.
     fn qualified(&self, id: InterfaceId) -> String {
         let interface = &self.resolve.interfaces[id];

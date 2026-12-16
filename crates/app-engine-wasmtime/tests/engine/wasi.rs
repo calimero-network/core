@@ -37,6 +37,22 @@ fn stubbed_imports_refuse() {
     assert_ok(&fx.call(&app, "preopens", b""));
 }
 
+/// A component whose code can reach for the network (a dependency's socket or lookup) installs,
+/// and every attempt is refused before the host opens a socket: TCP and UDP fail
+/// `PermissionDenied` when the socket is created, and a name lookup fails. The guest answers
+/// `Opened` (an `AppError`) for a socket that opened.
+#[test]
+fn a_component_importing_sockets_installs_and_every_socket_call_is_refused() {
+    let fx = Fixture::new();
+    let app = fx.prepare("sockets");
+    for method in ["bind", "connect", "udp"] {
+        let out = fx.call(&app, method, b"");
+        assert_ok(&out);
+        assert_eq!(out.result, b"PermissionDenied", "{method}");
+    }
+    assert_ok(&fx.call(&app, "lookup", b""));
+}
+
 #[test]
 fn wall_clock_is_the_entry_timestamp() {
     let fx = Fixture::new();
