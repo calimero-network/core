@@ -112,7 +112,7 @@ runs:
         LABELS: |
           org.opencontainers.image.description=Calimero Node
           org.opencontainers.image.source=${{ steps.prepare.outputs.docker_source }}
-          org.opencontainers.image.licenses=MIT OR Apache-2.0
+          org.opencontainers.image.licenses=Apache-2.0
           org.opencontainers.image.authors=Calimero Limited <info@calimero.network>
           org.opencontainers.image.url=https://calimero.network
           org.opencontainers.image.revision=${{ github.sha }}

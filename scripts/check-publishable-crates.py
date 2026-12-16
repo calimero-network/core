@@ -24,7 +24,7 @@ import urllib.request
 INDEX = "https://index.crates.io"  # the sparse index cargo resolves against
 ATTEMPTS = 10  # index polls before a missing version fails the check
 DELAY = 30  # seconds between polls
-LICENSE_TEXTS = ("LICENSE-MIT", "LICENSE-APACHE")  # cargo packs only files inside the crate directory
+LICENSE_TEXTS = ("LICENSE",)  # cargo packs only files inside the crate directory
 
 
 def workspace_crates():

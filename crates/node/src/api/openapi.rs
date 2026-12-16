@@ -3946,7 +3946,7 @@ pub(super) fn document() -> Value {
             "title": "Calimero node API",
             "version": "1",
             "description": DESCRIPTION,
-            "license": { "name": "MIT OR Apache-2.0", "identifier": "MIT OR Apache-2.0" },
+            "license": { "name": "Apache-2.0", "identifier": "Apache-2.0" },
         },
         "servers": [{
             "url": "https://{node}",
