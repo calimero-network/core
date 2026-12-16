@@ -2019,9 +2019,15 @@ fn components() -> Vec<Component> {
         )
         .of::<crate::system::OrgQuotas>(),
         component(
+            "AccountQuotas",
+            "One account's limits in place of the cluster's; a limit left out is the cluster's. `maxOrgs`: the organizations it owns, in place of `maxOrgsPerAccount`.",
+            "{ maxOrgs?: uint }",
+        )
+        .of::<crate::system::AccountQuotas>(),
+        component(
             "QuotaSettings",
-            "`GET /ops/quotas`: the cluster's limits and, under `orgs`, each payer's overrides by payer id.",
-            "{ maxAppsPerAccount: uint, maxBundleBytesPerAccount: uint, maxApiKeysPerAccount: uint, maxOrgsPerAccount: uint, maxAccounts: uint, maxFileBytesPerOrg: uint, maxConcurrentRunsPerOrg: uint, computeFuelPerOrg: uint, maxFuelPerDeveloperPerDay: u64, maxTeamsPerOrg: uint, maxMetadataBytesPerOrg: uint, maxMetadataBytesPerAccount: uint, maxBodiesPerAccount: uint, maxViewStreamsPerNode: uint, maxViewStreamsPerAccount: uint, maxViewStreamsPerApp: uint, maxAnonymousViewStreamsPerApp: uint, maxAnonymousViewStreamsPerNode: uint, maxEgressStartsPerMinute: uint, maxExportStreamsPerNode: uint, maxRefExportStreamsPerNode: uint, orgs: { [string]: #OrgQuotas } }",
+            "`GET /ops/quotas`: the cluster's limits, under `orgs` each payer's overrides by payer id, and under `accounts` each account's by account id.",
+            "{ maxAppsPerAccount: uint, maxBundleBytesPerAccount: uint, maxApiKeysPerAccount: uint, maxOrgsPerAccount: uint, maxAccounts: uint, maxFileBytesPerOrg: uint, maxConcurrentRunsPerOrg: uint, computeFuelPerOrg: uint, maxFuelPerDeveloperPerDay: u64, maxTeamsPerOrg: uint, maxMetadataBytesPerOrg: uint, maxMetadataBytesPerAccount: uint, maxBodiesPerAccount: uint, maxViewStreamsPerNode: uint, maxViewStreamsPerAccount: uint, maxViewStreamsPerApp: uint, maxAnonymousViewStreamsPerApp: uint, maxAnonymousViewStreamsPerNode: uint, maxEgressStartsPerMinute: uint, maxExportStreamsPerNode: uint, maxRefExportStreamsPerNode: uint, orgs: { [string]: #OrgQuotas }, accounts: { [string]: #AccountQuotas } }",
         )
         .of::<QuotaSettings>(),
         component(
@@ -2339,8 +2345,8 @@ fn components() -> Vec<Component> {
         ),
         component(
             "QuotaChanges",
-            "The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.",
-            "{ org?: string, operatorProof?: #OperatorProof, orgs?: any, maxAppsPerAccount?: uint, maxBundleBytesPerAccount?: uint, maxApiKeysPerAccount?: uint, maxOrgsPerAccount?: uint, maxAccounts?: uint, maxFileBytesPerOrg?: uint, maxConcurrentRunsPerOrg?: uint, computeFuelPerOrg?: uint, maxFuelPerDeveloperPerDay?: u64, maxTeamsPerOrg?: uint, maxMetadataBytesPerOrg?: uint, maxMetadataBytesPerAccount?: uint, maxBodiesPerAccount?: uint, maxViewStreamsPerNode?: uint, maxViewStreamsPerAccount?: uint, maxViewStreamsPerApp?: uint, maxAnonymousViewStreamsPerApp?: uint, maxAnonymousViewStreamsPerNode?: uint, maxEgressStartsPerMinute?: uint, maxExportStreamsPerNode?: uint, maxRefExportStreamsPerNode?: uint, maxConcurrentRuns?: uint | null, computeFuel?: u64 | null, maxFileBytes?: uint | null }",
+            "The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one); with `account`, one account's (`maxOrgs`; `null` clears it). `orgs` and `accounts` are ignored. Any other property is refused `400 UNKNOWN_QUOTA`.",
+            "{ org?: string, account?: string, operatorProof?: #OperatorProof, orgs?: any, accounts?: any, maxAppsPerAccount?: uint, maxBundleBytesPerAccount?: uint, maxApiKeysPerAccount?: uint, maxOrgsPerAccount?: uint, maxAccounts?: uint, maxFileBytesPerOrg?: uint, maxConcurrentRunsPerOrg?: uint, computeFuelPerOrg?: uint, maxFuelPerDeveloperPerDay?: u64, maxTeamsPerOrg?: uint, maxMetadataBytesPerOrg?: uint, maxMetadataBytesPerAccount?: uint, maxBodiesPerAccount?: uint, maxViewStreamsPerNode?: uint, maxViewStreamsPerAccount?: uint, maxViewStreamsPerApp?: uint, maxAnonymousViewStreamsPerApp?: uint, maxAnonymousViewStreamsPerNode?: uint, maxEgressStartsPerMinute?: uint, maxExportStreamsPerNode?: uint, maxRefExportStreamsPerNode?: uint, maxConcurrentRuns?: uint | null, computeFuel?: u64 | null, maxFileBytes?: uint | null, maxOrgs?: uint | null }",
         )
         .closed_body(),
     ]
@@ -2402,6 +2408,7 @@ struct QuotaSettings {
     #[serde(flatten, serialize_with = "crate::system::Quotas::serialize_api")]
     quotas: crate::system::Quotas,
     orgs: BTreeMap<String, crate::system::OrgQuotas>,
+    accounts: BTreeMap<String, crate::system::AccountQuotas>,
 }
 
 /// The registry: every public, auth and ops route of [`super::router`].
@@ -3403,14 +3410,14 @@ fn operations() -> Vec<Op> {
         delete("/ops/packages/{package}", "ops_package_uninstall", Ops, "Uninstall what the operator installed").ok("#Uninstalled"),
         delete("/ops/packages/{package}/{version}", "ops_package_version_uninstall", Ops, "Uninstall one operator-installed version").ok("#Uninstalled"),
         get("/ops/quotas", "ops_quotas_get", Ops, "The quotas")
-            .about("The per-account quotas, and the per-payer overrides under `orgs`, at most `MAX_ORG_QUOTAS` (10 000), so the answer is not paged.")
+            .about("The per-account quotas, the per-payer overrides under `orgs`, at most `MAX_ORG_QUOTAS` (10 000), and the per-account ones under `accounts`, at most `MAX_ACCOUNT_QUOTAS` (10 000), so the answer is not paged.")
             .ok("#QuotaSettings"),
         post("/ops/quotas", "ops_quotas_set", Ops, "Change quotas")
-            .about("Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string) and `maxFileBytes` (`null` clears one, back to the cluster's), and no other limit. A deployment owner's payer id holds one pool for its instances, and each customer organization's own limits cap its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.")
+            .about("Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string) and `maxFileBytes` (`null` clears one, back to the cluster's), and no other limit. With `account`: one account's `maxOrgs`, the organizations it owns in place of `maxOrgsPerAccount` (`null` clears it), signed over `cluster / __set_account_quotas / { account, quotas }`; `400 REJECTED` for an account that does not exist, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it; an account already over its bound keeps its organizations and makes no more. A deployment owner's payer id holds one pool for its instances, and each customer organization's own limits cap its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.")
             .value("#QuotaChanges")
             .ok("{}")
             .operator()
-            .errors(&[(400, "BAD_REQUEST"), (400, "UNKNOWN_QUOTA"), (409, "UPGRADE_PENDING")]),
+            .errors(&[(400, "BAD_REQUEST"), (400, "REJECTED"), (400, "UNKNOWN_QUOTA"), (409, "FEATURE_NOT_ACTIVE"), (409, "UPGRADE_PENDING")]),
         get("/ops/pools", "ops_pools_get", Ops, "Compute pools")
             .about("The pools by name (absent: none set, one legacy pool), and each pool's capacity: how many runs its job nodes take at once.")
             .ok("#OpsPools"),
@@ -5053,7 +5060,8 @@ mod tests {
     }
 
     /// `#QuotaChanges` names every limit `POST /ops/quotas` changes, the cluster's
-    /// (`system::Quotas`) and a payer's (`system::OrgQuotas`), and each reads into its type.
+    /// (`system::Quotas`), a payer's (`system::OrgQuotas`) and an account's
+    /// (`system::AccountQuotas`), and each reads into its type.
     #[test]
     fn quota_changes_name_every_quota() {
         let shapes = shapes();
@@ -5061,12 +5069,14 @@ mod tests {
         let shape = &shapes["QuotaChanges"];
         let cluster = fields_of::<crate::system::Quotas>().expect("a struct");
         let payer = fields_of::<crate::system::OrgQuotas>().expect("a struct");
+        let account = fields_of::<crate::system::AccountQuotas>().expect("a struct");
         let named: BTreeSet<&str> = shape.fields().iter().map(|f| f.name.as_str()).collect();
         let limits: BTreeSet<&str> = cluster
             .iter()
             .chain(payer)
+            .chain(account)
             .copied()
-            .chain(["org", "operatorProof", "orgs"])
+            .chain(["org", "account", "operatorProof", "orgs", "accounts"])
             .collect();
         assert_eq!(named, limits);
         let sample = shape.sample(&refs);
@@ -5083,6 +5093,8 @@ mod tests {
             serde_json::from_value(only(cluster)).expect("the cluster's limits");
         let _payer: crate::system::OrgQuotas =
             serde_json::from_value(only(payer)).expect("a payer's limits");
+        let _account: crate::system::AccountQuotas =
+            serde_json::from_value(only(account)).expect("an account's limits");
     }
 
     #[test]

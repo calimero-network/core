@@ -21,15 +21,19 @@ T = TypeVar("T", bound="QuotaChanges")
 class QuotaChanges:
     """The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers,
     `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with
-    `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one). `orgs`
-    is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+    `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one); with
+    `account`, one account's (`maxOrgs`; `null` clears it). `orgs` and `accounts` are ignored. Any other property is
+    refused `400 UNKNOWN_QUOTA`.
 
         Attributes:
             org (Union[Unset, str]):
+            account (Union[Unset, str]):
             operator_proof (Union[Unset, OperatorProof]): The operator key's Ed25519 signature (hex) over the statement a
                 `428 OPERATOR_SIGNATURE_REQUIRED` named, with that statement's nonce.
             orgs (Union[Unset, Any]): Free-form JSON: its shape is not this API's (see the description around it for whose
                 it is).
+            accounts (Union[Unset, Any]): Free-form JSON: its shape is not this API's (see the description around it for
+                whose it is).
             max_apps_per_account (Union[Unset, int]):
             max_bundle_bytes_per_account (Union[Unset, int]):
             max_api_keys_per_account (Union[Unset, int]):
@@ -55,11 +59,14 @@ class QuotaChanges:
             max_concurrent_runs (Union[None, Unset, int]):
             compute_fuel (Union[None, Unset, str]): an unsigned 64-bit integer as a decimal string, exact past 2^53
             max_file_bytes (Union[None, Unset, int]):
+            max_orgs (Union[None, Unset, int]):
     """
 
     org: Union[Unset, str] = UNSET
+    account: Union[Unset, str] = UNSET
     operator_proof: Union[Unset, "OperatorProof"] = UNSET
     orgs: Union[Unset, Any] = UNSET
+    accounts: Union[Unset, Any] = UNSET
     max_apps_per_account: Union[Unset, int] = UNSET
     max_bundle_bytes_per_account: Union[Unset, int] = UNSET
     max_api_keys_per_account: Union[Unset, int] = UNSET
@@ -84,17 +91,22 @@ class QuotaChanges:
     max_concurrent_runs: Union[None, Unset, int] = UNSET
     compute_fuel: Union[None, Unset, str] = UNSET
     max_file_bytes: Union[None, Unset, int] = UNSET
+    max_orgs: Union[None, Unset, int] = UNSET
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.operator_proof import OperatorProof
 
         org = self.org
 
+        account = self.account
+
         operator_proof: Union[Unset, dict[str, Any]] = UNSET
         if not isinstance(self.operator_proof, Unset):
             operator_proof = self.operator_proof.to_dict()
 
         orgs = self.orgs
+
+        accounts = self.accounts
 
         max_apps_per_account = self.max_apps_per_account
 
@@ -156,15 +168,25 @@ class QuotaChanges:
         else:
             max_file_bytes = self.max_file_bytes
 
+        max_orgs: Union[None, Unset, int]
+        if isinstance(self.max_orgs, Unset):
+            max_orgs = UNSET
+        else:
+            max_orgs = self.max_orgs
+
         field_dict: dict[str, Any] = {}
 
         field_dict.update({})
         if org is not UNSET:
             field_dict["org"] = org
+        if account is not UNSET:
+            field_dict["account"] = account
         if operator_proof is not UNSET:
             field_dict["operatorProof"] = operator_proof
         if orgs is not UNSET:
             field_dict["orgs"] = orgs
+        if accounts is not UNSET:
+            field_dict["accounts"] = accounts
         if max_apps_per_account is not UNSET:
             field_dict["maxAppsPerAccount"] = max_apps_per_account
         if max_bundle_bytes_per_account is not UNSET:
@@ -217,6 +239,8 @@ class QuotaChanges:
             field_dict["computeFuel"] = compute_fuel
         if max_file_bytes is not UNSET:
             field_dict["maxFileBytes"] = max_file_bytes
+        if max_orgs is not UNSET:
+            field_dict["maxOrgs"] = max_orgs
 
         return field_dict
 
@@ -227,6 +251,8 @@ class QuotaChanges:
         d = dict(src_dict)
         org = d.pop("org", UNSET)
 
+        account = d.pop("account", UNSET)
+
         _operator_proof = d.pop("operatorProof", UNSET)
         operator_proof: Union[Unset, OperatorProof]
         if isinstance(_operator_proof, Unset):
@@ -235,6 +261,8 @@ class QuotaChanges:
             operator_proof = OperatorProof.from_dict(_operator_proof)
 
         orgs = d.pop("orgs", UNSET)
+
+        accounts = d.pop("accounts", UNSET)
 
         max_apps_per_account = d.pop("maxAppsPerAccount", UNSET)
 
@@ -311,10 +339,21 @@ class QuotaChanges:
 
         max_file_bytes = _parse_max_file_bytes(d.pop("maxFileBytes", UNSET))
 
+        def _parse_max_orgs(data: object) -> Union[None, Unset, int]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(Union[None, Unset, int], data)
+
+        max_orgs = _parse_max_orgs(d.pop("maxOrgs", UNSET))
+
         quota_changes = cls(
             org=org,
+            account=account,
             operator_proof=operator_proof,
             orgs=orgs,
+            accounts=accounts,
             max_apps_per_account=max_apps_per_account,
             max_bundle_bytes_per_account=max_bundle_bytes_per_account,
             max_api_keys_per_account=max_api_keys_per_account,
@@ -339,6 +378,7 @@ class QuotaChanges:
             max_concurrent_runs=max_concurrent_runs,
             compute_fuel=compute_fuel,
             max_file_bytes=max_file_bytes,
+            max_orgs=max_orgs,
         )
 
         return quota_changes

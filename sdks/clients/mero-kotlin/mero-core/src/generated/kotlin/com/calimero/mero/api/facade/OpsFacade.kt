@@ -507,7 +507,7 @@ class OpsFacade internal constructor(
     /**
      * The quotas
      *
-     * The per-account quotas, and the per-payer overrides under `orgs`, at most `MAX_ORG_QUOTAS` (10 000), so the answer is not paged.
+     * The per-account quotas, the per-payer overrides under `orgs`, at most `MAX_ORG_QUOTAS` (10 000), and the per-account ones under `accounts`, at most `MAX_ACCOUNT_QUOTAS` (10 000), so the answer is not paged.
      *
      * **Who:** the ops token.
      *
@@ -521,7 +521,7 @@ class OpsFacade internal constructor(
     /**
      * Change quotas
      *
-     * Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string) and `maxFileBytes` (`null` clears one, back to the cluster's), and no other limit. A deployment owner's payer id holds one pool for its instances, and each customer organization's own limits cap its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.
+     * Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string) and `maxFileBytes` (`null` clears one, back to the cluster's), and no other limit. With `account`: one account's `maxOrgs`, the organizations it owns in place of `maxOrgsPerAccount` (`null` clears it), signed over `cluster / __set_account_quotas / { account, quotas }`; `400 REJECTED` for an account that does not exist, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it; an account already over its bound keeps its organizations and makes no more. A deployment owner's payer id holds one pool for its instances, and each customer organization's own limits cap its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.
      *
      * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
      *
@@ -533,7 +533,9 @@ class OpsFacade internal constructor(
      */
     suspend fun quotasSet(
         org: kotlin.String? = null,
+        account: kotlin.String? = null,
         orgs: kotlinx.serialization.json.JsonElement? = null,
+        accounts: kotlinx.serialization.json.JsonElement? = null,
         maxAppsPerAccount: kotlin.Long? = null,
         maxBundleBytesPerAccount: kotlin.Long? = null,
         maxApiKeysPerAccount: kotlin.Long? = null,
@@ -558,9 +560,10 @@ class OpsFacade internal constructor(
         maxConcurrentRuns: com.calimero.mero.Explicit<kotlin.Long>? = null,
         computeFuel: com.calimero.mero.Explicit<kotlin.String>? = null,
         maxFileBytes: com.calimero.mero.Explicit<kotlin.Long>? = null,
+        maxOrgs: com.calimero.mero.Explicit<kotlin.Long>? = null,
         operator: DeviceSigner? = null,
     ): kotlinx.serialization.json.JsonObject =
-        api(null, operator, setOfNotNull("maxConcurrentRuns".takeIf { maxConcurrentRuns != null && maxConcurrentRuns.value == null }, "computeFuel".takeIf { computeFuel != null && computeFuel.value == null }, "maxFileBytes".takeIf { maxFileBytes != null && maxFileBytes.value == null })).ops.opsQuotasSet(quotaChanges = QuotaChanges(org = org, orgs = orgs, maxAppsPerAccount = maxAppsPerAccount, maxBundleBytesPerAccount = maxBundleBytesPerAccount, maxApiKeysPerAccount = maxApiKeysPerAccount, maxOrgsPerAccount = maxOrgsPerAccount, maxAccounts = maxAccounts, maxFileBytesPerOrg = maxFileBytesPerOrg, maxConcurrentRunsPerOrg = maxConcurrentRunsPerOrg, computeFuelPerOrg = computeFuelPerOrg, maxFuelPerDeveloperPerDay = maxFuelPerDeveloperPerDay, maxTeamsPerOrg = maxTeamsPerOrg, maxMetadataBytesPerOrg = maxMetadataBytesPerOrg, maxMetadataBytesPerAccount = maxMetadataBytesPerAccount, maxBodiesPerAccount = maxBodiesPerAccount, maxViewStreamsPerNode = maxViewStreamsPerNode, maxViewStreamsPerAccount = maxViewStreamsPerAccount, maxViewStreamsPerApp = maxViewStreamsPerApp, maxAnonymousViewStreamsPerApp = maxAnonymousViewStreamsPerApp, maxAnonymousViewStreamsPerNode = maxAnonymousViewStreamsPerNode, maxEgressStartsPerMinute = maxEgressStartsPerMinute, maxExportStreamsPerNode = maxExportStreamsPerNode, maxRefExportStreamsPerNode = maxRefExportStreamsPerNode, maxConcurrentRuns = maxConcurrentRuns?.value, computeFuel = computeFuel?.value, maxFileBytes = maxFileBytes?.value))
+        api(null, operator, setOfNotNull("maxConcurrentRuns".takeIf { maxConcurrentRuns != null && maxConcurrentRuns.value == null }, "computeFuel".takeIf { computeFuel != null && computeFuel.value == null }, "maxFileBytes".takeIf { maxFileBytes != null && maxFileBytes.value == null }, "maxOrgs".takeIf { maxOrgs != null && maxOrgs.value == null })).ops.opsQuotasSet(quotaChanges = QuotaChanges(org = org, account = account, orgs = orgs, accounts = accounts, maxAppsPerAccount = maxAppsPerAccount, maxBundleBytesPerAccount = maxBundleBytesPerAccount, maxApiKeysPerAccount = maxApiKeysPerAccount, maxOrgsPerAccount = maxOrgsPerAccount, maxAccounts = maxAccounts, maxFileBytesPerOrg = maxFileBytesPerOrg, maxConcurrentRunsPerOrg = maxConcurrentRunsPerOrg, computeFuelPerOrg = computeFuelPerOrg, maxFuelPerDeveloperPerDay = maxFuelPerDeveloperPerDay, maxTeamsPerOrg = maxTeamsPerOrg, maxMetadataBytesPerOrg = maxMetadataBytesPerOrg, maxMetadataBytesPerAccount = maxMetadataBytesPerAccount, maxBodiesPerAccount = maxBodiesPerAccount, maxViewStreamsPerNode = maxViewStreamsPerNode, maxViewStreamsPerAccount = maxViewStreamsPerAccount, maxViewStreamsPerApp = maxViewStreamsPerApp, maxAnonymousViewStreamsPerApp = maxAnonymousViewStreamsPerApp, maxAnonymousViewStreamsPerNode = maxAnonymousViewStreamsPerNode, maxEgressStartsPerMinute = maxEgressStartsPerMinute, maxExportStreamsPerNode = maxExportStreamsPerNode, maxRefExportStreamsPerNode = maxRefExportStreamsPerNode, maxConcurrentRuns = maxConcurrentRuns?.value, computeFuel = computeFuel?.value, maxFileBytes = maxFileBytes?.value, maxOrgs = maxOrgs?.value))
 
     /**
      * A node's receipt key

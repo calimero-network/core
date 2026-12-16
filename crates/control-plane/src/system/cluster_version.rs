@@ -64,6 +64,10 @@ pub enum Feature {
     /// A deployment's instances count against its owner's per-payer quotas, each customer capped
     /// at its own limit inside the pool, seeded at the crossing with the sum (`quota_payer`). An apply rule.
     DeploymentQuotaPayer,
+    /// One account's quota overrides (`SetAccountQuotas`), and, at the crossing, the new
+    /// default `maxOrgsPerAccount` for a cluster that holds no account yet (an apply rule: an
+    /// older node would keep the earlier one).
+    AccountQuotas,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -80,6 +84,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::PageKeyRetention,
     Feature::DeclaredXcalls,
     Feature::DeploymentQuotaPayer,
+    Feature::AccountQuotas,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -102,6 +107,7 @@ impl Feature {
             Self::PageKeyRetention => "pageKeyRetention",
             Self::DeclaredXcalls => "declaredXcalls",
             Self::DeploymentQuotaPayer => "deploymentQuotaPayer",
+            Self::AccountQuotas => "accountQuotas",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -122,6 +128,7 @@ impl Feature {
             Self::DeclaredXcalls => "1.0.2",
             // Above 1.0.1, which rc.45 and rc.46 already advertise.
             Self::DeploymentQuotaPayer => "1.0.2",
+            Self::AccountQuotas => "1.0.2",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -360,6 +367,7 @@ impl SystemCmd {
             {
                 vec![Feature::DeclaredXcalls]
             }
+            Self::SetAccountQuotas { .. } => vec![Feature::AccountQuotas],
             _ => Vec::new(),
         }
     }
@@ -466,6 +474,21 @@ mod tests {
         assert_eq!(install(with).features(), vec![Feature::DeclaredXcalls]);
         assert!(install(without).features().is_empty());
         assert!(install(json!({})).features().is_empty());
+    }
+
+    /// One account's quota overrides are an entry an older node cannot apply: refused
+    /// `409 FEATURE_NOT_ACTIVE` below the version that brings them.
+    #[test]
+    fn an_accounts_quotas_need_their_cluster_version() {
+        let cmd = SystemCmd::SetAccountQuotas {
+            account: "bob".into(),
+            quotas: crate::system::AccountQuotas { max_orgs: Some(8) },
+            proof: Value::Null,
+        };
+        assert_eq!(cmd.features(), vec![Feature::AccountQuotas]);
+        let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
+        assert_eq!(refused.details()["feature"], "accountQuotas");
+        assert!(check(Some(supported()), &cmd.features()).is_ok());
     }
 
     /// A later feature's entry is proposed only after the version that brings it

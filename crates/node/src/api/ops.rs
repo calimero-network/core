@@ -902,9 +902,16 @@ async fn ops_quotas_get(State(node): State<Arc<Node>>, headers: HeaderMap) -> Ap
     operator(&node, &headers)?;
     // An operator reads back what it just set, through any node.
     let _caught_up = node.sys_fresh().await;
-    let (quotas, orgs) = node.sys(|s| (s.fleet.quotas.clone(), s.fleet.org_quotas.clone()));
+    let (quotas, orgs, accounts) = node.sys(|s| {
+        (
+            s.fleet.quotas.clone(),
+            s.fleet.org_quotas.clone(),
+            s.fleet.account_quotas.clone(),
+        )
+    });
     let mut shown = quotas.to_api_json();
     shown["orgs"] = serde_json::to_value(orgs).unwrap_or_default();
+    shown["accounts"] = serde_json::to_value(accounts).unwrap_or_default();
     Ok(Json(shown))
 }
 
@@ -958,6 +965,57 @@ async fn ops_org_quotas_set(
     Ok(Json(json!({})))
 }
 
+/// `POST /ops/quotas` with `account`: change the limits named for one account; a field set to
+/// `null` goes back to the cluster's. Signed (`cluster / __set_account_quotas / { account,
+/// quotas }`), and judged against the cluster version before the operator is asked to sign.
+async fn ops_account_quotas_set(
+    node: &Node,
+    account: &str,
+    changes: serde_json::Map<String, Value>,
+    given: Option<OperatorProofBody>,
+) -> ApiResult {
+    let cmd = |quotas, proof| SystemCmd::SetAccountQuotas {
+        account: account.to_owned(),
+        quotas,
+        proof,
+    };
+    node.require_features(&cmd(crate::system::AccountQuotas::default(), Value::Null).features())
+        .await?;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    let mut merged = serde_json::to_value(
+        node.sys(|s| s.fleet.account_quotas.get(account).cloned())
+            .unwrap_or_default(),
+    )
+    .map_err(|e| ApiError::internal(&e.to_string()))?;
+    let limits = merged
+        .as_object_mut()
+        .ok_or_else(|| ApiError::internal("quotas are not an object"))?;
+    for (k, v) in changes {
+        if k != "maxOrgs" {
+            return Err(ApiError::bad_request(
+                "UNKNOWN_QUOTA",
+                &format!("no account quota named {k}"),
+            ));
+        }
+        if v.is_null() {
+            let _gone = limits.remove(&k);
+        } else {
+            let _prev = limits.insert(k, v);
+        }
+    }
+    let quotas: crate::system::AccountQuotas = serde_json::from_value(merged)
+        .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
+    let proof = operator_proof(
+        node,
+        "cluster",
+        "__set_account_quotas",
+        &crate::system::account_quotas_args(account, &quotas),
+        given,
+    )?;
+    let _ok = node.sys_write(&cmd(quotas, proof)).await?;
+    Ok(Json(json!({})))
+}
+
 /// Change the limits the body names; the others stay as they are. A key that
 /// names no limit is refused (a typo would otherwise change nothing silently).
 async fn ops_quotas_set(
@@ -971,8 +1029,24 @@ async fn ops_quotas_set(
         .map(serde_json::from_value)
         .transpose()
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
-    // `orgs` is what GET answers; a read-modify-write of that answer leaves the overrides alone.
+    // `orgs` and `accounts` are what GET answers; a read-modify-write of that answer leaves
+    // the overrides alone.
     let _read_only = changes.remove("orgs");
+    let _read_only = changes.remove("accounts");
+    if let Some(account) = changes.remove("account") {
+        if changes.contains_key("org") {
+            return Err(ApiError::bad_request(
+                "BAD_REQUEST",
+                "name one payer (`org`) or one account (`account`), not both",
+            ));
+        }
+        let account = account
+            .as_str()
+            .filter(|a| !a.is_empty())
+            .ok_or_else(|| ApiError::bad_request("BAD_REQUEST", "account is an account id"))?
+            .to_owned();
+        return ops_account_quotas_set(&node, &account, changes, given).await;
+    }
     if let Some(org) = changes.remove("org") {
         let payer = org
             .as_str()

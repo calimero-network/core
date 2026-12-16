@@ -3273,3 +3273,183 @@ fn a_formed_group_keeps_its_founding_voters_until_root_records_its_voters() {
     assert!(root.state.formed_groups.contains(&group));
     assert!(root.state.founding.get(&group).is_none());
 }
+
+/// A cluster founded on 1.0.1, before the cluster version that brings account quotas, with
+/// node 1 registered and the operator's key; `accounts` signed up.
+fn orgs_cluster(accounts: &[&str]) -> SystemMachine {
+    let mut m = SystemMachine::default();
+    let _ok = m
+        .run_unproven(SystemCmd::Genesis {
+            governance: Governance::default(),
+            release: Some("1.0.1".into()),
+            operator_key: Some(operator_signer().1),
+            nodes: Vec::new(),
+        })
+        .unwrap();
+    *m.state.cluster_version = Some("1.0.1".into());
+    register(&mut m, 1, "replica");
+    for who in accounts {
+        let _ok = m.run_unproven(account(who)).unwrap();
+    }
+    m
+}
+
+/// The leader logs cluster version `version` (1.0.2 brings account quotas).
+fn log_version(m: &mut SystemMachine, version: &str) {
+    let _ok = m
+        .run_authorized(SystemCmd::SetClusterVersion {
+            version: version.into(),
+            nodes: BTreeMap::from([(1, version.to_owned())]),
+        })
+        .unwrap();
+}
+
+/// `actor`'s organization `id`.
+fn owned_org(id: &str, actor: &str) -> SystemCmd {
+    SystemCmd::CreateOrg {
+        org_id: id.into(),
+        name: id.into(),
+        actor: actor.into(),
+        release: None,
+        recovery_key: None,
+        at: 0,
+        app_team: None,
+        capabilities: None,
+    }
+}
+
+/// Creates organizations for `actor` until one is refused: how many were made.
+fn orgs_until_refused(m: &mut SystemMachine, actor: &str) -> usize {
+    for i in 0.. {
+        let id = format!("{actor}-{}", m.state.orgs.records.len());
+        if let Err(e) = m.run_unproven(owned_org(&id, actor)) {
+            assert!(e.is_quota(), "{e}");
+            return i;
+        }
+    }
+    unreachable!()
+}
+
+fn owns(m: &SystemMachine, actor: &str) -> usize {
+    m.state
+        .orgs
+        .records
+        .values()
+        .filter(|o| o.members.get(actor) == Some(&OrgRole::Owner))
+        .count()
+}
+
+/// A cluster that logs the cluster version bringing account quotas before it holds any
+/// account owns at most 5 organizations per account from then on. Below that version an
+/// account owns 20, as every entry logged before was judged, so a log of that time replays
+/// the same; a cluster that holds accounts when it crosses keeps the bound they were judged
+/// by, and so does one whose operator chose its own.
+#[test]
+fn orgs_per_account_are_five_on_a_cluster_from_the_version_that_brings_it() {
+    use super::super::{DEFAULT_MAX_ORGS_PER_ACCOUNT, EARLIER_MAX_ORGS_PER_ACCOUNT};
+    // A new cluster: crossed before its first account.
+    let mut m = orgs_cluster(&[]);
+    assert_eq!(m.state.max_orgs_of("carol"), EARLIER_MAX_ORGS_PER_ACCOUNT);
+    log_version(&mut m, "1.0.2");
+    assert_eq!(
+        m.state.fleet.quotas.max_orgs_per_account,
+        DEFAULT_MAX_ORGS_PER_ACCOUNT
+    );
+    let _ok = m.run_unproven(account("carol")).unwrap();
+    assert_eq!(orgs_until_refused(&mut m, "carol"), 5);
+    // A later version moves it no more.
+    m.state.fleet.quotas.max_orgs_per_account = EARLIER_MAX_ORGS_PER_ACCOUNT;
+    log_version(&mut m, "1.0.3");
+    assert_eq!(m.state.fleet.quotas.max_orgs_per_account, 20);
+
+    // Below the version, a log replays as it was judged: 20, then refused.
+    let mut replay = orgs_cluster(&["carol"]);
+    assert_eq!(orgs_until_refused(&mut replay, "carol"), 20);
+    // A cluster holding accounts crosses on the bound they were judged by.
+    let mut held = orgs_cluster(&["carol"]);
+    log_version(&mut held, "1.0.2");
+    assert_eq!(held.state.fleet.quotas.max_orgs_per_account, 20);
+    // And one whose operator chose a bound keeps it.
+    let mut chosen = orgs_cluster(&[]);
+    chosen.state.fleet.quotas.max_orgs_per_account = 30;
+    log_version(&mut chosen, "1.0.2");
+    assert_eq!(chosen.state.fleet.quotas.max_orgs_per_account, 30);
+}
+
+/// An account over a lowered bound keeps every organization it owns and makes no more; an
+/// override raises (or lowers) one account's bound alone, signed by the operator over
+/// `{ account, quotas }` for an account that exists; cleared, the account keeps what it made
+/// past the cluster's bound.
+#[test]
+fn an_accounts_override_raises_its_orgs_alone_and_none_is_cut() {
+    use super::super::{account_quotas_args, AccountQuotas};
+    let mut m = orgs_cluster(&["alice", "bob", "carol"]);
+    for i in 0..6 {
+        let _ok = m.run_unproven(owned_org(&format!("b{i}"), "bob")).unwrap();
+    }
+    log_version(&mut m, "1.0.2");
+    let _ok = m
+        .run_unproven(SystemCmd::SetQuotas {
+            quotas: super::Quotas {
+                max_orgs_per_account: 5,
+                ..super::Quotas::default()
+            },
+            proof: Value::Null,
+        })
+        .unwrap();
+    // bob, over it, keeps his six and makes none.
+    assert_eq!(owns(&m, "bob"), 6);
+    assert_eq!(orgs_until_refused(&mut m, "bob"), 0);
+    assert_eq!(owns(&m, "bob"), 6);
+
+    let set = |account: &str, max_orgs: Option<u32>, proof: Value| SystemCmd::SetAccountQuotas {
+        account: account.into(),
+        quotas: AccountQuotas { max_orgs },
+        proof,
+    };
+    let over = |account: &str, max_orgs: Option<u32>| {
+        signed(
+            "cluster",
+            "__set_account_quotas",
+            &account_quotas_args(account, &AccountQuotas { max_orgs }),
+        )
+    };
+    assert!(
+        m.run(set("alice", Some(8), Value::Null)).is_err(),
+        "unsigned"
+    );
+    assert!(
+        m.run(set("alice", Some(80), over("alice", Some(8))))
+            .is_err(),
+        "another bound"
+    );
+    assert!(
+        m.run(set("nobody", Some(8), over("nobody", Some(8))))
+            .is_err(),
+        "no such account"
+    );
+    let _ok = m
+        .run(set("alice", Some(8), over("alice", Some(8))))
+        .unwrap();
+    assert_eq!(m.state.max_orgs_of("alice"), 8);
+    assert_eq!(m.state.max_orgs_of("carol"), 5);
+    assert_eq!(orgs_until_refused(&mut m, "alice"), 8);
+    assert_eq!(orgs_until_refused(&mut m, "carol"), 5);
+
+    // Cleared: alice keeps her eight, and makes none past the cluster's five.
+    let _ok = m.run(set("alice", None, over("alice", None))).unwrap();
+    assert!(m.state.fleet.account_quotas.is_empty());
+    assert_eq!(owns(&m, "alice"), 8);
+    assert_eq!(orgs_until_refused(&mut m, "alice"), 0);
+}
+
+/// State from before account quotas reads with none and writes as it was.
+#[test]
+fn state_from_before_account_quotas_reads_and_writes_as_before() {
+    let m = orgs_cluster(&["alice"]);
+    let before = serde_json::to_value(&m.state).unwrap();
+    assert!(before.get("accountQuotas").is_none(), "{before}");
+    let restored: SystemState = serde_json::from_value(before.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&restored).unwrap(), before);
+    assert_eq!(restored.max_orgs_of("alice"), 20);
+}

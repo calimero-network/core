@@ -75,6 +75,10 @@ pub struct Fleet {
     /// decisions are signed with.
     #[serde(default)]
     pub operator_key: Tracked<Option<crate::proof::OperatorKey>>,
+    /// Per-account quota overrides (`SetAccountQuotas`); left out when empty, so state from
+    /// before reads and writes as it did.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub account_quotas: TrackedMap<AccountId, AccountQuotas>,
 }
 
 /// Read a map keyed by node id whose keys may come as strings: JSON writes every map key as
@@ -127,6 +131,7 @@ impl Fleet {
         self.node_epoch = Tracked::load(store, "node_epoch");
         self.quotas = Tracked::load(store, "quotas");
         self.operator_key = Tracked::load(store, "operator_key");
+        self.account_quotas = TrackedMap::load(store, "account_quotas");
     }
 
     /// Hand what changed to `store` ([`SystemState::flush`]).
@@ -140,6 +145,7 @@ impl Fleet {
         self.node_epoch.flush("node_epoch", store);
         self.quotas.flush("quotas", store);
         self.operator_key.flush("operator_key", store);
+        self.account_quotas.flush("account_quotas", store);
     }
 
     /// Every row of these fields, into `out` ([`SystemState::to_rows`]).
@@ -153,6 +159,7 @@ impl Fleet {
         self.node_epoch.write("node_epoch", out);
         self.quotas.write("quotas", out);
         self.operator_key.write("operator_key", out);
+        self.account_quotas.write_all("account_quotas", out);
     }
 }
 
@@ -235,6 +242,13 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
         } => proofs.operator_signed(proof, "__set_org_quotas", &|a| {
             *a == json!({ "payer": payer, "quotas": quotas })
         }),
+        SystemCmd::SetAccountQuotas {
+            account,
+            quotas,
+            proof,
+        } => proofs.operator_signed(proof, "__set_account_quotas", &|a| {
+            *a == account_quotas_args(account, quotas)
+        }),
         SystemCmd::SetPools { pools, proof } => {
             proofs.operator_signed(proof, "__set_pools", &|a| *a == json!({ "pools": pools }))
         }
@@ -278,6 +292,9 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             Ok(Value::Null)
         }
         SystemCmd::SetOrgQuotas { payer, quotas, .. } => set_org_quotas(state, payer, quotas),
+        SystemCmd::SetAccountQuotas {
+            account, quotas, ..
+        } => set_account_quotas(state, account, quotas),
         SystemCmd::SetPools { pools, .. } => set_pools(state, pools),
         SystemCmd::Genesis {
             governance,
@@ -287,10 +304,14 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
         } => genesis(state, governance, release, operator_key, nodes),
         SystemCmd::SetClusterVersion { version, nodes } => {
             let before = state.cluster_brings(cluster_version::Feature::DeploymentQuotaPayer);
+            let orgs_before = state.cluster_brings(cluster_version::Feature::AccountQuotas);
             let applied = cluster_version::apply(state, version, &nodes)?;
             if !before && state.cluster_brings(cluster_version::Feature::DeploymentQuotaPayer) {
                 state.seed_developer_limits();
                 state.requota();
+            }
+            if !orgs_before && state.cluster_brings(cluster_version::Feature::AccountQuotas) {
+                lower_orgs_default(state);
             }
             Ok(applied)
         }
@@ -425,6 +446,41 @@ fn set_org_quotas(
         let _prev = state.fleet.org_quotas.insert(payer, quotas);
     }
     state.grant_runs();
+    Ok(Value::Null)
+}
+
+/// The crossing into [`cluster_version::Feature::AccountQuotas`]: a cluster that holds no
+/// account yet, its `maxOrgsPerAccount` still the earlier default, takes the new one. One that
+/// holds accounts keeps the bound every one of them was judged by (the operator lowers it), and
+/// a bound the operator chose stays.
+fn lower_orgs_default(state: &mut SystemState) {
+    if state.accounts.records.is_empty()
+        && state.fleet.quotas.max_orgs_per_account == EARLIER_MAX_ORGS_PER_ACCOUNT
+    {
+        state.fleet.quotas.max_orgs_per_account = DEFAULT_MAX_ORGS_PER_ACCOUNT;
+    }
+}
+
+/// Set (or, with every field cleared, drop) an account's quota override: an account that
+/// exists, within [`MAX_ACCOUNT_QUOTAS`] overrides.
+fn set_account_quotas(
+    state: &mut SystemState,
+    account: AccountId,
+    quotas: AccountQuotas,
+) -> Result<Value, Rejection> {
+    if !state.accounts.records.contains_key(&account) {
+        return Err(UNKNOWN_ACCOUNT);
+    }
+    if quotas == AccountQuotas::default() {
+        let _gone = state.fleet.account_quotas.remove(&account);
+        return Ok(Value::Null);
+    }
+    if !state.fleet.account_quotas.contains_key(&account)
+        && state.fleet.account_quotas.len() >= MAX_ACCOUNT_QUOTAS
+    {
+        return Err(Rejection::quota("account quota overrides"));
+    }
+    let _prev = state.fleet.account_quotas.insert(account, quotas);
     Ok(Value::Null)
 }
 

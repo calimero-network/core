@@ -22,7 +22,7 @@ not one app's own data:
 | `recovery_keys`, `account_recoveries` | Account recovery codes' public keys, and recoveries under way |
 | `used_proofs`, `proof_expiry`, `operator_key` | The consents and operator signatures already used, and when each sign-in's proof is forgotten (the expiry of the session it opened, which its passkey signed; a sign-in that expired by the last one forgotten is refused); the operator's verify key |
 | `orgs`, `invites`, `sign_up_invites` | Organizations (members, roles, capabilities, teams, approvals, recovery key, metadata, upgrade runs), org invites by token key, cluster sign-up invites |
-| `quotas`, `org_quotas` | The cluster's limits and per-payer overrides |
+| `quotas`, `org_quotas`, `account_quotas` | The cluster's limits, per-payer overrides and per-account overrides |
 | `pools`, `price_table`, `compute`, `released_runs`, `run_served`, … | The compute queue: pools of job nodes, prices, each app's run slots, and the fairness counters ([Compute actions](/protocol/compute-actions/)) |
 | `app_file_bytes`, `payer_file_bytes` | Sealed-file bytes charged per app and per payer |
 | `governance` | Who holds which decision, fixed at genesis ([Deployment governance](/protocol/governance/)) |
@@ -95,7 +95,7 @@ So `apply` first runs `system::authorize`:
 | Command | Must carry |
 | --- | --- |
 | `SetReleaseApproval`, `TransferApp`, `DeleteOrg`, `UpgradeApp` (an owner's), `SetOutboundApproval` (an org's or account's), `StartUpgradeRun` (an account's), `BindPublisher`, `AddPasskey`, `RemovePasskey`, `CreateApiKey`, `SetOrgRole`, `RemoveOrgMember`, `SetTeamMember`, `RemoveTeamMember`, `SetTeamMembers`, `RemoveTeamMembers`, `SetCapabilities`, `SetDefaultCapabilities`, `CreateInvite` | The actor's passkey **consent**: `{ subject, method, args, nonce, assertion }`, where the assertion signs `confirm_challenge(subject, method, args, nonce)` with user verification, under a passkey the actor's account holds in the state |
-| `SetOperatorRelease`, `UpgradeApp { by_operator }`, `SetOutboundApproval` (cluster scope), `StartUpgradeRun` (the operator's), `SetReleaseDeadline`, `RegisterNode`, `RemoveNode`, `SetQuotas`, `SetOrgQuotas`, `SetPools`, `SetPriceTable`, `SetReplicas`, `RestoreApp`, `SetDeploymentsGranted`, `SetClusterOwner`, deployer grants and the sign-up policy (until the cluster's owner is named), `SetBackupKey` (the operator's own key), `ImportHolder` | The **operator's signature** (Ed25519, under `operator_key`) over `"calimero.operator.v1\0" ‖ cluster ‖ 0 ‖ subject ‖ 0 ‖ method ‖ 0 ‖ args ‖ 0 ‖ nonce ‖ 0` ([Operator](/protocol/operator/)) |
+| `SetOperatorRelease`, `UpgradeApp { by_operator }`, `SetOutboundApproval` (cluster scope), `StartUpgradeRun` (the operator's), `SetReleaseDeadline`, `RegisterNode`, `RemoveNode`, `SetQuotas`, `SetOrgQuotas`, `SetAccountQuotas`, `SetPools`, `SetPriceTable`, `SetReplicas`, `RestoreApp`, `SetDeploymentsGranted`, `SetClusterOwner`, deployer grants and the sign-up policy (until the cluster's owner is named), `SetBackupKey` (the operator's own key), `ImportHolder` | The **operator's signature** (Ed25519, under `operator_key`) over `"calimero.operator.v1\0" ‖ cluster ‖ 0 ‖ subject ‖ 0 ‖ method ‖ 0 ‖ args ‖ 0 ‖ nonce ‖ 0` ([Operator](/protocol/operator/)) |
 | `RedeemInvite` | A signature by the invite's own key, derived from the token (`seed = SHA-256("calimero.invite.v1\0" ‖ token)`), over `"calimero.invite-redeem.v1\0" ‖ invite key (hex) ‖ 0 ‖ account ‖ 0 ‖ now`: the log keeps only the public key, so only a node the redeemer gave the token to can redeem it |
 | `Genesis` | Nothing: the first leader writes it once, before any account, with the configured peers (`nodes`); every later node is registered by the operator |
 | `UpgradeApp { run }` | Nothing of its own: the run it names must exist in the app's organization, be started by the same party, not be finished, name the app, and the bundle must be a service of the run's release |
@@ -347,7 +347,8 @@ the long HTTP timeout instead of the short bounded forward app calls use.
 
 `Quotas` live in the system state and are set by the operator
 (`POST /ops/quotas`, operator-signed); `POST /ops/quotas` with `org` sets one
-payer's compute and file overrides (`SetOrgQuotas`, `org_quotas`). They are checked inside `apply`, so every node refuses the
+payer's compute and file overrides (`SetOrgQuotas`, `org_quotas`), and with `account` one
+account's (`SetAccountQuotas`, `account_quotas`: `maxOrgs`). They are checked inside `apply`, so every node refuses the
 same command for the same reason:
 
 | Quota | Default | Checked by |
@@ -355,7 +356,7 @@ same command for the same reason:
 | `maxAppsPerAccount` | 100 | `CreateApp` |
 | `maxBundleBytesPerAccount` | 1 GiB | `PutBundle`, `InstallPackage` (operator installs count against no account) |
 | `maxApiKeysPerAccount` | 50 | `CreateApiKey` |
-| `maxOrgsPerAccount` | 20 (organizations owned; one deleted in the last 60 seconds still counts, while every node drops its tenant group) | `CreateOrg` |
+| `maxOrgsPerAccount` | 5 on a cluster that logs version 1.0.2 before its first account, else 20 until the operator lowers it (organizations owned; one deleted in the last 60 seconds still counts, while every node drops its tenant group; an account's `maxOrgs` override goes first) | `CreateOrg` |
 | `maxAccounts` | 100 000 | `CreateAccount` (where sign-up is `open`, this bounds the cluster) |
 | `maxFileBytesPerOrg` | 50 000 000 000 | `ChargeFileBytes` (plaintext bytes of the files of an organization's apps) |
 | `maxConcurrentRunsPerOrg` | 4 | `AcquireRun`, `ReleaseRun` (compute runs of an organization's apps granted to job nodes at once; the rest wait, the payer served longest ago first) |
@@ -424,7 +425,7 @@ team it names) spends no use (`RedeemInvite { free_when_unchanged }`, which the 
 absent in an entry an earlier release logged, which replays spending one).
 The fleet carries the operator's signature (`cluster / __register_node { id, addr, zone }`,
 `__remove_node { id }`, `__set_quotas { quotas }`, `__set_pools { pools }`, `__set_price_table {
-table }`, `__set_org_quotas { payer, quotas }`; `<app> / __set_replicas { replicas }`, one signature
+table }`, `__set_org_quotas { payer, quotas }`, `__set_account_quotas { account, quotas }`; `<app> / __set_replicas { replicas }`, one signature
 for both of a move's writes: the union applies with it unspent, the target spends it).
 The configured peers come with `Genesis { nodes }`; `reconcile` registers nobody.
 The consent page (`consent_page::act`) logs the same consent as the API, its assertion made on the

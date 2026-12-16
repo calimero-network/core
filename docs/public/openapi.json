@@ -22254,7 +22254,7 @@
         ],
         "x-calimero-group": "ops",
         "summary": "The quotas",
-        "description": "The per-account quotas, and the per-payer overrides under `orgs`, at most `MAX_ORG_QUOTAS` (10 000), so the answer is not paged.\n\n**Who:** the ops token.",
+        "description": "The per-account quotas, the per-payer overrides under `orgs`, at most `MAX_ORG_QUOTAS` (10 000), and the per-account ones under `accounts`, at most `MAX_ACCOUNT_QUOTAS` (10 000), so the answer is not paged.\n\n**Who:** the ops token.",
         "security": [
           {
             "opsToken": []
@@ -22308,7 +22308,7 @@
         ],
         "x-calimero-group": "ops",
         "summary": "Change quotas",
-        "description": "Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string) and `maxFileBytes` (`null` clears one, back to the cluster's), and no other limit. A deployment owner's payer id holds one pool for its instances, and each customer organization's own limits cap its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.\n\n**Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.",
+        "description": "Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string) and `maxFileBytes` (`null` clears one, back to the cluster's), and no other limit. With `account`: one account's `maxOrgs`, the organizations it owns in place of `maxOrgsPerAccount` (`null` clears it), signed over `cluster / __set_account_quotas / { account, quotas }`; `400 REJECTED` for an account that does not exist, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it; an account already over its bound keeps its organizations and makes no more. A deployment owner's payer id holds one pool for its instances, and each customer organization's own limits cap its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.\n\n**Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.",
         "security": [
           {
             "opsToken": []
@@ -22339,7 +22339,7 @@
             }
           },
           "400": {
-            "description": "`BAD_REQUEST`: the request is malformed; `UNKNOWN_QUOTA`",
+            "description": "`BAD_REQUEST`: the request is malformed; `REJECTED`: the system log refused the command when it applied; `message` says why; `UNKNOWN_QUOTA`",
             "content": {
               "application/json": {
                 "schema": {
@@ -22349,6 +22349,7 @@
             },
             "x-calimero-codes": [
               "BAD_REQUEST",
+              "REJECTED",
               "UNKNOWN_QUOTA"
             ]
           },
@@ -22380,7 +22381,7 @@
             ]
           },
           "409": {
-            "description": "`UPGRADE_PENDING`. `details` of `UPGRADE_PENDING`: a `UpgradePending`.",
+            "description": "`FEATURE_NOT_ACTIVE`; `UPGRADE_PENDING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `UPGRADE_PENDING`: a `UpgradePending`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -22389,9 +22390,13 @@
               }
             },
             "x-calimero-codes": [
+              "FEATURE_NOT_ACTIVE",
               "UPGRADE_PENDING"
             ],
             "x-calimero-details": {
+              "FEATURE_NOT_ACTIVE": {
+                "$ref": "#/components/schemas/FeatureNotActive"
+              },
               "UPGRADE_PENDING": {
                 "$ref": "#/components/schemas/UpgradePending"
               }
@@ -41514,6 +41519,17 @@
         },
         "description": "One payer's limits in place of the cluster's; a limit left out is the cluster's."
       },
+      "AccountQuotas": {
+        "type": "object",
+        "properties": {
+          "maxOrgs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "description": "One account's limits in place of the cluster's; a limit left out is the cluster's. `maxOrgs`: the organizations it owns, in place of `maxOrgsPerAccount`."
+      },
       "QuotaSettings": {
         "type": "object",
         "properties": {
@@ -41627,6 +41643,12 @@
             "additionalProperties": {
               "$ref": "#/components/schemas/OrgQuotas"
             }
+          },
+          "accounts": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/AccountQuotas"
+            }
           }
         },
         "required": [
@@ -41651,9 +41673,10 @@
           "maxEgressStartsPerMinute",
           "maxExportStreamsPerNode",
           "maxRefExportStreamsPerNode",
-          "orgs"
+          "orgs",
+          "accounts"
         ],
-        "description": "`GET /ops/quotas`: the cluster's limits and, under `orgs`, each payer's overrides by payer id."
+        "description": "`GET /ops/quotas`: the cluster's limits, under `orgs` each payer's overrides by payer id, and under `accounts` each account's by account id."
       },
       "UpgradePolicy": {
         "type": "object",
@@ -45077,10 +45100,16 @@
           "org": {
             "type": "string"
           },
+          "account": {
+            "type": "string"
+          },
           "operatorProof": {
             "$ref": "#/components/schemas/OperatorProof"
           },
           "orgs": {
+            "description": "Free-form JSON: its shape is not this API's (see the description around it for whose it is)."
+          },
+          "accounts": {
             "description": "Free-form JSON: its shape is not this API's (see the description around it for whose it is)."
           },
           "maxAppsPerAccount": {
@@ -45211,9 +45240,17 @@
             ],
             "format": "int64",
             "minimum": 0
+          },
+          "maxOrgs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
           }
         },
-        "description": "The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.",
+        "description": "The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one); with `account`, one account's (`maxOrgs`; `null` clears it). `orgs` and `accounts` are ignored. Any other property is refused `400 UNKNOWN_QUOTA`.",
         "additionalProperties": false
       }
     },

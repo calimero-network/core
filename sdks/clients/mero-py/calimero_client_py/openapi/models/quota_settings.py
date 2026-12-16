@@ -9,6 +9,7 @@ from ..types import UNSET, Unset
 from typing import cast
 
 if TYPE_CHECKING:
+    from ..models.quota_settings_accounts import QuotaSettingsAccounts
     from ..models.quota_settings_orgs import QuotaSettingsOrgs
 
 
@@ -17,31 +18,33 @@ T = TypeVar("T", bound="QuotaSettings")
 
 @_attrs_define
 class QuotaSettings:
-    """`GET /ops/quotas`: the cluster's limits and, under `orgs`, each payer's overrides by payer id.
+    """`GET /ops/quotas`: the cluster's limits, under `orgs` each payer's overrides by payer id, and under `accounts` each
+    account's by account id.
 
-    Attributes:
-        max_apps_per_account (int):
-        max_bundle_bytes_per_account (int):
-        max_api_keys_per_account (int):
-        max_orgs_per_account (int):
-        max_accounts (int):
-        max_file_bytes_per_org (int):
-        max_concurrent_runs_per_org (int):
-        compute_fuel_per_org (int):
-        max_fuel_per_developer_per_day (str): an unsigned 64-bit integer as a decimal string, exact past 2^53
-        max_teams_per_org (int):
-        max_metadata_bytes_per_org (int):
-        max_metadata_bytes_per_account (int):
-        max_bodies_per_account (int):
-        max_view_streams_per_node (int):
-        max_view_streams_per_account (int):
-        max_view_streams_per_app (int):
-        max_anonymous_view_streams_per_app (int):
-        max_anonymous_view_streams_per_node (int):
-        max_egress_starts_per_minute (int):
-        max_export_streams_per_node (int):
-        max_ref_export_streams_per_node (int):
-        orgs (QuotaSettingsOrgs):
+        Attributes:
+            max_apps_per_account (int):
+            max_bundle_bytes_per_account (int):
+            max_api_keys_per_account (int):
+            max_orgs_per_account (int):
+            max_accounts (int):
+            max_file_bytes_per_org (int):
+            max_concurrent_runs_per_org (int):
+            compute_fuel_per_org (int):
+            max_fuel_per_developer_per_day (str): an unsigned 64-bit integer as a decimal string, exact past 2^53
+            max_teams_per_org (int):
+            max_metadata_bytes_per_org (int):
+            max_metadata_bytes_per_account (int):
+            max_bodies_per_account (int):
+            max_view_streams_per_node (int):
+            max_view_streams_per_account (int):
+            max_view_streams_per_app (int):
+            max_anonymous_view_streams_per_app (int):
+            max_anonymous_view_streams_per_node (int):
+            max_egress_starts_per_minute (int):
+            max_export_streams_per_node (int):
+            max_ref_export_streams_per_node (int):
+            orgs (QuotaSettingsOrgs):
+            accounts (QuotaSettingsAccounts):
     """
 
     max_apps_per_account: int
@@ -66,9 +69,11 @@ class QuotaSettings:
     max_export_streams_per_node: int
     max_ref_export_streams_per_node: int
     orgs: "QuotaSettingsOrgs"
+    accounts: "QuotaSettingsAccounts"
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        from ..models.quota_settings_accounts import QuotaSettingsAccounts
         from ..models.quota_settings_orgs import QuotaSettingsOrgs
 
         max_apps_per_account = self.max_apps_per_account
@@ -115,6 +120,8 @@ class QuotaSettings:
 
         orgs = self.orgs.to_dict()
 
+        accounts = self.accounts.to_dict()
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -141,6 +148,7 @@ class QuotaSettings:
                 "maxExportStreamsPerNode": max_export_streams_per_node,
                 "maxRefExportStreamsPerNode": max_ref_export_streams_per_node,
                 "orgs": orgs,
+                "accounts": accounts,
             }
         )
 
@@ -148,6 +156,7 @@ class QuotaSettings:
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
+        from ..models.quota_settings_accounts import QuotaSettingsAccounts
         from ..models.quota_settings_orgs import QuotaSettingsOrgs
 
         d = dict(src_dict)
@@ -195,6 +204,8 @@ class QuotaSettings:
 
         orgs = QuotaSettingsOrgs.from_dict(d.pop("orgs"))
 
+        accounts = QuotaSettingsAccounts.from_dict(d.pop("accounts"))
+
         quota_settings = cls(
             max_apps_per_account=max_apps_per_account,
             max_bundle_bytes_per_account=max_bundle_bytes_per_account,
@@ -218,6 +229,7 @@ class QuotaSettings:
             max_export_streams_per_node=max_export_streams_per_node,
             max_ref_export_streams_per_node=max_ref_export_streams_per_node,
             orgs=orgs,
+            accounts=accounts,
         )
 
         quota_settings.additional_properties = d

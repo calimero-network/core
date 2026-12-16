@@ -1231,7 +1231,7 @@ fn forget_held_orgs(state: &mut SystemState, at: u64) {
         .retain(|_, held| held.at.saturating_add(super::DELETED_ORG_HOLD_SECS) > at);
 }
 
-/// The actor may own one more organization within `maxOrgsPerAccount`.
+/// The actor may own one more organization within its bound ([`SystemState::max_orgs_of`]).
 fn check_org_allowance(state: &SystemState, actor: &str, at: u64) -> Result<(), Rejection> {
     let owned = state
         .orgs
@@ -1249,7 +1249,7 @@ fn check_org_allowance(state: &SystemState, actor: &str, at: u64) -> Result<(), 
             held.owner == actor && held.at.saturating_add(super::DELETED_ORG_HOLD_SECS) > at
         })
         .count();
-    if owned + held >= state.fleet.quotas.max_orgs_per_account as usize {
+    if owned + held >= state.max_orgs_of(actor) as usize {
         return Err(Rejection::quota("organizations"));
     }
     Ok(())
