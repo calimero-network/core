@@ -253,12 +253,25 @@ const ONLY_CREATOR_OR_MANAGERS_REVOKE_INVITE: Rejection = Rejection::new(
     "only the invite's creator or whoever manages the instance's guests may revoke it",
 );
 /// An attachment under a name that is not a reference's.
-const NOT_A_REFERENCE_NAME: Rejection =
+pub(super) const NOT_A_REFERENCE_NAME: Rejection =
     Rejection::new(RejectionKind::Rejected, "not a reference's name");
 /// An attachment under the name of a unit member's link.
-const UNIT_MEMBER_LINKED: Rejection = Rejection::new(
+const UNIT_MEMBER_LINKED: Rejection =
+    Rejection::new(RejectionKind::Rejected, "a unit member's link stays");
+/// A member joining an instance of another organization or owner.
+pub(super) const JOIN_OTHER_OWNER: Rejection = Rejection::new(
     RejectionKind::Rejected,
-    "a unit member is linked at create and stays",
+    "a unit member joins an instance of its own organization and owner",
+);
+/// A member joining under a name the instance links or attaches already.
+pub(super) const JOIN_NAME_TAKEN: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "the instance already links or attaches an app under this name",
+);
+/// A member joining a unit already nested as deep as a unit goes.
+pub(super) const JOIN_TOO_DEEP: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "apps a release creates nest at most `MAX_UNIT_DEPTH` deep",
 );
 /// An attachment of an app that does not exist.
 const NO_ATTACH_TARGET: Rejection =
@@ -722,7 +735,8 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             app,
             org,
             unit_offer,
-        } => create_app(state, *app, org.map(|o| *o), unit_offer),
+            join,
+        } => create_app(state, *app, org.map(|o| *o), unit_offer, join),
         cmd @ SystemCmd::UpgradeApp { .. } => upgrade_app(state, cmd),
         cmd @ SystemCmd::UpgradeFailed { .. } => upgrade_failed(state, cmd),
         SystemCmd::StartUpgradeRun {
@@ -907,6 +921,7 @@ fn create_app(
     mut app: AppRecord,
     org: Option<Org>,
     unit_offer: Option<PackageRef>,
+    join: Option<crate::types::UnitJoin>,
 ) -> Result<Value, Rejection> {
     // The app's organization as its own shard (its tenant group) holds it,
     // baked into the entry at propose; apply cannot read another shard, so the
@@ -933,6 +948,9 @@ fn create_app(
     check_new_package_installer(state, org, &app)?;
     state.check_grants(&app.org, org, app.access.grants())?;
     check_team_writes(org, &app)?;
+    if let Some(join) = &join {
+        check_unit_join(state, &app, join)?;
+    }
     *state.apps.next_group = state.apps.next_group.max(1) + 1;
     app.group = *state.apps.next_group;
     app.restore = None;
@@ -941,8 +959,36 @@ fn create_app(
     // Made where root applies it: the instance counts itself against its deployment's cap
     // from here on, so the place its install held goes (`ReserveInstance`).
     let _held = state.deployments.instance_reservations.remove(&app.app_id);
+    if let Some(join) = join {
+        if let Some(instance) = state.apps.records.get_mut(&join.app) {
+            let _was = instance.links.insert(join.name, app.app_id.clone());
+        }
+    }
     let _prev = state.apps.records.insert(app.app_id.clone(), app);
     Ok(out)
+}
+
+/// A member joins an instance of its own organization and owner, under a reference's name
+/// none of the instance's links or attachments holds, no deeper than a unit nests.
+fn check_unit_join(
+    state: &SystemState,
+    app: &AppRecord,
+    join: &crate::types::UnitJoin,
+) -> Result<(), Rejection> {
+    let instance = state.apps.records.get(&join.app).ok_or(NO_SUCH_APP)?;
+    if instance.org != app.org || instance.owner != app.owner {
+        return Err(JOIN_OTHER_OWNER);
+    }
+    if !calimero_bundle::is_use_name(&join.name) {
+        return Err(NOT_A_REFERENCE_NAME);
+    }
+    if instance.links.contains_key(&join.name) || instance.attached.contains_key(&join.name) {
+        return Err(JOIN_NAME_TAKEN);
+    }
+    if state.unit_depth(&join.app) >= crate::limits::MAX_UNIT_DEPTH {
+        return Err(JOIN_TOO_DEEP);
+    }
+    Ok(())
 }
 
 /// The bundle is known, is not a compute component where an app component is

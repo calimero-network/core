@@ -739,6 +739,7 @@ async fn a_deployment_sets_a_secret_its_offers_use_and_their_apps_send_it() {
             app: Box::new(member),
             org: baked_org,
             unit_offer: None,
+            join: None,
         })
         .await
         .unwrap();

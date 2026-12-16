@@ -2881,6 +2881,22 @@ impl SystemState {
         members.into_iter().collect()
     }
 
+    /// How many instances are above `app_id` in its unit: 0 for an app no unit holds.
+    /// Walks at most [`MAX_UNIT_LINKS_UP`], which bounds a cycle.
+    #[must_use]
+    pub fn unit_depth(&self, app_id: &str) -> usize {
+        let mut depth = 0;
+        let mut up = app_id;
+        while let Some(parent) = self.unit_parent(up) {
+            depth += 1;
+            if depth >= MAX_UNIT_LINKS_UP {
+                break;
+            }
+            up = parent;
+        }
+        depth
+    }
+
     /// The instance whose unit `app_id` is a member of: the app whose `links` name it.
     #[must_use]
     pub fn unit_parent(&self, app_id: &str) -> Option<&str> {
@@ -7235,6 +7251,9 @@ pub enum SystemCmd {
         /// own release. Absent for an app that is no unit's member.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unit_offer: Option<PackageRef>,
+        /// A member its instance's upgrade adds: the instance it joins, linked in this entry.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        join: Option<crate::types::UnitJoin>,
     },
     UpgradeApp {
         app_id: AppId,

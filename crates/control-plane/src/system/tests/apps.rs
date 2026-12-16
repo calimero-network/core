@@ -3085,6 +3085,79 @@ fn an_app_is_attached_with_its_managers_consent_and_detached_with_it() {
     );
 }
 
+/// A member an upgrade adds joins its instance's unit in the entry that creates it: only an
+/// instance of its own organization and owner, under a reference's name no link or
+/// attachment holds, and no deeper than a unit nests.
+#[test]
+fn a_member_an_upgrade_adds_joins_its_instance_in_the_entry_that_creates_it() {
+    use super::super::apps::{
+        JOIN_NAME_TAKEN, JOIN_OTHER_OWNER, JOIN_TOO_DEEP, NOT_A_REFERENCE_NAME,
+    };
+    use crate::limits::MAX_UNIT_DEPTH;
+    use crate::types::UnitJoin;
+    let mut m = deploying(super::Deployments::Open);
+    let _ok = m.run_unproven(install_at("alice", "1.0.0", 5)).unwrap();
+    for (id, owner) in [("ws", "alice"), ("pad", "alice"), ("bobs", "bob")] {
+        let _ok = m
+            .run_unproven(instance(id, owner, "b-1.0.0", None))
+            .unwrap();
+    }
+    let _prev = m
+        .state
+        .apps
+        .records
+        .get_mut("ws")
+        .unwrap()
+        .attached
+        .insert("calendar".into(), "pad".into());
+    let joining = |id: &str, owner: &str, to: &str, name: &str| {
+        let mut cmd = instance(id, owner, "b-1.0.0", None);
+        if let SystemCmd::CreateApp { join, .. } = &mut cmd {
+            *join = Some(UnitJoin {
+                app: to.into(),
+                name: name.into(),
+            });
+        }
+        cmd
+    };
+
+    let _ok = m
+        .run_unproven(joining("docs", "alice", "ws", "docs"))
+        .unwrap();
+    assert_eq!(m.state.apps.records["ws"].links["docs"], "docs");
+    assert_eq!(m.state.unit_parent("docs"), Some("ws"));
+
+    let refused = [
+        ("d1", "ws", "docs", JOIN_NAME_TAKEN),
+        ("d2", "ws", "calendar", JOIN_NAME_TAKEN),
+        ("d3", "ws", "Bad Name", NOT_A_REFERENCE_NAME),
+        ("d4", "gone", "docs", crate::system::NO_SUCH_APP),
+        ("d5", "bobs", "docs", JOIN_OTHER_OWNER),
+    ];
+    for (id, to, name, why) in refused {
+        let e = m.run_unproven(joining(id, "alice", to, name)).unwrap_err();
+        assert_eq!(e, why, "{id}");
+    }
+    for id in ["d1", "d2", "d3", "d4", "d5"] {
+        assert!(!m.state.apps.records.contains_key(id), "{id} was created");
+    }
+    assert_eq!(m.state.apps.records["ws"].links.len(), 1);
+
+    // Each joins the one before it, down to the deepest a unit nests.
+    let mut parent = "docs".to_owned();
+    for depth in 2..=MAX_UNIT_DEPTH {
+        let id = format!("n{depth}");
+        let _ok = m
+            .run_unproven(joining(&id, "alice", &parent, "inner"))
+            .unwrap();
+        parent = id;
+    }
+    let e = m
+        .run_unproven(joining("deeper", "alice", &parent, "inner"))
+        .unwrap_err();
+    assert_eq!(e, JOIN_TOO_DEEP);
+}
+
 /// A deployment's offer moves an instance only while it serves: once the release it names is
 /// one nobody who acts for the deployment's owner may use, an upgrade to it is refused
 /// `OUTSIDE_DEPLOYMENT`.

@@ -830,6 +830,7 @@ async fn create_instance(
             }),
             org: baked_org,
             unit_offer: body.unit_offer,
+            join: None,
         })
         .await;
     // Given back only for an install refused outright; one whose entry may yet be logged
