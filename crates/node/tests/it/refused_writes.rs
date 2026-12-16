@@ -243,8 +243,8 @@ async fn an_unseen_instance_answers_as_a_missing_one() {
         ),
         (
             "delegations",
-            said(bob.apps().delegations(&app).await),
-            said(bob.apps().delegations(missing).await),
+            said(bob.apps().delegations(&app, None, None).await),
+            said(bob.apps().delegations(missing, None, None).await),
         ),
         (
             "unlink",

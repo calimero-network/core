@@ -364,7 +364,15 @@ pub async fn run(cmd: GroupCmd, env: &Env) -> eyre::Result<Value> {
             to_json(&out?)?
         }
         GroupCmd::Upgrade(UpgradeCmd::Status { namespace, run }) => {
-            to_json(&orgs.upgrade_status(&namespace, &run).await?)?
+            let mut whole = orgs.upgrade_status(&namespace, &run, None, None).await?;
+            while let Some(next) = whole.next.take() {
+                let more = orgs
+                    .upgrade_status(&namespace, &run, Some(&next), None)
+                    .await?;
+                whole.items.extend(more.items);
+                whole.next = more.next;
+            }
+            to_json(&whole)?
         }
         GroupCmd::Upgrade(UpgradeCmd::Retry {
             namespace,

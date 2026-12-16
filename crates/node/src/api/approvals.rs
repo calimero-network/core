@@ -663,16 +663,44 @@ async fn ops_managed_package_set(
     ))
 }
 
-/// The packages the operator manages, by name, with the signer it manages each as.
+/// `GET /ops/managed-packages`: a page of the packages the operator manages, by name.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct ManagedPackageList {
+    items: Vec<ManagedPackageView>,
+    next: Option<String>,
+}
+
+/// A package the operator manages, with the signer (`did:key`) it manages it as.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct ManagedPackageView {
+    package: String,
+    signer: String,
+}
+
+/// The packages the operator manages, with the signer it manages each as.
 async fn ops_managed_packages(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
-) -> ApiResult<Json<crate::system::ManagedPackages>> {
+    Query(q): Query<PageQuery>,
+) -> ApiResult<Json<ManagedPackageList>> {
     operator(&node, &headers)?;
+    let (limit, after) = (q.limit()?, q.after()?);
     let _caught_up = node.sys_fresh().await;
-    Ok(Json(node.sys(|s| crate::system::ManagedPackages {
-        managed_packages: s.approvals.managed_packages.clone().into_inner(),
-    })))
+    let (items, next) = node.sys(|s| {
+        report::page_of(
+            s.approvals
+                .managed_packages
+                .iter()
+                .map(|(package, signer)| ManagedPackageView {
+                    package: package.clone(),
+                    signer: signer.clone(),
+                }),
+            after.as_deref(),
+            limit,
+            |m: &ManagedPackageView| m.package.clone(),
+        )
+    });
+    Ok(Json(ManagedPackageList { items, next }))
 }
 
 /// This area's routes, merged into [`super::router`].

@@ -738,7 +738,7 @@ the reads above return as `host`
 ## Reading the approvals
 
 Before approving, the approver needs to see what is waiting. Read-only reports
-show it, each paged (`?after=ID&limit=N`, at most 100 per page):
+show it, each paged (`?cursor&limit`, at most 100 per page):
 
 - **An organization's members:** `GET /orgs/{org}/apps` (any member; `404`
   to anyone else, as `GET /orgs/{org}`).

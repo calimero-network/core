@@ -48,8 +48,11 @@ class DeploymentsFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun deployerList(): DeployerList =
-        api(null, null, emptySet()).signUpAndDeployments.deployerList()
+    suspend fun deployerList(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): DeployerList =
+        api(null, null, emptySet()).signUpAndDeployments.deployerList(cursor = cursor, limit = limit)
 
     /**
      * Revoke a deployer
@@ -108,7 +111,7 @@ class DeploymentsFacade internal constructor(
     /**
      * One deployment
      *
-     * As anyone may read it: its name, its owner's kind and name (`null` when unknown), and the releases it offers; never its managers or customers.
+     * As anyone may read it: its name, its owner's kind and name (`null` when unknown), and the releases it offers (at most `MAX_APPS_PER_DEPLOYMENT`, 64, so not paged); never its managers or customers.
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -132,8 +135,11 @@ class DeploymentsFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun list(): DeploymentList =
-        api(null, null, emptySet()).signUpAndDeployments.deploymentList()
+    suspend fun list(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): DeploymentList =
+        api(null, null, emptySet()).signUpAndDeployments.deploymentList(cursor = cursor, limit = limit)
 
     /**
      * Offer a release in a deployment
@@ -168,8 +174,10 @@ class DeploymentsFacade internal constructor(
      */
     suspend fun orgs(
         id: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): DeploymentOrgs =
-        api(null, null, emptySet()).signUpAndDeployments.deploymentOrgs(id = id)
+        api(null, null, emptySet()).signUpAndDeployments.deploymentOrgs(id = id, cursor = cursor, limit = limit)
 
     /**
      * Remove a deployment's value of a secret
@@ -215,7 +223,7 @@ class DeploymentsFacade internal constructor(
     /**
      * A deployment's secrets
      *
-     * For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (`uses`, for the apps it creates), and every one it holds a value of. Each row names the deployment's apps whose release declares it or references one that does (`apps`, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16 hex digits of the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a value.
+     * At most `MAX_APPS_PER_DEPLOYMENT` (64) apps times the secrets a release declares (`MAX_SECRETS`, 16) rows, so not paged. For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (`uses`, for the apps it creates), and every one it holds a value of. Each row names the deployment's apps whose release declares it or references one that does (`apps`, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16 hex digits of the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a value.
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -332,8 +340,11 @@ class DeploymentsFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun signUpInviteList(): SignUpInviteList =
-        api(null, null, emptySet()).signUpAndDeployments.signUpInviteList()
+    suspend fun signUpInviteList(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): SignUpInviteList =
+        api(null, null, emptySet()).signUpAndDeployments.signUpInviteList(cursor = cursor, limit = limit)
 
     /**
      * Withdraw a cluster sign-up invite

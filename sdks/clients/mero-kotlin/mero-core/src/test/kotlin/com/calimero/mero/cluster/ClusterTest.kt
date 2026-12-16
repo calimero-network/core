@@ -162,13 +162,13 @@ class ClusterTest {
             assertTrue(
                 alice.apps
                     .list(`package` = installed.`package`)
-                    .apps
+                    .items
                     .any { it.appId == app },
             )
             assertTrue(
                 alice.packages
                     .list()
-                    .packages
+                    .items
                     .any { it.`package` == installed.`package` },
             )
             alice.apps.delete(app = app)
@@ -197,14 +197,14 @@ class ClusterTest {
             assertTrue(
                 alice.auth
                     .apikeyList()
-                    .propertyKeys
+                    .items
                     .any { it.keyId == keyId },
             )
             alice.auth.apikeyRevoke(key = keyId, passkey = pk)
             assertTrue(
                 alice.auth
                     .apikeyList()
-                    .propertyKeys
+                    .items
                     .none { it.keyId == keyId },
             )
 
@@ -247,9 +247,21 @@ class ClusterTest {
             val (alice, pk) = person(0, "alice-aliases")
             val app = deployKv(alice, "kv-alias")
             alice.auth.aliasSet(alias = "notes", app = app)
-            assertEquals(mapOf("notes" to app), alice.auth.aliasList().aliases)
+            assertEquals(
+                mapOf("notes" to app),
+                alice.auth
+                    .aliasList()
+                    .items
+                    .associate { it.alias to it.appId },
+            )
             alice.auth.aliasDelete(alias = "notes")
-            assertEquals(emptyMap<String, String>(), alice.auth.aliasList().aliases)
+            assertEquals(
+                emptyMap<String, String>(),
+                alice.auth
+                    .aliasList()
+                    .items
+                    .associate { it.alias to it.appId },
+            )
 
             val org = alice.orgs.create(name = "doomed").orgId
             refused<ConfirmRequired> { alice.orgs.delete(org = org) }
@@ -269,7 +281,7 @@ class ClusterTest {
             val me = laptop.auth.me()
             val phone = client(1)
             phone.signIn(pk)
-            val sessions = laptop.auth.sessionsList().sessions
+            val sessions = laptop.auth.sessionsList().items
             assertEquals(2, sessions.size)
             val other = sessions.first { !it.current }
             laptop.auth.sessionRevoke(session = other.session)
@@ -286,14 +298,14 @@ class ClusterTest {
             val org = alice.orgs.create(name = "Lockout Co").orgId
             bob.orgs.inviteRedeem(token = alice.orgs.inviteCreate(org = org, role = OrgRole.MEMBER, passkey = alicePk).token)
             val bobId = bob.auth.me().accountId
-            val members = alice.orgs.members(org = org, detail = OrganizationsApi.DetailOrgMembers.SECURITY).members
+            val members = alice.orgs.members(org = org, detail = OrganizationsApi.DetailOrgMembers.SECURITY).items
             assertEquals(2, members.size)
             assertEquals(403, refused<CalimeroError> { bob.orgs.members(org = org, detail = OrganizationsApi.DetailOrgMembers.SECURITY) }.status)
             alice.orgs.removeMember(org = org, account = bobId, passkey = alicePk)
             assertTrue(
                 alice.orgs
                     .members(org = org, detail = OrganizationsApi.DetailOrgMembers.SECURITY)
-                    .members
+                    .items
                     .none { it.account == bobId },
             )
         }

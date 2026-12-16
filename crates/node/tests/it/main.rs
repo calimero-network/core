@@ -69,6 +69,8 @@ mod org_recovery;
 mod org_rename;
 mod origin_proof;
 mod package_origins;
+mod paging;
+mod paging_ops;
 mod peer_tls;
 mod public_links;
 mod public_views;

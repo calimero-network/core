@@ -2,6 +2,7 @@
 //! passkey is one of their devices (v1's device identities); services use
 //! API keys.
 
+use calimero_client::pages::all_pages;
 use std::path::PathBuf;
 
 use calimero_client::types::{ApikeyCreateRequest, ApikeyCreateRequestUpgrades};
@@ -25,11 +26,7 @@ pub enum AccountCmd {
     Session(SessionCmd),
     /// What the account's passkeys did, newest first: the apps each signed
     /// in to and the changes each approved (needs a passkey session).
-    Activity {
-        /// Only what happened after this time (Unix seconds).
-        #[arg(long)]
-        after: Option<u64>,
-    },
+    Activity,
     /// API keys for services (need a passkey session to create).
     #[command(subcommand)]
     ApiKey(ApiKeyCmd),
@@ -189,11 +186,23 @@ pub async fn run(cmd: AccountCmd, env: &Env) -> eyre::Result<Value> {
             pk.save()?;
             to_json(&out?)?
         }
-        AccountCmd::Session(SessionCmd::List) => to_json(&auth.sessions_list().await?)?,
+        AccountCmd::Session(SessionCmd::List) => json!({
+            "items": all_pages(|c| async move {
+                let p = auth.sessions_list(c.as_deref(), None).await?;
+                Ok((p.items, p.next))
+            })
+            .await?
+        }),
         AccountCmd::Session(SessionCmd::Revoke { session }) => {
             to_json(&auth.session_revoke(&session).await?)?
         }
-        AccountCmd::Activity { after } => to_json(&auth.activity_list(after).await?)?,
+        AccountCmd::Activity => json!({
+            "items": all_pages(|c| async move {
+                let p = auth.activity_list(c.as_deref(), None).await?;
+                Ok((p.items, p.next))
+            })
+            .await?
+        }),
         AccountCmd::ApiKey(ApiKeyCmd::Create {
             label,
             contexts,
@@ -230,7 +239,13 @@ pub async fn run(cmd: AccountCmd, env: &Env) -> eyre::Result<Value> {
             let v = out?;
             json!({ "keyId": v.key_id, "key": v.key })
         }
-        AccountCmd::ApiKey(ApiKeyCmd::List) => to_json(&auth.apikey_list().await?)?,
+        AccountCmd::ApiKey(ApiKeyCmd::List) => json!({
+            "items": all_pages(|c| async move {
+                let p = auth.apikey_list(c.as_deref(), None).await?;
+                Ok((p.items, p.next))
+            })
+            .await?
+        }),
         AccountCmd::ApiKey(ApiKeyCmd::Revoke {
             key_id,
             dev_passkey,

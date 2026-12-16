@@ -197,16 +197,16 @@ class ClusterAppTest {
             val org = alice.orgs.create(name = "Approvals Co").orgId
             val app = deployKv(alice, "approvals-kv", org = org)
             val report = alice.appsReportAll(org)
-            assertTrue(report.apps.any { it.app == app })
+            assertTrue(report.items.any { it.app == app })
             val pending = alice.pendingApprovals(org)
             assertNotNull(pending.governance)
-            val mine = alice.auth.accountApps().apps
+            val mine = alice.auth.accountApps().items
             assertNotNull(mine)
 
-            val activity = alice.auth.activityList().activity
+            val activity = alice.auth.activityList().items
             assertEquals("signIn", activity.first().kind.value)
             alice.auth.apikeyCreate(label = "ci", passkey = pk)
-            val after = alice.auth.activityList().activity
+            val after = alice.auth.activityList().items
             assertEquals("__create_api_key", after.first().method)
             assertEquals(me.passkeyId, after.first().passkey)
         }
@@ -238,12 +238,12 @@ class ClusterAppTest {
                 run = alice.orgs.upgradeStatus(org = org, run = run.runId)
             }
             assertEquals(true, run.finished)
-            assertEquals(listOf(app), run.done)
+            assertEquals(listOf(app), run.items.filter { it.status.value == "done" }.map { it.app })
             assertEquals(
                 "1.0.1",
                 alice.apps
                     .list(`package` = pkg)
-                    .apps
+                    .items
                     .first { it.appId == app }
                     .version,
             )
@@ -252,7 +252,7 @@ class ClusterAppTest {
                 listOf("1.0.0", "1.0.1"),
                 alice.packages
                     .get(`package` = pkg)
-                    .versions
+                    .items
                     .map { it.version },
             )
 
@@ -275,7 +275,7 @@ class ClusterAppTest {
             val (alice, pk) = person(0, "alice-origins")
             val pkg = "com.mero-kotlin.origins${Cluster.run}"
             alice.packages.upload(body = signedMpk(pkg, "1.0.0", variant(Cluster.kvRaw, "origins${Cluster.run}"), Publisher()))
-            assertEquals(emptyList<Any>(), alice.packages.originsList(`package` = pkg).origins)
+            assertEquals(emptyList<Any>(), alice.packages.originsList(`package` = pkg).items)
             val site = "https://chat${Cluster.run}.mero-kotlin.test"
             refused<ConfirmRequired> { alice.packages.originsAdd(`package` = pkg, origin = site) }
             val added = alice.packages.originsAdd(`package` = pkg, origin = site, passkey = pk)

@@ -9,7 +9,7 @@ from ... import errors
 
 from ...models.app_upgrade_unit_body import AppUpgradeUnitBody
 from ...models.error import Error
-from ...models.upgrade_run import UpgradeRun
+from ...models.upgrade_run_page import UpgradeRunPage
 from typing import cast
 
 
@@ -37,9 +37,9 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[Error, UpgradeRun]]:
+) -> Optional[Union[Error, UpgradeRunPage]]:
     if response.status_code == 200:
-        response_200 = UpgradeRun.from_dict(response.json())
+        response_200 = UpgradeRunPage.from_dict(response.json())
 
         return response_200
 
@@ -96,7 +96,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[Error, UpgradeRun]]:
+) -> Response[Union[Error, UpgradeRunPage]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -110,7 +110,7 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
     body: AppUpgradeUnitBody,
-) -> Response[Union[Error, UpgradeRun]]:
+) -> Response[Union[Error, UpgradeRunPage]]:
     """Upgrade an app and the apps it created, in one consent
 
      An instance created with apps of its own (`links`): it moves to `version` of its package, and each
@@ -136,7 +136,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, UpgradeRun]]
+        Response[Union[Error, UpgradeRunPage]]
     """
 
     kwargs = _get_kwargs(
@@ -156,7 +156,7 @@ def sync(
     *,
     client: AuthenticatedClient,
     body: AppUpgradeUnitBody,
-) -> Optional[Union[Error, UpgradeRun]]:
+) -> Optional[Union[Error, UpgradeRunPage]]:
     """Upgrade an app and the apps it created, in one consent
 
      An instance created with apps of its own (`links`): it moves to `version` of its package, and each
@@ -182,7 +182,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, UpgradeRun]
+        Union[Error, UpgradeRunPage]
     """
 
     return sync_detailed(
@@ -197,7 +197,7 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
     body: AppUpgradeUnitBody,
-) -> Response[Union[Error, UpgradeRun]]:
+) -> Response[Union[Error, UpgradeRunPage]]:
     """Upgrade an app and the apps it created, in one consent
 
      An instance created with apps of its own (`links`): it moves to `version` of its package, and each
@@ -223,7 +223,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, UpgradeRun]]
+        Response[Union[Error, UpgradeRunPage]]
     """
 
     kwargs = _get_kwargs(
@@ -241,7 +241,7 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
     body: AppUpgradeUnitBody,
-) -> Optional[Union[Error, UpgradeRun]]:
+) -> Optional[Union[Error, UpgradeRunPage]]:
     """Upgrade an app and the apps it created, in one consent
 
      An instance created with apps of its own (`links`): it moves to `version` of its package, and each
@@ -267,7 +267,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, UpgradeRun]
+        Union[Error, UpgradeRunPage]
     """
 
     return (

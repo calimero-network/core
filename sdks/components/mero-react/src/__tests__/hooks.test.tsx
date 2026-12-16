@@ -450,7 +450,7 @@ describe('passkey step-ups', () => {
 
 describe('apps, orgs, teams, invites', () => {
   it('lists and creates apps', async () => {
-    const client = fakeClient({}, { apps: { list: vi.fn(async () => ({ apps: [{ appId: 'a' }] })) } });
+    const client = fakeClient({}, { apps: { list: vi.fn(async () => ({ items: [{ appId: 'a' }], next: null })) } });
     const { result } = renderHook(() => ({ list: useApps({ package: 'com.x' }), create: useCreateApp() }), {
       wrapper: wrapper(client),
     });
@@ -619,7 +619,7 @@ describe('the generated method groups', () => {
           abi: vi.fn(async () => ({ bundle: 'b', abi: {} })),
         },
         orgs: { teamGet: vi.fn(async () => ({ teamId: 'team-1' })) },
-        packages: { list: vi.fn(async () => ({ packages: [{ package: 'com.x' }] })) },
+        packages: { list: vi.fn(async () => ({ items: [{ package: 'com.x' }], next: null })) },
       },
     );
     const { result } = renderHook(

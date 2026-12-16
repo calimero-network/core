@@ -68,8 +68,10 @@ class PackagesFacade internal constructor(
      */
     suspend fun originsList(
         `package`: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): OriginList =
-        api(null, null, emptySet()).packages.originsList(`package` = `package`)
+        api(null, null, emptySet()).packages.originsList(`package` = `package`, cursor = cursor, limit = limit)
 
     /**
      * Remove a frontend origin
@@ -110,7 +112,7 @@ class PackagesFacade internal constructor(
     /**
      * A release's frontend files
      *
-     * Every file the node serves for the release's frontend (at `/{version}/{path}` on the package's origin), with its SHA-256 and size, and the entry. The node verified each against the publisher's signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. `404` for a release that ships no frontend or that the cluster does not hold.
+     * The files, by path and `limit` at a time, the node serves for the release's frontend (at `/{version}/{path}` on the package's origin), with each SHA-256 and size, and the entry. The node verified each against the publisher's signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. `404` for a release that ships no frontend or that the cluster does not hold.
      *
      * **Who:** anyone.
      *
@@ -121,13 +123,15 @@ class PackagesFacade internal constructor(
     suspend fun frontend(
         `package`: kotlin.String,
         version: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): FrontendDigests =
-        api(null, null, emptySet()).packages.packageFrontend(`package` = `package`, version = version)
+        api(null, null, emptySet()).packages.packageFrontend(`package` = `package`, version = version, cursor = cursor, limit = limit)
 
     /**
      * One package
      *
-     * The versions the caller may see; `404` when none.
+     * The versions the caller may see, oldest first and `limit` at a time; `404` when none.
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -137,8 +141,10 @@ class PackagesFacade internal constructor(
      */
     suspend fun get(
         `package`: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): Package =
-        api(null, null, emptySet()).packages.packageGet(`package` = `package`)
+        api(null, null, emptySet()).packages.packageGet(`package` = `package`, cursor = cursor, limit = limit)
 
     /**
      * Hand a package to a new signing key
@@ -206,8 +212,11 @@ class PackagesFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun list(): PackageList =
-        api(null, null, emptySet()).packages.packageList()
+    suspend fun list(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): PackageList =
+        api(null, null, emptySet()).packages.packageList(cursor = cursor, limit = limit)
 
     /**
      * A release's recipes

@@ -7,6 +7,7 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from typing import cast
+from typing import cast, Union
 
 if TYPE_CHECKING:
     from ..models.deployment import Deployment
@@ -21,11 +22,13 @@ class DeploymentList:
     """`GET /deployments`.
 
     Attributes:
-        deployments (list['Deployment']):
+        items (list['Deployment']):
+        next_ (Union[None, str]):
         offered (list['DeploymentListOfferedItem']):
     """
 
-    deployments: list["Deployment"]
+    items: list["Deployment"]
+    next_: Union[None, str]
     offered: list["DeploymentListOfferedItem"]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -33,10 +36,13 @@ class DeploymentList:
         from ..models.deployment import Deployment
         from ..models.deployment_list_offered_item import DeploymentListOfferedItem
 
-        deployments = []
-        for deployments_item_data in self.deployments:
-            deployments_item = deployments_item_data.to_dict()
-            deployments.append(deployments_item)
+        items = []
+        for items_item_data in self.items:
+            items_item = items_item_data.to_dict()
+            items.append(items_item)
+
+        next_: Union[None, str]
+        next_ = self.next_
 
         offered = []
         for offered_item_data in self.offered:
@@ -47,7 +53,8 @@ class DeploymentList:
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
-                "deployments": deployments,
+                "items": items,
+                "next": next_,
                 "offered": offered,
             }
         )
@@ -60,12 +67,19 @@ class DeploymentList:
         from ..models.deployment_list_offered_item import DeploymentListOfferedItem
 
         d = dict(src_dict)
-        deployments = []
-        _deployments = d.pop("deployments")
-        for deployments_item_data in _deployments:
-            deployments_item = Deployment.from_dict(deployments_item_data)
+        items = []
+        _items = d.pop("items")
+        for items_item_data in _items:
+            items_item = Deployment.from_dict(items_item_data)
 
-            deployments.append(deployments_item)
+            items.append(items_item)
+
+        def _parse_next_(data: object) -> Union[None, str]:
+            if data is None:
+                return data
+            return cast(Union[None, str], data)
+
+        next_ = _parse_next_(d.pop("next"))
 
         offered = []
         _offered = d.pop("offered")
@@ -75,7 +89,8 @@ class DeploymentList:
             offered.append(offered_item)
 
         deployment_list = cls(
-            deployments=deployments,
+            items=items,
+            next_=next_,
             offered=offered,
         )
 

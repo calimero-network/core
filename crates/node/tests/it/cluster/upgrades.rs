@@ -1,6 +1,7 @@
 //! Upgrade runs, aliases, and the version and approval reports.
 
 use super::*;
+use crate::common::run_apps;
 
 /// Org upgrade runs (with cascade), their status and retry, and each app's
 /// last upgrade; and aliases.
@@ -70,10 +71,10 @@ async fn org_upgrades_run_report_and_retry_and_aliases_name_apps() {
         .await.map(wire)
         .unwrap();
     let run_id = run["runId"].as_str().unwrap().to_owned();
-    assert_eq!(run["apps"].as_array().unwrap().len(), 2, "{run}");
+    assert_eq!(run["items"].as_array().unwrap().len(), 2, "{run}");
     let done = finished_run(&alice, &org, &run_id).await;
-    assert_eq!(done["done"].as_array().unwrap().len(), 2, "{done}");
-    assert_eq!(done["failed"], json!({}));
+    assert_eq!(run_apps(&done, "done").len(), 2, "{done}");
+    assert!(run_apps(&done, "failed").is_empty(), "{done}");
     for name in ["top", "below"] {
         let a = alice.apps().get(&apps[name]).await.map(wire).unwrap();
         assert_eq!(a["lastUpgrade"]["ok"], json!(true), "{name}: {a}");
@@ -156,7 +157,10 @@ async fn org_upgrades_run_report_and_retry_and_aliases_name_apps() {
         .await.map(wire)
         .unwrap();
     let failed = finished_run(&alice, &org, run["runId"].as_str().unwrap()).await;
-    assert!(failed["failed"].get(&checked).is_some(), "{failed}");
+    assert!(
+        run_apps(&failed, "failed").contains(&json!(checked)),
+        "{failed}"
+    );
     let a = alice.apps().get(&checked).await.map(wire).unwrap();
     assert_eq!(a["lastUpgrade"]["ok"], json!(false), "{a}");
     assert_ne!(a["lastUpgrade"]["error"], Value::Null, "{a}");
@@ -166,11 +170,12 @@ async fn org_upgrades_run_report_and_retry_and_aliases_name_apps() {
         .await
         .map(wire)
         .unwrap();
-    assert_eq!(retry["apps"], json!([checked]), "{retry}");
+    assert_eq!(retry["items"][0]["app"], json!(checked), "{retry}");
+    assert_eq!(retry["items"].as_array().unwrap().len(), 1, "{retry}");
     let again = finished_run(&alice, &org, retry["runId"].as_str().unwrap()).await;
     // A run keeps no migration name, so its retry is the code-only upgrade, which a
     // component takes.
-    assert_eq!(again["done"], json!([checked]), "{again}");
+    assert_eq!(run_apps(&again, "done"), [json!(checked)], "{again}");
 
     // Aliases: this account's names for apps.
     let _ = alice
@@ -183,10 +188,14 @@ async fn org_upgrades_run_report_and_retry_and_aliases_name_apps() {
         alice.auth().alias_get("main").await.map(wire).unwrap()["appId"],
         json!(apps["top"])
     );
-    assert_eq!(
-        alice.auth().alias_list().await.map(wire).unwrap()["aliases"]["main"],
-        json!(apps["top"])
-    );
+    let aliases = alice.auth().alias_list(None, None).await.map(wire).unwrap();
+    let main = aliases["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["alias"] == "main")
+        .unwrap();
+    assert_eq!(main["appId"], json!(apps["top"]));
     // An alias is a path segment a client may build a URL from unescaped: one that
     // starts with `.` (`.main`, `../x`) would read as a relative path, so it is refused.
     for alias in [".main", "../x", "a/b", "my app"] {
@@ -314,7 +323,7 @@ async fn app_versions_and_release_approvals_are_reported_without_names() {
         "{report}"
     );
     let orgs = ops.ops().orgs(None, None).await.map(wire).unwrap();
-    let o = orgs["orgs"]
+    let o = orgs["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -392,7 +401,7 @@ async fn app_versions_and_release_approvals_are_reported_without_names() {
     assert_eq!(m["approvedReleases"], json!(["1.0.0", "2.0.0"]), "{m}");
     let orgs = ops.ops().orgs(None, None).await.map(wire).unwrap();
     assert!(
-        orgs["orgs"]
+        orgs["items"]
             .as_array()
             .unwrap()
             .iter()
@@ -425,7 +434,7 @@ async fn app_versions_and_release_approvals_are_reported_without_names() {
     // In two organizations, the account has no one set of its own: each app's is in
     // its entry.
     assert_eq!(own["approvedReleases"], Value::Null, "{own}");
-    let entry = own["apps"]
+    let entry = own["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -463,7 +472,7 @@ async fn app_versions_and_release_approvals_are_reported_without_names() {
         .await
         .map(wire)
         .unwrap();
-    assert_eq!(theirs["apps"], json!([]), "{theirs}");
+    assert_eq!(theirs["items"], json!([]), "{theirs}");
     // The page size is bounded.
     let e = alice
         .auth()
@@ -689,7 +698,7 @@ async fn a_frontend_only_release_is_an_upgrade_of_its_own() {
         .unwrap();
     let run_id = run["runId"].as_str().unwrap().to_owned();
     let done = finished_run(&alice, &org, &run_id).await;
-    assert_eq!(done["done"], json!([shared]), "{done}");
+    assert_eq!(run_apps(&done, "done"), [json!(shared)], "{done}");
     let a = reported_app(&bob, &route, &shared).await;
     assert_eq!(a["package"]["version"], json!("1.1.0"), "{a}");
     assert_eq!(a["lastUpgrade"]["run"], json!(run_id), "{a}");
@@ -743,9 +752,14 @@ async fn the_instance_list_names_the_release_each_instance_runs() {
         .await
         .unwrap();
 
-    let listed = alice.apps().list(None, None).await.map(wire).unwrap();
+    let listed = alice
+        .apps()
+        .list(None, None, None, None)
+        .await
+        .map(wire)
+        .unwrap();
     let row = |id: &str| {
-        listed["apps"]
+        listed["items"]
             .as_array()
             .unwrap()
             .iter()
@@ -758,12 +772,12 @@ async fn the_instance_list_names_the_release_each_instance_runs() {
     assert_eq!(row(&on_p1)["version"], json!("1.0.0"), "{listed}");
     let by_package = alice
         .apps()
-        .list(Some("com.test.b"), None)
+        .list(Some("com.test.b"), None, None, None)
         .await
         .map(wire)
         .unwrap();
     assert_eq!(
-        by_package["apps"].as_array().unwrap().len(),
+        by_package["items"].as_array().unwrap().len(),
         1,
         "{by_package}"
     );

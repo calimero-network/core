@@ -7,6 +7,7 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from typing import cast
+from typing import cast, Union
 
 if TYPE_CHECKING:
     from ..models.app_entry import AppEntry
@@ -20,25 +21,31 @@ class AppList:
     """`GET /apps`: the instances the caller reaches.
 
     Attributes:
-        apps (list['AppEntry']):
+        items (list['AppEntry']):
+        next_ (Union[None, str]):
     """
 
-    apps: list["AppEntry"]
+    items: list["AppEntry"]
+    next_: Union[None, str]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.app_entry import AppEntry
 
-        apps = []
-        for apps_item_data in self.apps:
-            apps_item = apps_item_data.to_dict()
-            apps.append(apps_item)
+        items = []
+        for items_item_data in self.items:
+            items_item = items_item_data.to_dict()
+            items.append(items_item)
+
+        next_: Union[None, str]
+        next_ = self.next_
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
-                "apps": apps,
+                "items": items,
+                "next": next_,
             }
         )
 
@@ -49,15 +56,23 @@ class AppList:
         from ..models.app_entry import AppEntry
 
         d = dict(src_dict)
-        apps = []
-        _apps = d.pop("apps")
-        for apps_item_data in _apps:
-            apps_item = AppEntry.from_dict(apps_item_data)
+        items = []
+        _items = d.pop("items")
+        for items_item_data in _items:
+            items_item = AppEntry.from_dict(items_item_data)
 
-            apps.append(apps_item)
+            items.append(items_item)
+
+        def _parse_next_(data: object) -> Union[None, str]:
+            if data is None:
+                return data
+            return cast(Union[None, str], data)
+
+        next_ = _parse_next_(d.pop("next"))
 
         app_list = cls(
-            apps=apps,
+            items=items,
+            next_=next_,
         )
 
         app_list.additional_properties = d

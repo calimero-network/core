@@ -29,7 +29,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * The packages the operator manages, by name, with the signer (`did:key`) it manages each as.
+ * What `POST /ops/managed-packages` answers: the packages the operator manages, by name, with the signer (`did:key`) it manages each as.
  *
  * @param managedPackages 
  */

@@ -32,14 +32,18 @@ import kotlinx.serialization.Contextual
 /**
  * `GET /apps/{app}/public-links`.
  *
- * @param links 
+ * @param items 
+ * @param next 
  */
 @Serializable
 
 data class PublicLinks (
 
-    @SerialName(value = "links")
-    val links: kotlin.collections.List<LinkView>
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<LinkView>,
+
+    @SerialName(value = "next")
+    val next: kotlin.String?
 
 ) {
 

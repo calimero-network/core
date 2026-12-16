@@ -29,10 +29,10 @@ class AuthFacade internal constructor(
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
     suspend fun accountApps(
-        after: kotlin.String? = null,
+        cursor: kotlin.String? = null,
         limit: kotlin.Long? = null,
     ): AppsReport =
-        api(null, null, emptySet()).accounts.accountApps(after = after, limit = limit)
+        api(null, null, emptySet()).accounts.accountApps(cursor = cursor, limit = limit)
 
     /**
      * Prove the account to another party
@@ -129,7 +129,7 @@ class AuthFacade internal constructor(
     /**
      * What the account's passkeys did
      *
-     * Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `after` keeps the entries after that Unix second.
+     * Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend).
      *
@@ -138,9 +138,10 @@ class AuthFacade internal constructor(
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
     suspend fun activityList(
-        after: kotlin.Long? = null,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): ActivityList =
-        api(null, null, emptySet()).accounts.activityList(after = after)
+        api(null, null, emptySet()).accounts.activityList(cursor = cursor, limit = limit)
 
     /**
      * Remove an alias
@@ -179,8 +180,11 @@ class AuthFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun aliasList(): AliasList =
-        api(null, null, emptySet()).accounts.aliasList()
+    suspend fun aliasList(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): AliasList =
+        api(null, null, emptySet()).accounts.aliasList(cursor = cursor, limit = limit)
 
     /**
      * Set an alias
@@ -232,8 +236,11 @@ class AuthFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun apikeyList(): ApiKeyList =
-        api(null, null, emptySet()).accounts.apikeyList()
+    suspend fun apikeyList(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): ApiKeyList =
+        api(null, null, emptySet()).accounts.apikeyList(cursor = cursor, limit = limit)
 
     /**
      * Revoke an API key
@@ -511,8 +518,11 @@ class AuthFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun sessionsList(): SessionList =
-        api(null, null, emptySet()).accounts.sessionsList()
+    suspend fun sessionsList(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): SessionList =
+        api(null, null, emptySet()).accounts.sessionsList(cursor = cursor, limit = limit)
 
     /**
      * The account's usage against its quotas

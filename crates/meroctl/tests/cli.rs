@@ -301,7 +301,7 @@ fn scenario(root: &Path, url: &str) {
     // account session: the account's own sessions, the current one marked;
     // the others end one at a time.
     let sessions = alice.run(&["account", "session", "list"]);
-    let listed = sessions["sessions"].as_array().unwrap().clone();
+    let listed = sessions["items"].as_array().unwrap().clone();
     let current: Vec<&Value> = listed.iter().filter(|x| x["current"] == true).collect();
     assert_eq!(current.len(), 1, "{sessions}");
     assert_eq!(s(&current[0]["passkey"]), device);
@@ -310,7 +310,7 @@ fn scenario(root: &Path, url: &str) {
         let _ = alice.run(&["account", "session", "revoke", &s(&other["session"])]);
     }
     assert_eq!(
-        alice.run(&["account", "session", "list"])["sessions"]
+        alice.run(&["account", "session", "list"])["items"]
             .as_array()
             .unwrap()
             .len(),
@@ -319,7 +319,7 @@ fn scenario(root: &Path, url: &str) {
 
     // account activity: the account's own sign-ins, newest first.
     let activity = alice.run(&["account", "activity"]);
-    let entries = activity["activity"].as_array().unwrap();
+    let entries = activity["items"].as_array().unwrap();
     assert!(
         entries
             .iter()
@@ -341,7 +341,7 @@ fn scenario(root: &Path, url: &str) {
     // Each release says its kind: an upload is private, here to its installer alone.
     for listed in [
         &versions["versions"][0],
-        &alice.run(&["package", "list"])["packages"][0]["versions"][0],
+        &alice.run(&["package", "list"])["items"][0]["latestRelease"],
     ] {
         assert_eq!(listed["visibility"], "private", "{listed}");
         assert_eq!(listed["orgs"], json!([]), "{listed}");
@@ -383,8 +383,8 @@ fn scenario(root: &Path, url: &str) {
         pk,
     ]);
     let listed = alice.run(&["package", "origins", "list", "com.test.kv"]);
-    assert_eq!(listed["origins"][0]["origin"], site, "{listed}");
-    assert_eq!(listed["origins"][0]["rpId"], "example.com", "{listed}");
+    assert_eq!(listed["items"][0]["origin"], site, "{listed}");
+    assert_eq!(listed["items"][0]["rpId"], "example.com", "{listed}");
     let asked = alice
         .try_run(&["package", "origins", "remove", "com.test.kv", site])
         .unwrap_err();
@@ -399,7 +399,7 @@ fn scenario(root: &Path, url: &str) {
         pk,
     ]);
     assert_eq!(
-        alice.run(&["package", "origins", "list", "com.test.kv"])["origins"],
+        alice.run(&["package", "origins", "list", "com.test.kv"])["items"],
         json!([])
     );
 
@@ -850,7 +850,9 @@ fn scenario(root: &Path, url: &str) {
     }
     assert_eq!(finished["finished"], json!(true), "{finished}");
     assert_eq!(
-        finished["done"].as_array().map(Vec::len),
+        finished["items"]
+            .as_array()
+            .map(|i| i.iter().filter(|a| a["status"] == "done").count()),
         Some(1),
         "{finished}"
     );
@@ -1077,9 +1079,9 @@ fn public_links(alice: &Meroctl, org: &str, pk: &str) {
     assert!(!token.is_empty(), "{made}");
 
     let listed = alice.run(&["instance", "public-link", "list", "notes"]);
-    assert_eq!(listed["links"][0]["link"], link, "{listed}");
-    assert_eq!(listed["links"][0]["label"], "Survey", "{listed}");
-    assert_eq!(listed["links"][0]["ratePerMinute"], 30, "{listed}");
+    assert_eq!(listed["items"][0]["link"], link, "{listed}");
+    assert_eq!(listed["items"][0]["label"], "Survey", "{listed}");
+    assert_eq!(listed["items"][0]["ratePerMinute"], 30, "{listed}");
     assert!(!listed.to_string().contains(&token), "{listed}");
 
     let asked = alice
@@ -1096,7 +1098,7 @@ fn public_links(alice: &Meroctl, org: &str, pk: &str) {
         pk,
     ]);
     assert_eq!(
-        alice.run(&["instance", "public-link", "list", "notes"])["links"],
+        alice.run(&["instance", "public-link", "list", "notes"])["items"],
         json!([])
     );
 }
@@ -1284,7 +1286,7 @@ fn deployments(root: &Path, url: &str, alice: &Meroctl, pk: &str, kv: &[u8]) {
     ]);
     let id = s(&created["id"]);
     let listed = alice.run(&["deployment", "list"]);
-    assert_eq!(listed["deployments"][0]["id"], id.as_str(), "{listed}");
+    assert_eq!(listed["items"][0]["id"], id.as_str(), "{listed}");
 
     // Offer: a new app names its package; the next offer keeps it.
     let new_app = alice
@@ -1392,9 +1394,9 @@ fn deployments(root: &Path, url: &str, alice: &Meroctl, pk: &str, kv: &[u8]) {
     ]);
     let customer_app = s(&made["appId"]);
     let usage = alice.run(&["deployment", "usage", "acme-apps", "--by", "org"]);
-    assert_eq!(usage["orgs"][0]["orgId"], bobs_org.as_str(), "{usage}");
-    assert_eq!(usage["orgs"][0]["instances"], 1, "{usage}");
-    assert_eq!(usage["orgs"][0]["apps"][0]["version"], "1.1.0", "{usage}");
+    assert_eq!(usage["items"][0]["orgId"], bobs_org.as_str(), "{usage}");
+    assert_eq!(usage["items"][0]["instances"], 1, "{usage}");
+    assert_eq!(usage["items"][0]["apps"][0]["version"], "1.1.0", "{usage}");
     let csv = alice.run(&["deployment", "usage", "acme-apps", "--by", "org", "--csv"]);
     let csv = s(&csv);
     let mut lines = csv.lines();
@@ -1421,7 +1423,7 @@ fn deployments(root: &Path, url: &str, alice: &Meroctl, pk: &str, kv: &[u8]) {
         .unwrap_err();
     assert!(since.contains("not supported by the node yet"), "{since}");
     assert_eq!(
-        alice.run(&["deployment", "orgs", "acme-apps"])["orgs"][0]["orgId"],
+        alice.run(&["deployment", "orgs", "acme-apps"])["items"][0]["orgId"],
         bobs_org.as_str()
     );
 
@@ -1467,7 +1469,7 @@ fn deployments(root: &Path, url: &str, alice: &Meroctl, pk: &str, kv: &[u8]) {
         path(&app.join("dist/com.test.dep-1.1.0.mpk")),
     ]);
     let _ = bob.run(&accept);
-    assert_eq!(alice.run(&["deployment", "list"])["deployments"], json!([]));
+    assert_eq!(alice.run(&["deployment", "list"])["items"], json!([]));
 
     // Taken down by its new owner: withdrawn once no instance runs it, then deleted.
     let _ = bob.run(&["instance", "delete", &customer_app]);
@@ -1481,7 +1483,7 @@ fn deployments(root: &Path, url: &str, alice: &Meroctl, pk: &str, kv: &[u8]) {
         bob_pk,
     ]);
     let _ = bob.run(&["deployment", "delete", "acme-apps", "--dev-passkey", bob_pk]);
-    assert_eq!(bob.run(&["deployment", "list"])["deployments"], json!([]));
+    assert_eq!(bob.run(&["deployment", "list"])["items"], json!([]));
 }
 
 /// POST `len` bytes to the proxy at `base` over a plain socket, the whole body

@@ -19,7 +19,6 @@ from .activity_view import ActivityView
 from .activity_view_kind import ActivityViewKind
 from .alias_delete_response_200 import AliasDeleteResponse200
 from .alias_list import AliasList
-from .alias_list_aliases import AliasListAliases
 from .alias_set_body import AliasSetBody
 from .alias_set_response_200 import AliasSetResponse200
 from .alias_view import AliasView
@@ -127,7 +126,7 @@ from .bundle_release import BundleRelease
 from .bundle_stored import BundleStored
 from .bytes_egress import BytesEgress
 from .bytes_egress_log import BytesEgressLog
-from .bytes_egress_log_rows_item import BytesEgressLogRowsItem
+from .bytes_egress_log_items_item import BytesEgressLogItemsItem
 from .bytes_egress_log_totals import BytesEgressLogTotals
 from .bytes_egress_set_body import BytesEgressSetBody
 from .bytes_egress_switch_type_0 import BytesEgressSwitchType0
@@ -261,7 +260,7 @@ from .dead_letter import DeadLetter
 from .deadlines import Deadlines
 from .delegation_made import DelegationMade
 from .delegations import Delegations
-from .delegations_delegations import DelegationsDelegations
+from .delegations_items_item import DelegationsItemsItem
 from .deployer_body import DeployerBody
 from .deployer_grant import DeployerGrant
 from .deployer_grant_view import DeployerGrantView
@@ -377,6 +376,8 @@ from .login_begin_body_then_item_approve_outbound import (
 )
 from .login_finish_body import LoginFinishBody
 from .logout_response_200 import LogoutResponse200
+from .managed_package_list import ManagedPackageList
+from .managed_package_list_items_item import ManagedPackageListItemsItem
 from .managed_packages import ManagedPackages
 from .managed_packages_managed_packages import ManagedPackagesManagedPackages
 from .member_body import MemberBody
@@ -399,15 +400,9 @@ from .operator_secret_change import OperatorSecretChange
 from .operator_secret_cleared import OperatorSecretCleared
 from .operator_secret_grants import OperatorSecretGrants
 from .operator_secret_list import OperatorSecretList
-from .operator_secret_list_secrets import OperatorSecretListSecrets
 from .operator_secret_usage import OperatorSecretUsage
-from .operator_secret_usage_grantees import OperatorSecretUsageGrantees
-from .operator_secret_usage_grantees_additional_property import (
-    OperatorSecretUsageGranteesAdditionalProperty,
-)
-from .operator_secret_usage_grantees_additional_property_units import (
-    OperatorSecretUsageGranteesAdditionalPropertyUnits,
-)
+from .operator_secret_usage_items_item import OperatorSecretUsageItemsItem
+from .operator_secret_usage_items_item_units import OperatorSecretUsageItemsItemUnits
 from .operator_secret_usage_total import OperatorSecretUsageTotal
 from .operator_secret_usage_total_units import OperatorSecretUsageTotalUnits
 from .operator_secret_view import OperatorSecretView
@@ -418,10 +413,10 @@ from .ops_deployment import OpsDeployment
 from .ops_deployment_owner import OpsDeploymentOwner
 from .ops_deployment_owner_kind import OpsDeploymentOwnerKind
 from .ops_groups import OpsGroups
-from .ops_groups_groups_item import OpsGroupsGroupsItem
+from .ops_groups_items_item import OpsGroupsItemsItem
 from .ops_managed_package_set_body import OpsManagedPackageSetBody
 from .ops_orgs import OpsOrgs
-from .ops_orgs_orgs_item import OpsOrgsOrgsItem
+from .ops_orgs_items_item import OpsOrgsItemsItem
 from .ops_outbound_body import OpsOutboundBody
 from .ops_package_install_body import OpsPackageInstallBody
 from .ops_pools import OpsPools
@@ -454,7 +449,7 @@ from .ops_set_replicas_body import OpsSetReplicasBody
 from .ops_sign_up_invite_create_body import OpsSignUpInviteCreateBody
 from .ops_sign_up_set_body import OpsSignUpSetBody
 from .ops_status import OpsStatus
-from .ops_status_groups_item import OpsStatusGroupsItem
+from .ops_status_items_item import OpsStatusItemsItem
 from .ops_status_outbound import OpsStatusOutbound
 from .ops_upgrade_body import OpsUpgradeBody
 from .org import Org
@@ -524,12 +519,13 @@ from .package_installed_services import PackageInstalledServices
 from .package_list import PackageList
 from .package_origin import PackageOrigin
 from .package_ref import PackageRef
-from .package_versions_item import PackageVersionsItem
-from .package_versions_item_components import PackageVersionsItemComponents
-from .package_versions_item_orgs_item import PackageVersionsItemOrgsItem
-from .package_versions_item_services import PackageVersionsItemServices
-from .package_versions_item_source import PackageVersionsItemSource
-from .package_versions_item_visibility import PackageVersionsItemVisibility
+from .package_release import PackageRelease
+from .package_release_components import PackageReleaseComponents
+from .package_release_orgs_item import PackageReleaseOrgsItem
+from .package_release_services import PackageReleaseServices
+from .package_release_source import PackageReleaseSource
+from .package_release_visibility import PackageReleaseVisibility
+from .package_summary import PackageSummary
 from .page import Page
 from .passkey_add_finish_body import PasskeyAddFinishBody
 from .passkey_added import PasskeyAdded
@@ -651,8 +647,6 @@ from .runtime_too_old_nodes_item_runtime_type_1 import (
 from .scope_apps_body import ScopeAppsBody
 from .scope_apps_body_apps_item import ScopeAppsBodyAppsItem
 from .scoped_team import ScopedTeam
-from .sealed_refusal import SealedRefusal
-from .sealed_refusal_error import SealedRefusalError
 from .secret_cleared import SecretCleared
 from .secret_declarer import SecretDeclarer
 from .secret_limits import SecretLimits
@@ -661,7 +655,7 @@ from .secret_limits_total_units import SecretLimitsTotalUnits
 from .secret_limits_units import SecretLimitsUnits
 from .secret_set import SecretSet
 from .served_origins import ServedOrigins
-from .served_origins_origins_item import ServedOriginsOriginsItem
+from .served_origins_items_item import ServedOriginsItemsItem
 from .service_refused import ServiceRefused
 from .session import Session
 from .session_list import SessionList
@@ -762,6 +756,10 @@ from .upgrade_policy_body_policy_type_0_auto_apply import (
 )
 from .upgrade_run import UpgradeRun
 from .upgrade_run_failed import UpgradeRunFailed
+from .upgrade_run_page import UpgradeRunPage
+from .upgrade_run_page_items_item import UpgradeRunPageItemsItem
+from .upgrade_run_page_items_item_status import UpgradeRunPageItemsItemStatus
+from .upgrade_run_page_items_item_target import UpgradeRunPageItemsItemTarget
 from .upgrade_run_targets import UpgradeRunTargets
 from .upgrade_run_targets_additional_property import UpgradeRunTargetsAdditionalProperty
 from .upload_position import UploadPosition
@@ -798,7 +796,6 @@ __all__ = (
     "ActivityViewKind",
     "AliasDeleteResponse200",
     "AliasList",
-    "AliasListAliases",
     "AliasSetBody",
     "AliasSetResponse200",
     "AliasView",
@@ -904,7 +901,7 @@ __all__ = (
     "BundleStored",
     "BytesEgress",
     "BytesEgressLog",
-    "BytesEgressLogRowsItem",
+    "BytesEgressLogItemsItem",
     "BytesEgressLogTotals",
     "BytesEgressSetBody",
     "BytesEgressSwitchType0",
@@ -1016,7 +1013,7 @@ __all__ = (
     "Deadlines",
     "DelegationMade",
     "Delegations",
-    "DelegationsDelegations",
+    "DelegationsItemsItem",
     "DeployerBody",
     "DeployerGrant",
     "DeployerGranted",
@@ -1128,6 +1125,8 @@ __all__ = (
     "LoginBeginBodyThenItemApproveOutbound",
     "LoginFinishBody",
     "LogoutResponse200",
+    "ManagedPackageList",
+    "ManagedPackageListItemsItem",
     "ManagedPackages",
     "ManagedPackagesManagedPackages",
     "MemberBody",
@@ -1150,11 +1149,9 @@ __all__ = (
     "OperatorSecretCleared",
     "OperatorSecretGrants",
     "OperatorSecretList",
-    "OperatorSecretListSecrets",
     "OperatorSecretUsage",
-    "OperatorSecretUsageGrantees",
-    "OperatorSecretUsageGranteesAdditionalProperty",
-    "OperatorSecretUsageGranteesAdditionalPropertyUnits",
+    "OperatorSecretUsageItemsItem",
+    "OperatorSecretUsageItemsItemUnits",
     "OperatorSecretUsageTotal",
     "OperatorSecretUsageTotalUnits",
     "OperatorSecretView",
@@ -1165,10 +1162,10 @@ __all__ = (
     "OpsDeploymentOwner",
     "OpsDeploymentOwnerKind",
     "OpsGroups",
-    "OpsGroupsGroupsItem",
+    "OpsGroupsItemsItem",
     "OpsManagedPackageSetBody",
     "OpsOrgs",
-    "OpsOrgsOrgsItem",
+    "OpsOrgsItemsItem",
     "OpsOutboundBody",
     "OpsPackageInstallBody",
     "OpsPools",
@@ -1199,7 +1196,7 @@ __all__ = (
     "OpsSignUpInviteCreateBody",
     "OpsSignUpSetBody",
     "OpsStatus",
-    "OpsStatusGroupsItem",
+    "OpsStatusItemsItem",
     "OpsStatusOutbound",
     "OpsUpgradeBody",
     "Org",
@@ -1259,12 +1256,13 @@ __all__ = (
     "PackageList",
     "PackageOrigin",
     "PackageRef",
-    "PackageVersionsItem",
-    "PackageVersionsItemComponents",
-    "PackageVersionsItemOrgsItem",
-    "PackageVersionsItemServices",
-    "PackageVersionsItemSource",
-    "PackageVersionsItemVisibility",
+    "PackageRelease",
+    "PackageReleaseComponents",
+    "PackageReleaseOrgsItem",
+    "PackageReleaseServices",
+    "PackageReleaseSource",
+    "PackageReleaseVisibility",
+    "PackageSummary",
     "Page",
     "PasskeyAdded",
     "PasskeyAddFinishBody",
@@ -1380,8 +1378,6 @@ __all__ = (
     "ScopeAppsBody",
     "ScopeAppsBodyAppsItem",
     "ScopedTeam",
-    "SealedRefusal",
-    "SealedRefusalError",
     "SecretCleared",
     "SecretDeclarer",
     "SecretLimits",
@@ -1390,7 +1386,7 @@ __all__ = (
     "SecretLimitsUnits",
     "SecretSet",
     "ServedOrigins",
-    "ServedOriginsOriginsItem",
+    "ServedOriginsItemsItem",
     "ServiceRefused",
     "Session",
     "SessionList",
@@ -1487,6 +1483,10 @@ __all__ = (
     "UpgradePolicyBodyPolicyType0AutoApply",
     "UpgradeRun",
     "UpgradeRunFailed",
+    "UpgradeRunPage",
+    "UpgradeRunPageItemsItem",
+    "UpgradeRunPageItemsItemStatus",
+    "UpgradeRunPageItemsItemTarget",
     "UpgradeRunTargets",
     "UpgradeRunTargetsAdditionalProperty",
     "UploadPosition",

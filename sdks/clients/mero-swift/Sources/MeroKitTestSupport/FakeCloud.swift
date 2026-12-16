@@ -225,12 +225,13 @@ public final class FakeCloud: @unchecked Sendable {
         case on("GET", "apps") != nil:
             let package = request.path.contains("package=") ? request.path.components(separatedBy: "package=")[1] : nil
             return .json([
-                "apps": .array(
+                "items": .array(
                     apps.filter { package == nil || $0.value.package == package }.sorted { $0.key < $1.key }.map {
                         Self.app(
                             $0.key, name: $0.value.name, org: $0.value.org, team: $0.value.team,
                             package: $0.value.package)
-                    })
+                    }),
+                "next": .null,
             ])
         case on("GET", "apps/*") != nil:
             w = on("GET", "apps/*")!

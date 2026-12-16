@@ -324,8 +324,8 @@ impl AtHand<'_> {
             .map(|r| r.release.version.clone())
             .collect();
         if let Some(env) = self.env {
-            match env.client.packages().get(&u.package).await {
-                Ok(p) => versions.extend(p.versions.into_iter().map(|v| v.version)),
+            match crate::app::all_releases(env, &u.package).await {
+                Ok(p) => versions.extend(p.items.into_iter().map(|v| v.version)),
                 Err(e) if e.code() == Some("NOT_FOUND") => {}
                 Err(e) => return Err(e.into()),
             }

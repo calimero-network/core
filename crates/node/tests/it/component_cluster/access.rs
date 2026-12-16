@@ -50,12 +50,7 @@ async fn organizations_gate_apps_and_api_keys_are_scoped() {
     let e = carol.orgs().invite_redeem(&invite).await.unwrap_err();
     assert!(e.code().is_some());
 
-    let o: Value = bob
-        .orgs()
-        .get(&org, None, None, None)
-        .await
-        .map(wire)
-        .unwrap();
+    let o: Value = bob.orgs().get(&org, None, None).await.map(wire).unwrap();
     assert_eq!(o["members"][&bob_id], json!("member"));
     assert_eq!(o["teams"][&team]["members"][&bob_id], json!(false));
 
@@ -225,7 +220,7 @@ async fn clients_refuse_unattested_nodes_and_plain_requests() {
     assert_eq!(e.code(), Some("FORBIDDEN"));
 
     // The Ops API needs the operator credential and returns counts only.
-    let e = client.ops().status().await.unwrap_err();
+    let e = client.ops().status(None, None).await.unwrap_err();
     assert_eq!(e.code(), Some("FORBIDDEN"));
 }
 
@@ -338,8 +333,13 @@ async fn an_api_keys_scope_holds_on_every_route_not_only_calls() {
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
-    let listed: Value = agent.apps().list(None, None).await.map(wire).unwrap();
-    let ids: Vec<&str> = listed["apps"]
+    let listed: Value = agent
+        .apps()
+        .list(None, None, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    let ids: Vec<&str> = listed["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -353,12 +353,7 @@ async fn an_api_keys_scope_holds_on_every_route_not_only_calls() {
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
-    let o: Value = alice
-        .orgs()
-        .get(&org, None, None, None)
-        .await
-        .map(wire)
-        .unwrap();
+    let o: Value = alice.orgs().get(&org, None, None).await.map(wire).unwrap();
     assert_ne!(o["metadata"]["label"], json!("taken"), "{o}");
     let a: Value = alice.apps().get(other).await.map(wire).unwrap();
     assert_ne!(a["metadata"]["label"], json!("taken"), "{a}");
@@ -406,5 +401,5 @@ async fn a_key_asked_with_a_scope_the_node_does_not_read_is_refused() {
         .json(Request::new(Method::GET, "auth/apikeys"))
         .await
         .unwrap();
-    assert_eq!(keys["keys"], json!([]), "no key made: {keys}");
+    assert_eq!(keys["items"], json!([]), "no key made: {keys}");
 }

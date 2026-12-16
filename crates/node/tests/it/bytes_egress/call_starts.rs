@@ -24,8 +24,13 @@ async fn a_non_members_calls_past_its_starts_are_refused_and_logged_nowhere() {
         matches!(wait, Some(59..=60)),
         "the time until a start frees, of {STARTS} a minute: {wait:?}"
     );
-    let log = w.alice.apps().bytes_egress_log(&w.app).await.unwrap();
-    assert_eq!(log.totals.rows, u64::from(STARTS), "{:?}", log.rows);
+    let log = w
+        .alice
+        .apps()
+        .bytes_egress_log(&w.app, None, None)
+        .await
+        .unwrap();
+    assert_eq!(log.totals.rows, u64::from(STARTS), "{:?}", log.items);
     for n in 0..=STARTS {
         assert_eq!(
             read_call(&w, &w.bob).await.unwrap(),
@@ -33,7 +38,12 @@ async fn a_non_members_calls_past_its_starts_are_refused_and_logged_nowhere() {
             "member {n}"
         );
     }
-    let log = w.alice.apps().bytes_egress_log(&w.app).await.unwrap();
+    let log = w
+        .alice
+        .apps()
+        .bytes_egress_log(&w.app, None, None)
+        .await
+        .unwrap();
     assert_eq!(
         log.totals.rows,
         u64::from(STARTS),

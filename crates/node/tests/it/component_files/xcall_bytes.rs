@@ -474,8 +474,14 @@ async fn a_send_the_person_has_not_granted_is_refused_and_lands_once_granted() {
         .await
         .unwrap();
     let dead = eventually(EVENTUALLY, "the dead letter", || async {
-        let x = w.alice.apps().xcalls(&w.sender).await.map(wire).unwrap();
-        let dead = x["deadLetters"].as_array().cloned().unwrap_or_default();
+        let x = w
+            .alice
+            .apps()
+            .xcalls(&w.sender, None, None)
+            .await
+            .map(wire)
+            .unwrap();
+        let dead = x["items"].as_array().cloned().unwrap_or_default();
         if dead.is_empty() {
             Err(x)
         } else {
@@ -1065,7 +1071,13 @@ async fn turning_the_origin_off_cuts_a_running_inside_stream_of_a_received_ref()
     for _ in 0..3 {
         assert!(w.stream_by(&w.carol, &peer, &big).await.is_ok(), "inside");
     }
-    let rows = w.alice.apps().bytes_egress_log(&peer).await.unwrap().rows;
+    let rows = w
+        .alice
+        .apps()
+        .bytes_egress_log(&peer, None, None)
+        .await
+        .unwrap()
+        .items;
     assert!(rows.is_empty(), "an inside caller is not logged: {rows:?}");
 
     let parts = vec![json!({ "id": big }); BIG_PARTS];

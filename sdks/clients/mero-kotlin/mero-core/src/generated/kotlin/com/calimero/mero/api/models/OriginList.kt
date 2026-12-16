@@ -33,7 +33,8 @@ import kotlinx.serialization.Contextual
  * `GET /package-origins/{package}`: the origins registered for a package.
  *
  * @param `package` 
- * @param origins 
+ * @param items 
+ * @param next 
  */
 @Serializable
 
@@ -42,8 +43,11 @@ data class OriginList (
     @SerialName(value = "package")
     val `package`: kotlin.String,
 
-    @SerialName(value = "origins")
-    val origins: kotlin.collections.List<PackageOrigin>
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<PackageOrigin>,
+
+    @SerialName(value = "next")
+    val next: kotlin.String?
 
 ) {
 

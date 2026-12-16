@@ -214,8 +214,13 @@ async fn a_recovery_code_brings_back_an_account_after_the_delay_unless_cancelled
     // So is whoever holds the account's API keys: the finish revoked them.
     let e = machine.auth().me().await.unwrap_err();
     assert_eq!(e.code(), Some("UNAUTHENTICATED"), "{e}");
-    let keys = finisher.auth().apikey_list().await.map(wire).unwrap();
-    assert_eq!(keys["keys"], json!([]), "{keys}");
+    let keys = finisher
+        .auth()
+        .apikey_list(None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(keys["items"], json!([]), "{keys}");
 
     // The finish is spent: the same passkey cannot finish again.
     let e = c

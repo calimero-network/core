@@ -17,12 +17,15 @@ from typing import Union
 def _get_kwargs(
     org: str,
     *,
-    after: Union[Unset, str] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> dict[str, Any]:
 
     params: dict[str, Any] = {}
 
-    params["after"] = after
+    params["cursor"] = cursor
+
+    params["limit"] = limit
 
     params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
@@ -91,20 +94,22 @@ def sync_detailed(
     org: str,
     *,
     client: AuthenticatedClient,
-    after: Union[Unset, str] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> Response[Union[Error, OrgUpdates]]:
     """Updates waiting across an organization's apps
 
      For its owner and admins (`403` to other members, `404` to anyone else): its apps, by id, at most 50
     read per page, that have an update available or a first approval waiting, each as `GET
-    /apps/{app}/update` answers it with the app's `name`; `policy` is the organization's; `next` is the
-    `after` of the next page, `null` at the end.
+    /apps/{app}/update` answers it with the app's `name`; `policy` is the organization's; a page ends at
+    `limit` updates or the apps read, so it may hold fewer than `limit` with a `next`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
     Args:
         org (str):
-        after (Union[Unset, str]):
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -116,7 +121,8 @@ def sync_detailed(
 
     kwargs = _get_kwargs(
         org=org,
-        after=after,
+        cursor=cursor,
+        limit=limit,
     )
 
     response = client.get_httpx_client().request(
@@ -130,20 +136,22 @@ def sync(
     org: str,
     *,
     client: AuthenticatedClient,
-    after: Union[Unset, str] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> Optional[Union[Error, OrgUpdates]]:
     """Updates waiting across an organization's apps
 
      For its owner and admins (`403` to other members, `404` to anyone else): its apps, by id, at most 50
     read per page, that have an update available or a first approval waiting, each as `GET
-    /apps/{app}/update` answers it with the app's `name`; `policy` is the organization's; `next` is the
-    `after` of the next page, `null` at the end.
+    /apps/{app}/update` answers it with the app's `name`; `policy` is the organization's; a page ends at
+    `limit` updates or the apps read, so it may hold fewer than `limit` with a `next`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
     Args:
         org (str):
-        after (Union[Unset, str]):
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -156,7 +164,8 @@ def sync(
     return sync_detailed(
         org=org,
         client=client,
-        after=after,
+        cursor=cursor,
+        limit=limit,
     ).parsed
 
 
@@ -164,20 +173,22 @@ async def asyncio_detailed(
     org: str,
     *,
     client: AuthenticatedClient,
-    after: Union[Unset, str] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> Response[Union[Error, OrgUpdates]]:
     """Updates waiting across an organization's apps
 
      For its owner and admins (`403` to other members, `404` to anyone else): its apps, by id, at most 50
     read per page, that have an update available or a first approval waiting, each as `GET
-    /apps/{app}/update` answers it with the app's `name`; `policy` is the organization's; `next` is the
-    `after` of the next page, `null` at the end.
+    /apps/{app}/update` answers it with the app's `name`; `policy` is the organization's; a page ends at
+    `limit` updates or the apps read, so it may hold fewer than `limit` with a `next`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
     Args:
         org (str):
-        after (Union[Unset, str]):
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -189,7 +200,8 @@ async def asyncio_detailed(
 
     kwargs = _get_kwargs(
         org=org,
-        after=after,
+        cursor=cursor,
+        limit=limit,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -201,20 +213,22 @@ async def asyncio(
     org: str,
     *,
     client: AuthenticatedClient,
-    after: Union[Unset, str] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> Optional[Union[Error, OrgUpdates]]:
     """Updates waiting across an organization's apps
 
      For its owner and admins (`403` to other members, `404` to anyone else): its apps, by id, at most 50
     read per page, that have an update available or a first approval waiting, each as `GET
-    /apps/{app}/update` answers it with the app's `name`; `policy` is the organization's; `next` is the
-    `after` of the next page, `null` at the end.
+    /apps/{app}/update` answers it with the app's `name`; `policy` is the organization's; a page ends at
+    `limit` updates or the apps read, so it may hold fewer than `limit` with a `next`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
     Args:
         org (str):
-        after (Union[Unset, str]):
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -228,6 +242,7 @@ async def asyncio(
         await asyncio_detailed(
             org=org,
             client=client,
-            after=after,
+            cursor=cursor,
+            limit=limit,
         )
     ).parsed

@@ -197,7 +197,7 @@ async fn reaches(c: &Client, org: &str) -> Vec<String> {
     let Ok(v) = c.orgs().apps(org, None, None).await.map(wire) else {
         return Vec::new();
     };
-    v["apps"]
+    v["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -206,7 +206,11 @@ async fn reaches(c: &Client, org: &str) -> Vec<String> {
 }
 
 async fn invites_of(c: &Client, org: &str) -> Vec<Value> {
-    c.orgs().invite_list(org).await.map(wire).unwrap()["invites"]
+    c.orgs()
+        .invite_list(org, None, None)
+        .await
+        .map(wire)
+        .unwrap()["items"]
         .as_array()
         .unwrap()
         .clone()
@@ -275,13 +279,7 @@ async fn an_admin_moves_an_app_with_its_people_and_its_data() {
     let record = alice.apps().get(&app).await.map(wire).unwrap();
     assert_eq!(record["org"], json!(dst), "{record}");
     assert_eq!(record["grants"][0]["kind"], "team", "{record}");
-    let members = alice
-        .orgs()
-        .get(&dst, None, None, None)
-        .await
-        .map(wire)
-        .unwrap()["members"]
-        .clone();
+    let members = alice.orgs().get(&dst, None, None).await.map(wire).unwrap()["members"].clone();
     assert_eq!(members[&bob_id], "member", "{members}");
     assert_eq!(
         members[&carol_id], "member",
@@ -367,13 +365,7 @@ async fn a_dm_moved_into_a_closed_app_team_keeps_its_people() {
             .unwrap();
         assert!(reaches(p, &dst).await.contains(&dm));
     }
-    let members = alice
-        .orgs()
-        .get(&dst, None, None, None)
-        .await
-        .map(wire)
-        .unwrap()["members"]
-        .clone();
+    let members = alice.orgs().get(&dst, None, None).await.map(wire).unwrap()["members"].clone();
     assert!(members.get(&dave_id).is_none(), "{members}");
     assert!(reaches(&dave, &dst).await.is_empty());
 }

@@ -37,7 +37,7 @@ const READS_ALLOWED: &[(&str, &str, &str)] = &[
     ("api/apps.rs", "s.packages.records.get(&u.package).map(|p| {", "unit_members: the member rule itself"),
     ("api/apps.rs", "p.versions.iter().filter(|(_, v)| {", "unit_members: the member rule itself, now reading release visibility across the serving orgs' shards (sees_release_with)"),
     ("api/packages.rs", "s.packages.records.values().filter_map(|p| {", "package_list: package_json lists the releases used"),
-    ("api/packages.rs", "s.packages.records.values().filter_map(|p| package_json(s, p, crate::system::OPERATOR, false))", "ops_package_list: the operator's"),
+    ("api/packages.rs", "s.packages.records.values().filter_map(|p| package_summary(s, p, crate::system::OPERATOR, false))", "ops_package_list: the operator's"),
     ("api/passkeys.rs", "s.packages.records.get(package)?.latest_where(|v| {", "app_name: a name only from a release open to anyone"),
     ("api/upgrades.rs", "let v = s.packages.records.get(&to.package)?.versions.get(&to.version)?;", "auto_upgrade: the leader's own pass, judged by auto_update_allows"),
     ("api/upgrades.rs", "&& s.packages.records.get(&package).and_then(|pk| s.publisher_for_package(&package, &pk.signer_id))", "publisher_upgrade: the package's own publisher"),

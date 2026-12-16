@@ -17,13 +17,13 @@ from typing import Union
 def _get_kwargs(
     org: str,
     *,
-    after: Union[Unset, str] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
     limit: Union[Unset, int] = UNSET,
 ) -> dict[str, Any]:
 
     params: dict[str, Any] = {}
 
-    params["after"] = after
+    params["cursor"] = cursor
 
     params["limit"] = limit
 
@@ -89,7 +89,7 @@ def sync_detailed(
     org: str,
     *,
     client: AuthenticatedClient,
-    after: Union[Unset, str] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
     limit: Union[Unset, int] = UNSET,
 ) -> Response[Union[AppsReport, Error]]:
     """The organization's apps
@@ -100,7 +100,7 @@ def sync_detailed(
 
     Args:
         org (str):
-        after (Union[Unset, str]):
+        cursor (Union[Unset, str]):
         limit (Union[Unset, int]):
 
     Raises:
@@ -113,7 +113,7 @@ def sync_detailed(
 
     kwargs = _get_kwargs(
         org=org,
-        after=after,
+        cursor=cursor,
         limit=limit,
     )
 
@@ -128,7 +128,7 @@ def sync(
     org: str,
     *,
     client: AuthenticatedClient,
-    after: Union[Unset, str] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
     limit: Union[Unset, int] = UNSET,
 ) -> Optional[Union[AppsReport, Error]]:
     """The organization's apps
@@ -139,7 +139,7 @@ def sync(
 
     Args:
         org (str):
-        after (Union[Unset, str]):
+        cursor (Union[Unset, str]):
         limit (Union[Unset, int]):
 
     Raises:
@@ -153,7 +153,7 @@ def sync(
     return sync_detailed(
         org=org,
         client=client,
-        after=after,
+        cursor=cursor,
         limit=limit,
     ).parsed
 
@@ -162,7 +162,7 @@ async def asyncio_detailed(
     org: str,
     *,
     client: AuthenticatedClient,
-    after: Union[Unset, str] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
     limit: Union[Unset, int] = UNSET,
 ) -> Response[Union[AppsReport, Error]]:
     """The organization's apps
@@ -173,7 +173,7 @@ async def asyncio_detailed(
 
     Args:
         org (str):
-        after (Union[Unset, str]):
+        cursor (Union[Unset, str]):
         limit (Union[Unset, int]):
 
     Raises:
@@ -186,7 +186,7 @@ async def asyncio_detailed(
 
     kwargs = _get_kwargs(
         org=org,
-        after=after,
+        cursor=cursor,
         limit=limit,
     )
 
@@ -199,7 +199,7 @@ async def asyncio(
     org: str,
     *,
     client: AuthenticatedClient,
-    after: Union[Unset, str] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
     limit: Union[Unset, int] = UNSET,
 ) -> Optional[Union[AppsReport, Error]]:
     """The organization's apps
@@ -210,7 +210,7 @@ async def asyncio(
 
     Args:
         org (str):
-        after (Union[Unset, str]):
+        cursor (Union[Unset, str]):
         limit (Union[Unset, int]):
 
     Raises:
@@ -225,7 +225,7 @@ async def asyncio(
         await asyncio_detailed(
             org=org,
             client=client,
-            after=after,
+            cursor=cursor,
             limit=limit,
         )
     ).parsed

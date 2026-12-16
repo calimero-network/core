@@ -182,7 +182,7 @@ meroctl call -i INSTANCE submit --args '{"file":"<file id>","rowsPerPart":50000}
 ```
 
 `GET /apps/{app}/runs/{run}` answers one run's state, attempts, input and output ids, usage, reason and `progress` while it runs.
-`GET /apps/{app}/runs?limit=<n>&before=<cursor>` lists the active runs and the last 256 finished ones, newest first.
+`GET /apps/{app}/runs?limit=<n>&cursor=<cursor>` lists the active runs and the last 256 finished ones, newest first.
 Neither carries the arguments or any key.
 They are reachable from `meroctl raw get /apps/<app>/runs` (the node API reference lists them).
 

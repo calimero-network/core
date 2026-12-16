@@ -28,7 +28,7 @@ import threading
 import time
 import urllib.request
 
-from rv2 import HttpError
+from rv2 import HttpError, items, next_page
 
 TTL_S = 3.0  # how long a holder map is trusted: apps move and tenant learners change during the roll
 PAGE = 100  # the most an ops report page holds (`MAX_REPORT_PAGE`)
@@ -50,13 +50,12 @@ def _refused(e) -> bool:
 
 def _pages(fleet, path, node, key):
     """Every item of an ops report paged by `after` (`GET /ops/apps`, `/ops/groups`)."""
-    out, after = [], None
+    out, more = [], None
     while True:
-        q = f"{path}?limit={PAGE}" + (f"&after={after}" if after is not None else "")
-        page = fleet.ops_get(q, node)
-        out += page.get(key) or []
-        after = page.get("next")
-        if after is None:
+        page = fleet.ops_get(f"{path}?limit={PAGE}" + (f"&{more}" if more else ""), node)
+        out += items(page, key) or []
+        more = next_page(page, "after")
+        if more is None:
             return out
 
 

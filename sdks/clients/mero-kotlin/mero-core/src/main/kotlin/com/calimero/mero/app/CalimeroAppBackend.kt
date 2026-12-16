@@ -381,7 +381,7 @@ class CalimeroAppBackend(
     private suspend fun appsByTeam(org: String): Map<String?, List<com.calimero.mero.ReportedApp>> =
         client
             .appsReportAll(org)
-            .apps
+            .items
             .filter { it.`package`?.`package` == packageName }
             .groupBy { it.team }
 

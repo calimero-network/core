@@ -154,7 +154,7 @@ internal class StandInNode(
     private fun busy(
         request: Request,
         headers: Map<String, String> = emptyMap(),
-    ): Response = FakeNet.respond(request, 503, """{"error":{"code":"busy","message":"busy"}}""", headers = headers + ("retry-after" to "0.01"))
+    ): Response = FakeNet.respond(request, 503, """{"status":503,"error":"busy","message":"busy"}""", headers = headers + ("retry-after" to "0.01"))
 
     private fun exchange(
         request: Request,
@@ -225,4 +225,4 @@ internal fun refusal(
     request: Request,
     status: Int,
     code: String,
-): Response = FakeNet.respond(request, status, """{"error":{"code":"$code","message":"$code"}}""")
+): Response = FakeNet.respond(request, status, """{"status":$status,"error":"$code","message":"$code"}""")

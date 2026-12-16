@@ -228,6 +228,8 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      * A package&#39;s frontend origins
      * The custom origins (and rp-ids) the package&#39;s manager registered for its frontend.  **Who:** signed in (a session or an API key).
      * @param `package` 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return OriginList
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -237,8 +239,8 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun originsList(`package`: kotlin.String) : OriginList = withContext(Dispatchers.IO) {
-        val localVarResponse = originsListWithHttpInfo(`package` = `package`)
+    suspend fun originsList(`package`: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : OriginList = withContext(Dispatchers.IO) {
+        val localVarResponse = originsListWithHttpInfo(`package` = `package`, cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as OriginList
@@ -260,14 +262,16 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      * A package&#39;s frontend origins
      * The custom origins (and rp-ids) the package&#39;s manager registered for its frontend.  **Who:** signed in (a session or an API key).
      * @param `package` 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<OriginList?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun originsListWithHttpInfo(`package`: kotlin.String) : ApiResponse<OriginList?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = originsListRequestConfig(`package` = `package`)
+    suspend fun originsListWithHttpInfo(`package`: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<OriginList?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = originsListRequestConfig(`package` = `package`, cursor = cursor, limit = limit)
 
         return@withContext request<Unit, OriginList>(
             localVariableConfig
@@ -278,11 +282,21 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      * To obtain the request config of the operation originsList
      *
      * @param `package` 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun originsListRequestConfig(`package`: kotlin.String) : RequestConfig<Unit> {
+    fun originsListRequestConfig(`package`: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 
@@ -460,9 +474,11 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /packages/{package}/{version}/frontend
      * A release&#39;s frontend files
-     * Every file the node serves for the release&#39;s frontend (at &#x60;/{version}/{path}&#x60; on the package&#39;s origin), with its SHA-256 and size, and the entry. The node verified each against the publisher&#39;s signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. &#x60;404&#x60; for a release that ships no frontend or that the cluster does not hold.  **Who:** anyone.
+     * The files, by path and &#x60;limit&#x60; at a time, the node serves for the release&#39;s frontend (at &#x60;/{version}/{path}&#x60; on the package&#39;s origin), with each SHA-256 and size, and the entry. The node verified each against the publisher&#39;s signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. &#x60;404&#x60; for a release that ships no frontend or that the cluster does not hold.  **Who:** anyone.
      * @param `package` 
      * @param version 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return FrontendDigests
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -472,8 +488,8 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun packageFrontend(`package`: kotlin.String, version: kotlin.String) : FrontendDigests = withContext(Dispatchers.IO) {
-        val localVarResponse = packageFrontendWithHttpInfo(`package` = `package`, version = version)
+    suspend fun packageFrontend(`package`: kotlin.String, version: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : FrontendDigests = withContext(Dispatchers.IO) {
+        val localVarResponse = packageFrontendWithHttpInfo(`package` = `package`, version = version, cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as FrontendDigests
@@ -493,17 +509,19 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /packages/{package}/{version}/frontend
      * A release&#39;s frontend files
-     * Every file the node serves for the release&#39;s frontend (at &#x60;/{version}/{path}&#x60; on the package&#39;s origin), with its SHA-256 and size, and the entry. The node verified each against the publisher&#39;s signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. &#x60;404&#x60; for a release that ships no frontend or that the cluster does not hold.  **Who:** anyone.
+     * The files, by path and &#x60;limit&#x60; at a time, the node serves for the release&#39;s frontend (at &#x60;/{version}/{path}&#x60; on the package&#39;s origin), with each SHA-256 and size, and the entry. The node verified each against the publisher&#39;s signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. &#x60;404&#x60; for a release that ships no frontend or that the cluster does not hold.  **Who:** anyone.
      * @param `package` 
      * @param version 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<FrontendDigests?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun packageFrontendWithHttpInfo(`package`: kotlin.String, version: kotlin.String) : ApiResponse<FrontendDigests?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = packageFrontendRequestConfig(`package` = `package`, version = version)
+    suspend fun packageFrontendWithHttpInfo(`package`: kotlin.String, version: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<FrontendDigests?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = packageFrontendRequestConfig(`package` = `package`, version = version, cursor = cursor, limit = limit)
 
         return@withContext request<Unit, FrontendDigests>(
             localVariableConfig
@@ -515,11 +533,21 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      *
      * @param `package` 
      * @param version 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun packageFrontendRequestConfig(`package`: kotlin.String, version: kotlin.String) : RequestConfig<Unit> {
+    fun packageFrontendRequestConfig(`package`: kotlin.String, version: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 
@@ -536,8 +564,10 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /packages/{package}
      * One package
-     * The versions the caller may see; &#x60;404&#x60; when none.  **Who:** signed in (a session or an API key).
+     * The versions the caller may see, oldest first and &#x60;limit&#x60; at a time; &#x60;404&#x60; when none.  **Who:** signed in (a session or an API key).
      * @param `package` 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return Package
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -547,8 +577,8 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun packageGet(`package`: kotlin.String) : Package = withContext(Dispatchers.IO) {
-        val localVarResponse = packageGetWithHttpInfo(`package` = `package`)
+    suspend fun packageGet(`package`: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : Package = withContext(Dispatchers.IO) {
+        val localVarResponse = packageGetWithHttpInfo(`package` = `package`, cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as Package
@@ -568,16 +598,18 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /packages/{package}
      * One package
-     * The versions the caller may see; &#x60;404&#x60; when none.  **Who:** signed in (a session or an API key).
+     * The versions the caller may see, oldest first and &#x60;limit&#x60; at a time; &#x60;404&#x60; when none.  **Who:** signed in (a session or an API key).
      * @param `package` 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<Package?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun packageGetWithHttpInfo(`package`: kotlin.String) : ApiResponse<Package?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = packageGetRequestConfig(`package` = `package`)
+    suspend fun packageGetWithHttpInfo(`package`: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<Package?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = packageGetRequestConfig(`package` = `package`, cursor = cursor, limit = limit)
 
         return@withContext request<Unit, Package>(
             localVariableConfig
@@ -588,11 +620,21 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      * To obtain the request config of the operation packageGet
      *
      * @param `package` 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun packageGetRequestConfig(`package`: kotlin.String) : RequestConfig<Unit> {
+    fun packageGetRequestConfig(`package`: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 
@@ -834,6 +876,8 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      * GET /packages
      * Installed packages
      * Only the releases the caller may see. A private release&#39;s organizations are read from root&#39;s mirror of each organization on every node, one that holds a copy included, so the listing can trail a membership change by the mirror&#39;s lag.  **Who:** signed in (a session or an API key).
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return PackageList
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -843,8 +887,8 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun packageList() : PackageList = withContext(Dispatchers.IO) {
-        val localVarResponse = packageListWithHttpInfo()
+    suspend fun packageList(cursor: kotlin.String? = null, limit: kotlin.Long? = null) : PackageList = withContext(Dispatchers.IO) {
+        val localVarResponse = packageListWithHttpInfo(cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as PackageList
@@ -865,14 +909,16 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      * GET /packages
      * Installed packages
      * Only the releases the caller may see. A private release&#39;s organizations are read from root&#39;s mirror of each organization on every node, one that holds a copy included, so the listing can trail a membership change by the mirror&#39;s lag.  **Who:** signed in (a session or an API key).
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<PackageList?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun packageListWithHttpInfo() : ApiResponse<PackageList?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = packageListRequestConfig()
+    suspend fun packageListWithHttpInfo(cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<PackageList?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = packageListRequestConfig(cursor = cursor, limit = limit)
 
         return@withContext request<Unit, PackageList>(
             localVariableConfig
@@ -882,11 +928,21 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * To obtain the request config of the operation packageList
      *
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun packageListRequestConfig() : RequestConfig<Unit> {
+    fun packageListRequestConfig(cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 

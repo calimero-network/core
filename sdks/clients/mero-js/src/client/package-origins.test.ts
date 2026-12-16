@@ -82,14 +82,14 @@ const ORIGIN: PackageOrigin = {
 
 describe('packageOrigins.list', () => {
   it('reads GET /package-origins/{package} and answers its origins', async () => {
-    node.answer = () => ({ status: 200, json: { package: PKG, origins: [ORIGIN] } });
-    expect(await (await client().packages.originsList({ package: PKG })).origins).toEqual([ORIGIN]);
+    node.answer = () => ({ status: 200, json: { package: PKG, items: [ORIGIN], next: null } });
+    expect(await (await client().packages.originsList({ package: PKG })).items).toEqual([ORIGIN]);
     expect(sent()).toEqual([['GET', '/package-origins/com.example.chat']]);
   });
 
   it('encodes the package as one path segment', async () => {
-    node.answer = () => ({ status: 200, json: { package: 'a/b', origins: [] } });
-    expect(await (await client().packages.originsList({ package: 'a/b' })).origins).toEqual([]);
+    node.answer = () => ({ status: 200, json: { package: 'a/b', items: [], next: null } });
+    expect(await (await client().packages.originsList({ package: 'a/b' })).items).toEqual([]);
     expect(last().head.path).toBe('/package-origins/a%2Fb');
   });
 
@@ -202,8 +202,8 @@ describe('packageOrigins.add served (a custom domain)', () => {
 
   it('list answers served on each origin', async () => {
     const { package: _p, ...listed } = SERVED;
-    node.answer = () => ({ status: 200, json: { package: PKG, origins: [{ ...ORIGIN, served: false }, listed] } });
-    const { origins } = await client().packages.originsList({ package: PKG });
+    node.answer = () => ({ status: 200, json: { package: PKG, items: [{ ...ORIGIN, served: false }, listed], next: null } });
+    const { items: origins } = await client().packages.originsList({ package: PKG });
     expect(origins.map((o) => o.served)).toEqual([false, true]);
   });
 });
@@ -212,7 +212,8 @@ describe('opsServedOrigins', () => {
   it('reads GET /ops/served-origins with the operator token', async () => {
     const report = {
       fresh: true,
-      origins: [{ origin: 'https://kv.example.com', host: 'kv.example.com', label: 'a'.repeat(52), addedAt: '2026-11-05T10:00:00Z' }],
+      next: null,
+      items: [{ origin: 'https://kv.example.com', host: 'kv.example.com', label: 'a'.repeat(52), addedAt: '2026-11-05T10:00:00Z' }],
     };
     node.answer = () => ({ status: 200, json: report });
     const c = client();

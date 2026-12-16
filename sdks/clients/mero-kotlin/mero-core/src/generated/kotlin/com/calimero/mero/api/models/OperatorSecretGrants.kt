@@ -29,16 +29,20 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /ops/secrets/{name}/grants`: the instances, organizations and deployments it is granted to (`app:<id>`, `org:<id>`, `deployment:<id>`).
+ * `GET /ops/secrets/{name}/grants`: a page of the instances, organizations and deployments it is granted to (`app:<id>`, `org:<id>`, `deployment:<id>`).
  *
- * @param grants 
+ * @param items 
+ * @param next 
  */
 @Serializable
 
 data class OperatorSecretGrants (
 
-    @SerialName(value = "grants")
-    val grants: kotlin.collections.List<kotlin.String>
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<kotlin.String>,
+
+    @SerialName(value = "next")
+    val next: kotlin.String?
 
 ) {
 

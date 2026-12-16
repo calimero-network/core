@@ -33,7 +33,8 @@ import kotlinx.serialization.Contextual
  * `GET /deployments/{id}/orgs`: the customer organizations, by counts only.
  *
  * @param deployment 
- * @param orgs 
+ * @param items 
+ * @param next 
  * @param outsideOrgs 
  */
 @Serializable
@@ -43,8 +44,11 @@ data class DeploymentOrgs (
     @SerialName(value = "deployment")
     val deployment: kotlin.String,
 
-    @SerialName(value = "orgs")
-    val orgs: kotlin.collections.List<DeploymentCustomer>,
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<DeploymentCustomer>,
+
+    @SerialName(value = "next")
+    val next: kotlin.String?,
 
     @SerialName(value = "outsideOrgs")
     val outsideOrgs: kotlin.Long

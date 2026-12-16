@@ -7,7 +7,7 @@ import json
 import urllib.parse
 
 import ed25519_sign
-from rv2 import b64url
+from rv2 import b64url, items
 from upgrade_deep import (DeepCase, check, eq, install, kv_wasm, new_org, ops, pack, people, person, refused,
                           signed_ops, subset)
 from upgrade_deep import not_covered, until
@@ -374,7 +374,7 @@ class DeploymentTransfer(DeepCase):
         refused("FORBIDDEN", lambda: tilda.raw("post", f"deployments/{d}/apps",
                                               {"app": "kv", "package": OFFERED, "version": "1.0.0"}, approve=False),
                 "the previous owner offering in it")
-        eq([x.get("id") for x in ursa.get("deployments").get("deployments", [])], [d], "the receiver manages it")
+        eq([x.get("id") for x in items(ursa.get("deployments"), "deployments")], [d], "the receiver manages it")
 
     def exercise(self, w, s):
         tilda, ursa = people(w, "tilda", "ursa")
@@ -392,7 +392,9 @@ class DeploymentTransfer(DeepCase):
 def _grants(w, node=None):
     """`GET /deployers` as the operator, each grant without its time of granting."""
     got = ops(w, "GET", "deployers", node=node)
-    got["grants"] = sorted(({k: g.get(k) for k in ("key", "deployer", "until", "grantedBy")} for g in got["grants"]),
+    rows = items(got, "grants")
+    got = {k: v for k, v in got.items() if k not in ("grants", "items", "next")}
+    got["grants"] = sorted(({k: g.get(k) for k in ("key", "deployer", "until", "grantedBy")} for g in rows),
                            key=lambda g: g["key"])
     return got
 

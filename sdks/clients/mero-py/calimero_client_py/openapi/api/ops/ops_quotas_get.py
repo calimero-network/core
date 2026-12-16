@@ -63,7 +63,8 @@ def sync_detailed(
 ) -> Response[Union[Error, QuotaSettings]]:
     """The quotas
 
-     The per-account quotas, and the per-payer overrides under `orgs`.
+     The per-account quotas, and the per-payer overrides under `orgs`, at most `MAX_ORG_QUOTAS` (10 000),
+    so the answer is not paged.
 
     **Who:** the ops token.
 
@@ -90,7 +91,8 @@ def sync(
 ) -> Optional[Union[Error, QuotaSettings]]:
     """The quotas
 
-     The per-account quotas, and the per-payer overrides under `orgs`.
+     The per-account quotas, and the per-payer overrides under `orgs`, at most `MAX_ORG_QUOTAS` (10 000),
+    so the answer is not paged.
 
     **Who:** the ops token.
 
@@ -113,7 +115,8 @@ async def asyncio_detailed(
 ) -> Response[Union[Error, QuotaSettings]]:
     """The quotas
 
-     The per-account quotas, and the per-payer overrides under `orgs`.
+     The per-account quotas, and the per-payer overrides under `orgs`, at most `MAX_ORG_QUOTAS` (10 000),
+    so the answer is not paged.
 
     **Who:** the ops token.
 
@@ -138,7 +141,8 @@ async def asyncio(
 ) -> Optional[Union[Error, QuotaSettings]]:
     """The quotas
 
-     The per-account quotas, and the per-payer overrides under `orgs`.
+     The per-account quotas, and the per-payer overrides under `orgs`, at most `MAX_ORG_QUOTAS` (10 000),
+    so the answer is not paged.
 
     **Who:** the ops token.
 

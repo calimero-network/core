@@ -7,30 +7,37 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from typing import cast
+from typing import cast, Union
 
 T = TypeVar("T", bound="OperatorSecretGrants")
 
 
 @_attrs_define
 class OperatorSecretGrants:
-    """`GET /ops/secrets/{name}/grants`: the instances, organizations and deployments it is granted to (`app:<id>`,
-    `org:<id>`, `deployment:<id>`).
+    """`GET /ops/secrets/{name}/grants`: a page of the instances, organizations and deployments it is granted to
+    (`app:<id>`, `org:<id>`, `deployment:<id>`).
 
         Attributes:
-            grants (list[str]):
+            items (list[str]):
+            next_ (Union[None, str]):
     """
 
-    grants: list[str]
+    items: list[str]
+    next_: Union[None, str]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        grants = self.grants
+        items = self.items
+
+        next_: Union[None, str]
+        next_ = self.next_
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
-                "grants": grants,
+                "items": items,
+                "next": next_,
             }
         )
 
@@ -39,10 +46,18 @@ class OperatorSecretGrants:
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
         d = dict(src_dict)
-        grants = cast(list[str], d.pop("grants"))
+        items = cast(list[str], d.pop("items"))
+
+        def _parse_next_(data: object) -> Union[None, str]:
+            if data is None:
+                return data
+            return cast(Union[None, str], data)
+
+        next_ = _parse_next_(d.pop("next"))
 
         operator_secret_grants = cls(
-            grants=grants,
+            items=items,
+            next_=next_,
         )
 
         operator_secret_grants.additional_properties = d

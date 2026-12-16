@@ -8,14 +8,14 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tracing::{debug, info};
 
-use super::{consent, holder, operator, ApiResult, ConfirmBody};
+use super::{consent, holder, operator, ApiResult, ConfirmBody, PageQuery};
 use crate::app_host::label;
 use crate::error::ApiError;
 use crate::node::Node;
@@ -81,22 +81,32 @@ pub(super) async fn list(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(package): Path<String>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult {
+    let (limit, after) = (q.limit()?, q.after()?);
     let account = holder(&node, &headers).await?.account()?;
     managed(&node, &account, &package).await?;
-    let origins: Vec<crate::origins::OriginView> = node.sys(|s| {
+    let mut origins: Vec<crate::origins::OriginView> = node.sys(|s| {
         s.origins_of(&package)
             .map(|(origin, o)| origin_json(origin, o))
             .collect()
     });
-    Ok(Json(json!(OriginList { package, origins })))
+    origins.sort_by(|a, b| a.origin.cmp(&b.origin));
+    let (items, next) =
+        crate::report::page_of(origins, after.as_deref(), limit, |o| o.origin.clone());
+    Ok(Json(json!(OriginList {
+        package,
+        items,
+        next
+    })))
 }
 
 /// `GET /package-origins/{package}`: the origins registered for a package.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct OriginList {
     package: String,
-    origins: Vec<crate::origins::OriginView>,
+    items: Vec<crate::origins::OriginView>,
+    next: Option<String>,
 }
 
 /// Register an origin for `package`, with the manager's passkey assertion
@@ -300,8 +310,10 @@ fn served_fits(node: &Node, origin: &str) -> Result<(), ApiError> {
 pub(super) async fn ops_served(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<ServedOrigins>> {
     operator(&node, &headers)?;
+    let (limit, after) = (q.limit()?, q.after()?);
     let fresh = node.sys_fresh().await;
     let served: Vec<ServedOrigin> = node.sys(|s| {
         s.packages
@@ -318,10 +330,9 @@ pub(super) async fn ops_served(
             })
             .collect()
     });
-    Ok(Json(ServedOrigins {
-        fresh,
-        origins: served,
-    }))
+    let (items, next) =
+        crate::report::page_of(served, after.as_deref(), limit, |o| o.origin.clone());
+    Ok(Json(ServedOrigins { fresh, items, next }))
 }
 
 /// Remove an origin of `package`, with the manager's passkey assertion over
@@ -375,7 +386,8 @@ pub(super) async fn remove(
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct ServedOrigins {
     fresh: bool,
-    origins: Vec<ServedOrigin>,
+    items: Vec<ServedOrigin>,
+    next: Option<String>,
 }
 
 /// An origin the operator serves a package's frontend on.

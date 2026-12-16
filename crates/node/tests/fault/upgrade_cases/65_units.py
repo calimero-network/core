@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 
+from rv2 import items, run_apps, run_targets
 from upgrade_deep import (DeepCase, Failed, check, decision, eq, install, join, new_org, people, person, refused,
                           scrub, subset, until)
 from upgrade_path import case
@@ -84,11 +85,11 @@ class Units(DeepCase):
 
         moved = s["units"]["moved"]
         run = uri.raw("post", f"apps/{moved['app']}/upgrade-unit", {"version": "0.2.0"})
-        eq(run.get("targets"), {moved["calendar"]: {"package": CALENDAR, "version": "0.1.1"}},
+        eq(run_targets(run), {moved["calendar"]: {"package": CALENDAR, "version": "0.1.1"}},
            "the unit's targets: its calendar to the release planner 0.2.0 pins")
         s["run"] = run["runId"]
         s["run_status"] = scrub(until("the unit's upgrade run finishes", lambda: _run_done(uri, org, s["run"]), 90))
-        eq(s["run_status"].get("failed"), {}, "the unit's upgrade run failed nothing")
+        eq(run_apps(s["run_status"], "failed"), [], "the unit's upgrade run failed nothing")
         uri.call(moved["app"], "schedule", {"title": "after the upgrade", "at": "2026-12-03T11:00"})
         s["moved_agenda"] = [{"title": "after the upgrade", "at": "2026-12-03T11:00", "private": False}]
 
@@ -151,10 +152,10 @@ class Units(DeepCase):
         s["agenda"].append({"title": "after the roll", "at": "2026-12-04T12:00", "private": False})
 
         run = uri.raw("post", f"apps/{kept['app']}/upgrade-unit", {"version": "0.2.0"})
-        eq(run.get("targets"), {kept["calendar"]: {"package": CALENDAR, "version": "0.1.1"}},
+        eq(run_targets(run), {kept["calendar"]: {"package": CALENDAR, "version": "0.1.1"}},
            "the first unit's targets on the new release")
         status = until("the unit's upgrade run finishes", lambda: _run_done(uri, s["org"], run["runId"]), 90)
-        eq(status.get("failed"), {}, "the unit's upgrade run on the new release failed nothing")
+        eq(run_apps(status, "failed"), [], "the unit's upgrade run on the new release failed nothing")
         s["versions"]["kept"] = ("0.2.0", "0.1.1")
         s["members"]["kept"] = scrub(uri.get(f"apps/{kept['calendar']}"))
         s["update"] = _update(uri, kept["app"])
@@ -227,7 +228,7 @@ class AttachedAppDelegation(DeepCase):
 
     @staticmethod
     def _link(bran, s):
-        rows = bran.get(f"apps/{s['app']}/links").get("links") or []
+        rows = items(bran.get(f"apps/{s['app']}/links"), "links") or []
         return next((r for r in rows if r.get("name") == "calendar"), None)
 
     def check(self, w, s):
@@ -235,7 +236,9 @@ class AttachedAppDelegation(DeepCase):
         eq(bran.get(f"apps/{s['app']}").get("attached"), {"calendar": s["cal"]}, "booking's attached calendar")
         subset(scrub(self._link(bran, s)), s["link"], "booking's calendar reference")
         granted = {s["cal"]: ["addEvent", "myEvents"]} if s["granted"] else {}
-        eq(bree.get(f"apps/{s['app']}/delegations").get("delegations") or {}, granted, "bree's grant to booking")
+        listed = bree.get(f"apps/{s['app']}/delegations")
+        got = {d["target"]: d["methods"] for d in listed["items"]} if "items" in listed else listed.get("delegations") or {}
+        eq(got, granted, "bree's grant to booking")
         eq(bree.result(s["cal"], "myEvents"), s["mine"], "bree's own events in the calendar")
         if s["granted"]:
             for n in w.members():

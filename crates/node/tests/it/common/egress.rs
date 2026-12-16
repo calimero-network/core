@@ -248,8 +248,13 @@ async fn write_switch(w: &mut World, on: bool) -> u64 {
         .index
 }
 
-pub async fn log(w: &World) -> Vec<calimero_client::types::BytesEgressLogRowsItem> {
-    w.alice.apps().bytes_egress_log(&w.app).await.unwrap().rows
+pub async fn log(w: &World) -> Vec<calimero_client::types::BytesEgressLogItemsItem> {
+    w.alice
+        .apps()
+        .bytes_egress_log(&w.app, None, None)
+        .await
+        .unwrap()
+        .items
 }
 
 #[allow(clippy::result_large_err, reason = "the client's own error type")]

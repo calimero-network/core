@@ -2,6 +2,7 @@
 //! application release (or, on a development cluster, a raw bundle), on the
 //! replicas the cluster places it on.
 
+use calimero_client::pages::all_pages;
 use std::path::PathBuf;
 
 use calimero_client::types::{AppCreateRequest, AppUpgradeRequest, Grant};
@@ -401,7 +402,16 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
             }
             to_json(&created)?
         }
-        ContextCmd::List { package } => to_json(&apps.list(package.as_deref(), None).await?)?,
+        ContextCmd::List { package } => {
+            let package = package.as_deref();
+            json!({
+            "items": all_pages(|c| async move {
+                let p = apps.list(package, None, c.as_deref(), None).await?;
+                Ok((p.items, p.next))
+            })
+            .await?
+            })
+        }
         ContextCmd::Get { context } => to_json(&apps.get(&env.app(&context).await?).await?)?,
         ContextCmd::Delete { context } => to_json(&apps.delete(&env.app(&context).await?).await?)?,
         ContextCmd::Update {
@@ -519,7 +529,13 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
         ContextCmd::Alias(AliasCmd::Get { alias }) => {
             to_json(&client.auth().alias_get(&alias).await?)?
         }
-        ContextCmd::Alias(AliasCmd::List) => to_json(&client.auth().alias_list().await?)?,
+        ContextCmd::Alias(AliasCmd::List) => json!({
+            "items": all_pages(|c| async move {
+                let p = client.auth().alias_list(c.as_deref(), None).await?;
+                Ok((p.items, p.next))
+            })
+            .await?
+        }),
         ContextCmd::Use { context } => to_json(
             &client
                 .auth()
@@ -538,11 +554,25 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
             to_json(&apps.storage(&env.app(&context).await?).await?)?
         }
         ContextCmd::OutboundLog { context } => {
-            to_json(&apps.outbound_log(&env.app(&context).await?).await?)?
+            let app = env.app(&context).await?;
+            let mut whole = apps.outbound_log(&app, None, None).await?;
+            while let Some(next) = whole.next.take() {
+                let page = apps.outbound_log(&app, Some(&next), None).await?;
+                whole.items.extend(page.items);
+                whole.next = page.next;
+            }
+            to_json(&whole)?
         }
         ContextCmd::Abi { context } => to_json(&apps.abi(&env.app(&context).await?).await?)?,
         ContextCmd::Origins(InstanceOriginsCmd::List { context }) => {
-            to_json(&apps.origins(&env.app(&context).await?).await?)?
+            let app = env.app(&context).await?;
+            let mut whole = apps.origins(&app, None, None).await?;
+            while let Some(next) = whole.next.take() {
+                let page = apps.origins(&app, Some(&next), None).await?;
+                whole.items.extend(page.items);
+                whole.next = page.next;
+            }
+            to_json(&whole)?
         }
         ContextCmd::Origins(InstanceOriginsCmd::Add {
             context,
@@ -597,7 +627,17 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
             to_json(&made)?
         }
         ContextCmd::PublicLink(PublicLinkCmd::List { context }) => {
-            to_json(&apps.public_link_list(&env.app(&context).await?).await?)?
+            let app = env.app(&context).await?;
+            json!({
+                "items": all_pages(|c| {
+                    let app = app.clone();
+                    async move {
+                        let p = apps.public_link_list(&app, c.as_deref(), None).await?;
+                        Ok((p.items, p.next))
+                    }
+                })
+                .await?
+            })
         }
         ContextCmd::PublicLink(PublicLinkCmd::Revoke {
             context,

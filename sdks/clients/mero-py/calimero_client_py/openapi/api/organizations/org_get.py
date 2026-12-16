@@ -17,18 +17,15 @@ from typing import Union
 def _get_kwargs(
     org: str,
     *,
+    cursor: Union[Unset, str] = UNSET,
     limit: Union[Unset, int] = UNSET,
-    teams_after: Union[Unset, str] = UNSET,
-    members_after: Union[Unset, str] = UNSET,
 ) -> dict[str, Any]:
 
     params: dict[str, Any] = {}
 
+    params["cursor"] = cursor
+
     params["limit"] = limit
-
-    params["teamsAfter"] = teams_after
-
-    params["membersAfter"] = members_after
 
     params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
@@ -92,27 +89,25 @@ def sync_detailed(
     org: str,
     *,
     client: AuthenticatedClient,
+    cursor: Union[Unset, str] = UNSET,
     limit: Union[Unset, int] = UNSET,
-    teams_after: Union[Unset, str] = UNSET,
-    members_after: Union[Unset, str] = UNSET,
 ) -> Response[Union[Error, Org]]:
     """One organization
 
      As the directory records it, with only the teams the caller reaches or manages and the people they
     see; and its `mode` (from its app teams), the accounts that may approve its releases
     (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release
-    whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. Teams and
-    members come in pages of `limit` (1 to 1000, default 1000), by id after `teamsAfter` and by account
-    after `membersAfter`; `nextTeamsAfter` and `nextMembersAfter` are the cursors of the next pages,
-    `null` on the last.
+    whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. All its teams
+    (at most `MAX_TEAMS_PER_ORG`) are in every page; its people (`members`, `capabilities`,
+    `memberMetadata`, `allApps`) come `limit` at a time, by account (the caller's own rows are in every
+    page), and `next` is the `cursor` of the next page, `null` on the last.
 
     **Who:** signed in (a session or an API key).
 
     Args:
         org (str):
+        cursor (Union[Unset, str]):
         limit (Union[Unset, int]):
-        teams_after (Union[Unset, str]):
-        members_after (Union[Unset, str]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -124,9 +119,8 @@ def sync_detailed(
 
     kwargs = _get_kwargs(
         org=org,
+        cursor=cursor,
         limit=limit,
-        teams_after=teams_after,
-        members_after=members_after,
     )
 
     response = client.get_httpx_client().request(
@@ -140,27 +134,25 @@ def sync(
     org: str,
     *,
     client: AuthenticatedClient,
+    cursor: Union[Unset, str] = UNSET,
     limit: Union[Unset, int] = UNSET,
-    teams_after: Union[Unset, str] = UNSET,
-    members_after: Union[Unset, str] = UNSET,
 ) -> Optional[Union[Error, Org]]:
     """One organization
 
      As the directory records it, with only the teams the caller reaches or manages and the people they
     see; and its `mode` (from its app teams), the accounts that may approve its releases
     (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release
-    whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. Teams and
-    members come in pages of `limit` (1 to 1000, default 1000), by id after `teamsAfter` and by account
-    after `membersAfter`; `nextTeamsAfter` and `nextMembersAfter` are the cursors of the next pages,
-    `null` on the last.
+    whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. All its teams
+    (at most `MAX_TEAMS_PER_ORG`) are in every page; its people (`members`, `capabilities`,
+    `memberMetadata`, `allApps`) come `limit` at a time, by account (the caller's own rows are in every
+    page), and `next` is the `cursor` of the next page, `null` on the last.
 
     **Who:** signed in (a session or an API key).
 
     Args:
         org (str):
+        cursor (Union[Unset, str]):
         limit (Union[Unset, int]):
-        teams_after (Union[Unset, str]):
-        members_after (Union[Unset, str]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -173,9 +165,8 @@ def sync(
     return sync_detailed(
         org=org,
         client=client,
+        cursor=cursor,
         limit=limit,
-        teams_after=teams_after,
-        members_after=members_after,
     ).parsed
 
 
@@ -183,27 +174,25 @@ async def asyncio_detailed(
     org: str,
     *,
     client: AuthenticatedClient,
+    cursor: Union[Unset, str] = UNSET,
     limit: Union[Unset, int] = UNSET,
-    teams_after: Union[Unset, str] = UNSET,
-    members_after: Union[Unset, str] = UNSET,
 ) -> Response[Union[Error, Org]]:
     """One organization
 
      As the directory records it, with only the teams the caller reaches or manages and the people they
     see; and its `mode` (from its app teams), the accounts that may approve its releases
     (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release
-    whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. Teams and
-    members come in pages of `limit` (1 to 1000, default 1000), by id after `teamsAfter` and by account
-    after `membersAfter`; `nextTeamsAfter` and `nextMembersAfter` are the cursors of the next pages,
-    `null` on the last.
+    whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. All its teams
+    (at most `MAX_TEAMS_PER_ORG`) are in every page; its people (`members`, `capabilities`,
+    `memberMetadata`, `allApps`) come `limit` at a time, by account (the caller's own rows are in every
+    page), and `next` is the `cursor` of the next page, `null` on the last.
 
     **Who:** signed in (a session or an API key).
 
     Args:
         org (str):
+        cursor (Union[Unset, str]):
         limit (Union[Unset, int]):
-        teams_after (Union[Unset, str]):
-        members_after (Union[Unset, str]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -215,9 +204,8 @@ async def asyncio_detailed(
 
     kwargs = _get_kwargs(
         org=org,
+        cursor=cursor,
         limit=limit,
-        teams_after=teams_after,
-        members_after=members_after,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -229,27 +217,25 @@ async def asyncio(
     org: str,
     *,
     client: AuthenticatedClient,
+    cursor: Union[Unset, str] = UNSET,
     limit: Union[Unset, int] = UNSET,
-    teams_after: Union[Unset, str] = UNSET,
-    members_after: Union[Unset, str] = UNSET,
 ) -> Optional[Union[Error, Org]]:
     """One organization
 
      As the directory records it, with only the teams the caller reaches or manages and the people they
     see; and its `mode` (from its app teams), the accounts that may approve its releases
     (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release
-    whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. Teams and
-    members come in pages of `limit` (1 to 1000, default 1000), by id after `teamsAfter` and by account
-    after `membersAfter`; `nextTeamsAfter` and `nextMembersAfter` are the cursors of the next pages,
-    `null` on the last.
+    whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. All its teams
+    (at most `MAX_TEAMS_PER_ORG`) are in every page; its people (`members`, `capabilities`,
+    `memberMetadata`, `allApps`) come `limit` at a time, by account (the caller's own rows are in every
+    page), and `next` is the `cursor` of the next page, `null` on the last.
 
     **Who:** signed in (a session or an API key).
 
     Args:
         org (str):
+        cursor (Union[Unset, str]):
         limit (Union[Unset, int]):
-        teams_after (Union[Unset, str]):
-        members_after (Union[Unset, str]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -263,8 +249,7 @@ async def asyncio(
         await asyncio_detailed(
             org=org,
             client=client,
+            cursor=cursor,
             limit=limit,
-            teams_after=teams_after,
-            members_after=members_after,
         )
     ).parsed

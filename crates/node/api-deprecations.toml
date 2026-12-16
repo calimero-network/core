@@ -363,3 +363,108 @@ why = "the in-node pipeline engine is removed; its runs, steps and settings are 
 field = "worstCaseFuel"
 pr = 6009
 why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "activity"
+pr = 6093
+why = "GET /auth/activity answers { items, next } like every list; it paged by a Unix time (`after`) and now pages by `cursor`"
+
+[[cutover]]
+field = "aliases"
+pr = 6093
+why = "GET /auth/aliases answers { items, next }, each item { alias, appId }, instead of a map of names"
+
+[[cutover]]
+field = "before"
+pr = 6093
+why = "GET /apps/{app}/runs pages by `cursor` and a numeric `limit`; the `before` cursor and the string `limit` are gone"
+
+[[cutover]]
+field = "updates"
+pr = 6093
+why = "GET /orgs/{org}/updates answers { org, policy, items, next }; its list was `updates`"
+
+[[cutover]]
+field = "invites"
+pr = 6093
+why = "GET /orgs/{org}/invites and GET /apps/{app}/invites answer { items, next }; their list was `invites`"
+
+[[cutover]]
+field = "grantees"
+pr = 6093
+why = "GET /ops/secrets/{name}/usage answers { month, limits, total, items, next }; its per-grantee map was `grantees`"
+
+[[cutover]]
+field = "origins"
+pr = 6093
+why = "GET /ops/served-origins answers { fresh, items, next }; its list was `origins`"
+
+[[cutover]]
+field = "appTeams"
+pr = 6093
+why = "GET /orgs/{org}/app-teams answers { mode, items, next }; its list was `appTeams`"
+
+[[cutover]]
+field = "deadLetters"
+pr = 6093
+why = "GET /apps/{app}/xcalls answers { pending, items, next }; its list was `deadLetters`"
+
+[[cutover]]
+field = "teamsAfter"
+pr = 6093
+why = "GET /orgs/{org} pages its members by `cursor` and `limit`; the `teamsAfter` parameter is gone, as every page holds all the teams"
+
+[[cutover]]
+field = "membersAfter"
+pr = 6093
+why = "GET /orgs/{org} pages its members by `cursor` and `limit`; the `membersAfter` parameter is gone"
+
+[[cutover]]
+field = "nextTeamsAfter"
+pr = 6093
+why = "GET /orgs/{org} names the next page of its members as `next`; `nextTeamsAfter` is gone, as every page holds all the teams"
+
+[[cutover]]
+field = "nextMembersAfter"
+pr = 6093
+why = "GET /orgs/{org} names the next page of its members as `next`; its `nextMembersAfter` is gone"
+
+[[cutover]]
+field = "delegations"
+pr = 6093
+why = "GET /apps/{app}/delegations answers { source, items, next }, each item { target, methods }; its map was `delegations`"
+
+[[cutover]]
+field = "versions"
+pr = 6093
+why = "GET /packages items carry `latestRelease` and `versionCount` instead of every release, and GET /packages/{package} answers { package, signerId, owner, latest, items, next }, its releases a page at a time in version order"
+
+[[cutover]]
+field = "files"
+pr = 6093
+why = "GET /packages/{package}/{version}/frontend answers its files as { items, next } by path, a page at a time; its `files` array is gone"
+
+[[cutover]]
+field = "groups"
+pr = 6093
+why = "GET /ops/status answers the app groups the node hosts as { items, next } by app id, a page at a time; its `groups` array is gone"
+
+[[cutover]]
+field = "apps"
+pr = 6093
+why = "an upgrade run (GET /orgs/{org}/upgrades/{run} and the routes that start or retry one) answers its apps as { items, next }, each item { app, status, error?, target? }, a page at a time; its `apps` array is gone"
+
+[[cutover]]
+field = "done"
+pr = 6093
+why = "an upgrade run's `done` list is each item's `status: done` in its paged `items`"
+
+[[cutover]]
+field = "failed"
+pr = 6093
+why = "an upgrade run's `failed` map is each item's `status: failed` and `error` in its paged `items`"
+
+[[cutover]]
+field = "targets"
+pr = 6093
+why = "an upgrade run's `targets` map is each item's `target` in its paged `items`"

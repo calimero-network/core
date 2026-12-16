@@ -674,5 +674,5 @@ The design is [custom domains](/protocol/packages/#custom-domains).
 - `served_fits` refuses a port, a node without `--apps-domain` (`NOT_SERVING`), a name under the apps domain or the cluster's rp-id, a node's API host, and a held origin with the other `served`.
 - Limits `MAX_SERVED_ORIGINS_PER_PACKAGE` and `MAX_SERVED_ORIGINS` (the certificate metadata budget).
 - `require_upgraded_nodes` runs before the consent, so no older node drops the flag.
-- `GET /ops/served-origins` lists `{ origin, host, label, addedAt }` without package names, for mdma's certificates and routes.
+- `GET /ops/served-origins` lists `{ origin, host, label, addedAt }` as `items` (with `next`), without package names, for mdma's certificates and routes.
 - merod terminates no TLS: Traefik in the TD does, with certificates mdma delivers.

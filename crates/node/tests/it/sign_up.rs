@@ -51,7 +51,7 @@ fn refused(r: Result<(Client, SoftAuthenticator), Box<calimero_client::Error>>, 
 }
 
 /// A sign-up invite the operator issues: `uses` accounts, an hour.
-async fn operator_invite(ops: &Client, token: &str, uses: u32) -> Value {
+pub(crate) async fn operator_invite(ops: &Client, token: &str, uses: u32) -> Value {
     let expires = (time::OffsetDateTime::now_utc() + time::Duration::hours(1))
         .format(&time::format_description::well_known::Rfc3339)
         .unwrap();
@@ -115,12 +115,7 @@ async fn an_open_cluster_takes_anyone() {
     );
     let (org, token) = org_invite(&alice, &mut a).await;
     let (bob, _b) = sign_up(&c, 2, "bob", Some(&token)).await.unwrap();
-    let orgs = bob
-        .orgs()
-        .get(&org, None, None, None)
-        .await
-        .map(wire)
-        .unwrap();
+    let orgs = bob.orgs().get(&org, None, None).await.map(wire).unwrap();
     assert_eq!(orgs["members"][account_of(&bob).await], "member", "{orgs}");
 }
 
@@ -178,12 +173,7 @@ async fn an_invite_only_cluster_takes_invited_people() {
 
     let (org, token) = org_invite(&alice, &mut a).await;
     let (bob, _b) = sign_up(&c, 2, "bob", Some(&token)).await.unwrap();
-    let o = bob
-        .orgs()
-        .get(&org, None, None, None)
-        .await
-        .map(wire)
-        .unwrap();
+    let o = bob.orgs().get(&org, None, None).await.map(wire).unwrap();
     assert_eq!(o["members"][account_of(&bob).await], "member", "{o}");
     refused(
         sign_up(&c, 0, "eve", Some(&token)).await,
@@ -308,13 +298,15 @@ async fn a_closed_cluster_takes_only_preauthorized_people() {
 
     // The operator lists what it issued, never a token, and withdraws one.
     let _i = operator_invite(&ops, "sup_bob_00000000000", 1).await;
-    let listed = ops.ops().sign_up_invite_list().await.map(wire).unwrap();
-    assert_eq!(listed["invites"].as_array().unwrap().len(), 1, "{listed}");
+    let listed = ops
+        .ops()
+        .sign_up_invite_list(None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1, "{listed}");
     assert!(!listed.to_string().contains("sup_bob"), "{listed}");
-    let key = listed["invites"][0]["inviteKey"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let key = listed["items"][0]["inviteKey"].as_str().unwrap().to_owned();
     let _ok = ops
         .ops()
         .sign_up_invite_revoke_delete(&key, Some(&harness::operator_sign))
@@ -324,7 +316,11 @@ async fn a_closed_cluster_takes_only_preauthorized_people() {
         sign_up(&c, 1, "bob", Some("sup_bob_00000000000")).await,
         "a withdrawn invite",
     );
-    let e = alice.ops().sign_up_invite_list().await.unwrap_err();
+    let e = alice
+        .ops()
+        .sign_up_invite_list(None, None)
+        .await
+        .unwrap_err();
     assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
 }
 

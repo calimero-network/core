@@ -878,7 +878,7 @@ fn upgrade_release<'s>(
 }
 
 /// Start an organization-wide upgrade: recorded, then run app by app in the
-/// background; `GET /orgs/{org}/upgrades/{run}` follows it.
+/// background; `GET /orgs/{org}/upgrades/{run}` follows it (the operator's: `GET /ops/orgs/{org}/upgrades/{run}`).
 async fn start_run(
     node: Arc<Node>,
     org: String,
@@ -987,7 +987,80 @@ async fn start_run_with(
             .sys_write(&SystemCmd::FinishUpgradeRun { org, run_id })
             .await;
     });
-    Ok(Json(serde_json::to_value(run).unwrap_or_default()))
+    let page = run_page(run, None, MAX_REPORT_PAGE);
+    Ok(Json(serde_json::to_value(page).unwrap_or_default()))
+}
+
+/// A run as the API answers it (`#UpgradeRun`): its terms and a page of its apps, by app id.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct UpgradeRunPage {
+    run_id: String,
+    package: String,
+    version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    team: Option<String>,
+    cascade: bool,
+    by: String,
+    started_at: u64,
+    finished: bool,
+    items: Vec<RunApp>,
+    next: Option<String>,
+}
+
+/// One app of a run: waiting, upgraded, or failed with why; in a unit's run, the release of its
+/// own it moves to.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct RunApp {
+    app: String,
+    status: RunAppStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target: Option<crate::types::RunTarget>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum RunAppStatus {
+    Pending,
+    Done,
+    Failed,
+}
+
+fn run_page(run: crate::types::UpgradeRun, after: Option<&str>, limit: usize) -> UpgradeRunPage {
+    let mut apps = run.apps.clone();
+    apps.sort();
+    let (apps, next) = report::page_of(apps, after, limit, Clone::clone);
+    let items = apps
+        .into_iter()
+        .map(|app| {
+            let (status, error) = match run.failed.get(&app) {
+                Some(e) => (RunAppStatus::Failed, Some(e.clone())),
+                None if run.done.contains(&app) => (RunAppStatus::Done, None),
+                None => (RunAppStatus::Pending, None),
+            };
+            let target = run.targets.get(&app).cloned();
+            RunApp {
+                app,
+                status,
+                error,
+                target,
+            }
+        })
+        .collect();
+    UpgradeRunPage {
+        run_id: run.run_id,
+        package: run.package,
+        version: run.version,
+        team: run.team,
+        cascade: run.cascade,
+        by: run.by,
+        started_at: run.started_at,
+        finished: run.finished,
+        items,
+        next,
+    }
 }
 
 /// One app of a run, judged and upgraded as the run's loop does
@@ -1290,7 +1363,9 @@ async fn org_upgrade_status(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path((org, run)): Path<(String, String)>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult {
+    let (limit, after) = (q.limit()?, q.after()?);
     let p = signed_in(&node, &headers).await?;
     p.beyond_instance(&node)?;
     let account = p.account()?;
@@ -1304,7 +1379,24 @@ async fn org_upgrade_status(
             s.orgs.records.get(&org)?.upgrade_runs.get(&run).cloned()
         })
         .ok_or_else(|| ApiError::not_found("no such upgrade"))?;
-    Ok(Json(serde_json::to_value(r).unwrap_or_default()))
+    let page = run_page(r, after.as_deref(), limit);
+    Ok(Json(serde_json::to_value(page).unwrap_or_default()))
+}
+
+/// [`org_upgrade_status`] for the operator, who is no member: how it follows a run it started.
+async fn ops_org_upgrade_status(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path((org, run)): Path<(String, String)>,
+    Query(q): Query<PageQuery>,
+) -> ApiResult {
+    let (limit, after) = (q.limit()?, q.after()?);
+    operator(&node, &headers)?;
+    let r = node
+        .sys(|s| s.orgs.records.get(&org)?.upgrade_runs.get(&run).cloned())
+        .ok_or_else(|| ApiError::not_found("no such upgrade"))?;
+    let page = run_page(r, after.as_deref(), limit);
+    Ok(Json(serde_json::to_value(page).unwrap_or_default()))
 }
 
 /// Run an organization-wide upgrade again for the apps that failed, under the
@@ -2185,4 +2277,8 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         )
         .route("/ops/apps/{app}/upgrade", post(ops_upgrade))
         .route("/ops/orgs/{org}/upgrade", post(ops_org_upgrade))
+        .route(
+            "/ops/orgs/{org}/upgrades/{run}",
+            get(ops_org_upgrade_status),
+        )
 }

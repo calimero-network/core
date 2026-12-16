@@ -1024,15 +1024,16 @@ public actor CalimeroClient {
 
     // MARK: - Approvals
 
-    /// ``appsReport(_:page:)``, every page, with the apps of all of them in `apps`.
+    /// ``appsReport(_:page:)``, every page, with the apps of all of them in `items`.
     public func appsReportAll(_ org: String?) async throws -> AppsReport {
-        var report = try await reportPage(org, PageOptions())
-        var next = report.next
-        while let after = next {
-            let page = try await reportPage(org, PageOptions(after: after))
-            report.apps += page.apps
-            next = page.next
+        var head: AppsReport?
+        let items = try await allPages { page in
+            let report = try await reportPage(org, page)
+            head = head ?? report
+            return (report.items, report.next)
         }
+        guard var report = head else { throw AccountError.invalidInput("no report page") }
+        report.items = items
         report.next = nil
         return report
     }
@@ -1042,10 +1043,11 @@ public actor CalimeroClient {
         _ = try page.query()
         if let org {
             return try Self.reading(
-                AppsReport.self, try await orgs.apps(org: org, after: page.after, limit: page.limit.map { Int64($0) }))
+                AppsReport.self, try await orgs.apps(org: org, cursor: page.cursor, limit: page.limit.map { Int64($0) })
+            )
         }
         return try Self.reading(
-            AppsReport.self, try await auth.apps(after: page.after, limit: page.limit.map { Int64($0) }))
+            AppsReport.self, try await auth.apps(cursor: page.cursor, limit: page.limit.map { Int64($0) }))
     }
 
     /// What waits for a decision in a scope (`org`, or the account's own apps with `nil`).
@@ -1186,7 +1188,7 @@ public enum AppSource: Sendable, Equatable {
 struct PackageOriginList: Decodable { let origins: [PackageOrigin] }
 struct PackageList: Decodable { let packages: [PackageInfo] }
 struct AppList: Decodable { let apps: [AppInfo] }
-struct DeploymentList: Decodable { let deployments: [DeploymentInfo] }
+struct DeploymentList: Decodable { let items: [DeploymentInfo] }
 struct PresenceList: Decodable { let present: [PresenceEntry] }
 
 /// Server-sent event frames from a byte stream: `{ id, kind, data }` each,
