@@ -62,7 +62,7 @@ Which pins move. Two rules, each owned where it belongs:
     catalog entries of the `--pkg` packages.
 
 OLD is the staging core tag (the first `Cargo.toml:workspace.dependencies.*`
-key) for `cargo`, and the staging `catalogs.component` mero-js (the JS SDK on
+key, else `Cargo.toml:mero-apps.component-core-tag`) for `cargo`, and the staging `catalogs.component` mero-js (the JS SDK on
 core's release line) for `npm`. Every other pin of the surface stays (held
 catalog entries, another line, a per-app pin running ahead) and is listed in
 UNCLAIMED_OUT.
@@ -97,6 +97,9 @@ sys.dont_write_bytecode = True
 STAGING = Path("pins/staging")
 WORKSPACE_PREFIX = "pnpm-workspace.yaml:"
 CARGO_ANCHOR_PREFIX = "Cargo.toml:workspace.dependencies."
+# A checkout with no [workspace.dependencies] (sylence: one standalone component
+# crate) names its core tag only here.
+COMPONENT_ANCHOR = "Cargo.toml:mero-apps.component-core-tag"
 NPM_ANCHOR = "pnpm-workspace.yaml:catalogs.component.@calimero-network/mero-js"
 IMAGE_KEY = "mero-apps.merod-image"
 # The npm packages core publishes, all at the release's version (fleet-bump.yml's list).
@@ -168,7 +171,7 @@ def old_version(staging: dict[str, str], surface: str) -> str | None:
     for k, v in staging.items():
         if k.startswith(CARGO_ANCHOR_PREFIX):
             return v
-    return None
+    return staging.get(COMPONENT_ANCHOR)
 
 
 def on_line(value: str, old: str, new: str) -> bool:
@@ -383,7 +386,7 @@ def promote(a, root: Path, stage: Path, pins) -> int:
         return 1
     prod = old_version(committed, "cargo")
     if prod is None:
-        err("the committed pins carry no core tag (Cargo.toml:workspace.dependencies.*)")
+        err("the committed pins carry no core tag (Cargo.toml:workspace.dependencies.* or mero-apps.component-core-tag)")
         return 1
     print(f"promotion: production {prod} -> {a.version}, copied from pins/staging/", file=sys.stderr)
     if semver_key(a.version) < semver_key(prod):

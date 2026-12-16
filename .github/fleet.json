@@ -73,6 +73,11 @@
     "other repository is bumped the same in both modes. An apps main without",
     "pins/staging/ gets the old rewrite in both modes, with a warning.",
     "",
+    "calimero-network/sylence is a private, standalone copy of one app on the",
+    "same release line: pins/staging/, the same pins.py and apply-pins.py, and",
+    "both modes as above. It has no [workspace.dependencies] (one component",
+    "crate), so its core tag is mero-apps.component-core-tag, and no mobile apps.",
+    "",
     "WHAT A CORE RELEASE DOES NOT MOVE, AND MUST NOT PRETEND TO.",
     "calimero-studio also pins merobox (foundation-app/base/scripts/install-merobox.sh)",
     "and carries a cargo-mero FLOOR_VERSION. Neither tracks a core tag: the floor",
@@ -96,6 +101,7 @@
 
   "consumers": [
     { "repo": "apps", "surfaces": ["cargo", "npm", "mobile"] },
+    { "repo": "sylence", "surfaces": ["cargo", "npm"] },
     { "repo": "app-registry", "surfaces": ["npm"] },
     { "repo": "calimero-studio", "surfaces": ["cargo"] },
     { "repo": "mero-tee", "surfaces": ["tee"] }
