@@ -292,15 +292,26 @@ is the exception.
    a spent invite (`Node::unbind_if_spent`), ask the organization's leader (`internal/org-read`
    answers an invite and the member ids). `Node::org_fresh` on a node without a copy fails at
    once and is counted (`Node::fresh_without_copy`), never judged on root's mirror, so a route
-   that does not relay yet shows in tests. What still reads root's mirror on a node without a
-   copy, as it does on every node today (a lag like a learner's, no worse): the listings across
-   an account's organizations (`GET /apps`, `GET /auth/apps`, `GET /auth/me`, the updates page,
-   private releases in `GET /packages`). What must not, and step 3 settles: an app replica reads
-   its organization on every run, watch and event (`component.rs` `with_org`, `api/watches.rs`,
-   `local_events`), so a replica holds its organization's copy and waits for it, never root's
-   mirror. An install whose organization is chosen on the consent page itself is approved on
-   the node that holds the request; through a node without a copy of the chosen organization it
-   answers `503`.
+   that does not relay yet shows in tests. What still reads root's mirror, as it does on every node
+   today (a lag like a learner's, no worse): the listings across an account's organizations.
+   `GET /apps` and `GET /auth/apps` read an organization from its tenant group on a node that holds
+   a copy and from root's mirror on one that holds none (`GET /auth/apps` also judges an owner or
+   admin from root's mirror everywhere); `GET /auth/me`, private releases in `GET /packages` and the
+   updates page read root's mirror on every node, holders included. Decided: these listings stay on
+   root's mirror with the lag documented on each route and in `reads.mdx`, and regression tests show
+   each (`a_listing_through_a_node_without_a_copy_trails_a_membership_change_by_the_mirrors_lag`,
+   `the_accounts_apps_through_a_node_without_a_copy_trail_a_removal_a_holder_sees_at_once`,
+   `three_listings_read_roots_mirror_on_a_holder_too`). The fix, if the lag proves too long, is to
+   ask each organization's holder (a bounded fan-out); making root's mirror read-your-writes was not
+   chosen. A removed member sees a stale listing but cannot open the app, as each app route is
+   relayed and judged fresh. The lag was measured in one process only (a five-node in-process
+   cluster: a few milliseconds after a write, about half a second once root's mirror had been held
+   back and released); nothing records it over a real network. What must not, and step 3
+   settles: an app replica reads its organization on every run, watch and event (`component.rs`
+   `with_org`, `api/watches.rs`, `local_events`), so a replica holds its organization's copy and
+   waits for it, never root's mirror. An install whose organization is chosen on the consent
+   page itself is approved on the node that holds the request; through a node without a copy of
+   the chosen organization it answers `503`.
 3. Done (on [calimero-network/core#5851](https://github.com/calimero-network/core/pull/5851)):
    from `TenantsOnReplicas` on, `Node::meant_to_hold` decides who holds a tenant group: the
    voters root names (`group_voters`, else `founding`), a node whose own copy says it votes, and

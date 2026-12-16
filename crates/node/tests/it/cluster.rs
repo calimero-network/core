@@ -240,7 +240,12 @@ async fn eventually(
 }
 
 /// A signed single-service `.mpk`, the shape `meroctl app pack` signs.
-fn mpk(package: &str, version: &str, wasm: &[u8], key: &ed25519_dalek::SigningKey) -> Vec<u8> {
+pub(crate) fn mpk(
+    package: &str,
+    version: &str,
+    wasm: &[u8],
+    key: &ed25519_dalek::SigningKey,
+) -> Vec<u8> {
     mpk_declaring(package, version, wasm, key, &[])
 }
 
