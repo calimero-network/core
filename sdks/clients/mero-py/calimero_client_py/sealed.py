@@ -60,7 +60,8 @@ Answer = Tuple[int, List[Tuple[str, str]], bytes]
 def _json(content: bytes) -> Any:
     try:
         return json.loads(content)
-    except ValueError:
+    # A body nested deeper than the parser recurses is no JSON this client reads.
+    except (ValueError, RecursionError):
         return None
 
 

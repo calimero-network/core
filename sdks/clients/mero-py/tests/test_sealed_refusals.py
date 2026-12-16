@@ -135,3 +135,15 @@ def test_an_error_answer_is_the_same_in_either_envelope(body):
     e = error_from(401, json.dumps(body).encode())
     assert type(e).__name__ == "LoginRequired"
     assert e.args == ("401 UNAUTHENTICATED: m", 401, "UNAUTHENTICATED", '{"r":1}')
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"[" * 100_000, b'{"error":' * 100_000, b"\xff\xfe not json", b""],
+)
+def test_an_error_answer_in_no_envelope_is_a_plain_error(content):
+    from calimero_client_py.sealed import error_from
+
+    e = error_from(502, content)
+    assert type(e) is CloudError
+    assert e.args[1:3] == (502, "ERROR")
