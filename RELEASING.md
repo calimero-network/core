@@ -358,7 +358,7 @@ The rules are in [the compatibility page](docs/src/content/docs/operate/compatib
 - `Upgrade path` warns on a pin behind the newest published tag, and fails a release cut, as a pull request or a merge-queue entry, until the pin names it.
   A cut is a change titled `chore(release): cut ...`, or one that moves `Cargo.toml` to a version with no GitHub Release (`scripts/is-release-cut.sh`, shared with `E2E`); the workflow passes the verdict as `PIN_BEHIND_FATAL`.
   An upgrade that loses data fails on any PR.
-- `Upgrade path` fails on a `hard-cutover:` pin once `compat.yaml` names a `baseline` (unless that line moves the major), and on one whose cut is already published (the pin must put a version back).
+- `Upgrade path` fails on a `hard-cutover:` pin once `compat.yaml` names a `baseline` (unless that line moves the major). On one whose cut is already published (the pin must put a version back) it warns on an ordinary PR and fails a release cut, as a pin behind the newest tag does, so no PR is red between a cut's tag and its pin PR.
 
 The baseline is set at the freeze, in the last pull request before the promotion: `compat.yaml` at `version: "1.0.0"` with `baseline: "1.0.0"`, and `.github/upgrade-from` pinned to a release candidate listed in `upgrade_from`, not to a `hard-cutover:` line.
 `compat.py check` accepts that state, and from then on `Compatibility` and `Upgrade path` hold every change to the rules above.

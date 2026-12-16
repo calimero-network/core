@@ -197,6 +197,14 @@ class Load(unittest.TestCase):
         self.assertEqual(compat.main(["--compat", free, "cutover-pin"]), 0)
         self.assertEqual(compat.main(["--compat", held, "cutover-pin"]), 1)
 
+    def test_a_published_cutover_pin_warns_unless_published_fatal(self):
+        import yaml
+
+        published = str(self.write(yaml.safe_dump(dict(BASE, breaks=[dict(BASE["breaks"][0], since="1.0.0-rc.47")]))))
+        args = ["--compat", published, "cutover-pin", "--newest", "1.0.0-rc.47"]
+        self.assertEqual(compat.main(args), 0)
+        self.assertEqual(compat.main(args + ["--published-fatal"]), 1)
+
     def test_cutovers_exit_4_on_a_flag_day(self):
         import yaml
 

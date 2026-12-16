@@ -2,8 +2,8 @@
 #
 # Tests the pin rules of scripts/upgrade-path.sh: a pin behind the newest published tag
 # warns, and is an error on a release cut (PIN_BEHIND_FATAL=true). A `hard-cutover:` pin is
-# an error once compat.yaml names a baseline unless the line moves the major, or once the cut
-# that carries the cutover is published. GitHub is a local bare repository (url.insteadOf).
+# an error once compat.yaml names a baseline unless the line moves the major. Once the cut that
+# carries the cutover is published, the pin warns, and is an error on a release cut. GitHub is a local bare repository (url.insteadOf).
 #
 #   bash scripts/tests/upgrade-path-pin.test.sh
 
@@ -107,8 +107,18 @@ check "a cutover pin passes while the cut carrying it is unpublished" $?
 
 run "hard-cutover: 1 x" "$ROOT/published.yaml"
 rc=$?
-[ "$rc" -eq 1 ] && grep -q "carries the cutover since 1.0.0-rc.2" "$ROOT/out"
-check "a cutover pin fails once the cut carrying it is published" $?
+[ "$rc" -eq 0 ] && grep -q "::warning.*carries the cutover since 1.0.0-rc.2" "$ROOT/out" && ! grep -q "::error" "$ROOT/out"
+check "a cutover pin warns on an ordinary PR once the cut carrying it is published" $?
+
+run "hard-cutover: 1 x" "$ROOT/published.yaml" PIN_BEHIND_FATAL=true
+rc=$?
+[ "$rc" -eq 1 ] && grep -q "::error.*carries the cutover since 1.0.0-rc.2" "$ROOT/out"
+check "a cutover pin fails on the release-cut PR once the cut carrying it is published" $?
+
+run "hard-cutover: 1 x" "$ROOT/minor.yaml" PIN_BEHIND_FATAL=true
+rc=$?
+[ "$rc" -eq 1 ] && grep -q "hard-cutover pin is refused" "$ROOT/out"
+check "a cutover pin after a baseline on a minor fails on the release-cut PR too" $?
 
 run "hard-cutover: 1 x" "$ROOT/major.yaml"
 check "a cutover pin passes on a line that moves the major" $?
