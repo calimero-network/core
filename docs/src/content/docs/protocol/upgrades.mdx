@@ -206,7 +206,7 @@ Two paths move a pinned instance, one for each case.
 The package's current key signs a statement that hands the package to a new key, and the new key signs the same statement to take it, so a handover to a key nobody holds, or to a point no signature verifies under, is refused.
 The statement is six lines: `calimero-package-handover/v1`, this cluster's name, the package, the current key, the new key and the handover generation (`GET /packages/{package}/handover` answers the cluster, the current key and the generation).
 The statement names the cluster's name because the log holds no other identifier of it that every replica and every signer can read.
-Anyone who may install packages carries it: `POST /packages/{package}/handover { to, publicKey, signature, toPublicKey, toSignature }`.
+Anyone who may install packages carries it, except that a package an organization governs is carried by one of that organization's `APPROVE_RELEASES` holders, so a departed member holding the old key moves nothing: `POST /packages/{package}/handover { to, publicKey, signature, toPublicKey, toSignature }`.
 The log checks both signatures, so the statement needs no passkey of the publisher.
 Afterwards releases the new key signs are accepted and the old key's are refused, and every pinned instance of the package keeps taking its updates: it stays pinned to the package, and its record's signer becomes the new key at its next move.
 Crossing from a release the old key signed to one the new key signed is red, as below, so that first update needs its owner's approval.

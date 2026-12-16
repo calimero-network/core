@@ -1681,11 +1681,11 @@ fn attention(flag: &str, text: String, items: Vec<String>) -> Value {
     json!({ "flag": flag, "text": text, "items": items })
 }
 
-/// The organization `signer` is bound to on this cluster (`BindPublisher`,
-/// approved there with a passkey), as `{ id, name }`; `null` while unbound.
-fn publisher_org(node: &Node, signer: &str) -> Value {
+/// The organization that governs `package` signed by `signer` on this cluster (the key's
+/// `BindPublisher`, or the one a handover kept), as `{ id, name }`; `null` while none does.
+fn publisher_org(node: &Node, package: &str, signer: &str) -> Value {
     node.sys(|s| {
-        let org = s.publisher_of_signer(signer)?;
+        let org = s.publisher_for_package(package, signer)?;
         Some(json!({ "id": org, "name": s.orgs.records.get(org)?.name }))
     })
     .unwrap_or(Value::Null)
@@ -2455,7 +2455,7 @@ async fn upgrade_request(
             "name": author,
             "signer": to.signer,
             "keyChanged": from.signer != to.signer,
-            "org": publisher_org(node, &to.signer),
+            "org": publisher_org(node, &package, &to.signer),
         },
         "before": format!(
             "Until you approve, the app keeps running {old}: only that code reads and changes its data."
@@ -2844,7 +2844,7 @@ async fn outbound_request(
             "name": meta.and_then(|m| m.author.clone()),
             "signer": facts.signer,
             "keyChanged": false,
-            "org": publisher_org(node, &facts.signer),
+            "org": publisher_org(node, &package, &facts.signer),
         },
         "before": format!(
             "Until you approve, apps of {package} in {whose} cannot send anything to these addresses."

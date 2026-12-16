@@ -2670,3 +2670,61 @@ fn installing_a_release_again_fills_the_methods_its_record_did_not_keep() {
     let _ok = m.run_authorized(install(with(json!(["other"])))).unwrap();
     assert_eq!(methods(&m), Some(vec!["m".to_owned()]));
 }
+
+/// `publishing` with `p` signed by key 7, bound to `pub`, on a cluster that brings handovers.
+fn governed_by_pub() -> (SystemMachine, ed25519_dalek::SigningKey, String) {
+    let (ka, a) = publisher_key(7);
+    let mut m = publishing(&a, "publisher");
+    *m.state.cluster_version = Some("1.0.2".into());
+    let _ok = m
+        .run_unproven(bind(&ka, &a, ("pub", "pub"), 0, "pam"))
+        .unwrap();
+    (m, ka, a)
+}
+
+/// Holding the old key is not enough to move an organization's package: the carrier must hold
+/// `APPROVE_RELEASES` there, so a departed member or one without the capability is refused.
+#[test]
+fn a_governed_package_is_handed_over_only_by_an_approve_releases_holder() {
+    use crate::system::packages::HANDOVER_NEEDS_APPROVE_RELEASES;
+    use crate::types::caps::APPROVE_RELEASES;
+    let (mut m, ka, a) = governed_by_pub();
+    let (_kb, b) = publisher_key(8);
+    for (who, why) in [
+        ("cora", "an account outside the organization"),
+        ("bob", "a member without the capability"),
+    ] {
+        let refused = m
+            .run_unproven(handover("test", ("p", &a, &b, 0), &ka, who))
+            .unwrap_err();
+        assert_eq!(refused, HANDOVER_NEEDS_APPROVE_RELEASES, "{why}");
+    }
+    assert_eq!(m.state.packages.records["p"].signer_id, a, "nothing moved");
+
+    let _prev = m
+        .state
+        .orgs
+        .records
+        .get_mut("pub")
+        .unwrap()
+        .capabilities
+        .insert("bob".into(), APPROVE_RELEASES);
+    let _ok = m
+        .run_unproven(handover("test", ("p", &a, &b, 0), &ka, "bob"))
+        .unwrap();
+    assert_eq!(m.state.packages.records["p"].signer_id, b);
+    assert_eq!(governs_p(&m).as_deref(), Some("pub"));
+}
+
+/// A package no organization governs is handed over on the old key's statement alone.
+#[test]
+fn an_ungoverned_package_is_handed_over_on_the_statement_alone() {
+    let (ka, a) = publisher_key(7);
+    let (_kb, b) = publisher_key(8);
+    let mut m = publishing(&a, "publisher");
+    *m.state.cluster_version = Some("1.0.2".into());
+    let _ok = m
+        .run_unproven(handover("test", ("p", &a, &b, 0), &ka, "cora"))
+        .unwrap();
+    assert_eq!(m.state.packages.records["p"].signer_id, b);
+}

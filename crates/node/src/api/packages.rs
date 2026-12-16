@@ -757,8 +757,9 @@ async fn package_handover_state(
 /// Hand a package to a new signing key: the current key's Ed25519 signature over
 /// `system::package_handover_message` (this cluster's name, the package, the key now and the
 /// new one, the generation from `GET /packages/{package}/handover`), carried by anyone who
-/// sees the package. Releases the new key signs are then accepted and the old key's are not;
-/// the package's pinned instances follow.
+/// sees the package, or by an `APPROVE_RELEASES` holder of the organization that governs it.
+/// Releases the new key signs are then accepted and the old key's are not; the package's pinned
+/// instances follow.
 async fn package_handover(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,

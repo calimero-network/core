@@ -175,6 +175,11 @@ pub(super) const HANDOVER_NOT_ACTIVE: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "package handovers are not active at this cluster version",
 );
+/// A handover of an organization-governed package carried by someone without `APPROVE_RELEASES` there.
+pub(super) const HANDOVER_NEEDS_APPROVE_RELEASES: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "handing over an organization's package needs APPROVE_RELEASES in the organization",
+);
 /// A handover from the public development key, which anyone signs with.
 pub(super) const HANDOVER_FROM_DEV: Rejection = Rejection::new(
     RejectionKind::Rejected,
@@ -737,7 +742,8 @@ fn bind_publisher(state: &mut SystemState, here: &str, cmd: SystemCmd) -> Result
 
 /// Hand a package to a new signing key: its current key's signature over the terms, at the
 /// package's next generation, on this cluster. Releases signed by the old key are refused from
-/// then on; the pinned instances of the package follow ([`SystemState::on_lineage`]).
+/// then on; the pinned instances of the package follow ([`SystemState::on_lineage`]). A package an
+/// organization governs is carried by one of its `APPROVE_RELEASES` holders.
 fn hand_over_package(
     state: &mut SystemState,
     here: &str,
@@ -799,6 +805,12 @@ fn hand_over_package(
         return Err(crate::system::OPERATOR_MANAGED);
     }
     let governing = state.publisher_for_package(&package, &from).cloned();
+    if governing
+        .as_ref()
+        .is_some_and(|org| !state.holds_approve_releases(org, &actor))
+    {
+        return Err(HANDOVER_NEEDS_APPROVE_RELEASES);
+    }
     let taken = state.publisher_of_signer(&to).cloned();
     if taken.is_some() && taken != governing {
         return Err(OTHER_ORG_GOVERNS);
