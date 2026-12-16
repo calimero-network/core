@@ -249,8 +249,9 @@ impl AccountRequests {
     }
 
     /// Start finishing ceremony `challenge`: refused unless it is the one the page began last
-    /// and no other finish is under way.
-    fn finish(&self, id: &str, challenge: &str, now: u64) -> Result<AccountRequest, ApiError> {
+    /// and no other finish is under way. The request is held until the answer settles it
+    /// ([`Finishing`]).
+    fn finish(&self, id: &str, challenge: &str, now: u64) -> Result<Finishing<'_>, ApiError> {
         let mut open = self.open(now);
         let r = Self::live(&mut open, id)?;
         if r.finishing {
@@ -263,7 +264,12 @@ impl AccountRequests {
             ));
         }
         r.finishing = true;
-        Ok(r.clone())
+        Ok(Finishing {
+            requests: self,
+            id: id.to_owned(),
+            request: r.clone(),
+            settled: false,
+        })
     }
 
     /// A finish that did not open a session: the page may go on with `next` (a sign-up's
@@ -324,6 +330,31 @@ impl AccountRequests {
     /// The request, gone once its finish opened a session.
     fn done(&self, id: &str, now: u64) {
         let _gone = self.open(now).remove(id);
+    }
+}
+
+/// A finish under way on a request. One that ends unsettled (its caller went away while it
+/// awaited, or an error left it early) lets the request go again, the page to begin again: a
+/// request held as finishing is never displaced from a full pool.
+struct Finishing<'a> {
+    requests: &'a AccountRequests,
+    id: String,
+    request: AccountRequest,
+    settled: bool,
+}
+
+impl Finishing<'_> {
+    /// The finish said how it went (`unfinished`, `done`, `signed_up`).
+    fn settle(&mut self) {
+        self.settled = true;
+    }
+}
+
+impl Drop for Finishing<'_> {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.requests.unfinished(&self.id, None, now_secs());
+        }
     }
 }
 
@@ -748,7 +779,8 @@ async fn finish(node: &Node, id: &str, body: &[u8]) -> Result<Value, ApiError> {
         .or_else(|| body["challengeId"].as_str())
         .ok_or_else(|| ApiError::bad_request("BAD_REQUEST", "name the ceremony's challengeId"))?
         .to_owned();
-    let r = node.account_requests.finish(id, &challenge, now_secs())?;
+    let mut held = node.account_requests.finish(id, &challenge, now_secs())?;
+    let r = held.request.clone();
     let page = r.binding();
     let opened = match r.mode {
         Mode::SignUp => {
@@ -775,12 +807,14 @@ async fn finish(node: &Node, id: &str, body: &[u8]) -> Result<Value, ApiError> {
                 crate::api::drop_pending(node, &challenge);
             }
             node.account_requests.unfinished(id, next, now_secs());
+            held.settle();
             return Err(e);
         }
     };
     let handed = handoff(node, id, &r, &answer)?;
     if r.mode == Mode::SignIn {
         node.account_requests.done(id, now_secs());
+        held.settle();
         return Ok(handed);
     }
     // A new account: the page offers its setup before it hands back, with a key only the
@@ -797,6 +831,7 @@ async fn finish(node: &Node, id: &str, body: &[u8]) -> Result<Value, ApiError> {
     let now = now_secs();
     node.account_requests
         .signed_up(id, account, &key, redirect.clone(), now);
+    held.settle();
     Ok(json!({
         "redirect": redirect,
         "setup": { "key": b64url(&key), "expiresAt": now + ACCOUNT_REQUEST_TTL },
@@ -956,6 +991,19 @@ mod tests {
         assert!(requests.get(&fresh, now).is_ok());
         assert!(requests.get(&first, now).is_ok(), "its finish is under way");
         assert_eq!(requests.open(now).len(), MAX_ACCOUNT_REQUESTS);
+    }
+
+    /// A finish that ends without settling (its caller went away mid-finish, or the handoff
+    /// failed) lets its request go: else it stays held from the full pool's eviction until it
+    /// lapses, and a page can never begin again.
+    #[test]
+    fn a_finish_that_goes_away_lets_its_request_go() {
+        let requests = AccountRequests::default();
+        let now = now_secs();
+        let id = requests.insert(1, request(now + 600), now).unwrap();
+        let _r = requests.began(&id, "c".into(), now).unwrap();
+        drop(requests.finish(&id, "c", now).unwrap());
+        assert!(requests.began(&id, "d".into(), now).is_ok());
     }
 
     /// A seal key must be a point on P-256, uncompressed.
