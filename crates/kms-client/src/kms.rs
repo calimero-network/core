@@ -866,9 +866,7 @@ fn enforce_attestation_policy(
 }
 
 fn enforce_tcb_list_shape(statuses: &[String]) -> Result<()> {
-    let has_uptodate = statuses.iter().any(|s| s == "uptodate");
-    let only_known = statuses.iter().all(|s| s == "uptodate" || s == "outofdate");
-    if !has_uptodate || !only_known {
+    if !calimero_tee_release::is_accepted_tcb_list(statuses) {
         bail!(
             "release policy allows TCB statuses {statuses:?}; only [\"uptodate\"] or \
              [\"uptodate\", \"outofdate\"] is accepted"

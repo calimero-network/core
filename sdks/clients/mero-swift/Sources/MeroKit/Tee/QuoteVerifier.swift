@@ -100,7 +100,7 @@ public struct QuoteVerifierOptions: Sendable {
     public var allowedRtmr1: [String]?
     public var allowedRtmr2: [String]?
     public var allowedRtmr3: [String]?
-    /// TCB statuses accepted; `["UpToDate"]` by default. `Revoked` is refused even when listed.
+    /// TCB statuses accepted; `["UpToDate", "OutOfDate"]` by default. `Revoked` is refused even when listed.
     public var allowedTcbStatuses: [String]?
     /// The oldest Intel TCB evaluation data (the collateral's
     /// `tcbEvaluationDataNumber`) a TCB status may be computed against. It can
@@ -234,7 +234,7 @@ public struct QuoteVerifier: TransportQuoteVerifier {
 /// only when every check passes (== mero-js `createQuoteVerifier`):
 ///
 /// - its signatures verify against Intel's root, with collateral valid now;
-/// - the platform's TCB status is one allowed (`UpToDate` by default), and
+/// - the platform's TCB status is one allowed (`UpToDate` and `OutOfDate` by default), and
 ///   never `Revoked`;
 /// - that status was computed against Intel TCB evaluation data no older than
 ///   ``TeeTrust/defaultMinTcbEvaluationDataNumber`` (or the higher
@@ -275,7 +275,7 @@ public func createQuoteVerifier(_ options: QuoteVerifierOptions) throws -> Quote
     }
     return QuoteVerifier(
         options: options, allowedMrtd: allowedMrtd, allowedImages: allowedImages, allowedRtmr: allowedRtmr,
-        allowedStatuses: options.allowedTcbStatuses ?? ["UpToDate"],
+        allowedStatuses: options.allowedTcbStatuses ?? ["UpToDate", "OutOfDate"],
         tcbEvaluationDataFloor: max(
             options.minTcbEvaluationDataNumber ?? TeeTrust.defaultMinTcbEvaluationDataNumber,
             TeeTrust.defaultMinTcbEvaluationDataNumber))
@@ -437,7 +437,7 @@ public func trustedMeasurementsFromReleases(
                 "\(quoted) is not a production profile: its image is readable by whoever operates the node. "
                     + "Trust \(CanonicalJSON.quote(TeeTrust.productionProfile)), or pass allowDebugProfile to test")
         }
-        let listed = image.allowedTcbStatuses ?? ["uptodate"]
+        let listed = image.allowedTcbStatuses ?? ["uptodate", "outofdate"]
         try TeeTrust.requireTcbList(listed, source: name)
         let accepted = try listed.map { status -> String in
             guard let known = TeeTrust.tcbStatus(status) else {

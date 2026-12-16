@@ -137,9 +137,19 @@ class QuoteVerifierTest {
     )
 
     @Test
-    fun `accepts only up-to-date platforms by default`() {
-        assertRefuses("TCB status is OutOfDate") { stub(report("OutOfDate")).check() }
-        assertTrue(stub(report("OutOfDate"), listOf("UpToDate", "OutOfDate")).check())
+    fun `accepts up-to-date and out-of-date platforms by default, and nothing else`() {
+        assertTrue(stub(report("UpToDate")).check())
+        assertTrue(stub(report("OutOfDate")).check())
+        assertRefuses("SWHardeningNeeded") { stub(report("SWHardeningNeeded")).check() }
+        assertRefuses("Revoked") { stub(report("Revoked")).check() }
+        assertRefuses("TCB status is OutOfDate") { stub(report("OutOfDate"), listOf("UpToDate")).check() }
+    }
+
+    @Test
+    fun `takes uptodate and outofdate from a release that lists none`() {
+        val bare = release("2.3.78", IMAGE.rtmr3)
+        val noList = bare.copy(profiles = bare.profiles.mapValues { it.value.copy(allowedTcbStatuses = null) })
+        assertEquals(listOf("UpToDate", "OutOfDate"), trustedMeasurementsFromReleases(listOf(noList), "locked-read-only").allowedTcbStatuses)
     }
 
     @Test

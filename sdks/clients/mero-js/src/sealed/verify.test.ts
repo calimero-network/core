@@ -214,15 +214,14 @@ describe('createQuoteVerifier policy', () => {
   });
   const args = { quoteB64: QUOTE_B64, nonce: NONCE, reportDataSuffix: SUFFIX, collateral: CURRENT };
 
-  it('accepts only up-to-date platforms by default', async () => {
-    const outOfDate = createQuoteVerifier({ dcapVerify: () => report('OutOfDate'), allowedMeasurements: [IMAGE] });
-    await expect(outOfDate(args)).rejects.toThrow('TCB status is OutOfDate');
-    const allowed = createQuoteVerifier({
-      dcapVerify: () => report('OutOfDate'),
-      allowedMeasurements: [IMAGE],
-      allowedTcbStatuses: ['UpToDate', 'OutOfDate'],
-    });
-    await expect(allowed(args)).resolves.toBe(true);
+  it('accepts up-to-date and out-of-date platforms by default, and nothing else', async () => {
+    const verifier = (status: string, allowedTcbStatuses?: string[]) =>
+      createQuoteVerifier({ dcapVerify: () => report(status), allowedMeasurements: [IMAGE], allowedTcbStatuses });
+    await expect(verifier('UpToDate')(args)).resolves.toBe(true);
+    await expect(verifier('OutOfDate')(args)).resolves.toBe(true);
+    await expect(verifier('SWHardeningNeeded')(args)).rejects.toThrow('SWHardeningNeeded');
+    await expect(verifier('Revoked')(args)).rejects.toThrow('Revoked');
+    await expect(verifier('OutOfDate', ['UpToDate'])(args)).rejects.toThrow('TCB status is OutOfDate');
   });
 
   it('refuses a revoked platform even when told to accept it', async () => {
@@ -304,6 +303,13 @@ describe('trustedMeasurementsFromReleases', () => {
       profile: 'locked-read-only',
     });
     expect(both.allowedTcbStatuses).toEqual(['UpToDate', 'OutOfDate']);
+  });
+
+  it('takes uptodate and outofdate from a release that lists none', () => {
+    const bare = release('2.3.78', IMAGE.rtmr3);
+    for (const image of Object.values(bare.profiles)) delete image.allowed_tcb_statuses;
+    const options = trustedMeasurementsFromReleases([bare], { profile: 'locked-read-only' });
+    expect(options.allowedTcbStatuses).toEqual(['UpToDate', 'OutOfDate']);
   });
 
   it('refuses a release that allows another status, or no uptodate', () => {

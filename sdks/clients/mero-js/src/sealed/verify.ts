@@ -100,7 +100,7 @@ export interface QuoteVerifierOptions {
   allowedRtmr2?: string[];
   allowedRtmr3?: string[];
   /**
-   * TCB statuses accepted. Defaults to `['UpToDate']`. `Revoked` is refused
+   * TCB statuses accepted. Defaults to `['UpToDate', 'OutOfDate']`. `Revoked` is refused
    * even when listed.
    */
   allowedTcbStatuses?: string[];
@@ -150,7 +150,7 @@ const REGISTERS = ['mrtd', 'rtmr0', 'rtmr1', 'rtmr2', 'rtmr3'] as const;
  *
  * - its signatures verify against Intel's root, with collateral that is valid
  *   now;
- * - the platform's TCB status is one allowed (`UpToDate` by default), and
+ * - the platform's TCB status is one allowed (`UpToDate` and `OutOfDate` by default), and
  *   never `Revoked`;
  * - that status was computed against Intel TCB evaluation data no older than
  *   {@link DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER} (or the higher
@@ -198,7 +198,7 @@ export function createQuoteVerifier(options: QuoteVerifierOptions): QuoteVerifie
       );
     }
   }
-  const allowedStatuses = options.allowedTcbStatuses ?? ['UpToDate'];
+  const allowedStatuses = options.allowedTcbStatuses ?? ['UpToDate', 'OutOfDate'];
   const floor = tcbEvaluationDataFloor(options.minTcbEvaluationDataNumber);
   const now = options.now ?? Date.now;
 
@@ -411,7 +411,7 @@ export function trustedMeasurementsFromReleases(
           `operates the node. Trust ${JSON.stringify(PRODUCTION_PROFILE)}, or pass allowDebugProfile to test`,
       );
     }
-    const listed = image.allowed_tcb_statuses ?? ['uptodate'];
+    const listed = image.allowed_tcb_statuses ?? ['uptodate', 'outofdate'];
     requireTcbList(listed, name);
     const accepted = listed.map((status) => tcbStatus(status, name));
     statuses = statuses === undefined ? accepted : statuses.filter((status) => accepted.includes(status));
