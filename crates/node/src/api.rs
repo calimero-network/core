@@ -2984,16 +2984,6 @@ impl PageQuery {
     fn after(&self) -> Result<Option<String>, ApiError> {
         self.cursor.as_deref().map(report::key_of).transpose()
     }
-
-    /// This page of `items` (in ascending `key` order) and the cursor of the next.
-    fn page<T>(
-        &self,
-        items: impl IntoIterator<Item = T>,
-        key: impl Fn(&T) -> String,
-    ) -> Result<(Vec<T>, Option<String>), ApiError> {
-        let (limit, after) = (self.limit()?, self.after()?);
-        Ok(report::page_of(items, after.as_deref(), limit, key))
-    }
 }
 
 /// Every registered node's attested release, attesting a node first if this

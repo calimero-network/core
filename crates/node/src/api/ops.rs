@@ -239,9 +239,12 @@ async fn ops_orgs(
     Query(q): Query<PageQuery>,
 ) -> ApiResult {
     operator(&node, &headers)?;
+    let (limit, after) = (q.limit()?, q.after()?);
     let fresh = node.sys_fresh().await;
     let (orgs, next, governance) = node.sys(|s| {
-        let (ids, next) = q.page(s.orgs.records.keys(), |id| (*id).clone())?;
+        let (ids, next) = report::page_of(s.orgs.records.keys(), after.as_deref(), limit, |id| {
+            (*id).clone()
+        });
         let orgs: Vec<OrgApprovals> = ids
             .into_iter()
             .map(|id| OrgApprovals {
@@ -249,8 +252,8 @@ async fn ops_orgs(
                 approved_releases: report::approved_releases(s.approved_for(id)),
             })
             .collect();
-        Ok::<_, ApiError>((orgs, next, s.governance()))
-    })?;
+        (orgs, next, s.governance())
+    });
     Ok(Json(json!(OpsOrgs {
         fresh,
         governance,
