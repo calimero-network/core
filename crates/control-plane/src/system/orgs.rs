@@ -1050,7 +1050,6 @@ fn create_org(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejectio
         at,
         app_team,
         capabilities,
-        install,
     } = cmd
     else {
         // SAFETY: `apply` sends only a `CreateOrg` here.
@@ -1072,14 +1071,6 @@ fn create_org(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejectio
         return Err(ORG_EXISTS);
     }
     check_org_allowance(state, &actor, at)?;
-    // An organization made for an install from a deployment: the instance that follows
-    // would be refused, so the organization is too.
-    if let Some(deployment) = &install {
-        if !state.deployments.records.contains_key(deployment) {
-            return Err(NO_SUCH_DEPLOYMENT);
-        }
-        state.instance_room(deployment, at)?;
-    }
     if at > 0 {
         forget_held_orgs(state, at);
     }

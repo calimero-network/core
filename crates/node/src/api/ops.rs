@@ -1038,8 +1038,8 @@ pub(super) struct InstanceCapBody {
     operator_proof: Option<OperatorProofBody>,
 }
 
-/// A deployment's instance cap (`{}`: none), the instances made from it that exist, and those
-/// made in the current minute.
+/// A deployment's instance cap (`{}`: none), the instances counted against it (those made
+/// from it, with the places installs underway hold), and those made in the current minute.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct InstanceCapView {
@@ -1063,7 +1063,7 @@ fn instance_cap_view(node: &Node, deployment: &str) -> Result<InstanceCapView, A
                     .get(deployment)
                     .cloned()
                     .unwrap_or_default(),
-                instances: s.instances_from(deployment),
+                instances: s.instances_from(deployment, at),
                 made_this_minute: s.made_in_minute(deployment, at),
             })
     })

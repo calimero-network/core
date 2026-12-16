@@ -98,7 +98,7 @@ const NODE_NAMED_TWICE: Rejection =
 /// The command names a bundle the directory does not hold.
 const UNKNOWN_BUNDLE: Rejection = Rejection::new(RejectionKind::Rejected, "unknown bundle");
 /// An app of that id exists already.
-const APP_EXISTS: Rejection = Rejection::new(RejectionKind::Rejected, "app exists");
+pub(super) const APP_EXISTS: Rejection = Rejection::new(RejectionKind::Rejected, "app exists");
 /// An app from a deployment would run a release the deployment does not offer.
 const NOT_OFFERED: Rejection = Rejection::new(
     RejectionKind::Rejected,
@@ -918,6 +918,9 @@ fn create_app(
     app.restore = None;
     app.lineage = state.lineage_of(app.release.as_ref(), &app.bundle, app.created_at);
     let out = json!({ "appId": app.app_id, "group": app.group, "replicas": app.replicas });
+    // Made where root applies it: the instance counts itself against its deployment's cap
+    // from here on, so the place its install held goes (`ReserveInstance`).
+    let _held = state.deployments.instance_reservations.remove(&app.app_id);
     let _prev = state.apps.records.insert(app.app_id.clone(), app);
     Ok(out)
 }

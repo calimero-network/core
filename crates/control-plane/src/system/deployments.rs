@@ -70,6 +70,12 @@ pub struct DeploymentTables {
     /// writes as it did.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub instance_caps: TrackedMap<String, InstanceCap>,
+    /// The places installs hold under a deployment's cap (`ReserveInstance`), by the id
+    /// of the instance each makes, until root's mirror holds it or the place expires
+    /// ([`InstanceReservation`]). Left out when empty, so state from before reads and
+    /// writes as it did.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub instance_reservations: TrackedMap<AppId, InstanceReservation>,
 }
 
 impl DeploymentTables {
@@ -83,6 +89,7 @@ impl DeploymentTables {
         self.operator_secrets_version = Tracked::load(store, "operator_secrets_version");
         self.operator_secret_use = TrackedMap::load(store, "operator_secret_use");
         self.instance_caps = TrackedMap::load(store, "instance_caps");
+        self.instance_reservations = TrackedMap::load(store, "instance_reservations");
     }
 
     /// Hand what changed to `store` ([`SystemState::flush`]).
@@ -96,6 +103,8 @@ impl DeploymentTables {
             .flush("operator_secrets_version", store);
         self.operator_secret_use.flush("operator_secret_use", store);
         self.instance_caps.flush("instance_caps", store);
+        self.instance_reservations
+            .flush("instance_reservations", store);
     }
 
     /// Every row of these fields, into `out` ([`SystemState::to_rows`]).
@@ -110,6 +119,8 @@ impl DeploymentTables {
         self.operator_secret_use
             .write_all("operator_secret_use", out);
         self.instance_caps.write_all("instance_caps", out);
+        self.instance_reservations
+            .write_all("instance_reservations", out);
     }
 }
 
@@ -213,6 +224,33 @@ impl InstanceCap {
     pub const fn is_empty(&self) -> bool {
         self.total.is_none() && self.per_minute.is_none()
     }
+}
+
+/// A place an install holds under its deployment's cap (`ReserveInstance`,
+/// [`DeploymentTables::instance_reservations`]), keyed by the instance's id: it counts
+/// against the cap until root's mirror holds that instance (which then counts itself), or
+/// until [`INSTANCE_RESERVATION_SECS`] past `at`, so an install that fails part way holds
+/// no place for long.
+///
+/// Spec: [Instance cap](https://calimero-network.github.io/core/protocol/governance/#instance-cap)
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InstanceReservation {
+    pub deployment: String,
+    /// The install's time (Unix seconds), the instance's `createdAt`.
+    pub at: u64,
+}
+
+/// How long a place an install holds counts while root's mirror does not hold its instance
+/// (seconds past the reservation's own time): longer than an install takes to create its
+/// unit and its instance and the mirror to bring it, so a made instance is never counted
+/// short; an install that failed frees its place this long after.
+pub const INSTANCE_RESERVATION_SECS: u64 = 10 * 60;
+
+/// Whether a place an install holds still counts at `at`: [`INSTANCE_RESERVATION_SECS`]
+/// past its own time. One stamped after `at` (a proposer's clock ahead) counts.
+fn reservation_live(r: &InstanceReservation, at: u64) -> bool {
+    r.at.saturating_add(INSTANCE_RESERVATION_SECS) > at
 }
 
 /// What the operator signs to set a deployment's instance cap (`cluster / __set_instance_cap
@@ -1097,6 +1135,11 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
         SystemCmd::SetInstanceCap {
             deployment, cap, ..
         } => set_instance_cap(state, deployment, cap),
+        SystemCmd::ReserveInstance {
+            deployment,
+            app,
+            at,
+        } => reserve_instance(state, deployment, app, at),
         // SAFETY: `SystemCmd::area` sends a command only to the module of
         // its area, and this match has an arm for each command of it.
         _ => unreachable!("a command of another area reached deployments::apply"),
@@ -1499,6 +1542,10 @@ fn delete_deployment(
     let _gone = state.deployments.records.remove(&deployment);
     let _secrets = state.deployments.deployment_secrets.remove(&deployment);
     let _cap = state.deployments.instance_caps.remove(&deployment);
+    state
+        .deployments
+        .instance_reservations
+        .retain(|_, r| r.deployment != deployment);
     state.forget_operator_grants(&Grantee::Deployment(deployment.clone()));
     Ok(json!(DeploymentDeleted { deployment }))
 }
@@ -1595,8 +1642,6 @@ fn clear_deployment_secret(
     Ok(json!(DeploymentSecretCleared { deployment, name }))
 }
 
-/// Set the operator's secret `name`, within [`MAX_OPERATOR_SECRETS`]: a name it holds takes
-/// the new value and scope and keeps its grants. The answer never holds the value.
 /// Set the operator's cap on the instances made from `deployment`, one that exists; a cap
 /// that bounds nothing removes it.
 fn set_instance_cap(
@@ -1618,6 +1663,39 @@ fn set_instance_cap(
     Ok(json!(InstanceCapSet { deployment, cap }))
 }
 
+/// Hold a place for instance `app` under `deployment`'s cap at `at`, the install's own
+/// time, refused [`INSTANCES_FULL`] past it; places expired as of `at`, or whose instance
+/// root's mirror holds now, go first. A deployment with no cap holds no place.
+fn reserve_instance(
+    state: &mut SystemState,
+    deployment: String,
+    app: AppId,
+    at: u64,
+) -> Result<Value, Rejection> {
+    if !state.deployments.records.contains_key(&deployment) {
+        return Err(NO_SUCH_DEPLOYMENT);
+    }
+    state.forget_instance_reservations(at);
+    if state.apps.records.contains_key(&app)
+        || state.deployments.instance_reservations.contains_key(&app)
+    {
+        return Err(super::apps::APP_EXISTS);
+    }
+    state.instance_room(&deployment, at)?;
+    if state.deployments.instance_caps.contains_key(&deployment) {
+        let _prev = state.deployments.instance_reservations.insert(
+            app.clone(),
+            InstanceReservation {
+                deployment: deployment.clone(),
+                at,
+            },
+        );
+    }
+    Ok(json!({ "deployment": deployment, "app": app }))
+}
+
+/// Set the operator's secret `name`, within [`MAX_OPERATOR_SECRETS`]: a name it holds takes
+/// the new value and scope and keeps its grants. The answer never holds the value.
 fn set_operator_secret(
     state: &mut SystemState,
     (name, value): (String, crate::secrets::SecretValue),
@@ -1841,36 +1919,56 @@ impl SystemState {
         }
     }
 
-    /// The instances made from `deployment` that exist now, as this state holds them (root's
-    /// mirror of every organization's apps): every app from it but the ones a unit created
-    /// with an instance (named by another's `links`).
+    /// The instances made from `deployment` that count against its cap at `at` (Unix
+    /// seconds): those root's mirror of every organization's apps holds, but the apps a unit
+    /// creates with an instance, and the places installs hold for instances it does not hold
+    /// yet ([`InstanceReservation`]), live as of `at`.
     #[must_use]
-    pub fn instances_from(&self, deployment: &str) -> u64 {
-        self.instances_where(deployment, |_| true)
+    pub fn instances_from(&self, deployment: &str, at: u64) -> u64 {
+        self.instances_where(deployment, at, |_| true)
     }
 
     /// Of [`Self::instances_from`], those made in the minute of `at` (Unix seconds), each
-    /// by its own `createdAt`; one stamped in a later minute (a proposer's clock ahead of
-    /// another's) counts as this one's.
+    /// by its own `createdAt` (a place, by its own time); one stamped in a later minute (a
+    /// proposer's clock ahead of another's) counts as this one's.
     #[must_use]
     pub fn made_in_minute(&self, deployment: &str, at: u64) -> u64 {
-        self.instances_where(deployment, |a| a.created_at / 60 >= at / 60)
+        self.instances_where(deployment, at, |made| made / 60 >= at / 60)
     }
 
-    fn instances_where(&self, deployment: &str, counted: impl Fn(&AppRecord) -> bool) -> u64 {
-        let from: Vec<&AppRecord> = self
+    fn instances_where(&self, deployment: &str, at: u64, counted: impl Fn(u64) -> bool) -> u64 {
+        // A unit's member is marked by the node that creates it (`metadata.unit`, which
+        // `POST /apps` takes from no caller), not by its instance's `links`: a member whose
+        // instance was never made is not an instance either.
+        let made = self
             .apps
             .records
             .values()
             .filter(|a| a.deployment.as_deref() == Some(deployment))
-            .collect();
-        let members: BTreeSet<&str> = from
+            .filter(|a| a.metadata.get("unit").is_none() && counted(a.created_at))
+            .count();
+        let held = self
+            .deployments
+            .instance_reservations
             .iter()
-            .flat_map(|a| a.links.values().map(String::as_str))
-            .collect();
-        from.iter()
-            .filter(|a| !members.contains(a.app_id.as_str()) && counted(a))
-            .count() as u64
+            .filter(|(app, r)| {
+                r.deployment == deployment
+                    && reservation_live(r, at)
+                    && !self.apps.records.contains_key(*app)
+                    && counted(r.at)
+            })
+            .count();
+        (made + held) as u64
+    }
+
+    /// Forget the places installs hold that expired as of `at`, or whose instance root's
+    /// mirror holds now (it counts itself from here on, and a place kept would count it again
+    /// once it is deleted).
+    pub(crate) fn forget_instance_reservations(&mut self, at: u64) {
+        let apps = &self.apps.records;
+        self.deployments
+            .instance_reservations
+            .retain(|app, r| reservation_live(r, at) && !apps.contains_key(app));
     }
 
     /// Whether `deployment` takes one more instance at `at`, the command's own time: under
@@ -1884,7 +1982,7 @@ impl SystemState {
         };
         if cap
             .total
-            .is_some_and(|total| self.instances_from(deployment) >= u64::from(total))
+            .is_some_and(|total| self.instances_from(deployment, at) >= u64::from(total))
         {
             return Err(INSTANCES_FULL);
         }

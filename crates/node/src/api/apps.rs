@@ -307,11 +307,6 @@ async fn instance_org(
             at: recovery_now(node),
             app_team: None,
             capabilities: None,
-            // An install from a deployment names it, so its cap is judged where the
-            // organization is made too: a refused install leaves none.
-            install: body.deployment.clone().filter(|_| {
-                node.feature_logged(crate::system::cluster_version::Feature::InstanceCaps)
-            }),
         })
         .await?;
     Ok(org_id)
@@ -560,6 +555,7 @@ async fn create_instance(
     // Release visibility, publisher and membership are read below: not from a lagging replica.
     node.require_fresh(None).await?;
     let now = now_secs();
+    let app_id = typed_id::<16>();
     let (bundle, compute_bundle, release) = match (&body.deployment, &body.unit_release) {
         // A unit's member: the release `unit_members` chose, nothing else.
         (_, Some(chosen)) => {
@@ -586,10 +582,26 @@ async fn create_instance(
                 body.service.as_deref(),
             )
             .await?;
-            // Before anything is made for it (its organization, its unit's apps): the
-            // deployment's cap, judged again where an organization made for it applies.
-            node.sys(|s| s.instance_room(d, now))
-                .map_err(crate::node::rejected)?;
+            // A unit's member is marked by this node alone (`metadata.unit`), and is not
+            // counted against the deployment's cap: no caller marks an instance so.
+            if body.metadata.get("unit").is_some() {
+                return Err(ApiError::bad_request(
+                    "BAD_REQUEST",
+                    "`unit` in metadata is the node's: it marks the apps a release creates",
+                ));
+            }
+            // Before anything is made for it (its organization, its unit's apps): its place
+            // under the deployment's cap, held on root, which judges every install of the
+            // deployment in order ([Instance cap](https://calimero-network.github.io/core/protocol/governance/#instance-cap)).
+            if node.sys(|s| s.deployments.instance_caps.contains_key(d)) {
+                let _held = node
+                    .sys_write(&SystemCmd::ReserveInstance {
+                        deployment: d.clone(),
+                        app: app_id.clone(),
+                        at: now,
+                    })
+                    .await?;
+            }
             (bundle, compute, Some(release))
         }
         // An app from a release or a bundle.
@@ -758,7 +770,6 @@ async fn create_instance(
         None => BTreeMap::new(),
     };
     let links_answer = links.clone();
-    let app_id = typed_id::<16>();
     // Order the replica set so the first — the one that initialises the group
     // and so becomes its first leader — is round-robin across the nodes by how
     // many apps already exist, rather than always the lowest id. The first app

@@ -819,7 +819,6 @@ fn state_from_before_recovery_reads_with_none_and_writes_as_before() {
         SystemCmd::CreateOrg {
             recovery_key: None,
             at: 0,
-            install: None,
             ..
         }
     ));

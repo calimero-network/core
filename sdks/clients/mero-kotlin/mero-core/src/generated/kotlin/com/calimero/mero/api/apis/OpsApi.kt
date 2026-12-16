@@ -961,7 +961,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * GET /ops/deployments/{id}/instance-cap
      * A deployment&#39;s instance cap
-     * On fresh state: its cap, the instances made from it that exist and those made this minute; &#x60;404&#x60; for no such deployment.  **Who:** the ops token.
+     * On fresh state: its cap, the instances counted against it (those made from it, with the places installs underway hold) and those made this minute; &#x60;404&#x60; for no such deployment.  **Who:** the ops token.
      * @param id 
      * @return InstanceCapView
      * @throws IllegalStateException If the request is not correctly configured
@@ -993,7 +993,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * GET /ops/deployments/{id}/instance-cap
      * A deployment&#39;s instance cap
-     * On fresh state: its cap, the instances made from it that exist and those made this minute; &#x60;404&#x60; for no such deployment.  **Who:** the ops token.
+     * On fresh state: its cap, the instances counted against it (those made from it, with the places installs underway hold) and those made this minute; &#x60;404&#x60; for no such deployment.  **Who:** the ops token.
      * @param id 
      * @return ApiResponse<InstanceCapView?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -1034,7 +1034,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * PUT /ops/deployments/{id}/instance-cap
      * Cap the instances made from a deployment
-     * Sets the whole cap: &#x60;total&#x60;, the instances made from it that exist at once (the apps a unit creates with one not counted), and &#x60;perMinute&#x60;, those made in one minute of the commands&#39; own times; a bound left out is none, and neither removes the cap. Past either, a new instance from it, and the organization an install would make for it, is refused &#x60;409 INSTANCES_FULL&#x60; before anything is made; instances that exist are kept. Signed over &#x60;cluster / __set_instance_cap / { deployment, cap }&#x60;; &#x60;404&#x60; for no such deployment, &#x60;409 FEATURE_NOT_ACTIVE&#x60; below the cluster version that brings it.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * Sets the whole cap: &#x60;total&#x60;, the instances made from it that exist at once (the apps a unit creates with one not counted), and &#x60;perMinute&#x60;, those made in one minute of the commands&#39; own times; a bound left out is none, and neither removes the cap. Past either, an install from it is refused &#x60;409 INSTANCES_FULL&#x60; before anything is made, judged where root logs the place it holds, so two installs racing for the last place make one instance; instances that exist are kept. Signed over &#x60;cluster / __set_instance_cap / { deployment, cap }&#x60;; &#x60;404&#x60; for no such deployment, &#x60;409 FEATURE_NOT_ACTIVE&#x60; below the cluster version that brings it.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param id 
      * @param opsInstanceCapSetRequest 
      * @return InstanceCapView
@@ -1067,7 +1067,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * PUT /ops/deployments/{id}/instance-cap
      * Cap the instances made from a deployment
-     * Sets the whole cap: &#x60;total&#x60;, the instances made from it that exist at once (the apps a unit creates with one not counted), and &#x60;perMinute&#x60;, those made in one minute of the commands&#39; own times; a bound left out is none, and neither removes the cap. Past either, a new instance from it, and the organization an install would make for it, is refused &#x60;409 INSTANCES_FULL&#x60; before anything is made; instances that exist are kept. Signed over &#x60;cluster / __set_instance_cap / { deployment, cap }&#x60;; &#x60;404&#x60; for no such deployment, &#x60;409 FEATURE_NOT_ACTIVE&#x60; below the cluster version that brings it.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * Sets the whole cap: &#x60;total&#x60;, the instances made from it that exist at once (the apps a unit creates with one not counted), and &#x60;perMinute&#x60;, those made in one minute of the commands&#39; own times; a bound left out is none, and neither removes the cap. Past either, an install from it is refused &#x60;409 INSTANCES_FULL&#x60; before anything is made, judged where root logs the place it holds, so two installs racing for the last place make one instance; instances that exist are kept. Signed over &#x60;cluster / __set_instance_cap / { deployment, cap }&#x60;; &#x60;404&#x60; for no such deployment, &#x60;409 FEATURE_NOT_ACTIVE&#x60; below the cluster version that brings it.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param id 
      * @param opsInstanceCapSetRequest 
      * @return ApiResponse<InstanceCapView?>

@@ -207,7 +207,7 @@ class OpsFacade internal constructor(
     /**
      * A deployment's instance cap
      *
-     * On fresh state: its cap, the instances made from it that exist and those made this minute; `404` for no such deployment.
+     * On fresh state: its cap, the instances counted against it (those made from it, with the places installs underway hold) and those made this minute; `404` for no such deployment.
      *
      * **Who:** the ops token.
      *
@@ -223,7 +223,7 @@ class OpsFacade internal constructor(
     /**
      * Cap the instances made from a deployment
      *
-     * Sets the whole cap: `total`, the instances made from it that exist at once (the apps a unit creates with one not counted), and `perMinute`, those made in one minute of the commands' own times; a bound left out is none, and neither removes the cap. Past either, a new instance from it, and the organization an install would make for it, is refused `409 INSTANCES_FULL` before anything is made; instances that exist are kept. Signed over `cluster / __set_instance_cap / { deployment, cap }`; `404` for no such deployment, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+     * Sets the whole cap: `total`, the instances made from it that exist at once (the apps a unit creates with one not counted), and `perMinute`, those made in one minute of the commands' own times; a bound left out is none, and neither removes the cap. Past either, an install from it is refused `409 INSTANCES_FULL` before anything is made, judged where root logs the place it holds, so two installs racing for the last place make one instance; instances that exist are kept. Signed over `cluster / __set_instance_cap / { deployment, cap }`; `404` for no such deployment, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
      *
      * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
      *

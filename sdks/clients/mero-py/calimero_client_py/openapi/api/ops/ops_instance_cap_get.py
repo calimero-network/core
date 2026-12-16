@@ -78,8 +78,8 @@ def sync_detailed(
 ) -> Response[Union[Error, InstanceCapView]]:
     """A deployment's instance cap
 
-     On fresh state: its cap, the instances made from it that exist and those made this minute; `404` for
-    no such deployment.
+     On fresh state: its cap, the instances counted against it (those made from it, with the places
+    installs underway hold) and those made this minute; `404` for no such deployment.
 
     **Who:** the ops token.
 
@@ -112,8 +112,8 @@ def sync(
 ) -> Optional[Union[Error, InstanceCapView]]:
     """A deployment's instance cap
 
-     On fresh state: its cap, the instances made from it that exist and those made this minute; `404` for
-    no such deployment.
+     On fresh state: its cap, the instances counted against it (those made from it, with the places
+    installs underway hold) and those made this minute; `404` for no such deployment.
 
     **Who:** the ops token.
 
@@ -141,8 +141,8 @@ async def asyncio_detailed(
 ) -> Response[Union[Error, InstanceCapView]]:
     """A deployment's instance cap
 
-     On fresh state: its cap, the instances made from it that exist and those made this minute; `404` for
-    no such deployment.
+     On fresh state: its cap, the instances counted against it (those made from it, with the places
+    installs underway hold) and those made this minute; `404` for no such deployment.
 
     **Who:** the ops token.
 
@@ -173,8 +173,8 @@ async def asyncio(
 ) -> Optional[Union[Error, InstanceCapView]]:
     """A deployment's instance cap
 
-     On fresh state: its cap, the instances made from it that exist and those made this minute; `404` for
-    no such deployment.
+     On fresh state: its cap, the instances counted against it (those made from it, with the places
+    installs underway hold) and those made this minute; `404` for no such deployment.
 
     **Who:** the ops token.
 

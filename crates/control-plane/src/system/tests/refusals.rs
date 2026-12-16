@@ -27,7 +27,6 @@ fn a_refusals_status_comes_from_its_kind_not_its_wording() {
         at: 0,
         app_team: None,
         capabilities: None,
-        install: None,
     };
     let _ok = m.run_unproven(create("team")).unwrap();
     // What `apply` answers, its message reworded, as the API reads it.
@@ -157,7 +156,6 @@ fn an_org_commands_refusals_keep_their_wording_and_code() {
                 at: 0,
                 app_team: None,
                 capabilities: None,
-                install: None,
             },
             "organization exists",
         ),

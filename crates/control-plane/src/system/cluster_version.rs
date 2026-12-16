@@ -65,7 +65,7 @@ pub enum Feature {
     /// at its own limit inside the pool, seeded at the crossing with the sum (`quota_payer`). An apply rule.
     DeploymentQuotaPayer,
     /// The operator's cap on the instances made from a deployment (`SetInstanceCap`), and
-    /// the install a `CreateOrg` names (`install`), whose cap is judged where it applies.
+    /// the place an install holds under it (`ReserveInstance`), judged where it applies.
     InstanceCaps,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
@@ -366,10 +366,9 @@ impl SystemCmd {
             {
                 vec![Feature::DeclaredXcalls]
             }
-            Self::SetInstanceCap { .. }
-            | Self::CreateOrg {
-                install: Some(_), ..
-            } => vec![Feature::InstanceCaps],
+            Self::SetInstanceCap { .. } | Self::ReserveInstance { .. } => {
+                vec![Feature::InstanceCaps]
+            }
             _ => Vec::new(),
         }
     }
@@ -478,28 +477,22 @@ mod tests {
         assert!(install(json!({})).features().is_empty());
     }
 
-    /// A deployment's instance cap, and an organization made for an install (which an
-    /// older node would make without judging the cap), are refused `409 FEATURE_NOT_ACTIVE`
-    /// below the version that brings them; an organization made for no install needs nothing.
+    /// A deployment's instance cap, and the place an install holds under it (which an older
+    /// node would not judge), are refused `409 FEATURE_NOT_ACTIVE` below the version that
+    /// brings them.
     #[test]
-    fn an_instance_cap_and_an_install_naming_org_need_their_cluster_version() {
-        let org = |install: Option<&str>| SystemCmd::CreateOrg {
-            org_id: "o".into(),
-            name: "o".into(),
-            actor: "bob".into(),
-            release: None,
-            recovery_key: None,
+    fn an_instance_cap_and_a_reservation_need_their_cluster_version() {
+        let reserve = SystemCmd::ReserveInstance {
+            deployment: "d".into(),
+            app: "a".into(),
             at: 0,
-            app_team: None,
-            capabilities: None,
-            install: install.map(str::to_owned),
         };
         let cap = SystemCmd::SetInstanceCap {
             deployment: "d".into(),
             cap: crate::system::InstanceCap::default(),
             proof: Value::Null,
         };
-        for cmd in [org(Some("d")), cap] {
+        for cmd in [reserve, cap] {
             assert_eq!(cmd.features(), vec![Feature::InstanceCaps], "{cmd:?}");
             let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
             assert_eq!(refused.details()["feature"], "instanceCaps");
@@ -509,7 +502,6 @@ mod tests {
             ));
             assert!(check(Some(supported()), &cmd.features()).is_ok());
         }
-        assert!(org(None).features().is_empty());
     }
 
     /// A later feature's entry is proposed only after the version that brings it

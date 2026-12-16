@@ -261,7 +261,6 @@ pub(crate) async fn create_org(
             at: recovery_now(node),
             app_team,
             capabilities,
-            install: None,
         })
         .await?;
     Ok(Json(v))

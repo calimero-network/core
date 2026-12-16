@@ -244,10 +244,11 @@ class DeploymentInstanceCap(DeepCase):
     since = "1.0.0-rc.47"
     seeds = ("a deployment offering a release, a customer's instance from it, and the operator's cap on the "
              "deployment's instances (`PUT /ops/deployments/{id}/instance-cap`: a total of that one instance and "
-             "a rate per minute)")
-    verifies = ("the cap and the instances counted as the operator reads them; an install past the total is refused "
-                "`409 INSTANCES_FULL` and makes no organization, into a named one or a new one; raised by one on the new "
-                "release, the next install is made, and the cap is taken off")
+             "a rate per minute); each install under a cap holds its place on root first (`ReserveInstance`)")
+    verifies = ("the cap and the instances counted as the operator reads them, an instance and the place its install "
+                "held counted once; an install past the total is refused `409 INSTANCES_FULL` and makes no "
+                "organization, into a named one or a new one; raised by one on the new release, the next install is "
+                "made, and the cap is taken off")
 
     def populate(self, w):
         dev, cus = people(w, "cap-dev", "cap-cust")

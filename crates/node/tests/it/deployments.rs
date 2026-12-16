@@ -3024,7 +3024,8 @@ async fn served_pages_count_their_bytes_under_whoever_the_request_names() {
 /// The operator caps the instances made from a deployment: an install past it is refused
 /// `409 INSTANCES_FULL` before anything is made for it, so the new organization it asked
 /// for (`newOrg`) is never made, nor the sheet asking the person to approve one; raising the
-/// cap lets the next install through, and the operator reads what counts against it.
+/// cap lets the next install through, and the operator reads what counts against it. No
+/// caller marks an instance as a unit's member (`metadata.unit`), which is not counted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_install_past_a_deployments_cap_makes_nothing() {
     let c = Cluster::start(3).await;
@@ -3089,6 +3090,16 @@ async fn an_install_past_a_deployments_cap_makes_nothing() {
         }),
         ..AppCreateRequest::default()
     };
+    // No caller marks an instance as a unit's member, which the cap does not count.
+    let marked = carol
+        .apps()
+        .create(AppCreateRequest {
+            metadata: Some(json!({ "unit": { "of": "x", "as": "y" } })),
+            ..install("marked")
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(marked.code(), Some("BAD_REQUEST"), "{marked}");
     let _first = carol.apps().create(install("first")).await.unwrap();
     let orgs = carol.auth().me().await.map(wire).unwrap()["orgs"].clone();
     let apps = carol

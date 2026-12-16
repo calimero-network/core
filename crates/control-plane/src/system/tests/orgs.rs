@@ -419,7 +419,6 @@ fn a_create_org_needs_a_name_that_fits() {
         at: 0,
         app_team: None,
         capabilities: None,
-        install: None,
     };
     assert!(m.run_unproven(create("o1", " padded ")).is_err());
     assert!(!m.state.orgs.records.contains_key("o1"));
@@ -1827,7 +1826,6 @@ fn a_deleted_organization_takes_its_publisher_bindings_with_it() {
             at: 0,
             app_team: None,
             capabilities: None,
-            install: None,
         })
         .unwrap();
     assert_eq!(m.state.publisher_of_signer(&signer), None);
@@ -1942,7 +1940,6 @@ fn an_organization_made_from_an_app_starts_with_its_app_team() {
         at: 0,
         app_team: app_team.map(str::to_owned),
         capabilities: None,
-        install: None,
     };
     let (mut m, _alice, _bob, _carol) = proven_cluster();
     let (mut other, _a, _b, _c) = proven_cluster();
@@ -1998,7 +1995,6 @@ fn an_organization_created_with_capabilities_sets_its_member_default() {
         at: 0,
         app_team: None,
         capabilities,
-        install: None,
     };
     let (mut m, _alice, _bob, _carol) = proven_cluster();
     let (mut other, _a, _b, _c) = proven_cluster();
@@ -2037,7 +2033,6 @@ fn an_organization_created_with_capabilities_sets_its_member_default() {
         old,
         SystemCmd::CreateOrg {
             capabilities: None,
-            install: None,
             ..
         }
     ));
@@ -2258,7 +2253,6 @@ fn capability_bits_outside_the_defined_set_are_refused() {
         at: 0,
         app_team: None,
         capabilities: Some(unknown),
-        install: None,
     };
     assert_eq!(
         m.run_unproven(create).unwrap_err(),
@@ -2288,7 +2282,6 @@ fn an_organization_with_an_app_team_and_capabilities_is_all_or_nothing() {
         at: 0,
         app_team: Some(package.into()),
         capabilities: Some(caps::INVITE_MEMBERS),
-        install: None,
     };
     let (mut m, _alice, _bob, _carol) = proven_cluster();
     let _prev = m.state.packages.records.insert(
@@ -2798,7 +2791,6 @@ fn root_and_acme_tenant() -> (SystemMachine, SystemState) {
             at: 0,
             app_team: None,
             capabilities: None,
-            install: None,
         })
         .unwrap();
     let mut tenant = SystemState::default();
@@ -2887,7 +2879,6 @@ fn a_mirror_of_a_deleted_organization_does_not_land_on_one_that_took_its_id() {
             at: 0,
             app_team: None,
             capabilities: None,
-            install: None,
         })
         .unwrap();
     assert_ne!(
@@ -3150,7 +3141,6 @@ fn a_deleted_organization_counts_against_its_owner_while_its_group_is_dropped() 
         at,
         app_team: None,
         capabilities: None,
-        install: None,
     };
     let delete = |id: &str, at: u64| SystemCmd::DeleteOrg {
         org: id.into(),
