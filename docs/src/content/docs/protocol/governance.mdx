@@ -675,17 +675,17 @@ they stand, the rate by the `createdAt` each instance's own command carries (a p
 by its own `at`, the same time), judged against the time the reservation carries,
 never a replica's clock. An instance or place stamped in a later minute (a proposer's
 clock ahead of another's) counts against the command's minute too. A place goes once
-the mirror holds its instance, which then counts itself; a place whose instance is
-never made (the install failed after reserving it) counts for
+the mirror holds its instance, which then counts itself. An install that fails after
+reserving its place, or whose request is dropped, before its instance is logged gives the
+place back (`ReleaseInstance { deployment, app }`), so a refused install does not hold the
+deployment full. A place never given back (its node stopped first) counts for
 `INSTANCE_RESERVATION_SECS` (ten minutes) past its own time, judged by the time a
-later reservation carries, and then goes, so a failed install holds no capacity for
-long. The guarantee is that the instances made from a deployment, with the installs
-underway, never pass its cap; a failed install can keep a place from being used for
-up to that hold.
+later reservation carries, and then goes. The guarantee is that the instances made from a
+deployment, with the installs underway, never pass its cap.
 
 The API and the consent page's `install` sheet read the same count first and refuse
 `409 INSTANCES_FULL` before the person is asked anything; the reservation on root is
-what decides. `SetInstanceCap` and `ReserveInstance` need cluster version 1.0.2
+what decides. `SetInstanceCap`, `ReserveInstance` and `ReleaseInstance` need cluster version 1.0.2
 (`instanceCaps`), and are refused `409 FEATURE_NOT_ACTIVE` below it; a deployment with
 no cap logs no reservation.
 

@@ -366,7 +366,9 @@ impl SystemCmd {
             {
                 vec![Feature::DeclaredXcalls]
             }
-            Self::SetInstanceCap { .. } | Self::ReserveInstance { .. } => {
+            Self::SetInstanceCap { .. }
+            | Self::ReserveInstance { .. }
+            | Self::ReleaseInstance { .. } => {
                 vec![Feature::InstanceCaps]
             }
             _ => Vec::new(),
@@ -492,7 +494,11 @@ mod tests {
             cap: crate::system::InstanceCap::default(),
             proof: Value::Null,
         };
-        for cmd in [reserve, cap] {
+        let release = SystemCmd::ReleaseInstance {
+            deployment: "d".into(),
+            app: "a".into(),
+        };
+        for cmd in [reserve, release, cap] {
             assert_eq!(cmd.features(), vec![Feature::InstanceCaps], "{cmd:?}");
             let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
             assert_eq!(refused.details()["feature"], "instanceCaps");

@@ -1140,6 +1140,10 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             app,
             at,
         } => reserve_instance(state, deployment, app, at),
+        SystemCmd::ReleaseInstance { deployment, app } => {
+            release_instance(state, &deployment, &app);
+            Ok(json!({ "deployment": deployment, "app": app }))
+        }
         // SAFETY: `SystemCmd::area` sends a command only to the module of
         // its area, and this match has an arm for each command of it.
         _ => unreachable!("a command of another area reached deployments::apply"),
@@ -1692,6 +1696,19 @@ fn reserve_instance(
         );
     }
     Ok(json!({ "deployment": deployment, "app": app }))
+}
+
+/// Give back the place an install held for instance `app` under `deployment`'s cap, one
+/// that failed before the instance was made. A place another deployment holds is kept.
+fn release_instance(state: &mut SystemState, deployment: &str, app: &str) {
+    if state
+        .deployments
+        .instance_reservations
+        .get(app)
+        .is_some_and(|r| r.deployment == deployment)
+    {
+        let _gone = state.deployments.instance_reservations.remove(app);
+    }
 }
 
 /// Set the operator's secret `name`, within [`MAX_OPERATOR_SECRETS`]: a name it holds takes

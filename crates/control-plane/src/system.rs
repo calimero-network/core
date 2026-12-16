@@ -6248,7 +6248,9 @@ impl SystemCmd {
             | Self::CancelDeploymentTransfer { .. } => Area::Deployments,
             Self::SetDeploymentSecret { .. } => Area::Deployments,
             Self::ClearDeploymentSecret { .. } => Area::Deployments,
-            Self::SetInstanceCap { .. } | Self::ReserveInstance { .. } => Area::Deployments,
+            Self::SetInstanceCap { .. }
+            | Self::ReserveInstance { .. }
+            | Self::ReleaseInstance { .. } => Area::Deployments,
             Self::SetOperatorSecret { .. }
             | Self::ClearOperatorSecret { .. }
             | Self::GrantOperatorSecret { .. }
@@ -7494,6 +7496,14 @@ pub enum SystemCmd {
         app: AppId,
         /// The install's time (Unix seconds), the instance's `createdAt`.
         at: u64,
+    },
+    /// Node-written, when an install that held a place under `deployment`'s cap
+    /// (`ReserveInstance`) failed or was dropped before its instance was made: the place goes
+    /// now, not when it expires. An instance root's mirror holds counts itself either way.
+    ReleaseInstance {
+        deployment: String,
+        /// The id the instance would have been created with.
+        app: AppId,
     },
     /// The operator sets the compute pools (`cluster / __set_pools / { pools }`).
     SetPools {

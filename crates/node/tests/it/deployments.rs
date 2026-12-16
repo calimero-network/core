@@ -3100,7 +3100,28 @@ async fn an_install_past_a_deployments_cap_makes_nothing() {
         .await
         .unwrap_err();
     assert_eq!(marked.code(), Some("BAD_REQUEST"), "{marked}");
-    let _first = carol.apps().create(install("first")).await.unwrap();
+    // An install refused after its place was held gives the place back: it does not hold
+    // the deployment full until the place expires.
+    let broken = carol
+        .apps()
+        .create(AppCreateRequest {
+            org: Some("nope".to_owned()),
+            ..install("broken")
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(broken.code(), Some("BAD_REQUEST"), "{broken}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let _first = loop {
+        match carol.apps().create(install("first")).await {
+            Ok(made) => break made,
+            Err(e) if e.code() == Some("INSTANCES_FULL") => {
+                assert!(std::time::Instant::now() < deadline, "{e}");
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            Err(e) => panic!("{e}"),
+        }
+    };
     let orgs = carol.auth().me().await.map(wire).unwrap()["orgs"].clone();
     let apps = carol
         .apps()

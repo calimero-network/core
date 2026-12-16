@@ -3485,6 +3485,42 @@ fn reserve(app: &str, deployment: &str, at: u64) -> SystemCmd {
     }
 }
 
+/// An install that failed before its instance was made gives its place back
+/// (`ReleaseInstance`), so failed installs do not hold the deployment full until their
+/// places expire; a release naming another deployment, or an instance made, changes nothing.
+#[test]
+fn a_failed_install_gives_its_place_back() {
+    use super::super::INSTANCES_FULL;
+    const T: u64 = 6_000;
+    let release = |app: &str, deployment: &str| SystemCmd::ReleaseInstance {
+        deployment: deployment.into(),
+        app: app.into(),
+    };
+    let mut m = offering();
+    let _ok = m.run_unproven(instance_cap("a", Some(1), None)).unwrap();
+    let _ok = m.run_unproven(reserve("i1", "a", T)).unwrap();
+    assert_eq!(
+        m.run_unproven(reserve("i2", "a", T)).unwrap_err(),
+        INSTANCES_FULL
+    );
+    // Naming another deployment frees nothing.
+    let _ok = m.run_unproven(release("i1", "zz")).unwrap();
+    assert_eq!(
+        m.run_unproven(reserve("i2", "a", T)).unwrap_err(),
+        INSTANCES_FULL
+    );
+    let _ok = m.run_unproven(release("i1", "a")).unwrap();
+    assert!(m.state.deployments.instance_reservations.is_empty());
+    let _ok = m.run_unproven(reserve("i2", "a", T)).unwrap();
+    let _ok = m.run_unproven(instance_at("i2", "a", T)).unwrap();
+    // A made instance counts itself: releasing its place does not free it.
+    let _ok = m.run_unproven(release("i2", "a")).unwrap();
+    assert_eq!(
+        m.run_unproven(reserve("i3", "a", T)).unwrap_err(),
+        INSTANCES_FULL
+    );
+}
+
 /// bob's new organization `id`, made at `at`.
 fn new_org(id: &str, at: u64) -> SystemCmd {
     SystemCmd::CreateOrg {

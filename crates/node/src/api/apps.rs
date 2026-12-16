@@ -556,6 +556,7 @@ async fn create_instance(
     node.require_fresh(None).await?;
     let now = now_secs();
     let app_id = typed_id::<16>();
+    let mut held = None;
     let (bundle, compute_bundle, release) = match (&body.deployment, &body.unit_release) {
         // A unit's member: the release `unit_members` chose, nothing else.
         (_, Some(chosen)) => {
@@ -601,6 +602,12 @@ async fn create_instance(
                         at: now,
                     })
                     .await?;
+                held = Some(HeldPlace {
+                    node: Arc::clone(node),
+                    deployment: d.clone(),
+                    app: app_id.clone(),
+                    made: false,
+                });
             }
             (bundle, compute, Some(release))
         }
@@ -821,6 +828,10 @@ async fn create_instance(
             unit_offer: body.unit_offer,
         })
         .await?;
+    // The instance counts itself from here on: its place is not given back.
+    if let Some(held) = &mut held {
+        held.made = true;
+    }
     // Wait for the app's first entry (init) to commit somewhere; a compute-only app's is empty,
     // but its group takes no run before it.
     let deadline = tokio::time::Instant::now() + node.app_start_wait();
@@ -846,6 +857,36 @@ async fn create_instance(
         compute: has_compute,
         links: links_answer,
     }))
+}
+
+/// The place an install holds under its deployment's cap (`ReserveInstance`), given back
+/// (`ReleaseInstance`) when the install fails, or its request is dropped, before its instance
+/// is logged: a refused install does not hold the deployment full until its place expires.
+struct HeldPlace {
+    node: Arc<Node>,
+    deployment: String,
+    app: String,
+    made: bool,
+}
+
+impl Drop for HeldPlace {
+    fn drop(&mut self) {
+        if self.made {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let node = Arc::clone(&self.node);
+        let cmd = SystemCmd::ReleaseInstance {
+            deployment: std::mem::take(&mut self.deployment),
+            app: std::mem::take(&mut self.app),
+        };
+        // It expires anyway: a release that fails to log changes nothing else.
+        drop(runtime.spawn(async move {
+            let _released = node.sys_write(&cmd).await;
+        }));
+    }
 }
 
 /// What a release creates with an instance of it: by name, the package and the release of
