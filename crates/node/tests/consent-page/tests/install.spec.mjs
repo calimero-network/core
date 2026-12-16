@@ -36,7 +36,7 @@ test('the install sheet says what gets created and where data can go, and approv
     expect(text).toContain('inference.near.ai');
 
     expect(await approve(me)).toContain('result=approved');
-    const listed = ctl(owner, ['instance', 'list']).apps.map((a) => a.name);
+    const listed = ctl(owner, ['instance', 'list']).items.map((a) => a.name);
     expect(listed).toContain('notes');
   } finally {
     await browser.close();
