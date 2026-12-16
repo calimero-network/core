@@ -62,7 +62,8 @@ pub enum Feature {
     /// older node drops both.
     DeclaredXcalls,
     /// A deployment's instances count against its owner's per-payer quotas, each customer capped
-    /// at its own limit inside the pool, seeded at the crossing with the sum (`quota_payer`). An apply rule.
+    /// at its own limit inside the pool, which is the sum of its customers' limits unless the
+    /// operator overrides it (`quota_payer`, `payer_quotas`). An apply rule.
     DeploymentQuotaPayer,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
@@ -805,5 +806,120 @@ mod tests {
             (1, 5, 10),
             "a customer's own are kept"
         );
+    }
+
+    /// A machine on 1.0.0 whose payers may hold 4 runs, 1000 fuel and 100 file bytes each, with
+    /// deployments `d` (owned by `dev`) and `e` (owned by `c1`).
+    fn developers() -> SystemMachine {
+        let mut m = registered(5);
+        *m.state.cluster_version = Some(V1_0.into());
+        m.state.fleet.quotas.max_file_bytes_per_org = 100;
+        m.state.fleet.quotas.max_concurrent_runs_per_org = 4;
+        m.state.fleet.quotas.compute_fuel_per_org = 1_000;
+        for (id, owner) in [("d", "dev"), ("e", "c1")] {
+            let _prev = m.state.deployments.records.insert(
+                id.into(),
+                serde_json::from_value(json!({
+                    "id": id, "name": id, "owner": { "org": owner }, "apps": {},
+                    "createdBy": "alice", "createdAt": 0
+                }))
+                .unwrap(),
+            );
+        }
+        m
+    }
+
+    /// Instance `id` of `deployment` in organization `org`.
+    fn instance(m: &mut SystemMachine, id: &str, org: &str, deployment: &str) {
+        let app = serde_json::from_value(json!({
+            "appId": id, "name": id, "group": 2, "bundle": "b", "owner": "alice",
+            "org": org, "replicas": [1], "createdAt": 0, "deployment": deployment,
+        }))
+        .unwrap();
+        let _prev = m.state.apps.records.insert(id.into(), app);
+    }
+
+    fn charge(m: &mut SystemMachine, app: &str, delta: i64) -> Result<Value, String> {
+        m.run_unproven(SystemCmd::ChargeFileBytes {
+            app_id: app.into(),
+            delta,
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    fn cross(m: &mut SystemMachine) {
+        let all: Vec<(u64, &str)> = (1..=5).map(|id| (id, "1.0.2")).collect();
+        let _ok = m.run_authorized(set("1.0.2", &all)).unwrap();
+    }
+
+    /// After the crossing a developer's pool is the sum of its customers' limits as they are
+    /// now: a customer that arrives adds its share, and one whose last instance goes takes its
+    /// share back, which the bytes the others hold always fit, each being capped at its own.
+    #[test]
+    fn a_developers_pool_follows_its_customers_after_the_crossing() {
+        let mut m = developers();
+        instance(&mut m, "i1", "c1", "d");
+        instance(&mut m, "i2", "c2", "d");
+        assert_eq!(
+            m.state.payer_quotas("dev"),
+            (4, 1_000, 100),
+            "before, its own"
+        );
+        cross(&mut m);
+        assert_eq!(m.state.payer_quotas("dev"), (8, 2_000, 200));
+        for app in ["i1", "i2"] {
+            let _ok = charge(&mut m, app, 100).unwrap();
+        }
+
+        // A new customer's instance, and a second instance of one it has already.
+        instance(&mut m, "i3", "c3", "d");
+        instance(&mut m, "i4", "c1", "d");
+        assert_eq!(m.state.payer_quotas("dev"), (12, 3_000, 300));
+        let _ok = charge(&mut m, "i3", 100).unwrap();
+        assert_eq!(m.state.file_bytes("dev"), 300);
+
+        // c3 leaves: its share goes, and what c1 and c2 hold stays.
+        m.state.remove_app("i3");
+        assert_eq!(m.state.payer_quotas("dev"), (8, 2_000, 200));
+        assert_eq!(m.state.file_bytes("dev"), 200);
+        assert!(charge(&mut m, "i2", 1).is_err(), "the pool is full");
+    }
+
+    /// The operator's override for a developer caps its pool however many customers come; a
+    /// limit it leaves unset still follows them.
+    #[test]
+    fn an_override_for_a_developer_caps_its_pool() {
+        let mut m = developers();
+        instance(&mut m, "i1", "c1", "d");
+        cross(&mut m);
+        let cap = crate::system::OrgQuotas {
+            max_file_bytes: Some(150),
+            ..crate::system::OrgQuotas::default()
+        };
+        let _prev = m.state.fleet.org_quotas.insert("dev".into(), cap);
+        for (id, org) in [("i2", "c2"), ("i3", "c3")] {
+            instance(&mut m, id, org, "d");
+        }
+        assert_eq!(m.state.payer_quotas("dev"), (12, 3_000, 150));
+        let _ok = charge(&mut m, "i1", 100).unwrap();
+        let _ok = charge(&mut m, "i2", 50).unwrap();
+        assert!(charge(&mut m, "i3", 1).is_err(), "the override is the pool");
+    }
+
+    /// A customer that is a developer itself is capped at its own limit inside another's pool,
+    /// not at its own pool.
+    #[test]
+    fn a_customer_with_customers_of_its_own_is_capped_at_its_own_limit() {
+        let mut m = developers();
+        instance(&mut m, "i1", "c1", "d");
+        for (id, org) in [("x1", "x1"), ("x2", "x2")] {
+            instance(&mut m, id, org, "e");
+        }
+        cross(&mut m);
+        assert_eq!(m.state.payer_quotas("c1"), (8, 2_000, 200), "c1's own pool");
+        let i1 = m.state.apps.records.get("i1").cloned().unwrap();
+        assert_eq!(m.state.file_room(&i1).2, 100, "its share of dev's pool");
+        let _ok = charge(&mut m, "i1", 100).unwrap();
+        assert!(charge(&mut m, "i1", 1).is_err());
     }
 }

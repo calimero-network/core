@@ -2109,7 +2109,7 @@ async fn an_instances_quotas_count_against_its_deployments_developer() {
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    // The operator lowers the developer's pool once the crossing has seeded it.
+    // The operator caps the developer's pool with an override for its payer key.
     let ops = c.client(1);
     ops.use_api_key("ops-secret").await;
     let _ok = ops

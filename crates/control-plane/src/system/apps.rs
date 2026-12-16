@@ -2351,7 +2351,7 @@ impl SystemState {
         if let Some(customer) = self.customer_of(&moved) {
             if self.customer_of(app).as_deref() != Some(customer.as_str()) {
                 let key = crate::usage::share_key(&to_payer, &customer);
-                scopes.push((key, self.payer_quotas(&customer)));
+                scopes.push((key, self.own_quotas(&customer)));
             }
         }
         let granted = |slots: &mut dyn Iterator<Item = &RunSlot>| {

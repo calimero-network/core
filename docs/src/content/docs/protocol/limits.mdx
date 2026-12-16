@@ -199,14 +199,18 @@ Stored file bytes, concurrent compute runs and reserved compute fuel count again
 The payer of an instance created from a deployment's offer is the deployment's owner: its organization's id, or `account:{id}` for an account.
 The customer organization that created the instance is not charged, and its own quota and override do not limit the instance.
 The payer of an app made from a release directly is its own organization.
-A developer's customers share one pool per quota, the developer's limit.
+A developer's customers share one pool per quota.
 Inside the pool each customer organization is also capped at its own limit (the cluster default, or its `POST /ops/quotas` override), counted apart from the customer's own apps.
 So one customer cannot use the whole pool: a customer at its cap is refused `429 QUOTA_EXCEEDED` for new uploads and runs, or its runs wait, while the other customers of that developer go on.
 A move of an instance to another organization is judged by that organization's cap.
-When the cluster reaches 1.0.2, each developer's limits are set to the sum of its customers' current limits (an override counted, each customer organization once however many instances it has), plus its own limit if it keeps apps of its own.
-So no developer's pool shrinks at the crossing, and no customer's cap changes.
-The operator lowers or raises a developer's pool afterwards with one `POST /ops/quotas` override with `org` naming its payer in that form, and a customer's cap with one naming the customer.
-A deployment that changes owner seeds nothing: its new owner's limits apply, the cluster default unless set.
+The pool is formed from the customers the developer has now: for each quota, the sum of its customer organizations' own limits (an override counted, each organization once however many instances it has), plus the developer's own limit if it keeps apps of its own.
+It is read from the instances the cluster holds and never stored, so a new customer's first instance adds that customer's limits to the pool, and the deletion of a customer's last instance takes them away.
+What the remaining customers hold always fits what is left, since each is capped at its own limit.
+The operator caps a developer's pool with a `POST /ops/quotas` override with `org` naming its payer in that form: a limit the override sets is the pool for that quota, however many customers come or go, and a limit it leaves unset still follows the customers.
+Clearing the override lets the pool follow its customers again.
+A customer's cap is set with an override naming the customer; a customer that is a developer itself is capped at its own limit, not its own pool.
+When the cluster reaches 1.0.2, a developer whose override already sets a limit has that limit raised to the sum, so no pool shrinks at the crossing; no customer's cap changes.
+A deployment that changes owner moves its instances to its new owner's pool, which then counts their customers.
 Calimero Cloud bills an instance's usage to the same owner, so the quotas follow who is billed.
 The `org` label of the `calimero_app_*` metrics still names the customer organization.
 A cluster counts instances this way once its cluster version is 1.0.2 or newer (`deploymentQuotaPayer`); before that, every app counts against its own organization.
