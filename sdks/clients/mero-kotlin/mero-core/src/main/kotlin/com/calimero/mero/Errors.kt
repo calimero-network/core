@@ -69,6 +69,47 @@ class PasskeyUnknownHere(
     )
 
 /**
+ * A passkey held to another site
+ * ([Registered origins](https://calimero-network.github.io/core/protocol/identities/#registered-origins)):
+ * a passkey made on an app's page (a deployment's host, a package's host or a registered domain)
+ * opens that site alone, so the cluster refuses it anywhere else. The node answers it
+ * `401 UNAUTHENTICATED` "this passkey was registered for another site" at a sign-in, and
+ * `403 ASSERTION_REFUSED` at a confirmation; [status] and [code] keep which.
+ *
+ * Not a [LoginRequired]: neither a refresh nor the same passkey again helps, so the client never
+ * retries it. Keep every step of a flow on the site the passkey was made on; a site that needs
+ * another passkey needs one made there. (== mero-js `PasskeySiteRefused`.)
+ */
+class PasskeySiteRefused(
+    status: Int,
+    code: String,
+    message: String,
+    details: JsonObject = JsonObject(emptyMap()),
+) : CalimeroError(status, code, message.ifEmpty { "this passkey was registered for another site" }, details)
+
+/**
+ * `403 ADMISSION_REQUIRED`: the deployment the sign-up came through takes new accounts only with an
+ * admission from a gate it trusts (a captcha, an email code), bound to the new passkey; no account
+ * was made. Run the gate's step, then finish the sign-up again with its admission
+ * ([SignUpOptions.admission], [OpenAppStep.NeedsAdmission]). [details] are the node's, as it sent
+ * them (which gate, say). (== mero-js `AdmissionRequired`.)
+ */
+class AdmissionRequired(
+    message: String,
+    details: JsonObject = JsonObject(emptyMap()),
+) : CalimeroError(403, "ADMISSION_REQUIRED", message.ifEmpty { "this sign-up needs an admission from the deployment's gate" }, details)
+
+/**
+ * `409 INSTANCES_FULL`: the deployment holds as many instances as it may (its cap, or its rate per
+ * minute); nothing was created, no organization either. Tell the person to try again later.
+ * (== mero-js `InstancesFull`.)
+ */
+class InstancesFull(
+    message: String,
+    details: JsonObject = JsonObject(emptyMap()),
+) : CalimeroError(409, "INSTANCES_FULL", message.ifEmpty { "this deployment takes no more instances now" }, details)
+
+/**
  * The recovery code is not one the cluster holds: mistyped, replaced by a newer one, or spent by a
  * recovery that started (finished or cancelled). The node answers it `401`; a recovery is signed
  * out, so it is this error, not [LoginRequired] ([CalimeroClient.startAccountRecovery]).
@@ -419,6 +460,9 @@ private fun retryAfterOf(
 
 private fun wholeSeconds(header: String?): Long? = header?.toLongOrNull()?.takeIf { it >= 0 }
 
+/** What the node says when a passkey is held to another site (core `api.rs`, `check_assertion_for`). */
+private const val ANOTHER_SITE = "registered for another site"
+
 /**
  * The error for a refusal the node answered with [status] and [body] (its JSON
  * `{ error, message, details }`, or whatever it sent). The one place statuses become typed errors.
@@ -435,7 +479,12 @@ fun errorFrom(
     val details = value["details"] as? JsonObject ?: JsonObject(emptyMap())
     if (status == 503) return UnavailableError(code, message, details, retryAfterOf(details, retryAfterHeader))
     return when ("$status $code") {
-        "401 UNAUTHENTICATED" -> LoginRequired(message, details)
+        // A passkey held to another site: no refresh answers it.
+        "401 UNAUTHENTICATED" -> if (ANOTHER_SITE in message) PasskeySiteRefused(status, code, message, details) else LoginRequired(message, details)
+        // A confirmation's passkey refused; only the site's refusal is typed.
+        "403 ASSERTION_REFUSED" -> if (ANOTHER_SITE in message) PasskeySiteRefused(status, code, message, details) else CalimeroError(status, code, message, details)
+        "403 ADMISSION_REQUIRED" -> AdmissionRequired(message, details)
+        "409 INSTANCES_FULL" -> InstancesFull(message, details)
         "401 PASSKEY_UNKNOWN_HERE" -> PasskeyUnknownHere(message, details)
         "421 WRONG_NODE" -> WrongNode(message, details)
         "421 NOT_LEADER" -> NotLeader(message, details)

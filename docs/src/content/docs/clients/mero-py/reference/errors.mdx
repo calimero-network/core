@@ -1,6 +1,6 @@
 ---
 title: Error handling
-description: What the client raises — CloudError for a failed request (LoginRequired, WrongNode, FeatureNotActive), ValueError for a malformed argument.
+description: What the client raises — CloudError for a failed request (LoginRequired, WrongNode, FeatureNotActive, PasskeySiteRefused, AdmissionRequired, InstancesFull), ValueError for a malformed argument.
 sidebar:
   order: 3
 ---
@@ -34,6 +34,17 @@ sidebar:
   old nodes have left the cluster; for instance `client.apps.move(...)`, or
   `client.orgs.app_teams_scope(...)` naming a package's `join`/`keep`, on a cluster still holding a node from
   before 1.0.0-rc.15.
+- **`PasskeySiteRefused`** (a `CloudError`, `401 UNAUTHENTICATED` or `403
+  ASSERTION_REFUSED` "this passkey was registered for another site") — a
+  passkey made on an app's page opens that site alone. Not a `LoginRequired`:
+  neither a refresh nor the same passkey again helps, so it is never retried.
+  See [Registered origins](/protocol/identities/#registered-origins).
+- **`AdmissionRequired`** (a `CloudError`, `403 ADMISSION_REQUIRED`) — the
+  deployment takes new accounts only with a gate's admission, bound to the new
+  passkey. Nothing was made: run the gate's step and finish the sign-up again
+  with `admission` (`open_app`'s `needs_admission` step does).
+- **`InstancesFull`** (a `CloudError`, `409 INSTANCES_FULL`) — the deployment
+  holds as many instances as it may now. Nothing was created: try again later.
 - **`StreamError`** (not a `CloudError`; `code` is `BAD_ANSWER` or `TAMPERED`) -
   a streamed view (`view_stream`) failed a check here: a bad segment hash, a bad
   or missing trailer, a stream cut short or continued past its trailer, a bad

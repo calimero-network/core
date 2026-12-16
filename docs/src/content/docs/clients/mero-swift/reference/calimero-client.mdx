@@ -16,7 +16,8 @@ Methods marked with a passkey (`passkey:`) are step-ups: the node answers
 | Group | Methods |
 | --- | --- |
 | Credentials | `useApiKey`, `useSession`, `useVisitor(link:seed:)`, `session`, `onSessionChange`, `useStepUp`, `useOperatorSigner`, `nodeUrl`, `nodes`, `connect` |
-| Identity | `signUp(_:name:invite:origin:)`, `signIn(_:origin:)`, `refresh`, `signOut`, `signOutEverywhere`, `forget`, `addPasskey(_:approver:)` |
+| Identity | `signUp(_:name:invite:origin:deployment:admission:)`, `signIn(_:origin:)`, `refresh`, `signOut`, `signOutEverywhere`, `forget`, `addPasskey(_:approver:)` |
+| Opening an app | `openApp(_:)` → the next `OpenAppStep`: `open`, `pick`, `needsAdmission`, `full`, `cancelled` or `noDeployment` (`POST auth/passkey/login/*` or `register/*`, `GET apps?package=` (every page), `POST apps`); `workspaces(_:orgNames:)` → `[Workspace]` (`GET apps?package=` (every page), `GET orgs/{org}`). See [Open an app from a deployment](/clients/mero-swift/get-started/authentication/#open-an-app-from-a-deployment) |
 | Calls | `call`, `callJSON`, `callConfirmed`, `callWithBody`, `view`, `viewJSON`, `viewStream`, `events`, `presenceStream` |
 | Attestation | `verifyAppCluster(_:)` |
 | Organizations | `setRecoveryKey(_:publicKey:passkey:)`, `startRecovery(_:seed:)`, `updateTeam` |

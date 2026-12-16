@@ -1,7 +1,9 @@
 //! `CloudError`, the exception the bindings raise for a node's answer, and
 //! the subclasses a caller acts on without reading the code: `LoginRequired`
-//! (`401 UNAUTHENTICATED`), `WrongNode` (`421 WRONG_NODE`) and
-//! `FeatureNotActive` (`409 FEATURE_NOT_ACTIVE`).
+//! (`401 UNAUTHENTICATED`), `WrongNode` (`421 WRONG_NODE`),
+//! `FeatureNotActive` (`409 FEATURE_NOT_ACTIVE`), `PasskeySiteRefused` (a
+//! passkey held to another site), `AdmissionRequired` (`403
+//! ADMISSION_REQUIRED`) and `InstancesFull` (`409 INSTANCES_FULL`).
 
 use calimero_client::Error;
 use pyo3::PyErr;
@@ -34,8 +36,33 @@ mod exception {
         CloudError,
         "409 FEATURE_NOT_ACTIVE: the command needs a cluster version not every node supports yet (a rollout from an older release is under way); nothing was done. details names the feature, the version it needs and the cluster's (null when not every node said). Retry once the old nodes have left."
     );
+    create_exception!(
+        calimero_client_py,
+        PasskeySiteRefused,
+        CloudError,
+        "A passkey held to another site: 401 UNAUTHENTICATED or 403 ASSERTION_REFUSED \"this passkey was registered for another site\". A passkey made on an app's page opens that site alone; neither a refresh nor the same passkey again helps, so it is never retried. See https://calimero-network.github.io/core/protocol/identities/#registered-origins"
+    );
+    create_exception!(
+        calimero_client_py,
+        AdmissionRequired,
+        CloudError,
+        "403 ADMISSION_REQUIRED: the deployment the sign-up came through takes new accounts only with an admission from a gate it trusts, bound to the new passkey; no account was made. Run the gate's step, then finish the sign-up again with its admission. details is the node's (which gate, say)."
+    );
+    create_exception!(
+        calimero_client_py,
+        InstancesFull,
+        CloudError,
+        "409 INSTANCES_FULL: the deployment holds as many instances as it may now (its cap, or its rate); nothing was created. Try again later."
+    );
 }
-pub use exception::{CloudError, FeatureNotActive, LoginRequired, WrongNode};
+pub use exception::{
+    AdmissionRequired, CloudError, FeatureNotActive, InstancesFull, LoginRequired,
+    PasskeySiteRefused, WrongNode,
+};
+
+/// What the node says when a passkey is held to another site (core's
+/// `check_assertion_for`).
+pub(crate) const ANOTHER_SITE: &str = "registered for another site";
 
 pub(crate) fn cloud_err(e: Error) -> PyErr {
     match e {
@@ -52,7 +79,14 @@ pub(crate) fn cloud_err(e: Error) -> PyErr {
                 details.to_string(),
             );
             match (status, code.as_str()) {
+                (401, "UNAUTHENTICATED") | (403, "ASSERTION_REFUSED")
+                    if message.contains(ANOTHER_SITE) =>
+                {
+                    PasskeySiteRefused::new_err(args)
+                }
                 (401, "UNAUTHENTICATED") => LoginRequired::new_err(args),
+                (403, "ADMISSION_REQUIRED") => AdmissionRequired::new_err(args),
+                (409, "INSTANCES_FULL") => InstancesFull::new_err(args),
                 (421, "WRONG_NODE") => WrongNode::new_err(args),
                 (409, "FEATURE_NOT_ACTIVE") => FeatureNotActive::new_err(args),
                 _ => CloudError::new_err(args),

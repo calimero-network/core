@@ -773,31 +773,56 @@ class CalimeroClient(
      * refuses ([signUpPolicy]), or an unknown, expired or used invite, is [SignUpRefused], from
      * `begin`, before any passkey is made. [SignUpOptions.origin] names a registered web origin:
      * the passkey is made for its relying party and the session is bound to its package; an
-     * unregistered one is [OriginNotRegistered].
+     * unregistered one is [OriginNotRegistered]. [SignUpOptions.deployment] and
+     * [SignUpOptions.admission] are sent only when given ([openApp]).
      */
     suspend fun signUp(
         passkey: PasskeyProvider,
         name: String,
         options: SignUpOptions = SignUpOptions(),
     ): CalimeroSession {
-        val begin =
-            begin(
-                "auth/passkey/register/begin",
-                buildJsonObject {
-                    put("name", name)
-                    options.origin?.let { put("origin", it) }
-                    options.invite?.let { put("invite", it) }
-                },
-                options.origin,
-            )
+        val begin = signUpBegin(name, options)
         val registration = passkey.create(begin["options"] as? JsonObject ?: JsonObject(emptyMap()))
+        return signUpFinish(passkey, begin.string("challengeId").orEmpty(), registration, options)
+    }
+
+    /** `register/begin` of [signUp]: the node's `challengeId` and the `options` for the new passkey. */
+    internal suspend fun signUpBegin(
+        name: String,
+        options: SignUpOptions,
+    ): JsonObject =
+        begin(
+            "auth/passkey/register/begin",
+            buildJsonObject {
+                put("name", name)
+                options.origin?.let { put("origin", it) }
+                options.invite?.let { put("invite", it) }
+                // Sent only when given: a sign-up without one keeps the shape nodes have always taken.
+                options.deployment?.takeIf { it.isNotEmpty() }?.let { put("deployment", it) }
+            },
+            options.origin,
+        )
+
+    /**
+     * `register/finish` of [signUp] for the [registration] the passkey made, then its confirmation
+     * (`412 CONFIRM_REQUIRED`, with the same passkey); signs the client in. Sent again with an
+     * admission after [AdmissionRequired], with the same [challengeId].
+     */
+    internal suspend fun signUpFinish(
+        passkey: PasskeyProvider,
+        challengeId: String,
+        registration: RegistrationJSON,
+        options: SignUpOptions,
+    ): CalimeroSession {
         val finished =
             postConfirmed(
                 "auth/passkey/register/finish",
                 buildJsonObject {
-                    put("challengeId", begin.string("challengeId").orEmpty())
+                    put("challengeId", challengeId)
                     put("registration", wire.encodeToJsonElement(registration))
                     options.invite?.let { put("invite", it) }
+                    options.deployment?.takeIf { it.isNotEmpty() }?.let { put("deployment", it) }
+                    options.admission?.takeIf { it.isNotEmpty() }?.let { put("admission", it) }
                 },
                 passkey,
             )
@@ -1414,6 +1439,68 @@ class CalimeroClient(
             delay(minOf(intervalMs, (left + 999_999) / 1_000_000))
         }
     }
+
+    // ---------------------------------------------------------------- opening an app
+
+    /**
+     * Open the app from its deployment in one call (== mero-js `openApp`): sign the person in (or
+     * up, when the cluster does not know their passkey, or with [OpenAppStart.SignUp]), find their
+     * instances of the package (`GET /apps?package=`, every page), open the one asked for
+     * ([OpenAppOptions.workspace], else the [WorkspaceStore]'s) or their only one, offer a pick among
+     * several, or create one from the deployment (`POST /apps { package, deployment, name, newOrg }`:
+     * a session opened on the package's frontend creates instances of that package), by default in a
+     * new organization the person owns. Answers the step the app shows next ([OpenAppStep]); it
+     * renders nothing.
+     *
+     * A sign-up names the deployment ([SignUpOptions.deployment], sent only when there is one); a
+     * gated deployment's `403 ADMISSION_REQUIRED` is [OpenAppStep.NeedsAdmission], and a full
+     * deployment's `409 INSTANCES_FULL` [OpenAppStep.Full]. A release that takes no new organization
+     * (`400 ORG_INSTANCE`) gets the person's only one, one that makes its own
+     * (`400 STANDALONE_INSTANCE`) is named none, and a person in several organizations naming none
+     * (`400 ORG_REQUIRED`) gets a new one. A passkey held to another site is thrown as
+     * [PasskeySiteRefused], never retried
+     * ([Sessions and authority](https://calimero-network.github.io/core/protocol/sessions-and-authority/)).
+     */
+    suspend fun openApp(options: OpenAppOptions): OpenAppStep = OpenAppFlow(this, options).run()
+
+    /**
+     * The signed-in person's instances of [packageName], for a workspace switcher: each with its
+     * name and organization, and with [orgNames] the organization's name where the session may read
+     * it (`GET /orgs/{org}?limit=1`; null where it may not). (== mero-js `workspaces`.)
+     */
+    suspend fun workspaces(
+        packageName: String,
+        orgNames: Boolean = false,
+    ): List<Workspace> {
+        val apps = appsOf(packageName)
+        val names = HashMap<String, String?>()
+        if (orgNames) {
+            for (org in apps.mapNotNull { it.org }.distinct()) {
+                // Not readable with this session: the switcher shows the id.
+                names[org] =
+                    try {
+                        orgName(org)
+                    } catch (_: CalimeroError) {
+                        null
+                    }
+            }
+        }
+        return apps.map { Workspace(it.appId, it.name, it.org.orEmpty(), it.org?.let(names::get), it.deployment, it) }
+    }
+
+    /** `POST /apps` with [body], as the caller's session may send it. */
+    internal suspend fun createApp(body: JsonObject): JsonElement = post("apps", body)
+
+    /** `GET /apps?package=`, every page: the instances of [packageName] the caller reaches. */
+    internal suspend fun appsOf(packageName: String): List<AppInfo> =
+        allPages { cursor ->
+            val page = raw(defaultApi.apps.appListRequestConfig(packageName, null, cursor, null))
+            listOf("items", AppInfo.serializer(), page) to ((page as? JsonObject).string("next"))
+        }
+
+    /** `GET /orgs/{org}?limit=1`: the organization's name. */
+    private suspend fun orgName(org: String): String? =
+        (raw(defaultApi.organizations.orgGetRequestConfig(org, cursor = null, limit = 1)) as? JsonObject).string("name")
 
     // ---------------------------------------------------------------- operator
 

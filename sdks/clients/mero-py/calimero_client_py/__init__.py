@@ -11,29 +11,49 @@ native extension's (`calimero_client_py._native`), over core's Rust
 
 from ._native import (
     VERSION,
+    AdmissionRequired,
     CloudError,
     FeatureNotActive,
+    InstancesFull,
     LoginRequired,
+    PasskeySiteRefused,
     SoftPasskey,
     WrongNode,
     verify_job_receipt,
 )
 from .client import Client, CloudClient, Visitor, new_visitor_seed
+from .open_app import (
+    OpenAppStep,
+    PasskeyCancelled,
+    Workspace,
+    with_workspace,
+    workspace_from_path,
+    workspace_switch_url,
+)
 from .products.calimero import Calimero
 from .stream import StreamError
 
 __all__ = [
+    "AdmissionRequired",
     "Calimero",
     "Client",
     "CloudClient",
     "CloudError",
     "FeatureNotActive",
+    "InstancesFull",
     "LoginRequired",
+    "OpenAppStep",
+    "PasskeyCancelled",
+    "PasskeySiteRefused",
     "SoftPasskey",
     "StreamError",
     "Visitor",
+    "Workspace",
     "WrongNode",
     "VERSION",
     "new_visitor_seed",
     "verify_job_receipt",
+    "with_workspace",
+    "workspace_from_path",
+    "workspace_switch_url",
 ]

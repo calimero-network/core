@@ -45,6 +45,15 @@ fn _native(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
         "FeatureNotActive",
         m.py().get_type::<error::FeatureNotActive>(),
     )?;
+    m.add(
+        "PasskeySiteRefused",
+        m.py().get_type::<error::PasskeySiteRefused>(),
+    )?;
+    m.add(
+        "AdmissionRequired",
+        m.py().get_type::<error::AdmissionRequired>(),
+    )?;
+    m.add("InstancesFull", m.py().get_type::<error::InstancesFull>())?;
 
     m.add("VERSION", env!("CARGO_PKG_VERSION"))?;
 

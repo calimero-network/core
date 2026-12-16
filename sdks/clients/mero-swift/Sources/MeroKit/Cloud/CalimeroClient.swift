@@ -630,25 +630,90 @@ public actor CalimeroClient {
     /// (``addPackageOrigin(_:origin:passkey:rpId:)``): the passkey is made for
     /// that origin's relying party and the session is bound to its package.
     /// An unregistered one is ``OriginNotRegistered``. A native app leaves it `nil`.
+    ///
+    /// `deployment` names the deployment the sign-up comes through, sent on
+    /// `register/begin` and `register/finish`; `admission` is an admission
+    /// from a gate the deployment trusts, bound to the new passkey
+    /// (``AdmissionRequired``), sent on `register/finish`. Each is sent only
+    /// when given, so a sign-up without them sends what it always did.
     @discardableResult
     public func signUp(
-        _ passkey: any PasskeyProvider, name: String, invite: String? = nil, origin: String? = nil
+        _ passkey: any PasskeyProvider, name: String, invite: String? = nil, origin: String? = nil,
+        deployment: String? = nil, admission: String? = nil
     ) async throws -> CalimeroSession {
-        let invite = invite.flatMap { $0.isEmpty ? nil : $0 }
-        let begin = try await beginCeremony(origin: origin) {
-            try JSONValue(encoding: try await self.auth.registerBegin(name: name, origin: origin, invite: invite))
+        let ceremony = SignUpCeremony(invite: invite, origin: origin, deployment: deployment, admission: admission)
+        let begin = try await signUpBegin(name: name, ceremony)
+        let registration = try await passkey.create(options: begin.options)
+        return try await signUpFinish(passkey, challengeId: begin.challengeId, registration: registration, ceremony)
+    }
+
+    /// What a sign-up sends beside its name, the passkey and the challenge.
+    struct SignUpCeremony: Sendable {
+        var invite: String?
+        var origin: String?
+        var deployment: String?
+        var admission: String?
+
+        init(invite: String?, origin: String?, deployment: String?, admission: String?) {
+            // An empty value is none, as mero-js leaves out a falsy one.
+            self.invite = invite.flatMap { $0.isEmpty ? nil : $0 }
+            self.origin = origin
+            self.deployment = deployment.flatMap { $0.isEmpty ? nil : $0 }
+            self.admission = admission.flatMap { $0.isEmpty ? nil : $0 }
+        }
+    }
+
+    /// `register/begin` of ``signUp(_:name:invite:origin:deployment:admission:)``:
+    /// the node's options for the new passkey.
+    func signUpBegin(name: String, _ ceremony: SignUpCeremony) async throws -> (challengeId: String, options: JSONValue)
+    {
+        let begin = try await beginCeremony(origin: ceremony.origin) {
+            guard let deployment = ceremony.deployment else {
+                return try JSONValue(
+                    encoding: try await self.auth.registerBegin(
+                        name: name, origin: ceremony.origin, invite: ceremony.invite))
+            }
+            // `deployment` is sent only when given: a sign-up without one keeps the shape nodes have always taken.
+            var body: [String: JSONValue] = ["name": .string(name), "deployment": .string(deployment)]
+            if let origin = ceremony.origin { body["origin"] = .string(origin) }
+            if let invite = ceremony.invite { body["invite"] = .string(invite) }
+            return try await self.post("auth/passkey/register/begin", .object(body))
         }
         guard let challengeId = begin["challengeId"]?.stringValue, let options = begin["options"] else {
             throw AccountError.protocolViolation("the registration did not begin")
         }
-        let registration = try await passkey.create(options: options)
+        return (challengeId, options)
+    }
+
+    /// `register/finish` of ``signUp(_:name:invite:origin:deployment:admission:)``
+    /// for the passkey `registration` made, then its confirmation; signs the
+    /// client in. Sent again with an `admission` after ``AdmissionRequired``,
+    /// with the same challenge.
+    func signUpFinish(
+        _ passkey: any PasskeyProvider, challengeId: String, registration: RegistrationJSON,
+        _ ceremony: SignUpCeremony
+    ) async throws -> CalimeroSession {
         let converted: Components.Schemas.Registration = try Self.converted(registration)
-        // The node asks the new passkey to sign the account it creates: the
-        // step-up middleware answers with it.
-        let session = try Self.reading(
-            CalimeroSession.self,
-            try await auth.registerFinish(
-                challengeId: challengeId, registration: converted, invite: invite, passkey: passkey))
+        let session: CalimeroSession
+        if ceremony.deployment == nil && ceremony.admission == nil {
+            // The node asks the new passkey to sign the account it creates: the
+            // step-up middleware answers with it.
+            session = try Self.reading(
+                CalimeroSession.self,
+                try await auth.registerFinish(
+                    challengeId: challengeId, registration: converted, invite: ceremony.invite, passkey: passkey))
+        } else {
+            var body: [String: JSONValue] = [
+                "challengeId": .string(challengeId), "registration": try JSONValue(encoding: converted),
+            ]
+            if let invite = ceremony.invite { body["invite"] = .string(invite) }
+            if let deployment = ceremony.deployment { body["deployment"] = .string(deployment) }
+            if let admission = ceremony.admission { body["admission"] = .string(admission) }
+            // The same body again with `confirm`, the new passkey's assertion.
+            session = try Self.reading(
+                CalimeroSession.self,
+                try await postConfirmed("auth/passkey/register/finish", .object(body), passkey: passkey))
+        }
         useSession(session)
         return session
     }
@@ -668,7 +733,7 @@ public actor CalimeroClient {
     }
 
     /// Sign in with an existing passkey. `origin`: as for
-    /// ``signUp(_:name:invite:origin:)``; the assertion is made for the
+    /// ``signUp(_:name:invite:origin:deployment:admission:)``; the assertion is made for the
     /// relying-party id the node answers for it.
     @discardableResult
     public func signIn(_ passkey: any PasskeyProvider, origin: String? = nil) async throws -> CalimeroSession {

@@ -28,6 +28,57 @@ runs on `localhost`, which has none: use a `SoftPasskey` there (the sample app d
 A dismissed sheet throws `PasskeyCancelled`; inside a confirmation it surfaces as
 `ConfirmCancelled`.
 
+## Open an app from a deployment
+
+`openApp` takes a person from the first launch to an instance of their own: it signs them in (or
+up, when the cluster does not know their passkey, or at once with `start = OpenAppStart.SignUp`),
+lists their instances of the package (`GET /apps?package=`, every page), and opens the one asked for, their only
+one, or creates one from the deployment (`POST /apps { package, deployment, name, newOrg }`), by
+default in a new organization the person owns: a session opened on the package's frontend creates
+instances of that package itself. It renders nothing: each call answers the step the app shows next.
+
+```kotlin
+val store = SessionStoreWorkspaceStore(EncryptedSessionStore(context))
+val step = client.openApp(
+    OpenAppOptions(
+        passkey = PlatformPasskey(activity),
+        packageName = "com.example.notes",
+        deployment = deploymentId,
+        name = name,
+        install = OpenAppInstall(name = "Notes", newOrg = OpenAppNewOrg.Named("Notes · $name")),
+        workspace = deepLink?.let { workspaceFromPath(it.path.orEmpty()) },
+        workspaceStore = store,
+    ),
+)
+when (step) {
+    is OpenAppStep.Open -> showWorkspace(step.appId)
+    is OpenAppStep.Pick -> showPicker(step.apps) { id -> showWorkspace((step.choose(id) as OpenAppStep.Open).appId) }
+    is OpenAppStep.NeedsAdmission -> showGate(step.registration) { admission -> step.retry(admission) }
+    is OpenAppStep.Full -> showMessage("Full, try again later")
+    is OpenAppStep.Cancelled, OpenAppStep.NoDeployment -> showStart()
+}
+```
+
+`OpenAppInstall(newOrg = OpenAppNewOrg.None)` asks for no new organization and
+`OpenAppInstall(org = ...)` names one the person is in; a release that takes no new organization
+(`400 ORG_INSTANCE`) gets the person's only one, one that makes its own (`400 STANDALONE_INSTANCE`)
+is named none, and a person in several organizations naming none (`400 ORG_REQUIRED`) gets a new
+one.
+
+A native app has no page path to keep the chosen workspace in: `openApp` keeps it in the
+`workspaceStore` (`MemoryWorkspaceStore`, or `SessionStoreWorkspaceStore` beside the session, under
+`calimero.workspace.<package>`), so the next launch opens it again, and a deep link's `/w/{appId}`
+(`workspaceFromPath`, `withWorkspace`) wins over it. `client.workspaces(packageName, orgNames = true)`
+lists the instances with their names and organizations for a switcher.
+
+The sign-up names the deployment (`deployment` on `register/begin` and `register/finish`, sent only
+when there is one; `SignUpOptions(deployment, admission)` for `signUp` itself). A gated deployment's
+`403 ADMISSION_REQUIRED` is the `NeedsAdmission` step, whose `retry` finishes the same sign-up with
+the gate's admission (no second passkey), and a full one's `409 INSTANCES_FULL` the `Full` step. A
+passkey made on an app's page opens that site alone; anywhere else the node refuses it "this
+passkey was registered for another site", which the client throws as `PasskeySiteRefused` and never
+retries or refreshes for.
+
 ## Sessions
 
 A session is `CalimeroSession(accountId, sessionToken = "v2.…", expiresAt, refreshToken = "rt_…")`.

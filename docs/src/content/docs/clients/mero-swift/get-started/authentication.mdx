@@ -15,7 +15,7 @@ checks API keys, all inside the sealed channel.
 
 ## Passkeys
 
-- `signUp(passkey, name:invite:origin:)`: `POST /auth/passkey/register/{begin,finish}`.
+- `signUp(passkey, name:invite:origin:deployment:admission:)`: `POST /auth/passkey/register/{begin,finish}`.
   A sign-up prompts twice (core rc.9+): once to make the passkey, once for that
   passkey to sign the account it creates (the finish's `412 CONFIRM_REQUIRED`,
   which `signUp` answers).
@@ -58,6 +58,53 @@ view, say): the passkey is made for the origin's relying party and the session
 is bound to the package (`me().app`, `me().origin`). An origin the cluster does
 not know is `OriginNotRegistered`. A native app sends none. Removing the origin
 ends the sessions opened there.
+
+## Open an app from a deployment
+
+`openApp` takes a person from the first launch to an instance of their own:
+it signs them in (or up, when the cluster does not know their passkey, or at
+once with `start: .signUp`), lists their instances of the package
+(`GET /apps?package=`, every page), and opens the one a deep link or the
+`WorkspaceStore` names, their only one, or creates one from the deployment
+(`POST /apps { package, deployment, name, newOrg }`), by default in a new
+organization the person owns: a session opened on the package's frontend
+creates instances of that package itself. It renders nothing: each call answers
+the step the app shows next.
+
+```swift
+let step = try await client.openApp(OpenAppOptions(
+    passkey: PlatformPasskey(), package: "com.example.notes", deployment: deploymentId, name: name,
+    install: OpenAppInstall(name: "Notes", newOrg: .named("Notes · \(name)")),
+    workspace: deepLink.flatMap { workspaceFromPath($0.path) }, workspaceStore: UserDefaultsWorkspaceStore()))
+switch step {
+case .open(let appId, _, _): showWorkspace(appId)              // kept in the workspace store
+case .pick(let pick): showPicker(pick.apps) { showWorkspace(try pick.choose($0)) }
+case .needsAdmission(let gate): showGate(gate.registration) { try await gate.retry($0) }
+case .full: showMessage("Full, try again later")
+case .cancelled, .noDeployment: showStart()
+}
+```
+
+`OpenAppInstall(newOrg: .none)` asks for no new organization and
+`OpenAppInstall(org:)` names one the person is in; a release that takes no new
+organization (`400 ORG_INSTANCE`) gets the person's only one, one that makes its
+own (`400 STANDALONE_INSTANCE`) is named none, and a person in several
+organizations naming none (`400 ORG_REQUIRED`) gets a new one.
+
+The sign-up names the deployment (`deployment` on `register/begin` and
+`register/finish`, sent only when there is one); a gated deployment's
+`403 ADMISSION_REQUIRED` is the `needsAdmission` step and a full one's
+`409 INSTANCES_FULL` the `full` step. A passkey made on an app's page opens
+that site alone, and anywhere else the node refuses it "this passkey was
+registered for another site", which the client throws as `PasskeySiteRefused`
+and never refreshes or retries.
+
+The chosen workspace is kept per package in the `WorkspaceStore`
+(`UserDefaultsWorkspaceStore`, key `calimero.workspace.<package>`, or
+`MemoryWorkspaceStore`), so the next launch opens it again; a deep link's
+`/w/{appId}` (`workspaceFromPath`, `withWorkspace`) names one to open.
+`client.workspaces(package, orgNames: true)` lists the instances with their
+names and organizations for a switcher.
 
 ## API keys
 

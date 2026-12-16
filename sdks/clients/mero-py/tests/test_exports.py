@@ -13,18 +13,27 @@ import calimero
 import calimero_client_py
 
 CLIENT = {
+    "AdmissionRequired",
     "Calimero",
     "Client",
     "CloudClient",
     "CloudError",
     "FeatureNotActive",
+    "InstancesFull",
     "LoginRequired",
+    "OpenAppStep",
+    "PasskeyCancelled",
+    "PasskeySiteRefused",
     "SoftPasskey",
     "StreamError",
     "Visitor",
+    "Workspace",
     "WrongNode",
     "new_visitor_seed",
     "verify_job_receipt",
+    "with_workspace",
+    "workspace_from_path",
+    "workspace_switch_url",
 }
 
 V1 = {
@@ -67,7 +76,14 @@ def test_cloud_error_is_an_exception():
 
 def test_login_required_and_wrong_node_are_cloud_errors():
     # Code that catches `CloudError` keeps catching both.
-    for name in ("LoginRequired", "WrongNode", "FeatureNotActive"):
+    for name in (
+        "LoginRequired",
+        "WrongNode",
+        "FeatureNotActive",
+        "PasskeySiteRefused",
+        "AdmissionRequired",
+        "InstancesFull",
+    ):
         assert issubclass(
             getattr(calimero_client_py, name), calimero_client_py.CloudError
         )

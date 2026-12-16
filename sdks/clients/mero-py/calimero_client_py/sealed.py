@@ -33,7 +33,15 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
-from ._native import CloudError, FeatureNotActive, LoginRequired, WrongNode
+from ._native import (
+    AdmissionRequired,
+    CloudError,
+    FeatureNotActive,
+    InstancesFull,
+    LoginRequired,
+    PasskeySiteRefused,
+    WrongNode,
+)
 from .openapi import AuthenticatedClient
 
 __all__ = [
@@ -55,6 +63,10 @@ LEADER_HOPS = 3
 RIGHT_VERBS = {"read": "view", "write": "edit", "admin": "manage"}
 
 Answer = Tuple[int, List[Tuple[str, str]], bytes]
+
+# What the node says when a passkey is held to another site (core's
+# `check_assertion_for`).
+ANOTHER_SITE = "registered for another site"
 
 
 def _json(content: bytes) -> Any:
@@ -103,9 +115,12 @@ def error_from(status: int, content: bytes) -> CloudError:
     """The exception a node's error answer stands for, with the arguments the
     client always raised: `(message, status, code, details)`, `details` as
     JSON text. `LoginRequired` for `401 UNAUTHENTICATED`, `WrongNode` for
-    `421 WRONG_NODE` and `FeatureNotActive` for `409 FEATURE_NOT_ACTIVE`, all
-    `CloudError`s. A `422 APP_ERROR`'s `NotGranted` or `NotLinked` message
-    is a sentence."""
+    `421 WRONG_NODE`, `FeatureNotActive` for `409 FEATURE_NOT_ACTIVE`,
+    `AdmissionRequired` for `403 ADMISSION_REQUIRED`, `InstancesFull` for `409
+    INSTANCES_FULL`, and `PasskeySiteRefused` for a `401 UNAUTHENTICATED` or
+    `403 ASSERTION_REFUSED` "this passkey was registered for another site"
+    (never a `LoginRequired`: no refresh answers it), all `CloudError`s. A
+    `422 APP_ERROR`'s `NotGranted` or `NotLinked` message is a sentence."""
     code, message, details = _refusal(content)
     if (status, code) == (422, "APP_ERROR"):
         message = _app_error_sentence(details) or message
@@ -115,8 +130,15 @@ def error_from(status: int, content: bytes) -> CloudError:
         code,
         json.dumps(details, separators=(",", ":"), ensure_ascii=False),
     )
+    if (status, code) in ((401, "UNAUTHENTICATED"), (403, "ASSERTION_REFUSED")):
+        if ANOTHER_SITE in message:
+            return PasskeySiteRefused(*args)
     if (status, code) == (401, "UNAUTHENTICATED"):
         return LoginRequired(*args)
+    if (status, code) == (403, "ADMISSION_REQUIRED"):
+        return AdmissionRequired(*args)
+    if (status, code) == (409, "INSTANCES_FULL"):
+        return InstancesFull(*args)
     if (status, code) == (421, "WRONG_NODE"):
         return WrongNode(*args)
     if (status, code) == (409, "FEATURE_NOT_ACTIVE"):

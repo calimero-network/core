@@ -63,6 +63,51 @@ public final class PasskeyUnknownHere: CalimeroError, @unchecked Sendable {
     }
 }
 
+/// A passkey held to another site
+/// ([Registered origins](https://calimero-network.github.io/core/protocol/identities/#registered-origins)):
+/// a passkey made on an app's page (a deployment's host, a package's host or
+/// a registered domain) opens that site alone, so the cluster refuses it
+/// anywhere else. The node answers it `401 UNAUTHENTICATED` "this passkey was
+/// registered for another site" at a sign-in, and `403 ASSERTION_REFUSED` at a
+/// confirmation; `status` and `code` keep which.
+///
+/// Not a ``LoginRequired``: neither a refresh nor the same passkey again
+/// helps, so the client never retries it. Keep every step of a flow on the
+/// site the passkey was made on; a page that needs another site needs a
+/// passkey made there. (== mero-js `PasskeySiteRefused`.)
+public final class PasskeySiteRefused: CalimeroError, @unchecked Sendable {
+    override public init(status: Int, code: String, message: String, details: [String: JSONValue] = [:]) {
+        super.init(
+            status: status, code: code,
+            message: message.isEmpty ? "this passkey was registered for another site" : message, details: details)
+    }
+}
+
+/// `403 ADMISSION_REQUIRED`: the deployment the sign-up came through takes
+/// new accounts only with an admission from a gate it trusts (a captcha, an
+/// email code), bound to the new passkey; no account was made. Run the gate's
+/// step, then finish the sign-up again with its `admission`. `details` is the
+/// node's, as it sent them (which gate, say). (== mero-js `AdmissionRequired`.)
+public final class AdmissionRequired: CalimeroError, @unchecked Sendable {
+    public init(_ message: String, details: [String: JSONValue] = [:]) {
+        super.init(
+            status: 403, code: "ADMISSION_REQUIRED",
+            message: message.isEmpty ? "this sign-up needs an admission from the deployment's gate" : message,
+            details: details)
+    }
+}
+
+/// `409 INSTANCES_FULL`: the deployment holds as many instances as it may
+/// (its cap, or its rate per minute); nothing was created, no organization
+/// either. Tell the person to try again later. (== mero-js `InstancesFull`.)
+public final class InstancesFull: CalimeroError, @unchecked Sendable {
+    public init(_ message: String, details: [String: JSONValue] = [:]) {
+        super.init(
+            status: 409, code: "INSTANCES_FULL",
+            message: message.isEmpty ? "this deployment takes no more instances now" : message, details: details)
+    }
+}
+
 /// `421 WRONG_NODE`: this node runs a mero-tee release the account's owners
 /// have not approved, so it neither issues nor takes the account's sessions.
 /// The client moves to the next node it was given (`nodes`) and repeats the
@@ -404,6 +449,9 @@ public final class UnavailableError: CalimeroError, @unchecked Sendable {
     }
 }
 
+/// What the node says when a passkey is held to another site (core `api.rs`, `check_assertion_for`).
+private let anotherSite = "registered for another site"
+
 /// The error for a refusal the node answered with `status` and `body` (its
 /// JSON `{ error, message, details }`, or whatever it sent). The one place
 /// statuses become typed errors. (== mero-js `errorFrom`.)
@@ -420,7 +468,18 @@ public func errorFrom(status: Int, body: JSONValue?, retryAfter header: String? 
         return UnavailableError(code: code, message: message, details: details, retryAfter: retryAfter)
     }
     switch "\(status) \(code)" {
-    case "401 UNAUTHENTICATED": return LoginRequired(message, details: details)
+    case "401 UNAUTHENTICATED":
+        // A passkey held to another site: no refresh answers it.
+        if message.contains(anotherSite) {
+            return PasskeySiteRefused(status: status, code: code, message: message, details: details)
+        }
+        return LoginRequired(message, details: details)
+    case "403 ASSERTION_REFUSED":
+        // A confirmation's passkey refused; only the site's refusal is typed.
+        if message.contains(anotherSite) {
+            return PasskeySiteRefused(status: status, code: code, message: message, details: details)
+        }
+        return CalimeroError(status: status, code: code, message: message, details: details)
     case "401 PASSKEY_UNKNOWN_HERE": return PasskeyUnknownHere(message, details: details)
     case "421 WRONG_NODE": return WrongNode(message, details: details)
     case "421 NOT_LEADER": return NotLeader(message, details: details)
@@ -458,6 +517,8 @@ private func accountError(
     case "400 NOT_SERVING": return NotServing(message, details: details)
     case "409 CLUSTER_NOT_UPGRADED": return ClusterNotUpgraded(message, details: details)
     case "409 FEATURE_NOT_ACTIVE": return FeatureNotActive(message, details: details)
+    case "403 ADMISSION_REQUIRED": return AdmissionRequired(message, details: details)
+    case "409 INSTANCES_FULL": return InstancesFull(message, details: details)
     default: return nil
     }
 }

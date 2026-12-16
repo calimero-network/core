@@ -245,7 +245,7 @@ The passkey ceremonies are two routes each, with the passkey in between:
 
 | Method | Returns |
 | --- | --- |
-| `sign_up(passkey, name, origin=None)` | The new account's session. The passkey is asked twice: to register, then to sign the account it creates. `origin`: the web origin the passkey is made from, one that a package registered (`client.packages.origins_add`); without it, the node's own. |
+| `sign_up(passkey, name, origin=None, *, invite=None, deployment=None, admission=None)` | The new account's session. The passkey is asked twice: to register, then to sign the account it creates. `origin`: the web origin the passkey is made from, one that a package registered (`client.packages.origins_add`); without it, the node's own. `invite` goes on both halves; `deployment` (the deployment the sign-up comes through) on both halves and `admission` (a gate's, `AdmissionRequired`) on `register/finish`, each only when given. |
 | `sign_in(passkey, origin=None)` | The session; with `origin`, the session of the app that registered it. |
 | `add_passkey(passkey, approver)` | The added credential's id; approved with `approver`, a passkey the account already has. |
 | `refresh()` | A new session from the refresh token (one at a time with the client's own refreshes). |
@@ -254,6 +254,54 @@ The passkey ceremonies are two routes each, with the passkey in between:
 | `use_visitor(link, seed)` | Calls as a public link's visitor (`link`: its token; `seed`: 32 bytes, `new_visitor_seed()`), signing every request; answers the `Visitor` (`link`, `public_key`, `bearer(at=None)`). |
 | `sign_out()` / `sign_out_everywhere()` | Ends this session (every session of the account) and drops the credential, even when the node refuses or cannot be reached; the failure is raised after. For a visitor the node answers `403 VISITOR_ONLY`. |
 | `session()` | The session in use, or `None`. |
+
+### Open an app from a deployment
+
+`open_app` takes a person from a passkey to an instance of a package: it signs
+them in (or up, when the cluster does not know the passkey
+(`PASSKEY_UNKNOWN_HERE`), or at once with `start="sign_up"`), lists their
+instances (`GET /apps?package=`, every page) and opens `workspace` or their only one,
+offers a pick among several, or creates one from the deployment
+(`POST /apps { package, deployment, name, newOrg }`), by default in a new
+organization the person owns: a session opened on the package's frontend
+creates instances of that package itself. It shows nothing: each call answers
+the next step, an `OpenAppStep`.
+
+```python
+step = client.open_app(
+    passkey, "com.example.notes",
+    deployment="dep-1", name="Ana",
+    install={"name": "Notes", "new_org": {"name": "Notes · Ana"}},
+)
+if step.state == "pick":
+    step = step.choose(step.apps[0]["appId"])
+elif step.state == "needs_admission":
+    step = step.retry(admission)          # the gate's admission, for step.registration
+if step.state == "open":
+    print("open", step.app_id)
+```
+
+| `state` | Fields | Next |
+| --- | --- | --- |
+| `open` | `app_id`, `app` (the `GET /apps` entry), `signed_up` | Show the instance; keep `app_id` to pass as `workspace` next time. |
+| `pick` | `apps` | `choose(app_id)` answers its `open`. |
+| `needs_admission` | `error` (`AdmissionRequired`), `registration` | The deployment takes new accounts only with a gate's admission bound to the new passkey; nothing was made. `retry(admission)` finishes the same sign-up. |
+| `full` | `error` (`InstancesFull`) | Nothing was created: try again later. |
+| `cancelled` | `step` (`sign_in` or `sign_up`) | The passkey raised `PasskeyCancelled`. |
+| `no_deployment` | | No instance, and no `deployment` to create one from. |
+
+`install={"new_org": None}` asks for no new organization and `install={"org": ...}`
+names one the person is in; a release that takes no new organization
+(`400 ORG_INSTANCE`) gets the person's only one, one that makes its own
+(`400 STANDALONE_INSTANCE`) is named none, and a person in several organizations
+naming none (`400 ORG_REQUIRED`) gets a new one.
+A passkey held to another site raises `PasskeySiteRefused`, never retried.
+Without `deployment` the sign-up sends what `sign_up` always did.
+`client.workspaces(package, org_names=False)` lists the instances as
+`Workspace` (`app_id`, `name`, `org`, `org_name` where the session may read
+`GET /orgs/{org}`, `deployment`, `app`) for a switcher.
+`workspace_from_path`, `with_workspace` and `workspace_switch_url` read and
+write the `/w/{appId}` segment a served page keeps the workspace in.
 
 The account's sessions and its passkeys are routes:
 `client.auth.logout()`, `logout_all()`, `sessions_list()`,

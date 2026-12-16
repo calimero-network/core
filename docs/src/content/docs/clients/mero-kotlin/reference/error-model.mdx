@@ -10,6 +10,9 @@ turns it into a typed exception, matching status **and** code. Every one extends
 | Error | Status / code | Meaning |
 |---|---|---|
 | `LoginRequired` | 401 `UNAUTHENTICATED` | Refreshing could not help (no refresh token, or it was refused): sign in again. |
+| `PasskeySiteRefused` | 401 `UNAUTHENTICATED` or 403 `ASSERTION_REFUSED`, "this passkey was registered for another site" | A passkey made on an app's page opens that site alone. Never refreshed or retried: keep every step on the site the passkey was made on. See [Open an app from a deployment](/clients/mero-kotlin/get-started/authentication/#open-an-app-from-a-deployment). |
+| `AdmissionRequired` | 403 `ADMISSION_REQUIRED` | The deployment takes new accounts only with a gate's admission, bound to the new passkey. Nothing was made: run the gate's step and finish the sign-up again with `admission`. |
+| `InstancesFull` | 409 `INSTANCES_FULL` | The deployment holds as many instances as it may now. Nothing was created: try again later. |
 | `WrongNode` | 421 `WRONG_NODE` | This node's release may not serve the account; the client already moved on once (a refresh: through every node). |
 | `NotLeader` | 421 `NOT_LEADER` | Leader-only route (operator); `leaderUrl` says where. Not followed by itself. |
 | `NotFound` | 404 `NOT_FOUND` | Does not exist *for this caller* (an app it may not reach looks the same). |

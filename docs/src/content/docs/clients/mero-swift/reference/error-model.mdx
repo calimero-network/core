@@ -13,6 +13,9 @@ the code together. Every one is a subclass of `CalimeroError` (`status`,
 | Status, code | Type | Notes |
 | --- | --- | --- |
 | `401 UNAUTHENTICATED` | `LoginRequired` | after the client's own refresh failed, or with an API key |
+| `401 UNAUTHENTICATED` or `403 ASSERTION_REFUSED`, "this passkey was registered for another site" | `PasskeySiteRefused` | a passkey made on an app's page opens that site alone; never refreshed or retried, `status` and `code` keep which. See [Open an app from a deployment](/clients/mero-swift/get-started/authentication/#open-an-app-from-a-deployment) |
+| `403 ADMISSION_REQUIRED` | `AdmissionRequired` | the deployment takes new accounts only with a gate's admission, bound to the new passkey; nothing was made: finish the sign-up again with `admission:` |
+| `409 INSTANCES_FULL` | `InstancesFull` | the deployment holds as many instances as it may now; nothing was created: try again later |
 | `421 WRONG_NODE` | `WrongNode` | after the client moved through the nodes it knows |
 | `421 NOT_LEADER` | `NotLeader` | `leaderUrl` (an addition to mero-js) |
 | `404 NOT_FOUND` | `NotFound` | also what an app you may not reach answers |

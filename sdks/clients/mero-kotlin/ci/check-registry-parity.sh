@@ -77,6 +77,8 @@ EXCLUDED=(
   finishRecovery     # ditto
   startAccountRecovery  # signed out, a passkey ceremony like signUp: a recovery screen, not a form
   finishAccountRecovery # ditto
+  openApp            # the sign-in screen's flow (passkey ceremonies and the install sheet), not a form
+  workspaces         # read by openApp's picker; apps' own switchers
 )
 
 methods() {

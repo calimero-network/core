@@ -24,6 +24,7 @@ from . import _native, facade
 from ._facade import Group
 from ._native import CloudError
 from .byte_calls import ViewStream, call_with_body, view_stream
+from .open_app import OpenAppStep, Workspace, open_app, workspaces
 from .openapi import AuthenticatedClient
 from .sealed import error_from, sealed_client
 
@@ -491,23 +492,74 @@ class Client:
         self._native.use_session(s)
         return s
 
-    def sign_up(self, passkey: Any, name: str, origin: Optional[str] = None) -> Any:
+    def sign_up(
+        self,
+        passkey: Any,
+        name: str,
+        origin: Optional[str] = None,
+        *,
+        invite: Optional[str] = None,
+        deployment: Optional[str] = None,
+        admission: Optional[str] = None,
+    ) -> Any:
         """Create an account with a new passkey and sign in. Returns the session.
         The node then asks the new passkey to sign the account it creates
         (`412 CONFIRM_REQUIRED`), which `passkey` answers; a node from before
         that answers the registration at once. `origin`: the web origin the
         passkey is made for (one a package registered, `add_package_origin`);
-        without it, the node's own."""
-        begin_body: Dict[str, Any] = {"name": name}
-        if origin is not None:
-            begin_body["origin"] = origin
-        begin = self._op("register_begin", body=begin_body)
+        without it, the node's own.
+
+        `invite` (an organization's or the cluster's sign-up invite) goes on
+        both halves. `deployment`, the deployment the sign-up comes through,
+        goes on both halves, and `admission`, a gate's admission bound to the
+        new passkey (`AdmissionRequired`), on `register/finish`; each is sent
+        only when given, so a sign-up without them sends what it always did."""
+        begin = self._sign_up_begin(name, origin, invite, deployment)
         registration = passkey.create(begin["options"])
-        done = self._op(
-            "register_finish",
-            body={"challengeId": begin["challengeId"], "registration": registration},
-            confirm=_confirm(passkey),
+        return self._sign_up_finish(
+            passkey, begin["challengeId"], registration, invite, deployment, admission
         )
+
+    def _sign_up_begin(
+        self,
+        name: str,
+        origin: Optional[str],
+        invite: Optional[str],
+        deployment: Optional[str],
+    ) -> Any:
+        """`register/begin` of `sign_up`: the node's options for the new passkey."""
+        body: Dict[str, Any] = {"name": name}
+        if origin is not None:
+            body["origin"] = origin
+        if invite:
+            body["invite"] = invite
+        if deployment:
+            body["deployment"] = deployment
+        return self._op("register_begin", body=body)
+
+    def _sign_up_finish(
+        self,
+        passkey: Any,
+        challenge_id: str,
+        registration: Any,
+        invite: Optional[str],
+        deployment: Optional[str],
+        admission: Optional[str],
+    ) -> Any:
+        """`register/finish` of `sign_up` for the passkey `registration` made,
+        then its confirmation; signs the client in. Sent again with an
+        `admission` after `AdmissionRequired`, with the same challenge."""
+        body: Dict[str, Any] = {
+            "challengeId": challenge_id,
+            "registration": registration,
+        }
+        if invite:
+            body["invite"] = invite
+        if deployment:
+            body["deployment"] = deployment
+        if admission:
+            body["admission"] = admission
+        done = self._op("register_finish", body=body, confirm=_confirm(passkey))
         return self._signed_in(done)
 
     def sign_in(self, passkey: Any, origin: Optional[str] = None) -> Any:
@@ -524,6 +576,51 @@ class Client:
             body={"challengeId": begin["challengeId"], "assertion": assertion},
         )
         return self._signed_in(done)
+
+    # ------------------------------------------------------------ opening an app
+
+    def open_app(
+        self,
+        passkey: Any,
+        package: str,
+        *,
+        deployment: Optional[str] = None,
+        start: str = "sign_in",
+        name: str = "",
+        invite: Optional[str] = None,
+        admission: Optional[str] = None,
+        origin: Optional[str] = None,
+        install: Optional[Dict[str, Any]] = None,
+        workspace: Optional[str] = None,
+    ) -> "OpenAppStep":
+        """Open an instance of `package` from `deployment` in one call: sign
+        the person in (or up, when the cluster does not know the passkey, or
+        at once with `start="sign_up"`), list their instances
+        (`GET /apps?package=`, every page), open `workspace` or their only
+        one, offer a pick among several, or create one from the deployment
+        (`POST /apps {package, deployment, name, newOrg}`), by default in a new
+        organization the person owns. Answers the next step (`OpenAppStep`); it shows nothing.
+        See `calimero_client_py.open_app` for the steps and the options."""
+        return open_app(
+            self,
+            passkey,
+            package,
+            deployment=deployment,
+            start=start,
+            name=name,
+            invite=invite,
+            admission=admission,
+            origin=origin,
+            install=install,
+            workspace=workspace,
+        )
+
+    def workspaces(self, package: str, *, org_names: bool = False) -> List["Workspace"]:
+        """The signed-in person's instances of `package`, for a workspace
+        switcher: each with its name and organization, and with `org_names`
+        the organization's name where the session may read it
+        (`GET /orgs/{org}`; left `None` where it may not)."""
+        return workspaces(self, package, org_names=org_names)
 
     def add_passkey(self, passkey: Any, approver: Any) -> str:
         """Add `passkey` (another device) to the signed-in account, approved

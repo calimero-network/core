@@ -22,6 +22,16 @@ data class SignInOptions(
 data class SignUpOptions(
     val origin: String? = null,
     val invite: String? = null,
+    /**
+     * The deployment the sign-up comes through, sent on `register/begin` and `register/finish` only
+     * when given, so a sign-up without one sends what it always did.
+     */
+    val deployment: String? = null,
+    /**
+     * An admission from a gate the deployment trusts, bound to the new passkey ([AdmissionRequired]),
+     * sent on `register/finish` only when given.
+     */
+    val admission: String? = null,
 )
 
 /**
