@@ -5,8 +5,9 @@
 //! is one call to a function of its own, in the order of the arms, and each
 //! refusal of this area's own rules is a named [`Rejection`] below.
 //!
-//! This area owns its table ([`SignUps`]): the cluster's sign-up invites. The sign-up policy
-//! itself is a field of the governance, which other areas read too.
+//! This area owns its tables ([`SignUps`]): the cluster's sign-up invites and the accounts
+//! made through each deployment. The sign-up policy itself is a field of the governance, and
+//! a deployment's sign-up setting a field of its record, which other areas read too.
 //!
 //! Design: [Areas own their tables](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-code.md#3-areas-own-their-tables)
 
@@ -16,9 +17,9 @@
 )]
 use super::*;
 
-/// The sign-up area's table. [`SystemState`] holds it flattened (`sign_up`), so the state's
-/// rows and its JSON are what they were when it was its own field: it keeps its row name
-/// (`sign_up_invites`).
+/// The sign-up area's tables. [`SystemState`] holds them flattened (`sign_up`), so the state's
+/// rows and its JSON are what they were when the invites were its own field: they keep their
+/// row name (`sign_up_invites`).
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SignUps {
@@ -32,22 +33,34 @@ pub struct SignUps {
         skip_serializing_if = "rows::skip::empty_map"
     )]
     pub invites: TrackedMap<String, SignUpInvite>,
+    /// The accounts made through each deployment (`CreateAccount` naming it), by deployment
+    /// id: what its sign-up setting's allowance and total are judged against. Left out when
+    /// empty, so state from before reads and writes as it did.
+    #[serde(
+        rename = "deploymentSignUps",
+        default,
+        skip_serializing_if = "rows::skip::empty_map"
+    )]
+    pub deployments: TrackedMap<String, DeploymentSignUps>,
 }
 
 impl SignUps {
     /// Read `store`: the invites as it holds them ([`SystemState::attach`]).
     pub(super) fn attach(&mut self, store: &rows::Store) {
         self.invites = TrackedMap::load(store, "sign_up_invites");
+        self.deployments = TrackedMap::load(store, "deployment_sign_ups");
     }
 
     /// Hand the invites' changed keys to `store` ([`SystemState::flush`]).
     pub(super) fn flush(&mut self, store: &mut rows::Store) {
         self.invites.flush("sign_up_invites", store);
+        self.deployments.flush("deployment_sign_ups", store);
     }
 
     /// Every invite's row, into `out` ([`SystemState::to_rows`]).
     pub(super) fn write(&self, out: &mut rows::Store) {
         self.invites.write_all("sign_up_invites", out);
+        self.deployments.write_all("deployment_sign_ups", out);
     }
 }
 
@@ -219,4 +232,97 @@ fn revoke_sign_up_invite(
         .remove(&invite_key)
         .ok_or(NO_SUCH_SIGN_UP_INVITE)?;
     Ok(json!(InviteKeyAnswer { invite_key }))
+}
+
+/// A sign-up through a deployment whose policy is `none`.
+const DEPLOYMENT_TAKES_NONE: &str = "this deployment takes no new accounts";
+/// A sign-up through a deployment the cluster does not have.
+const NO_SUCH_SIGN_UP_DEPLOYMENT: &str = "no such deployment";
+/// A sign-up through a deployment that is `gated`, without an admission.
+pub const ADMISSION_REQUIRED: Rejection = Rejection::new(
+    RejectionKind::AdmissionRequired,
+    "this deployment admits new accounts through its gate first",
+);
+
+impl SystemState {
+    /// Whether a sign-up through `deployment` at `at` (Unix seconds, the sign-up's own time)
+    /// is admitted by that deployment's sign-up setting ([`DeploymentSignUp`]): its policy,
+    /// its allowance in the minute of `at` and its total. A sign-up that names none is the
+    /// cluster policy's alone ([`Self::admits_key`]).
+    ///
+    /// # Errors
+    /// `403 SIGN_UP_REFUSED` for an unknown deployment or one that takes none, `403
+    /// ADMISSION_REQUIRED` for a gated one, `429 QUOTA_EXCEEDED` past its allowance or its
+    /// total.
+    pub fn admits_through(&self, deployment: Option<&str>, at: u64) -> Result<(), Rejection> {
+        let Some(id) = deployment else {
+            return Ok(());
+        };
+        let d = self
+            .deployments
+            .records
+            .get(id)
+            .ok_or_else(|| Rejection::sign_up(NO_SUCH_SIGN_UP_DEPLOYMENT))?;
+        let setting = d.sign_up();
+        match setting.policy {
+            DeploymentSignUpPolicy::Open => {}
+            // Admissions from a gate the deployment trusts are judged here once they ship
+            // (an admission bound to the new passkey's key, its nonce spent at apply); until
+            // then a gated deployment admits no one.
+            DeploymentSignUpPolicy::Gated => return Err(ADMISSION_REQUIRED),
+            DeploymentSignUpPolicy::None => return Err(Rejection::sign_up(DEPLOYMENT_TAKES_NONE)),
+        }
+        let made = self
+            .sign_up
+            .deployments
+            .get(id)
+            .cloned()
+            .unwrap_or_default();
+        if made.total >= setting.total {
+            return Err(Rejection::quota("sign-ups through this deployment"));
+        }
+        if made.minute >= at / 60 && made.in_minute >= self.sign_ups_a_minute(&setting) {
+            return Err(Rejection::quota(
+                "sign-ups through this deployment this minute",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The sign-ups through a deployment the log admits in one minute: its allowance on
+    /// each replica node.
+    fn sign_ups_a_minute(&self, setting: &DeploymentSignUp) -> u32 {
+        let removed = &self.fleet.removed_nodes;
+        let nodes = self
+            .replica_nodes()
+            .filter(|n| !removed.contains(&n.id))
+            .count()
+            .max(1);
+        setting
+            .per_minute
+            .saturating_mul(u32::try_from(nodes).unwrap_or(u32::MAX))
+    }
+
+    /// Count an account made through `deployment` at `at`, once [`Self::admits_through`]
+    /// admitted it. A time before the minute counted is counted in it, so the allowance
+    /// never restarts on an earlier minute.
+    pub(super) fn count_sign_up(&mut self, deployment: Option<&str>, at: u64) {
+        let Some(id) = deployment else {
+            return;
+        };
+        let mut made = self
+            .sign_up
+            .deployments
+            .get(id)
+            .cloned()
+            .unwrap_or_default();
+        made.total = made.total.saturating_add(1);
+        if at / 60 > made.minute {
+            made.minute = at / 60;
+            made.in_minute = 1;
+        } else {
+            made.in_minute = made.in_minute.saturating_add(1);
+        }
+        let _prev = self.sign_up.deployments.insert(id.to_owned(), made);
+    }
 }

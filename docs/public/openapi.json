@@ -11874,7 +11874,7 @@
         ],
         "x-calimero-group": "auth",
         "summary": "Start a sign-up",
-        "description": "Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up; `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.\n\n**Who:** anyone.",
+        "description": "Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `deployment` the deployment the person signs up through (a frontend on its host names it), whose sign-up setting is judged too: `403 SIGN_UP_REFUSED` for one that takes no new accounts or does not exist, `403 ADMISSION_REQUIRED` for a gated one, `429 QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.\n\n**Who:** anyone.",
         "security": [],
         "x-calimero-who": "anyone",
         "x-calimero-sealed": true,
@@ -11892,6 +11892,9 @@
                     "type": "string"
                   },
                   "invite": {
+                    "type": "string"
+                  },
+                  "deployment": {
                     "type": "string"
                   }
                 }
@@ -11924,7 +11927,7 @@
             ]
           },
           "403": {
-            "description": "`SIGN_UP_REFUSED`",
+            "description": "`ADMISSION_REQUIRED`; `SIGN_UP_REFUSED`",
             "content": {
               "application/json": {
                 "schema": {
@@ -11933,8 +11936,27 @@
               }
             },
             "x-calimero-codes": [
+              "ADMISSION_REQUIRED",
               "SIGN_UP_REFUSED"
             ]
+          },
+          "409": {
+            "description": "`FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "FEATURE_NOT_ACTIVE"
+            ],
+            "x-calimero-details": {
+              "FEATURE_NOT_ACTIVE": {
+                "$ref": "#/components/schemas/FeatureNotActive"
+              }
+            }
           },
           "413": {
             "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
@@ -11963,7 +11985,7 @@
             ]
           },
           "429": {
-            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`.",
+            "description": "`QUOTA_EXCEEDED`; `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11972,6 +11994,7 @@
               }
             },
             "x-calimero-codes": [
+              "QUOTA_EXCEEDED",
               "RATE_LIMITED"
             ],
             "x-calimero-details": {
@@ -11991,7 +12014,7 @@
         ],
         "x-calimero-group": "auth",
         "summary": "Finish a sign-up",
-        "description": "The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.\n\n**Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
+        "description": "The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates, the `deployment` it is created through among it; the retry with `confirm` (and the same `invite` and `deployment`: `400 WRONG_DEPLOYMENT` for another) opens a session, and redeems `invite` for the new account. The deployment's sign-up setting is judged on both halves, as on `register/begin`, and again where the account applies, which records the deployment. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.\n\n**Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
         "security": [],
         "x-calimero-who": "anyone",
         "x-calimero-sealed": true,
@@ -12011,6 +12034,9 @@
                     "$ref": "#/components/schemas/Registration"
                   },
                   "invite": {
+                    "type": "string"
+                  },
+                  "deployment": {
                     "type": "string"
                   },
                   "confirm": {
@@ -12040,7 +12066,7 @@
             }
           },
           "400": {
-            "description": "`BAD_HOLDER_KEY`; `BAD_REGISTRATION`; `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`; `WRONG_CHALLENGE`",
+            "description": "`BAD_HOLDER_KEY`; `BAD_REGISTRATION`; `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`; `WRONG_CHALLENGE`; `WRONG_DEPLOYMENT`",
             "content": {
               "application/json": {
                 "schema": {
@@ -12054,7 +12080,8 @@
               "BAD_REQUEST",
               "EXPIRED_CHALLENGE",
               "UNKNOWN_CHALLENGE",
-              "WRONG_CHALLENGE"
+              "WRONG_CHALLENGE",
+              "WRONG_DEPLOYMENT"
             ]
           },
           "401": {
@@ -12071,7 +12098,7 @@
             ]
           },
           "403": {
-            "description": "`ASSERTION_REFUSED`; `SIGN_COUNT_REPLAYED`; `SIGN_UP_REFUSED`",
+            "description": "`ADMISSION_REQUIRED`; `ASSERTION_REFUSED`; `SIGN_COUNT_REPLAYED`; `SIGN_UP_REFUSED`",
             "content": {
               "application/json": {
                 "schema": {
@@ -12080,6 +12107,7 @@
               }
             },
             "x-calimero-codes": [
+              "ADMISSION_REQUIRED",
               "ASSERTION_REFUSED",
               "SIGN_COUNT_REPLAYED",
               "SIGN_UP_REFUSED"
@@ -12161,7 +12189,7 @@
             ]
           },
           "429": {
-            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`.",
+            "description": "`QUOTA_EXCEEDED`; `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12170,6 +12198,7 @@
               }
             },
             "x-calimero-codes": [
+              "QUOTA_EXCEEDED",
               "RATE_LIMITED"
             ],
             "x-calimero-details": {
@@ -17090,6 +17119,190 @@
             "x-calimero-codes": [
               "BAD_REQUEST",
               "EXPIRED_CHALLENGE",
+              "UNKNOWN_CHALLENGE"
+            ]
+          },
+          "401": {
+            "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNAUTHENTICATED"
+            ]
+          },
+          "403": {
+            "description": "`ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "ASSERTION_REFUSED",
+              "FORBIDDEN",
+              "SIGN_COUNT_REPLAYED"
+            ]
+          },
+          "404": {
+            "description": "`NOT_FOUND`: no such object, or one the caller may not see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "NOT_FOUND"
+            ]
+          },
+          "409": {
+            "description": "`FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "FEATURE_NOT_ACTIVE"
+            ],
+            "x-calimero-details": {
+              "FEATURE_NOT_ACTIVE": {
+                "$ref": "#/components/schemas/FeatureNotActive"
+              }
+            }
+          },
+          "412": {
+            "description": "`CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "CONFIRM_REQUIRED"
+            ],
+            "x-calimero-details": {
+              "CONFIRM_REQUIRED": {
+                "$ref": "#/components/schemas/ConfirmRequired"
+              }
+            }
+          },
+          "413": {
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "TOO_LARGE"
+            ]
+          },
+          "415": {
+            "description": "`UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNSUPPORTED_MEDIA_TYPE"
+            ]
+          },
+          "421": {
+            "description": "`WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "WRONG_NODE"
+            ]
+          }
+        }
+      }
+    },
+    "/deployments/{id}/sign-up": {
+      "put": {
+        "operationId": "deployment_sign_up_setting_set",
+        "tags": [
+          "Sign-up and deployments"
+        ],
+        "x-calimero-group": "deployments",
+        "summary": "Set who may sign up through a deployment",
+        "description": "A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the whole setting): its policy (`open`, `gated` or `none`), the accounts a minute it takes on each node (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where each sign-up through it applies (`register/begin { deployment }`), so a leader cannot let anyone else in; the accounts made through it so far still count against a new total. `400 REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "x-calimero-who": "an account holder (a passkey session not bound to an app's frontend)",
+        "x-calimero-sealed": true,
+        "x-calimero-step-up": true,
+        "x-calimero-user-verification": "required",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeploymentSignUpBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentSignUpSet"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `REJECTED`: the system log refused the command when it applied; `message` says why; `UNKNOWN_CHALLENGE`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_REQUEST",
+              "EXPIRED_CHALLENGE",
+              "REJECTED",
               "UNKNOWN_CHALLENGE"
             ]
           },
@@ -34621,6 +34834,32 @@
         "description": "The request body of `PUT /deployments/{id}/secrets/{name}`.",
         "additionalProperties": false
       },
+      "DeploymentSignUpBody": {
+        "type": "object",
+        "properties": {
+          "policy": {
+            "$ref": "#/components/schemas/DeploymentSignUpPolicy"
+          },
+          "perMinute": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "confirm": {
+            "$ref": "#/components/schemas/Confirm"
+          }
+        },
+        "required": [
+          "policy"
+        ],
+        "description": "The request body of `PUT /deployments/{id}/sign-up`: `perMinute` and `total` are their defaults (10 and 10,000) when left out.",
+        "additionalProperties": false
+      },
       "InviteBody": {
         "type": "object",
         "properties": {
@@ -38545,6 +38784,9 @@
           "inviteRequired": {
             "type": "boolean"
           },
+          "deploymentRequired": {
+            "type": "boolean"
+          },
           "cluster": {
             "type": "string"
           },
@@ -39793,6 +40035,9 @@
             "items": {
               "$ref": "#/components/schemas/PublicDeploymentApp"
             }
+          },
+          "signUp": {
+            "$ref": "#/components/schemas/DeploymentSignUpPolicy"
           }
         },
         "required": [
@@ -39800,9 +40045,10 @@
           "host",
           "name",
           "owner",
-          "apps"
+          "apps",
+          "signUp"
         ],
-        "description": "`GET /deployments/{id}`, public: its name, whose it is, and what it offers."
+        "description": "`GET /deployments/{id}`, public: its name, whose it is, what it offers, and who may sign up through it."
       },
       "PublisherBound": {
         "type": "object",
@@ -41334,10 +41580,60 @@
         "type": "string",
         "enum": [
           "open",
+          "deployments",
           "invite",
           "closed"
         ],
-        "description": "The cluster's sign-up policy."
+        "description": "The cluster's sign-up policy. `deployments`: a sign-up through a deployment whose own setting admits it, or with an invite."
+      },
+      "DeploymentSignUpPolicy": {
+        "type": "string",
+        "enum": [
+          "open",
+          "gated",
+          "none"
+        ],
+        "description": "Who may sign up through a deployment: `open` anyone, within its allowance and total; `gated` someone its gate admitted first (until admissions are taken, no one: `403 ADMISSION_REQUIRED`); `none` no one, existing accounts only."
+      },
+      "DeploymentSignUp": {
+        "type": "object",
+        "properties": {
+          "policy": {
+            "$ref": "#/components/schemas/DeploymentSignUpPolicy"
+          },
+          "perMinute": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "policy",
+          "perMinute",
+          "total"
+        ],
+        "description": "A deployment's sign-up setting: its policy, the accounts a minute it takes on each node (`perMinute`, the log admits that many times the cluster's replica nodes in a minute) and the accounts it takes in all (`total`). A deployment that never set one has the defaults: `open`, 10 a minute, 10,000 in all."
+      },
+      "DeploymentSignUpSet": {
+        "type": "object",
+        "properties": {
+          "deployment": {
+            "type": "string"
+          },
+          "signUp": {
+            "$ref": "#/components/schemas/DeploymentSignUp"
+          }
+        },
+        "required": [
+          "deployment",
+          "signUp"
+        ],
+        "description": "What `SetDeploymentSignUp` answers: the setting now in force."
       },
       "Page": {
         "type": "object",
@@ -43271,6 +43567,9 @@
           },
           "inviteRequired": {
             "type": "boolean"
+          },
+          "deploymentRequired": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -43279,7 +43578,7 @@
           "signUpInvites",
           "inviteRequired"
         ],
-        "description": "The sign-up policy and what it implies: whether organization invites and cluster sign-up invites admit a new account, and whether one is required."
+        "description": "The sign-up policy and what it implies: whether organization invites and cluster sign-up invites admit a new account, and whether one is required. `deploymentRequired` (`deployments` only, left out otherwise): a sign-up names a deployment whose sign-up setting admits it (`register/begin { deployment }`), or carries an invite."
       },
       "ApprovedReleases": {
         "type": "object",
@@ -44658,6 +44957,14 @@
               "from",
               "at"
             ]
+          },
+          "signUp": {
+            "$ref": "#/components/schemas/DeploymentSignUp"
+          },
+          "signedUp": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         },
         "required": [
@@ -44669,9 +44976,11 @@
           "createdBy",
           "createdAt",
           "transfer",
-          "transferred"
+          "transferred",
+          "signUp",
+          "signedUp"
         ],
-        "description": "A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`."
+        "description": "A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`. `signUp`: who may sign up through it (the defaults when it set none), and `signedUp` the accounts made through it so far, which its total counts."
       },
       "DeploymentShown": {
         "type": "object",
@@ -45319,6 +45628,9 @@
               "from",
               "at"
             ]
+          },
+          "signUp": {
+            "$ref": "#/components/schemas/DeploymentSignUp"
           }
         },
         "required": [
@@ -45329,7 +45641,7 @@
           "createdBy",
           "createdAt"
         ],
-        "description": "A deployment as the directory records it: the release it offers by app name (`addedAt` Unix seconds), who created it and when (Unix seconds)."
+        "description": "A deployment as the directory records it: the release it offers by app name (`addedAt` Unix seconds), who created it and when (Unix seconds), and its sign-up setting once its managers set one (`signUp`)."
       },
       "DeployerGrant": {
         "type": "object",

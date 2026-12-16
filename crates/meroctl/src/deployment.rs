@@ -559,6 +559,13 @@ mod tests {
             created_at: "2026-11-01T00:00:00Z".to_owned(),
             transfer: None,
             transferred: None,
+            sign_up: calimero_client::types::DeploymentSignUp {
+                policy: calimero_client::types::DeploymentSignUpPolicy::Open,
+                per_minute: 10,
+                total: 10_000,
+                extra: Map::new(),
+            },
+            signed_up: 0,
             extra: Map::new(),
         }
     }

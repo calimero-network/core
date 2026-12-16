@@ -26,13 +26,14 @@ package com.calimero.mero.api.models
 import com.calimero.mero.api.models.DeploymentRecordAppsValue
 import com.calimero.mero.api.models.DeploymentRecordTransfer
 import com.calimero.mero.api.models.DeploymentRecordTransferred
+import com.calimero.mero.api.models.DeploymentSignUp
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * A deployment as the directory records it: the release it offers by app name (`addedAt` Unix seconds), who created it and when (Unix seconds).
+ * A deployment as the directory records it: the release it offers by app name (`addedAt` Unix seconds), who created it and when (Unix seconds), and its sign-up setting once its managers set one (`signUp`).
  *
  * @param id 
  * @param name 
@@ -42,6 +43,7 @@ import kotlinx.serialization.Contextual
  * @param createdAt 
  * @param transfer 
  * @param transferred 
+ * @param signUp 
  */
 @Serializable
 
@@ -69,7 +71,10 @@ data class DeploymentRecord (
     val transfer: DeploymentRecordTransfer? = null,
 
     @SerialName(value = "transferred")
-    val transferred: DeploymentRecordTransferred? = null
+    val transferred: DeploymentRecordTransferred? = null,
+
+    @SerialName(value = "signUp")
+    val signUp: DeploymentSignUp? = null
 
 ) {
 

@@ -1546,11 +1546,13 @@ impl Auth<'_> {
         name: Option<&str>,
         origin: Option<&str>,
         invite: Option<&str>,
+        deployment: Option<&str>,
     ) -> Result<PasskeyChallenge> {
         let mut fields = Map::new();
         route::put_some(&mut fields, "name", name)?;
         route::put_some(&mut fields, "origin", origin)?;
         route::put_some(&mut fields, "invite", invite)?;
+        route::put_some(&mut fields, "deployment", deployment)?;
         let body = Value::Object(fields);
         let req = Request::new(Method::POST, "auth/passkey/register/begin").json(body);
         route::json(self.client.transport(), req, None, None, false).await
@@ -1566,6 +1568,7 @@ impl Auth<'_> {
         challenge_id: &str,
         registration: Registration,
         invite: Option<&str>,
+        deployment: Option<&str>,
         holder_key: Option<&str>,
         passkey: Option<&mut dyn Passkey>,
     ) -> Result<Session> {
@@ -1573,6 +1576,7 @@ impl Auth<'_> {
         route::put(&mut fields, "challengeId", &challenge_id)?;
         route::put(&mut fields, "registration", &registration)?;
         route::put_some(&mut fields, "invite", invite)?;
+        route::put_some(&mut fields, "deployment", deployment)?;
         route::put_some(&mut fields, "holderKey", holder_key)?;
         let body = Value::Object(fields);
         let req = Request::new(Method::POST, "auth/passkey/register/finish").json(body);
@@ -1973,6 +1977,32 @@ impl Deployments<'_> {
         route::put_some(&mut fields, "operatorProof", operator_proof)?;
         let body = Value::Object(fields);
         let req = Request::new(Method::POST, "sign-up").json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
+    /// Set who may sign up through a deployment.
+    ///
+    /// `PUT /deployments/{id}/sign-up` (`deployment_sign_up_setting_set`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn sign_up_setting_set(
+        self,
+        id: &str,
+        policy: DeploymentSignUpPolicy,
+        per_minute: Option<u64>,
+        total: Option<u64>,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<DeploymentSignUpSet> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "policy", &policy)?;
+        route::put_some(&mut fields, "perMinute", per_minute)?;
+        route::put_some(&mut fields, "total", total)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::PUT,
+            format!("deployments/{}/sign-up", route::segment(id)),
+        )
+        .json(body);
         route::json(self.client.transport(), req, passkey, None, false).await
     }
 

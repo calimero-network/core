@@ -719,7 +719,7 @@ public protocol APIProtocol: Sendable {
     func loginFinish(_ input: Operations.LoginFinish.Input) async throws -> Operations.LoginFinish.Output
     /// Start a sign-up
     ///
-    /// Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up; `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+    /// Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `deployment` the deployment the person signs up through (a frontend on its host names it), whose sign-up setting is judged too: `403 SIGN_UP_REFUSED` for one that takes no new accounts or does not exist, `403 ADMISSION_REQUIRED` for a gated one, `429 QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
     ///
     /// **Who:** anyone.
     ///
@@ -728,7 +728,7 @@ public protocol APIProtocol: Sendable {
     func registerBegin(_ input: Operations.RegisterBegin.Input) async throws -> Operations.RegisterBegin.Output
     /// Finish a sign-up
     ///
-    /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
+    /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates, the `deployment` it is created through among it; the retry with `confirm` (and the same `invite` and `deployment`: `400 WRONG_DEPLOYMENT` for another) opens a session, and redeems `invite` for the new account. The deployment's sign-up setting is judged on both halves, as on `register/begin`, and again where the account applies, which records the deployment. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
     ///
     /// **Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -993,6 +993,15 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `DELETE /deployments/{id}/secrets/{name}`.
     /// - Remark: Generated from `#/paths//deployments/{id}/secrets/{name}/delete(deployment_secret_clear)`.
     func deploymentSecretClear(_ input: Operations.DeploymentSecretClear.Input) async throws -> Operations.DeploymentSecretClear.Output
+    /// Set who may sign up through a deployment
+    ///
+    /// A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the whole setting): its policy (`open`, `gated` or `none`), the accounts a minute it takes on each node (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where each sign-up through it applies (`register/begin { deployment }`), so a leader cannot let anyone else in; the accounts made through it so far still count against a new total. `400 REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `PUT /deployments/{id}/sign-up`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/sign-up/put(deployment_sign_up_setting_set)`.
+    func deploymentSignUpSettingSet(_ input: Operations.DeploymentSignUpSettingSet.Input) async throws -> Operations.DeploymentSignUpSettingSet.Output
     /// Offer a deployment to another owner
     ///
     /// The deployment's owner account, or an owner or admin of its organization (managing it, `MANAGE_PACKAGE`, is not enough: `403`), offers it to `to`, another account or organization, with a step-up over `deployment:{id} / __offer_deployment / { to }`. It changes hands only when a manager of `to` accepts within 7 days. One offer waits at a time: `409 TRANSFER_PENDING` until it is cancelled or lapses. `400 SAME_OWNER` for its own owner, `404` for an unknown receiver.
@@ -3066,7 +3075,7 @@ extension APIProtocol {
     }
     /// Start a sign-up
     ///
-    /// Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up; `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+    /// Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `deployment` the deployment the person signs up through (a frontend on its host names it), whose sign-up setting is judged too: `403 SIGN_UP_REFUSED` for one that takes no new accounts or does not exist, `403 ADMISSION_REQUIRED` for a gated one, `429 QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
     ///
     /// **Who:** anyone.
     ///
@@ -3083,7 +3092,7 @@ extension APIProtocol {
     }
     /// Finish a sign-up
     ///
-    /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
+    /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates, the `deployment` it is created through among it; the retry with `confirm` (and the same `invite` and `deployment`: `400 WRONG_DEPLOYMENT` for another) opens a session, and redeems `invite` for the new account. The deployment's sign-up setting is judged on both halves, as on `register/begin`, and again where the account applies, which records the deployment. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
     ///
     /// **Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -3597,6 +3606,25 @@ extension APIProtocol {
         body: Operations.DeploymentSecretClear.Input.Body? = nil
     ) async throws -> Operations.DeploymentSecretClear.Output {
         try await deploymentSecretClear(Operations.DeploymentSecretClear.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Set who may sign up through a deployment
+    ///
+    /// A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the whole setting): its policy (`open`, `gated` or `none`), the accounts a minute it takes on each node (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where each sign-up through it applies (`register/begin { deployment }`), so a leader cannot let anyone else in; the accounts made through it so far still count against a new total. `400 REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `PUT /deployments/{id}/sign-up`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/sign-up/put(deployment_sign_up_setting_set)`.
+    public func deploymentSignUpSettingSet(
+        path: Operations.DeploymentSignUpSettingSet.Input.Path,
+        headers: Operations.DeploymentSignUpSettingSet.Input.Headers = .init(),
+        body: Operations.DeploymentSignUpSettingSet.Input.Body
+    ) async throws -> Operations.DeploymentSignUpSettingSet.Output {
+        try await deploymentSignUpSettingSet(Operations.DeploymentSignUpSettingSet.Input(
             path: path,
             headers: headers,
             body: body
@@ -5268,6 +5296,68 @@ public enum Components {
                 )
                 try decoder.ensureNoAdditionalProperties(knownKeys: [
                     "value",
+                    "confirm"
+                ])
+            }
+        }
+        /// The request body of `PUT /deployments/{id}/sign-up`: `perMinute` and `total` are their defaults (10 and 10,000) when left out.
+        ///
+        /// - Remark: Generated from `#/components/schemas/DeploymentSignUpBody`.
+        public struct DeploymentSignUpBody: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/DeploymentSignUpBody/policy`.
+            public var policy: Components.Schemas.DeploymentSignUpPolicy
+            /// - Remark: Generated from `#/components/schemas/DeploymentSignUpBody/perMinute`.
+            public var perMinute: Swift.Int64?
+            /// - Remark: Generated from `#/components/schemas/DeploymentSignUpBody/total`.
+            public var total: Swift.Int64?
+            /// - Remark: Generated from `#/components/schemas/DeploymentSignUpBody/confirm`.
+            public var confirm: Components.Schemas.Confirm?
+            /// Creates a new `DeploymentSignUpBody`.
+            ///
+            /// - Parameters:
+            ///   - policy:
+            ///   - perMinute:
+            ///   - total:
+            ///   - confirm:
+            public init(
+                policy: Components.Schemas.DeploymentSignUpPolicy,
+                perMinute: Swift.Int64? = nil,
+                total: Swift.Int64? = nil,
+                confirm: Components.Schemas.Confirm? = nil
+            ) {
+                self.policy = policy
+                self.perMinute = perMinute
+                self.total = total
+                self.confirm = confirm
+            }
+            public enum CodingKeys: String, CodingKey {
+                case policy
+                case perMinute
+                case total
+                case confirm
+            }
+            public init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.policy = try container.decode(
+                    Components.Schemas.DeploymentSignUpPolicy.self,
+                    forKey: .policy
+                )
+                self.perMinute = try container.decodeIfPresent(
+                    Swift.Int64.self,
+                    forKey: .perMinute
+                )
+                self.total = try container.decodeIfPresent(
+                    Swift.Int64.self,
+                    forKey: .total
+                )
+                self.confirm = try container.decodeIfPresent(
+                    Components.Schemas.Confirm.self,
+                    forKey: .confirm
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "policy",
+                    "perMinute",
+                    "total",
                     "confirm"
                 ])
             }
@@ -9596,6 +9686,8 @@ public enum Components {
             public var signUpInvites: Swift.Bool
             /// - Remark: Generated from `#/components/schemas/SignUpPublic/inviteRequired`.
             public var inviteRequired: Swift.Bool
+            /// - Remark: Generated from `#/components/schemas/SignUpPublic/deploymentRequired`.
+            public var deploymentRequired: Swift.Bool?
             /// - Remark: Generated from `#/components/schemas/SignUpPublic/cluster`.
             public var cluster: Swift.String
             /// - Remark: Generated from `#/components/schemas/SignUpPublic/passkeyTag`.
@@ -9607,6 +9699,7 @@ public enum Components {
             ///   - orgInvites:
             ///   - signUpInvites:
             ///   - inviteRequired:
+            ///   - deploymentRequired:
             ///   - cluster:
             ///   - passkeyTag:
             public init(
@@ -9614,6 +9707,7 @@ public enum Components {
                 orgInvites: Swift.Bool,
                 signUpInvites: Swift.Bool,
                 inviteRequired: Swift.Bool,
+                deploymentRequired: Swift.Bool? = nil,
                 cluster: Swift.String,
                 passkeyTag: Swift.String
             ) {
@@ -9621,6 +9715,7 @@ public enum Components {
                 self.orgInvites = orgInvites
                 self.signUpInvites = signUpInvites
                 self.inviteRequired = inviteRequired
+                self.deploymentRequired = deploymentRequired
                 self.cluster = cluster
                 self.passkeyTag = passkeyTag
             }
@@ -9629,6 +9724,7 @@ public enum Components {
                 case orgInvites
                 case signUpInvites
                 case inviteRequired
+                case deploymentRequired
                 case cluster
                 case passkeyTag
             }
@@ -11238,7 +11334,7 @@ public enum Components {
                 case quotas
             }
         }
-        /// `GET /deployments/{id}`, public: its name, whose it is, and what it offers.
+        /// `GET /deployments/{id}`, public: its name, whose it is, what it offers, and who may sign up through it.
         ///
         /// - Remark: Generated from `#/components/schemas/PublicDeployment`.
         public struct PublicDeployment: Codable, Hashable, Sendable {
@@ -11252,6 +11348,8 @@ public enum Components {
             public var owner: Components.Schemas.DeploymentOwner
             /// - Remark: Generated from `#/components/schemas/PublicDeployment/apps`.
             public var apps: [Components.Schemas.PublicDeploymentApp]
+            /// - Remark: Generated from `#/components/schemas/PublicDeployment/signUp`.
+            public var signUp: Components.Schemas.DeploymentSignUpPolicy
             /// Creates a new `PublicDeployment`.
             ///
             /// - Parameters:
@@ -11260,18 +11358,21 @@ public enum Components {
             ///   - name:
             ///   - owner:
             ///   - apps:
+            ///   - signUp:
             public init(
                 id: Swift.String,
                 host: Swift.String? = nil,
                 name: Swift.String,
                 owner: Components.Schemas.DeploymentOwner,
-                apps: [Components.Schemas.PublicDeploymentApp]
+                apps: [Components.Schemas.PublicDeploymentApp],
+                signUp: Components.Schemas.DeploymentSignUpPolicy
             ) {
                 self.id = id
                 self.host = host
                 self.name = name
                 self.owner = owner
                 self.apps = apps
+                self.signUp = signUp
             }
             public enum CodingKeys: String, CodingKey {
                 case id
@@ -11279,6 +11380,7 @@ public enum Components {
                 case name
                 case owner
                 case apps
+                case signUp
             }
         }
         /// What `BindPublisher` answers: the key's binding generation now.
@@ -12572,13 +12674,78 @@ public enum Components {
                 }
             }
         }
-        /// The cluster's sign-up policy.
+        /// The cluster's sign-up policy. `deployments`: a sign-up through a deployment whose own setting admits it, or with an invite.
         ///
         /// - Remark: Generated from `#/components/schemas/SignUp`.
         @frozen public enum SignUp: String, Codable, Hashable, Sendable, CaseIterable {
             case open = "open"
+            case deployments = "deployments"
             case invite = "invite"
             case closed = "closed"
+        }
+        /// Who may sign up through a deployment: `open` anyone, within its allowance and total; `gated` someone its gate admitted first (until admissions are taken, no one: `403 ADMISSION_REQUIRED`); `none` no one, existing accounts only.
+        ///
+        /// - Remark: Generated from `#/components/schemas/DeploymentSignUpPolicy`.
+        @frozen public enum DeploymentSignUpPolicy: String, Codable, Hashable, Sendable, CaseIterable {
+            case open = "open"
+            case gated = "gated"
+            case none = "none"
+        }
+        /// A deployment's sign-up setting: its policy, the accounts a minute it takes on each node (`perMinute`, the log admits that many times the cluster's replica nodes in a minute) and the accounts it takes in all (`total`). A deployment that never set one has the defaults: `open`, 10 a minute, 10,000 in all.
+        ///
+        /// - Remark: Generated from `#/components/schemas/DeploymentSignUp`.
+        public struct DeploymentSignUp: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/DeploymentSignUp/policy`.
+            public var policy: Components.Schemas.DeploymentSignUpPolicy
+            /// - Remark: Generated from `#/components/schemas/DeploymentSignUp/perMinute`.
+            public var perMinute: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/DeploymentSignUp/total`.
+            public var total: Swift.Int64
+            /// Creates a new `DeploymentSignUp`.
+            ///
+            /// - Parameters:
+            ///   - policy:
+            ///   - perMinute:
+            ///   - total:
+            public init(
+                policy: Components.Schemas.DeploymentSignUpPolicy,
+                perMinute: Swift.Int64,
+                total: Swift.Int64
+            ) {
+                self.policy = policy
+                self.perMinute = perMinute
+                self.total = total
+            }
+            public enum CodingKeys: String, CodingKey {
+                case policy
+                case perMinute
+                case total
+            }
+        }
+        /// What `SetDeploymentSignUp` answers: the setting now in force.
+        ///
+        /// - Remark: Generated from `#/components/schemas/DeploymentSignUpSet`.
+        public struct DeploymentSignUpSet: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/DeploymentSignUpSet/deployment`.
+            public var deployment: Swift.String
+            /// - Remark: Generated from `#/components/schemas/DeploymentSignUpSet/signUp`.
+            public var signUp: Components.Schemas.DeploymentSignUp
+            /// Creates a new `DeploymentSignUpSet`.
+            ///
+            /// - Parameters:
+            ///   - deployment:
+            ///   - signUp:
+            public init(
+                deployment: Swift.String,
+                signUp: Components.Schemas.DeploymentSignUp
+            ) {
+                self.deployment = deployment
+                self.signUp = signUp
+            }
+            public enum CodingKeys: String, CodingKey {
+                case deployment
+                case signUp
+            }
         }
         /// A mero-tee release.
         ///
@@ -14835,7 +15002,7 @@ public enum Components {
                 case app
             }
         }
-        /// The sign-up policy and what it implies: whether organization invites and cluster sign-up invites admit a new account, and whether one is required.
+        /// The sign-up policy and what it implies: whether organization invites and cluster sign-up invites admit a new account, and whether one is required. `deploymentRequired` (`deployments` only, left out otherwise): a sign-up names a deployment whose sign-up setting admits it (`register/begin { deployment }`), or carries an invite.
         ///
         /// - Remark: Generated from `#/components/schemas/SignUpState`.
         public struct SignUpState: Codable, Hashable, Sendable {
@@ -14847,6 +15014,8 @@ public enum Components {
             public var signUpInvites: Swift.Bool
             /// - Remark: Generated from `#/components/schemas/SignUpState/inviteRequired`.
             public var inviteRequired: Swift.Bool
+            /// - Remark: Generated from `#/components/schemas/SignUpState/deploymentRequired`.
+            public var deploymentRequired: Swift.Bool?
             /// Creates a new `SignUpState`.
             ///
             /// - Parameters:
@@ -14854,22 +15023,26 @@ public enum Components {
             ///   - orgInvites:
             ///   - signUpInvites:
             ///   - inviteRequired:
+            ///   - deploymentRequired:
             public init(
                 policy: Components.Schemas.SignUp,
                 orgInvites: Swift.Bool,
                 signUpInvites: Swift.Bool,
-                inviteRequired: Swift.Bool
+                inviteRequired: Swift.Bool,
+                deploymentRequired: Swift.Bool? = nil
             ) {
                 self.policy = policy
                 self.orgInvites = orgInvites
                 self.signUpInvites = signUpInvites
                 self.inviteRequired = inviteRequired
+                self.deploymentRequired = deploymentRequired
             }
             public enum CodingKeys: String, CodingKey {
                 case policy
                 case orgInvites
                 case signUpInvites
                 case inviteRequired
+                case deploymentRequired
             }
         }
         /// The mero-tee releases the scope approves now, after the change.
@@ -16899,7 +17072,7 @@ public enum Components {
                 case member
             }
         }
-        /// A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`.
+        /// A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`. `signUp`: who may sign up through it (the defaults when it set none), and `signedUp` the accounts made through it so far, which its total counts.
         ///
         /// - Remark: Generated from `#/components/schemas/Deployment`.
         public struct Deployment: Codable, Hashable, Sendable {
@@ -16979,6 +17152,10 @@ public enum Components {
             }
             /// - Remark: Generated from `#/components/schemas/Deployment/transferred`.
             public var transferred: Components.Schemas.Deployment.TransferredPayload?
+            /// - Remark: Generated from `#/components/schemas/Deployment/signUp`.
+            public var signUp: Components.Schemas.DeploymentSignUp
+            /// - Remark: Generated from `#/components/schemas/Deployment/signedUp`.
+            public var signedUp: Swift.Int64
             /// Creates a new `Deployment`.
             ///
             /// - Parameters:
@@ -16991,6 +17168,8 @@ public enum Components {
             ///   - createdAt:
             ///   - transfer:
             ///   - transferred:
+            ///   - signUp:
+            ///   - signedUp:
             public init(
                 id: Swift.String,
                 host: Swift.String? = nil,
@@ -17000,7 +17179,9 @@ public enum Components {
                 createdBy: Swift.String,
                 createdAt: Swift.String,
                 transfer: Components.Schemas.Deployment.TransferPayload? = nil,
-                transferred: Components.Schemas.Deployment.TransferredPayload? = nil
+                transferred: Components.Schemas.Deployment.TransferredPayload? = nil,
+                signUp: Components.Schemas.DeploymentSignUp,
+                signedUp: Swift.Int64
             ) {
                 self.id = id
                 self.host = host
@@ -17011,6 +17192,8 @@ public enum Components {
                 self.createdAt = createdAt
                 self.transfer = transfer
                 self.transferred = transferred
+                self.signUp = signUp
+                self.signedUp = signedUp
             }
             public enum CodingKeys: String, CodingKey {
                 case id
@@ -17022,6 +17205,8 @@ public enum Components {
                 case createdAt
                 case transfer
                 case transferred
+                case signUp
+                case signedUp
             }
         }
         /// The deployment an instance comes from, as its customers are shown it: names are not unique, so always with its id and its owner's kind and name (`null` once the owner is gone); once it changed hands, whom it came from and when (`transferred`, RFC 3339).
@@ -17836,7 +18021,7 @@ public enum Components {
                 case latestBlocked
             }
         }
-        /// A deployment as the directory records it: the release it offers by app name (`addedAt` Unix seconds), who created it and when (Unix seconds).
+        /// A deployment as the directory records it: the release it offers by app name (`addedAt` Unix seconds), who created it and when (Unix seconds), and its sign-up setting once its managers set one (`signUp`).
         ///
         /// - Remark: Generated from `#/components/schemas/DeploymentRecord`.
         public struct DeploymentRecord: Codable, Hashable, Sendable {
@@ -17961,6 +18146,8 @@ public enum Components {
             }
             /// - Remark: Generated from `#/components/schemas/DeploymentRecord/transferred`.
             public var transferred: Components.Schemas.DeploymentRecord.TransferredPayload?
+            /// - Remark: Generated from `#/components/schemas/DeploymentRecord/signUp`.
+            public var signUp: Components.Schemas.DeploymentSignUp?
             /// Creates a new `DeploymentRecord`.
             ///
             /// - Parameters:
@@ -17972,6 +18159,7 @@ public enum Components {
             ///   - createdAt:
             ///   - transfer:
             ///   - transferred:
+            ///   - signUp:
             public init(
                 id: Swift.String,
                 name: Swift.String,
@@ -17980,7 +18168,8 @@ public enum Components {
                 createdBy: Swift.String,
                 createdAt: Swift.Int64,
                 transfer: Components.Schemas.DeploymentRecord.TransferPayload? = nil,
-                transferred: Components.Schemas.DeploymentRecord.TransferredPayload? = nil
+                transferred: Components.Schemas.DeploymentRecord.TransferredPayload? = nil,
+                signUp: Components.Schemas.DeploymentSignUp? = nil
             ) {
                 self.id = id
                 self.name = name
@@ -17990,6 +18179,7 @@ public enum Components {
                 self.createdAt = createdAt
                 self.transfer = transfer
                 self.transferred = transferred
+                self.signUp = signUp
             }
             public enum CodingKeys: String, CodingKey {
                 case id
@@ -18000,6 +18190,7 @@ public enum Components {
                 case createdAt
                 case transfer
                 case transferred
+                case signUp
             }
         }
         /// A grant to install where deployments are granted: until when (Unix seconds; absent: it does not end), when and by whom it was granted.
@@ -33298,7 +33489,7 @@ public enum Operations {
     }
     /// Start a sign-up
     ///
-    /// Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up; `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+    /// Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `deployment` the deployment the person signs up through (a frontend on its host names it), whose sign-up setting is judged too: `403 SIGN_UP_REFUSED` for one that takes no new accounts or does not exist, `403 ADMISSION_REQUIRED` for a gated one, `429 QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
     ///
     /// **Who:** anyone.
     ///
@@ -33329,25 +33520,31 @@ public enum Operations {
                     public var origin: Swift.String?
                     /// - Remark: Generated from `#/paths/auth/passkey/register/begin/POST/requestBody/json/invite`.
                     public var invite: Swift.String?
+                    /// - Remark: Generated from `#/paths/auth/passkey/register/begin/POST/requestBody/json/deployment`.
+                    public var deployment: Swift.String?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
                     ///   - name:
                     ///   - origin:
                     ///   - invite:
+                    ///   - deployment:
                     public init(
                         name: Swift.String? = nil,
                         origin: Swift.String? = nil,
-                        invite: Swift.String? = nil
+                        invite: Swift.String? = nil,
+                        deployment: Swift.String? = nil
                     ) {
                         self.name = name
                         self.origin = origin
                         self.invite = invite
+                        self.deployment = deployment
                     }
                     public enum CodingKeys: String, CodingKey {
                         case name
                         case origin
                         case invite
+                        case deployment
                     }
                 }
                 /// - Remark: Generated from `#/paths/auth/passkey/register/begin/POST/requestBody/content/application\/json`.
@@ -33452,7 +33649,7 @@ public enum Operations {
     }
     /// Finish a sign-up
     ///
-    /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
+    /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates, the `deployment` it is created through among it; the retry with `confirm` (and the same `invite` and `deployment`: `400 WRONG_DEPLOYMENT` for another) opens a session, and redeems `invite` for the new account. The deployment's sign-up setting is judged on both halves, as on `register/begin`, and again where the account applies, which records the deployment. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
     ///
     /// **Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -33483,6 +33680,8 @@ public enum Operations {
                     public var registration: Components.Schemas.Registration
                     /// - Remark: Generated from `#/paths/auth/passkey/register/finish/POST/requestBody/json/invite`.
                     public var invite: Swift.String?
+                    /// - Remark: Generated from `#/paths/auth/passkey/register/finish/POST/requestBody/json/deployment`.
+                    public var deployment: Swift.String?
                     /// - Remark: Generated from `#/paths/auth/passkey/register/finish/POST/requestBody/json/confirm`.
                     public var confirm: Components.Schemas.Confirm?
                     /// - Remark: Generated from `#/paths/auth/passkey/register/finish/POST/requestBody/json/holderKey`.
@@ -33493,18 +33692,21 @@ public enum Operations {
                     ///   - challengeId:
                     ///   - registration:
                     ///   - invite:
+                    ///   - deployment:
                     ///   - confirm:
                     ///   - holderKey:
                     public init(
                         challengeId: Swift.String,
                         registration: Components.Schemas.Registration,
                         invite: Swift.String? = nil,
+                        deployment: Swift.String? = nil,
                         confirm: Components.Schemas.Confirm? = nil,
                         holderKey: Swift.String? = nil
                     ) {
                         self.challengeId = challengeId
                         self.registration = registration
                         self.invite = invite
+                        self.deployment = deployment
                         self.confirm = confirm
                         self.holderKey = holderKey
                     }
@@ -33512,6 +33714,7 @@ public enum Operations {
                         case challengeId
                         case registration
                         case invite
+                        case deployment
                         case confirm
                         case holderKey
                     }
@@ -37915,6 +38118,147 @@ public enum Operations {
             /// - Throws: An error if `self` is not `.ok`.
             /// - SeeAlso: `.ok`.
             public var ok: Operations.DeploymentSecretClear.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Set who may sign up through a deployment
+    ///
+    /// A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the whole setting): its policy (`open`, `gated` or `none`), the accounts a minute it takes on each node (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where each sign-up through it applies (`register/begin { deployment }`), so a leader cannot let anyone else in; the accounts made through it so far still count against a new total. `400 REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `PUT /deployments/{id}/sign-up`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/sign-up/put(deployment_sign_up_setting_set)`.
+    public enum DeploymentSignUpSettingSet {
+        public static let id: Swift.String = "deployment_sign_up_setting_set"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/deployments/{id}/sign-up/PUT/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/deployments/{id}/sign-up/PUT/path/id`.
+                public var id: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - id:
+                public init(id: Swift.String) {
+                    self.id = id
+                }
+            }
+            public var path: Operations.DeploymentSignUpSettingSet.Input.Path
+            /// - Remark: Generated from `#/paths/deployments/{id}/sign-up/PUT/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.DeploymentSignUpSettingSet.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.DeploymentSignUpSettingSet.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.DeploymentSignUpSettingSet.Input.Headers
+            /// - Remark: Generated from `#/paths/deployments/{id}/sign-up/PUT/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/deployments/{id}/sign-up/PUT/requestBody/content/application\/json`.
+                case json(Components.Schemas.DeploymentSignUpBody)
+            }
+            public var body: Operations.DeploymentSignUpSettingSet.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.DeploymentSignUpSettingSet.Input.Path,
+                headers: Operations.DeploymentSignUpSettingSet.Input.Headers = .init(),
+                body: Operations.DeploymentSignUpSettingSet.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/deployments/{id}/sign-up/PUT/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/deployments/{id}/sign-up/PUT/responses/200/content/application\/json`.
+                    case json(Components.Schemas.DeploymentSignUpSet)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.DeploymentSignUpSet {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.DeploymentSignUpSettingSet.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.DeploymentSignUpSettingSet.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//deployments/{id}/sign-up/put(deployment_sign_up_setting_set)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.DeploymentSignUpSettingSet.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.DeploymentSignUpSettingSet.Output.Ok {
                 get throws {
                     switch self {
                     case let .ok(response):

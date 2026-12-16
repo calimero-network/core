@@ -70,6 +70,11 @@ pub enum Feature {
     /// A deployment's instances count against its owner's per-payer quotas, each customer capped
     /// at its own limit inside the pool, seeded at the crossing with the sum (`quota_payer`). An apply rule.
     DeploymentQuotaPayer,
+    /// Sign-up through a deployment: the cluster's `deployments` sign-up policy
+    /// (`SetSignUp`), a deployment's sign-up setting (`SetDeploymentSignUp`) and the
+    /// deployment a `CreateAccount`'s account came through (`Account::deployment`), judged
+    /// where it applies. An older node would apply such an account as one that names none.
+    DeploymentSignUp,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -88,6 +93,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::LineageMove,
     Feature::DeclaredXcalls,
     Feature::DeploymentQuotaPayer,
+    Feature::DeploymentSignUp,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -112,6 +118,7 @@ impl Feature {
             Self::LineageMove => "lineageMove",
             Self::DeclaredXcalls => "declaredXcalls",
             Self::DeploymentQuotaPayer => "deploymentQuotaPayer",
+            Self::DeploymentSignUp => "deploymentSignUp",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -132,7 +139,7 @@ impl Feature {
             // Above 1.0.1, which rc.45 and rc.46 already advertise.
             Self::PackageHandover | Self::LineageMove => "1.0.2",
             Self::DeclaredXcalls => "1.0.2",
-            Self::DeploymentQuotaPayer => "1.0.2",
+            Self::DeploymentQuotaPayer | Self::DeploymentSignUp => "1.0.2",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -391,6 +398,14 @@ impl SystemCmd {
             {
                 vec![Feature::DeclaredXcalls]
             }
+            Self::SetSignUp {
+                policy: calimero_primitives::governance::SignUp::Deployments,
+                ..
+            }
+            | Self::SetDeploymentSignUp { .. } => vec![Feature::DeploymentSignUp],
+            Self::CreateAccount { account, .. } if account.deployment.is_some() => {
+                vec![Feature::DeploymentSignUp]
+            }
             _ => Vec::new(),
         }
     }
@@ -497,6 +512,53 @@ mod tests {
         assert_eq!(install(with).features(), vec![Feature::DeclaredXcalls]);
         assert!(install(without).features().is_empty());
         assert!(install(json!({})).features().is_empty());
+    }
+
+    /// Sign-up through a deployment is an entry an older node applies as a sign-up through
+    /// none (the account's deployment dropped), a policy it cannot read, or a command it does
+    /// not know: each is refused `409 FEATURE_NOT_ACTIVE` below the version that brings it,
+    /// and a sign-up through no deployment, or another policy, needs nothing.
+    #[test]
+    fn sign_up_through_a_deployment_needs_its_cluster_version() {
+        use calimero_primitives::governance::SignUp;
+        let account = |deployment: Option<&str>| SystemCmd::CreateAccount {
+            account: serde_json::from_value(json!({
+                "accountId": "a", "name": "a", "createdAt": 0, "passkeys": [],
+                "deployment": deployment,
+            }))
+            .unwrap(),
+            invite: None,
+            refresh: None,
+            consent: Value::Null,
+            at: 0,
+        };
+        let policy = |policy| SystemCmd::SetSignUp {
+            policy,
+            actor: "operator".into(),
+            proof: None,
+            consent: None,
+        };
+        let setting = SystemCmd::SetDeploymentSignUp {
+            deployment: "d".into(),
+            sign_up: crate::system::DeploymentSignUp::default(),
+            actor: "alice".into(),
+            consent: Value::Null,
+            standings: Vec::new(),
+        };
+        let gated = [account(Some("d")), policy(SignUp::Deployments), setting];
+        for cmd in &gated {
+            assert_eq!(cmd.features(), vec![Feature::DeploymentSignUp], "{cmd:?}");
+            let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
+            assert_eq!(refused.details()["feature"], "deploymentSignUp");
+            assert!(matches!(
+                admit(Some(NEWEST_SHIPPED), Some(NEWEST_SHIPPED), &cmd.features()),
+                Admission::Refused(_)
+            ));
+            assert!(check(Some(supported()), &cmd.features()).is_ok());
+        }
+        assert!(account(None).features().is_empty());
+        assert!(policy(SignUp::Invite).features().is_empty());
+        assert!(policy(SignUp::Open).features().is_empty());
     }
 
     /// A later feature's entry is proposed only after the version that brings it

@@ -97,6 +97,11 @@ pub(super) struct RegisterBegin {
     /// carries it again.
     #[serde(default)]
     invite: Option<String>,
+    /// The deployment the person signs up through (a frontend on a deployment's host names
+    /// it): its sign-up setting is judged here, before the passkey ceremony, and again where
+    /// the account applies. The finish carries it again.
+    #[serde(default)]
+    deployment: Option<String>,
 }
 
 /// What a sign-in begins with: the page's origin, when it is a registered
@@ -155,11 +160,44 @@ async fn begin_rp_id(node: &Node, origin: Option<&str>) -> Result<String, ApiErr
 /// [`super::SignUpLimit`]), before a challenge is made or spent. A refusal is
 /// judged again on fresh state, so a replica behind a policy change or a new
 /// invite does not refuse what the log would take; `apply` decides in the end.
-async fn refuse_sign_up(node: &Node, invite: Option<&str>) -> Result<(), ApiError> {
+/// A sign-up through `deployment` is judged by that deployment's setting too
+/// ([`SystemState::admits_through`]), once the cluster version brings it
+/// (`409 FEATURE_NOT_ACTIVE` before).
+async fn refuse_sign_up(
+    node: &Node,
+    invite: Option<&str>,
+    deployment: Option<&str>,
+) -> Result<(), ApiError> {
+    if deployment.is_some() {
+        node.require_features(&[crate::system::cluster_version::Feature::DeploymentSignUp])
+            .await?;
+    }
+    refuse_by_policy(node, invite, deployment).await?;
+    let Some(deployment) = deployment else {
+        return Ok(());
+    };
+    // On root's state, where deployments and their counts are.
+    let through = |node: &Node| node.sys(|s| s.admits_through(Some(deployment), now_secs()));
+    if through(node).is_ok() {
+        return Ok(());
+    }
+    let _caught_up = node.sys_fresh().await;
+    through(node).map_err(crate::node::rejected)
+}
+
+/// [`refuse_sign_up`] by the cluster's sign-up policy and the node's sign-up rate.
+async fn refuse_by_policy(
+    node: &Node,
+    invite: Option<&str>,
+    deployment: Option<&str>,
+) -> Result<(), ApiError> {
     node.api_limits.sign_ups().check(Instant::now())?;
     let key = invite.map(crate::proof::invite_key);
     let now = now_secs();
-    let judge = |s: &SystemState| s.admits_key(key.as_deref().map(|k| (k, now))).map(|_| ());
+    let judge = |s: &SystemState| {
+        s.admits_key(key.as_deref().map(|k| (k, now)), deployment)
+            .map(|_| ())
+    };
     // An organization invite on its tenant group is judged
     // there, where its uses and expiry are: root knows only that it exists.
     let on_tenant = |node: &Node| {
@@ -242,7 +280,7 @@ async fn register_begin(
     Json(body): Json<RegisterBegin>,
 ) -> ApiResult<Json<PasskeyChallenge>> {
     account_name_fits(&body.name)?;
-    refuse_sign_up(&node, body.invite.as_deref()).await?;
+    refuse_sign_up(&node, body.invite.as_deref(), body.deployment.as_deref()).await?;
     let rp_id = begin_rp_id(&node, body.origin.as_deref()).await?;
     let challenge = random::<32>();
     let user_id = random::<16>();
@@ -297,6 +335,11 @@ pub(super) struct RegisterFinish {
     /// the redemption with the token's key.
     #[serde(default)]
     invite: Option<String>,
+    /// The deployment the account is created through ([`RegisterBegin::deployment`]), sent on
+    /// the first finish, which puts it in the account the new passkey signs, and again on its
+    /// `412` retry.
+    #[serde(default)]
+    deployment: Option<String>,
     /// The retry after `412 CONFIRM_REQUIRED`: the new passkey's assertion
     /// over the account it creates.
     #[serde(default)]
@@ -329,9 +372,15 @@ async fn register_finish(
     }
     // Before a challenge is spent, on both halves: a person refused for a
     // missing or bad invite starts again with one.
-    refuse_sign_up(&node, body.invite.as_deref()).await?;
+    refuse_sign_up(&node, body.invite.as_deref(), body.deployment.as_deref()).await?;
     if let Some(confirm) = body.confirm {
-        return sign_up_confirmed(&node, confirm, body.invite.as_deref()).await;
+        return sign_up_confirmed(
+            &node,
+            confirm,
+            body.invite.as_deref(),
+            body.deployment.as_deref(),
+        )
+        .await;
     }
     let holder = holder_for(body.holder_key)?;
     let Pending::Register {
@@ -367,6 +416,8 @@ async fn register_finish(
         // Set at apply, from the sign-up's time (`CreateAccount::at`).
         passkey_times: std::collections::BTreeMap::new(),
         passkey_sites,
+        // In the account the new passkey signs: no node names another.
+        deployment: body.deployment,
     };
     // A registration carries no signature by the new key (attestation
     // `none`): the new passkey signs the account it creates, and the session
@@ -424,11 +475,13 @@ async fn register_finish(
 
 /// The sign-up's retry: the new passkey's assertion over the account, then
 /// the account and its first session. `invite` (the same token the first
-/// half carried) is redeemed for the account here, signed with its key.
+/// half carried) is redeemed for the account here, signed with its key;
+/// `deployment` is the one the first half put in the account.
 async fn sign_up_confirmed(
     node: &Node,
     confirm: ConfirmBody,
     invite: Option<&str>,
+    deployment: Option<&str>,
 ) -> ApiResult<Json<SessionAnswer>> {
     let Pending::SignUp {
         challenge,
@@ -448,6 +501,13 @@ async fn sign_up_confirmed(
     };
     // The account the log is asked to create, whichever node held its ceremony.
     account_name_fits(&account.name)?;
+    // Judged above by the deployment the retry names: the one the account was made through.
+    if account.deployment.as_deref() != deployment {
+        return Err(ApiError::bad_request(
+            "WRONG_DEPLOYMENT",
+            "confirm the sign-up through the deployment it began with",
+        ));
+    }
     let cred = account
         .passkeys
         .first()

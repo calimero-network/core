@@ -392,9 +392,29 @@ impl Client {
         origin: Option<&str>,
         invite: Option<&str>,
     ) -> Result<Session> {
+        self.sign_up_through(passkey, name, origin, invite, None)
+            .await
+    }
+
+    /// [`Self::sign_up_with`] through `deployment`, whose own sign-up setting admits the new
+    /// account (`GET /deployments/{id}`'s `signUp`); the deployment goes on the begin, the
+    /// finish and its `412` retry, and the account records it.
+    ///
+    /// # Errors
+    /// As [`Self::sign_up`]; `403 SIGN_UP_REFUSED` for a deployment that takes no new
+    /// accounts, `403 ADMISSION_REQUIRED` for a gated one, `429 QUOTA_EXCEEDED` past its
+    /// allowance or its total.
+    pub async fn sign_up_through(
+        &self,
+        passkey: &mut dyn Passkey,
+        name: &str,
+        origin: Option<&str>,
+        invite: Option<&str>,
+        deployment: Option<&str>,
+    ) -> Result<Session> {
         let begin = self
             .auth()
-            .register_begin(Some(name), origin, invite)
+            .register_begin(Some(name), origin, invite, deployment)
             .await?;
         let registration = passkey.create(&begin.options);
         let s = self
@@ -403,6 +423,7 @@ impl Client {
                 &begin.challenge_id,
                 registration,
                 invite,
+                deployment,
                 None,
                 Some(passkey),
             )

@@ -1133,6 +1133,8 @@ fn add_imported_accounts(state: &mut SystemState, incoming: &[&SliceAccount]) {
             aliases: BTreeMap::new(),
             passkey_times: BTreeMap::new(),
             passkey_sites: imported_sites(imported),
+            // A deployment of the cluster it came from names nothing here.
+            deployment: None,
         };
         for credential in &imported.passkeys {
             let _prev = state

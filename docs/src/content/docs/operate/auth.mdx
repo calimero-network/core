@@ -105,11 +105,13 @@ each a device of the account.
 | Policy | Who may create an account |
 | --- | --- |
 | `open` (default) | Anyone who reaches the cluster. |
+| `deployments` | Someone signing up through a deployment whose own sign-up setting admits them (below), or holding an invite as under `invite`. A sign-up through no deployment needs an invite. |
 | `invite` | Someone holding a valid **organization invite** (the new account joins the organization) or a **cluster sign-up invite**. |
 | `closed` | Someone holding a cluster sign-up invite only: the operator's (or owner's) pre-authorization. Organization invites still let existing accounts join. |
 
 Read it before sign-up, without a session: `GET /sign-up` answers
-`{ policy, orgInvites, signUpInvites, inviteRequired }`. The attested
+`{ policy, orgInvites, signUpInvites, inviteRequired }`, and
+`deploymentRequired: true` under `deployments`. The attested
 governance carries it too (`signUp`, left out when `open`), on
 `GET /attestation?purpose=receipts` and `GET /releases`.
 
@@ -130,6 +132,26 @@ invite's redemption with the token's key, as for
 [`/invites/{token}/redeem`](/protocol/organizations/): the log never sees
 the token. With the Rust client: `Client::sign_up_invited(passkey, name,
 Some(token))`.
+
+A frontend on a deployment's host names the deployment the person signs up
+through, on both halves and on the finish's `412` retry, beside the `origin`:
+
+```json
+POST /auth/passkey/register/begin   { "name": "Ada", "origin": "https://...", "deployment": "<id>" }
+POST /auth/passkey/register/finish  { "challengeId": "...", "registration": {...}, "deployment": "<id>" }
+```
+
+The deployment's own sign-up setting is judged on both halves, before any
+passkey is made or challenge spent, and again where the account applies: its
+policy (`open`, `gated` or `none`), the accounts a minute it takes on each node
+(default 10) and in all (default 10,000). An unknown deployment, or one that
+takes no new accounts, is `403 SIGN_UP_REFUSED`; a gated one is
+`403 ADMISSION_REQUIRED`; past its allowance or its total, `429
+QUOTA_EXCEEDED`; below the cluster version that brings it, `409
+FEATURE_NOT_ACTIVE`. The new account records the deployment and works across
+the cluster like any other. A deployment's managers set its setting with
+`PUT /deployments/{id}/sign-up { policy, perMinute?, total? }`
+([Sign-up through a deployment](/protocol/governance/#sign-up-through-a-deployment)).
 
 Who runs sign-up (its policy and its sign-up invites) is the party that runs
 the cluster's deployers: the operator, with its key, until the operator names

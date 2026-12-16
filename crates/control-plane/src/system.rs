@@ -56,9 +56,10 @@ pub use byte_caps::ByteCaps;
 pub use compute::Compute;
 pub use deployments::DeploymentTables;
 pub use deployments::{
-    check_operator_secret, operator_secret_statement, AppOffered, AppWithdrawn, ClusterOwnerNamed,
-    DeployerGranted, DeployerRevoked, DeploymentAccepted, DeploymentDeleted, DeploymentMade,
-    DeploymentOffered, DeploymentSecretCleared, DeploymentSecretSet, DeploymentTransferCancelled,
+    check_deployment_sign_up, check_operator_secret, deployment_sign_up_args,
+    operator_secret_statement, AppOffered, AppWithdrawn, ClusterOwnerNamed, DeployerGranted,
+    DeployerRevoked, DeploymentAccepted, DeploymentDeleted, DeploymentMade, DeploymentOffered,
+    DeploymentSecretCleared, DeploymentSecretSet, DeploymentSignUpSet, DeploymentTransferCancelled,
     GovernanceSet, OperatorSecretCleared, OperatorSecretView, SecretCap, SecretLimits, SecretUse,
     SecretUseNote, BAD_GRANTEE, SECRET_TOTAL,
 };
@@ -103,7 +104,7 @@ pub struct ScopedTeam {
     pub dropped: usize,
 }
 pub use rejection::{Rejection, RejectionKind};
-pub use sign_up::{InviteKeyAnswer, SignUps};
+pub use sign_up::{InviteKeyAnswer, SignUps, ADMISSION_REQUIRED};
 pub use updates::PolicyView;
 
 /// Per-account limits, replicated so every node enforces the same ones at apply.
@@ -1854,6 +1855,75 @@ pub struct Deployment {
     /// Its last hand-over: its customers' next update sheet names the new owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transferred: Option<Transferred>,
+    /// Who may sign up through it, and how many (`SetDeploymentSignUp`). Absent: the
+    /// defaults ([`DeploymentSignUp::default`]), and the record reads and writes as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_up: Option<DeploymentSignUp>,
+}
+
+impl Deployment {
+    /// Its sign-up setting: its own, or the defaults.
+    #[must_use]
+    pub fn sign_up(&self) -> DeploymentSignUp {
+        self.sign_up.clone().unwrap_or_default()
+    }
+}
+
+/// Who may create an account through a deployment ([`DeploymentSignUp::policy`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeploymentSignUpPolicy {
+    /// Anyone, within its allowance and its total.
+    #[default]
+    Open,
+    /// Someone holding an admission from a gate the deployment trusts. Admissions are not
+    /// taken yet, so a gated deployment refuses every sign-up (`403 ADMISSION_REQUIRED`).
+    Gated,
+    /// No one: only accounts that exist already use it.
+    None,
+}
+
+/// A deployment's sign-up setting: who may sign up through it ([`Self::policy`]), how many
+/// a minute on each node ([`Self::per_minute`]) and how many in all ([`Self::total`]).
+/// Judged where `CreateAccount` applies, so a leader cannot let anyone else in.
+///
+/// Spec: [Sign-up through a deployment](https://calimero-network.github.io/core/protocol/governance/#sign-up-through-a-deployment)
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeploymentSignUp {
+    pub policy: DeploymentSignUpPolicy,
+    /// Accounts a minute through it on each node: the log admits this many times the
+    /// cluster's replica nodes in one minute of the sign-ups' own times.
+    pub per_minute: u32,
+    /// Accounts ever made through it.
+    pub total: u64,
+}
+
+impl Default for DeploymentSignUp {
+    fn default() -> Self {
+        Self {
+            policy: DeploymentSignUpPolicy::Open,
+            per_minute: DEFAULT_DEPLOYMENT_SIGN_UPS_PER_MINUTE,
+            total: DEFAULT_DEPLOYMENT_SIGN_UP_TOTAL,
+        }
+    }
+}
+
+/// A deployment's [`DeploymentSignUp::per_minute`] when it sets none.
+pub const DEFAULT_DEPLOYMENT_SIGN_UPS_PER_MINUTE: u32 = 10;
+/// The most [`DeploymentSignUp::per_minute`] a deployment sets.
+pub const MAX_DEPLOYMENT_SIGN_UPS_PER_MINUTE: u32 = 600;
+/// A deployment's [`DeploymentSignUp::total`] when it sets none.
+pub const DEFAULT_DEPLOYMENT_SIGN_UP_TOTAL: u64 = 10_000;
+
+/// The accounts made through one deployment ([`sign_up::SignUps::deployments`]): in all, and
+/// in the minute (Unix seconds / 60) of the last sign-up's time.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeploymentSignUps {
+    pub total: u64,
+    pub minute: u64,
+    pub in_minute: u32,
 }
 
 /// A deployment offered to `to` ([`SystemCmd::OfferDeployment`]), accepted before
@@ -4187,11 +4257,16 @@ impl SystemState {
         Some(shown)
     }
 
-    /// [`Self::admits`] for an invite key presented at `now`.
+    /// [`Self::admits`] for an invite key presented at `now`, by a sign-up through
+    /// `deployment` (`None`: through none).
     ///
     /// # Errors
     /// The refusal ([`RejectionKind::SignUpRefused`]).
-    pub fn admits_key(&self, invite: Option<(&str, u64)>) -> Result<Admission, Rejection> {
+    pub fn admits_key(
+        &self,
+        invite: Option<(&str, u64)>,
+        deployment: Option<&str>,
+    ) -> Result<Admission, Rejection> {
         let admission = match invite {
             None => Admission::Open,
             Some((key, now)) => {
@@ -4227,8 +4302,16 @@ impl SystemState {
         };
         match (self.governance().sign_up, admission) {
             (SignUp::Open, _)
-            | (SignUp::Invite, Admission::OrgInvite | Admission::SignUpInvite)
+            | (
+                SignUp::Invite | SignUp::Deployments,
+                Admission::OrgInvite | Admission::SignUpInvite,
+            )
             | (SignUp::Closed, Admission::SignUpInvite) => Ok(admission),
+            // The deployment's own setting judges it ([`Self::admits_through`]).
+            (SignUp::Deployments, Admission::Open) if deployment.is_some() => Ok(admission),
+            (SignUp::Deployments, Admission::Open) => Err(Rejection::sign_up(
+                "this cluster takes new accounts through a deployment that allows sign-up, or by invite",
+            )),
             (SignUp::Invite, Admission::Open) => {
                 Err(Rejection::sign_up("this cluster takes new accounts by invite only"))
             }
@@ -6400,6 +6483,7 @@ impl SystemCmd {
             | Self::CancelDeploymentTransfer { .. } => Area::Deployments,
             Self::SetDeploymentSecret { .. } => Area::Deployments,
             Self::ClearDeploymentSecret { .. } => Area::Deployments,
+            Self::SetDeploymentSignUp { .. } => Area::Deployments,
             Self::SetOperatorSecret { .. }
             | Self::ClearOperatorSecret { .. }
             | Self::GrantOperatorSecret { .. }
@@ -8127,6 +8211,22 @@ pub enum SystemCmd {
         /// group, whose copy of an organization holds only what `CreateOrg`
         /// wrote, so it judges the actor against these (keyed by their own
         /// `org_id`). Empty: read from this state's own copy
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        standings: Vec<crate::types::Org>,
+    },
+    /// A manager of `deployment` sets who may sign up through it, how many a minute and how
+    /// many in all (`deployment:{id} / __set_sign_up / { signUp }`, the manager's passkey
+    /// `consent`).
+    SetDeploymentSignUp {
+        deployment: String,
+        sign_up: DeploymentSignUp,
+        actor: AccountId,
+        #[serde(default)]
+        consent: Value,
+        /// The actor's standing (`Org::standing_of`) in each organization the
+        /// deployment rules read, read at propose from each organization's own shard, as
+        /// [`SystemCmd::SetDeploymentSecret`]'s
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         standings: Vec<crate::types::Org>,

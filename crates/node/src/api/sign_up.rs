@@ -122,7 +122,8 @@ pub(super) fn sign_up_json(policy: SignUp) -> SignUpState {
         policy,
         org_invites: policy != SignUp::Closed,
         sign_up_invites: true,
-        invite_required: policy != SignUp::Open,
+        invite_required: matches!(policy, SignUp::Invite | SignUp::Closed),
+        deployment_required: policy == SignUp::Deployments,
     }
 }
 
@@ -134,6 +135,10 @@ pub(super) struct SignUpState {
     org_invites: bool,
     sign_up_invites: bool,
     invite_required: bool,
+    /// `deployments`: a sign-up names a deployment whose setting admits it, or carries an
+    /// invite. Left out under every other policy, so their answers read as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    deployment_required: bool,
 }
 
 /// What setting the sign-up policy answers (`#SignUpSet`): the governance the log answered,

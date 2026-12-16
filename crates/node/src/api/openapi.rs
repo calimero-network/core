@@ -714,6 +714,12 @@ fn components() -> Vec<Component> {
         )
         .closed_body(),
         component(
+            "DeploymentSignUpBody",
+            "The request body of `PUT /deployments/{id}/sign-up`: `perMinute` and `total` are their defaults (10 and 10,000) when left out.",
+            "{ policy: #DeploymentSignUpPolicy, perMinute?: uint, total?: uint, confirm?: #Confirm }",
+        )
+        .closed_body(),
+        component(
             "InviteBody",
             "The request body of `POST /orgs/{org}/invites`.",
             "{ role: #OrgRole, teams?: string[], ttlSecs?: uint, uses?: uint, allApps?: bool, capabilities?: uint, confirm?: #Confirm }",
@@ -1411,7 +1417,7 @@ fn components() -> Vec<Component> {
         component(
             "SignUpPublic",
             "`GET /sign-up`: the policy and what it implies, the cluster's name and the tag a sign-in uses to pick the person's passkey for it.",
-            "{ policy: #SignUp, orgInvites: bool, signUpInvites: bool, inviteRequired: bool, cluster: string, passkeyTag: string }",
+            "{ policy: #SignUp, orgInvites: bool, signUpInvites: bool, inviteRequired: bool, deploymentRequired?: bool, cluster: string, passkeyTag: string }",
         )
         .of::<super::sign_up::SignUpPublic>(),
         component(
@@ -1680,8 +1686,8 @@ fn components() -> Vec<Component> {
         .of::<super::orgs::OrgUsage>(),
         component(
             "PublicDeployment",
-            "`GET /deployments/{id}`, public: its name, whose it is, and what it offers.",
-            "{ id: string, host: string | null, name: string, owner: #DeploymentOwner, apps: #PublicDeploymentApp[] }",
+            "`GET /deployments/{id}`, public: its name, whose it is, what it offers, and who may sign up through it.",
+            "{ id: string, host: string | null, name: string, owner: #DeploymentOwner, apps: #PublicDeploymentApp[], signUp: #DeploymentSignUpPolicy }",
         )
         .of::<super::deployments::PublicDeployment>(),
         component(
@@ -1957,9 +1963,27 @@ fn components() -> Vec<Component> {
         .of::<crate::system::Deployer>(),
         component(
             "SignUp",
-            "The cluster's sign-up policy.",
-            r#""open" | "invite" | "closed""#,
+            "The cluster's sign-up policy. `deployments`: a sign-up through a deployment whose own setting admits it, or with an invite.",
+            r#""open" | "deployments" | "invite" | "closed""#,
         ),
+        component(
+            "DeploymentSignUpPolicy",
+            "Who may sign up through a deployment: `open` anyone, within its allowance and total; `gated` someone its gate admitted first (until admissions are taken, no one: `403 ADMISSION_REQUIRED`); `none` no one, existing accounts only.",
+            r#""open" | "gated" | "none""#,
+        )
+        .of::<crate::system::DeploymentSignUpPolicy>(),
+        component(
+            "DeploymentSignUp",
+            "A deployment's sign-up setting: its policy, the accounts a minute it takes on each node (`perMinute`, the log admits that many times the cluster's replica nodes in a minute) and the accounts it takes in all (`total`). A deployment that never set one has the defaults: `open`, 10 a minute, 10,000 in all.",
+            "{ policy: #DeploymentSignUpPolicy, perMinute: uint, total: uint }",
+        )
+        .of::<crate::system::DeploymentSignUp>(),
+        component(
+            "DeploymentSignUpSet",
+            "What `SetDeploymentSignUp` answers: the setting now in force.",
+            "{ deployment: string, signUp: #DeploymentSignUp }",
+        )
+        .of::<crate::system::DeploymentSignUpSet>(),
         component(
             "Page",
             "A page of a list: `next` is the `cursor` of the next page, `null` on the last.",
@@ -2128,8 +2152,8 @@ fn components() -> Vec<Component> {
         .of::<crate::origins::OriginView>(),
         component(
             "SignUpState",
-            "The sign-up policy and what it implies: whether organization invites and cluster sign-up invites admit a new account, and whether one is required.",
-            "{ policy: #SignUp, orgInvites: bool, signUpInvites: bool, inviteRequired: bool }",
+            "The sign-up policy and what it implies: whether organization invites and cluster sign-up invites admit a new account, and whether one is required. `deploymentRequired` (`deployments` only, left out otherwise): a sign-up names a deployment whose sign-up setting admits it (`register/begin { deployment }`), or carries an invite.",
+            "{ policy: #SignUp, orgInvites: bool, signUpInvites: bool, inviteRequired: bool, deploymentRequired?: bool }",
         )
         .of::<super::sign_up::SignUpState>(),
         component(
@@ -2260,8 +2284,8 @@ fn components() -> Vec<Component> {
         .of::<super::orgs::TeamView>(),
         component(
             "Deployment",
-            "A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`.",
-            "{ id: string, host: string | null, name: string, owner: #Deployer, apps: #DeploymentOffer[], createdBy: string, createdAt: string, transfer: { to: #Deployer, offeredBy: string, offeredAt: string, expiresAt: string } | null, transferred: { from: #Deployer, at: string } | null }",
+            "A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`. `signUp`: who may sign up through it (the defaults when it set none), and `signedUp` the accounts made through it so far, which its total counts.",
+            "{ id: string, host: string | null, name: string, owner: #Deployer, apps: #DeploymentOffer[], createdBy: string, createdAt: string, transfer: { to: #Deployer, offeredBy: string, offeredAt: string, expiresAt: string } | null, transferred: { from: #Deployer, at: string } | null, signUp: #DeploymentSignUp, signedUp: uint }",
         )
         .of::<super::deployments::DeploymentView>(),
         component(
@@ -2316,8 +2340,8 @@ fn components() -> Vec<Component> {
         ),
         component(
             "DeploymentRecord",
-            "A deployment as the directory records it: the release it offers by app name (`addedAt` Unix seconds), who created it and when (Unix seconds).",
-            "{ id: string, name: string, owner: #Deployer, apps: { [string]: { package: string, version: string, addedBy: string, addedAt: uint } }, createdBy: string, createdAt: uint, transfer?: { to: #Deployer, offeredBy: string, offeredAt: uint }, transferred?: { from: #Deployer, at: uint } }",
+            "A deployment as the directory records it: the release it offers by app name (`addedAt` Unix seconds), who created it and when (Unix seconds), and its sign-up setting once its managers set one (`signUp`).",
+            "{ id: string, name: string, owner: #Deployer, apps: { [string]: { package: string, version: string, addedBy: string, addedAt: uint } }, createdBy: string, createdAt: uint, transfer?: { to: #Deployer, offeredBy: string, offeredAt: uint }, transferred?: { from: #Deployer, at: uint }, signUp?: #DeploymentSignUp }",
         )
         .of::<crate::system::Deployment>(),
         component(
@@ -2459,16 +2483,16 @@ fn operations() -> Vec<Op> {
             .ok("#SignUpPublic"),
         // ---------------------------------------------------------------- accounts
         post("/auth/passkey/register/begin", "register_begin", Anyone, "Start a sign-up")
-            .about("Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up; `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.")
-            .json::<super::RegisterBegin>("{ name?: string, origin?: string, invite?: string }")
+            .about("Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `deployment` the deployment the person signs up through (a frontend on its host names it), whose sign-up setting is judged too: `403 SIGN_UP_REFUSED` for one that takes no new accounts or does not exist, `403 ADMISSION_REQUIRED` for a gated one, `429 QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.")
+            .json::<super::RegisterBegin>("{ name?: string, origin?: string, invite?: string, deployment?: string }")
             .ok("#PasskeyChallenge")
-            .errors(&[(403, "SIGN_UP_REFUSED"), (429, "RATE_LIMITED")]),
+            .errors(&[(403, "ADMISSION_REQUIRED"), (403, "SIGN_UP_REFUSED"), (409, "FEATURE_NOT_ACTIVE"), (429, "QUOTA_EXCEEDED"), (429, "RATE_LIMITED")]),
         post("/auth/passkey/register/finish", "register_finish", Anyone, "Finish a sign-up")
-            .about("The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.")
-            .json::<super::RegisterFinish>("{ challengeId: string, registration: #Registration, invite?: string, confirm?: #Confirm, holderKey?: string }")
+            .about("The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates, the `deployment` it is created through among it; the retry with `confirm` (and the same `invite` and `deployment`: `400 WRONG_DEPLOYMENT` for another) opens a session, and redeems `invite` for the new account. The deployment's sign-up setting is judged on both halves, as on `register/begin`, and again where the account applies, which records the deployment. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.")
+            .json::<super::RegisterFinish>("{ challengeId: string, registration: #Registration, invite?: string, deployment?: string, confirm?: #Confirm, holderKey?: string }")
             .ok("#Session")
             .step_up_uv_preferred()
-            .errors(&[(400, "BAD_HOLDER_KEY"), (400, "BAD_REGISTRATION"), (400, "WRONG_CHALLENGE"), (401, "PASSKEY_UNKNOWN_HERE"), (403, "SIGN_UP_REFUSED"), (409, "FEATURE_NOT_ACTIVE"), (421, "WRONG_NODE"), (429, "RATE_LIMITED")]),
+            .errors(&[(400, "BAD_HOLDER_KEY"), (400, "BAD_REGISTRATION"), (400, "WRONG_CHALLENGE"), (400, "WRONG_DEPLOYMENT"), (401, "PASSKEY_UNKNOWN_HERE"), (403, "ADMISSION_REQUIRED"), (403, "SIGN_UP_REFUSED"), (409, "FEATURE_NOT_ACTIVE"), (421, "WRONG_NODE"), (429, "QUOTA_EXCEEDED"), (429, "RATE_LIMITED")]),
         post("/auth/passkey/login/begin", "login_begin", Anyone, "Start a sign-in")
             .about("A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.")
             .opt_json::<super::LoginBegin>("{ origin?: string, holderKey?: string, then?: { approveOutbound: { org?: string, newOrg?: string, package: string, prefixes: string[], replace?: bool } }[] }")
@@ -3576,6 +3600,12 @@ fn operations() -> Vec<Op> {
             .about("For its managers: each organization with instances from it, its name (`null` when unknown), member counts (`activeMembers30d`: active in the last 30 days), its instances and the releases they run, and when its first was created (RFC 3339); instances outside an organization are only counted (`outsideOrgs`). Never who the members are.")
                         .query::<super::PageQuery>(PAGE)
             .ok("#DeploymentOrgs"),
+        put("/deployments/{id}/sign-up", "deployment_sign_up_setting_set", AccountHolder, "Set who may sign up through a deployment")
+            .about("A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the whole setting): its policy (`open`, `gated` or `none`), the accounts a minute it takes on each node (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where each sign-up through it applies (`register/begin { deployment }`), so a leader cannot let anyone else in; the accounts made through it so far still count against a new total. `400 REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.")
+            .json::<super::DeploymentSignUpBody>("#DeploymentSignUpBody")
+            .ok("#DeploymentSignUpSet")
+            .step_up()
+            .errors(&[(400, "REJECTED"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE")]),
         get("/deployments/{id}/secrets", "deployment_secrets", SignedIn, "A deployment's secrets")
             .about("At most `MAX_APPS_PER_DEPLOYMENT` (64) apps times the secrets a release declares (`MAX_SECRETS`, 16) rows, so not paged. For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (`uses`, for the apps it creates), and every one it holds a value of. Each row names the deployment's apps whose release declares it or references one that does (`apps`, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16 hex digits of the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a value.")
             .ok("#DeploymentSecrets")

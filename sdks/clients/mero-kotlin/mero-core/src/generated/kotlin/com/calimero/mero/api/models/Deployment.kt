@@ -24,6 +24,7 @@
 package com.calimero.mero.api.models
 
 import com.calimero.mero.api.models.DeploymentOffer
+import com.calimero.mero.api.models.DeploymentSignUp
 import com.calimero.mero.api.models.DeploymentTransfer
 import com.calimero.mero.api.models.DeploymentTransferred
 
@@ -32,7 +33,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`.
+ * A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`. `signUp`: who may sign up through it (the defaults when it set none), and `signedUp` the accounts made through it so far, which its total counts.
  *
  * @param id 
  * @param host 
@@ -43,6 +44,8 @@ import kotlinx.serialization.Contextual
  * @param createdAt 
  * @param transfer 
  * @param transferred 
+ * @param signUp 
+ * @param signedUp 
  */
 @Serializable
 
@@ -73,7 +76,13 @@ data class Deployment (
     val transfer: DeploymentTransfer?,
 
     @SerialName(value = "transferred")
-    val transferred: DeploymentTransferred?
+    val transferred: DeploymentTransferred?,
+
+    @SerialName(value = "signUp")
+    val signUp: DeploymentSignUp,
+
+    @SerialName(value = "signedUp")
+    val signedUp: kotlin.Long
 
 ) {
 

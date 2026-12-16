@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from ..models.deployer_type_0 import DeployerType0
     from ..models.deployment_transfer_type_0 import DeploymentTransferType0
     from ..models.deployment_transferred_type_0 import DeploymentTransferredType0
+    from ..models.deployment_sign_up import DeploymentSignUp
 
 
 T = TypeVar("T", bound="Deployment")
@@ -24,7 +25,9 @@ T = TypeVar("T", bound="Deployment")
 class Deployment:
     """A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are
     RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after
-    `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`.
+    `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`. `signUp`: who may
+    sign up through it (the defaults when it set none), and `signedUp` the accounts made through it so far, which its
+    total counts.
 
         Attributes:
             id (str):
@@ -36,6 +39,10 @@ class Deployment:
             created_at (str):
             transfer (Union['DeploymentTransferType0', None]):
             transferred (Union['DeploymentTransferredType0', None]):
+            sign_up (DeploymentSignUp): A deployment's sign-up setting: its policy, the accounts a minute it takes on each
+                node (`perMinute`, the log admits that many times the cluster's replica nodes in a minute) and the accounts it
+                takes in all (`total`). A deployment that never set one has the defaults: `open`, 10 a minute, 10,000 in all.
+            signed_up (int):
     """
 
     id: str
@@ -47,6 +54,8 @@ class Deployment:
     created_at: str
     transfer: Union["DeploymentTransferType0", None]
     transferred: Union["DeploymentTransferredType0", None]
+    sign_up: "DeploymentSignUp"
+    signed_up: int
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -55,6 +64,7 @@ class Deployment:
         from ..models.deployer_type_0 import DeployerType0
         from ..models.deployment_transfer_type_0 import DeploymentTransferType0
         from ..models.deployment_transferred_type_0 import DeploymentTransferredType0
+        from ..models.deployment_sign_up import DeploymentSignUp
 
         id = self.id
 
@@ -90,6 +100,10 @@ class Deployment:
         else:
             transferred = self.transferred
 
+        sign_up = self.sign_up.to_dict()
+
+        signed_up = self.signed_up
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -103,6 +117,8 @@ class Deployment:
                 "createdAt": created_at,
                 "transfer": transfer,
                 "transferred": transferred,
+                "signUp": sign_up,
+                "signedUp": signed_up,
             }
         )
 
@@ -115,6 +131,7 @@ class Deployment:
         from ..models.deployer_type_0 import DeployerType0
         from ..models.deployment_transfer_type_0 import DeploymentTransferType0
         from ..models.deployment_transferred_type_0 import DeploymentTransferredType0
+        from ..models.deployment_sign_up import DeploymentSignUp
 
         d = dict(src_dict)
         id = d.pop("id")
@@ -188,6 +205,10 @@ class Deployment:
 
         transferred = _parse_transferred(d.pop("transferred"))
 
+        sign_up = DeploymentSignUp.from_dict(d.pop("signUp"))
+
+        signed_up = d.pop("signedUp")
+
         deployment = cls(
             id=id,
             host=host,
@@ -198,6 +219,8 @@ class Deployment:
             created_at=created_at,
             transfer=transfer,
             transferred=transferred,
+            sign_up=sign_up,
+            signed_up=signed_up,
         )
 
         deployment.additional_properties = d
