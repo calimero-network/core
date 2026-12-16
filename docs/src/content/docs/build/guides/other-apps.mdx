@@ -35,7 +35,8 @@ calendar = { package = "com.example.calendar", range = "^2", mode = "attach", me
 - `mode = "create"`: each instance of your app gets its own, made with it.
 - `mode = "attach"`: the owner points the reference at an app they already run.
 - `methods`: what your app calls there **as the person** it serves, once they allow
-  it ([step 5](#5-act-as-the-person)). Leave it out to call only as your app.
+  it ([step 5](#5-act-as-the-person)); until they do, a run serving them is refused
+  the call (`DELEGATION_REQUIRED`). Leave a method out to call it as your app.
 
 <UnitModel />
 
@@ -256,8 +257,10 @@ pub fn create_event(&mut self, event: Event) -> app::Result<()> {
 ```
 
 A grant covers only the listed methods, and only while the person still reaches
-both apps. Anything else runs as your app: another method, a timer, an action, or a
-call your app received from another app. A method that needs the person's passkey
+both apps. Without it, a listed method is refused with `XcallFailed` carrying
+`error: "DELEGATION_REQUIRED"` and `details.target` and `details.method`; it never
+runs as your app instead. Anything not listed runs as your app: another method, a
+timer, an action, or a call your app received from another app. A method that needs the person's passkey
 confirmation is refused, so a plugin never confirms for them. The person takes the
 grant back with `DELETE /apps/{app}/delegations/{target}`, and
 `GET /apps/{app}/delegations` lists what they allowed. The protocol is in

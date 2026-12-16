@@ -145,8 +145,8 @@ detail.
 
      `methods` lists what the release calls on that app as the person its run
      serves, once that person grants it
-     ([As the person](/protocol/xcall/#as-the-person)); without it the release
-     calls the app as itself. `pack` checks each against the vendored ABI.
+     ([As the person](/protocol/xcall/#as-the-person)); without it the call is
+     refused. A method not listed is called as the app itself. `pack` checks each against the vendored ABI.
 
      A node refuses a release whose references break the rules (`400 BAD_USES`:
      names `a-z0-9_`, at most 16, not its own package, a semver range, a locked

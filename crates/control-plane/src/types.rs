@@ -64,7 +64,6 @@ impl Caller {
     }
 
     /// Whether the caller is a person: a signed-in account, or an API key acting for one.
-    /// Only a person is carried to another app as the one a run serves (`on_behalf_of`).
     #[must_use]
     pub const fn is_person(&self) -> bool {
         matches!(self, Self::Account { .. } | Self::ApiKey { .. })

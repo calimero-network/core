@@ -499,6 +499,7 @@ impl Outcome {
                 method: x.method,
                 args,
                 on_behalf_of: None,
+                declared: None,
                 budget: None,
             });
         }
@@ -5074,6 +5075,7 @@ mod tests {
             method: "setFromApp".into(),
             args: json!({}),
             on_behalf_of: None,
+            declared: None,
             budget: None,
         };
         let done = ComponentCmd::XcallDone {
@@ -5100,6 +5102,7 @@ mod tests {
             method: "m".into(),
             args: json!({}),
             on_behalf_of: None,
+            declared: None,
             budget: None,
         };
         let full = usize::try_from(xcall::MAX_OUTBOX).unwrap();

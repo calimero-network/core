@@ -588,7 +588,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * PUT /apps/{app}/delegations/{target}
      * Let an app call another as you
-     * The methods of &#x60;target&#x60; that the release &#x60;app&#x60; runs lists for &#x60;target&#x60;&#39;s package in its signed &#x60;uses&#x60; (&#x60;methods&#x60;), with your passkey over exactly those. You must reach both apps, which are in one organization. From then on, when &#x60;app&#x60; calls one of those methods while serving you, &#x60;target&#x60; runs it with you as the caller and reads &#x60;env::via()&#x60; &#x3D; &#x60;app&#x60;; without the grant it runs as &#x60;app&#x60;, and &#x60;target&#x60; never learns who &#x60;app&#x60; was serving. A method that needs your passkey confirmation is still refused there. &#x60;409 NOTHING_TO_DELEGATE&#x60; when the release lists none. A session opened on an app&#39;s frontend is refused (&#x60;403&#x60;): the app asks on the consent page instead (&#x60;POST /consent/requests { kind: \&quot;delegate\&quot; }&#x60;).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * The methods of &#x60;target&#x60; that the release &#x60;app&#x60; runs lists for &#x60;target&#x60;&#39;s package in its signed &#x60;uses&#x60; (&#x60;methods&#x60;), with your passkey over exactly those. You must reach both apps, which are in one organization. From then on, when &#x60;app&#x60; calls one of those methods while serving you, &#x60;target&#x60; runs it with you as the caller and reads &#x60;env::via()&#x60; &#x3D; &#x60;app&#x60;; without the grant a call of a listed method is refused &#x60;DELEGATION_REQUIRED&#x60;, never run as &#x60;app&#x60;; a method not listed runs as &#x60;app&#x60;. A method that needs your passkey confirmation is still refused there. &#x60;409 NOTHING_TO_DELEGATE&#x60; when the release lists none. A session opened on an app&#39;s frontend is refused (&#x60;403&#x60;): the app asks on the consent page instead (&#x60;POST /consent/requests { kind: \&quot;delegate\&quot; }&#x60;).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param target 
      * @param appDelegateRequest 
@@ -622,7 +622,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * PUT /apps/{app}/delegations/{target}
      * Let an app call another as you
-     * The methods of &#x60;target&#x60; that the release &#x60;app&#x60; runs lists for &#x60;target&#x60;&#39;s package in its signed &#x60;uses&#x60; (&#x60;methods&#x60;), with your passkey over exactly those. You must reach both apps, which are in one organization. From then on, when &#x60;app&#x60; calls one of those methods while serving you, &#x60;target&#x60; runs it with you as the caller and reads &#x60;env::via()&#x60; &#x3D; &#x60;app&#x60;; without the grant it runs as &#x60;app&#x60;, and &#x60;target&#x60; never learns who &#x60;app&#x60; was serving. A method that needs your passkey confirmation is still refused there. &#x60;409 NOTHING_TO_DELEGATE&#x60; when the release lists none. A session opened on an app&#39;s frontend is refused (&#x60;403&#x60;): the app asks on the consent page instead (&#x60;POST /consent/requests { kind: \&quot;delegate\&quot; }&#x60;).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * The methods of &#x60;target&#x60; that the release &#x60;app&#x60; runs lists for &#x60;target&#x60;&#39;s package in its signed &#x60;uses&#x60; (&#x60;methods&#x60;), with your passkey over exactly those. You must reach both apps, which are in one organization. From then on, when &#x60;app&#x60; calls one of those methods while serving you, &#x60;target&#x60; runs it with you as the caller and reads &#x60;env::via()&#x60; &#x3D; &#x60;app&#x60;; without the grant a call of a listed method is refused &#x60;DELEGATION_REQUIRED&#x60;, never run as &#x60;app&#x60;; a method not listed runs as &#x60;app&#x60;. A method that needs your passkey confirmation is still refused there. &#x60;409 NOTHING_TO_DELEGATE&#x60; when the release lists none. A session opened on an app&#39;s frontend is refused (&#x60;403&#x60;): the app asks on the consent page instead (&#x60;POST /consent/requests { kind: \&quot;delegate\&quot; }&#x60;).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param target 
      * @param appDelegateRequest 
@@ -1343,7 +1343,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps
      * Apps the caller reaches
-     * The instances the caller reaches; one an &#x60;anyone&#x60; grant admits is listed only to its owner.  **Who:** signed in (a session or an API key).
+     * The instances the caller reaches; one an &#x60;anyone&#x60; grant admits is listed only to its owner. On a node without a copy of an organization the listing can trail a membership change by the mirror&#39;s lag.  **Who:** signed in (a session or an API key).
      * @param `package`  (optional)
      * @param bundle  (optional)
      * @return AppList
@@ -1376,7 +1376,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps
      * Apps the caller reaches
-     * The instances the caller reaches; one an &#x60;anyone&#x60; grant admits is listed only to its owner.  **Who:** signed in (a session or an API key).
+     * The instances the caller reaches; one an &#x60;anyone&#x60; grant admits is listed only to its owner. On a node without a copy of an organization the listing can trail a membership change by the mirror&#39;s lag.  **Who:** signed in (a session or an API key).
      * @param `package`  (optional)
      * @param bundle  (optional)
      * @return ApiResponse<AppList?>

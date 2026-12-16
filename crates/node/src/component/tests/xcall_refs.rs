@@ -18,6 +18,7 @@ fn sends(refs: &[String]) -> Vec<XcallOut> {
         method: "m".into(),
         args: Value::Null,
         on_behalf_of: None,
+        declared: None,
         budget: None,
     }]
 }

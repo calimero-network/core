@@ -452,7 +452,7 @@ fn new_part_bytes(state: &SystemState, package: &str, release: &PackageVersion) 
 /// A release installed again: other bytes under its version are a different,
 /// conflicting release. The same release again changes nothing but who
 /// installed it (it is theirs too), and what the record had not kept yet:
-/// its `uses`, its instance mode and whether it takes guests.
+/// its `uses` (and the methods each lists), its instance mode and whether it takes guests.
 fn reinstall(
     state: &mut SystemState,
     package: String,
@@ -475,8 +475,11 @@ fn reinstall(
     if !recorded.installed_by_any(&actor) {
         let _new = recorded.installers.insert(actor);
     }
-    if recorded.uses.is_empty() && !release.uses.is_empty() {
-        recorded.uses = release.uses;
+    for (name, u) in release.uses {
+        let kept = recorded.uses.entry(name).or_insert_with(|| u.clone());
+        if kept.methods.is_none() {
+            kept.methods = u.methods;
+        }
     }
     if recorded.instance_org.is_none() && release.instance_org.is_some() {
         recorded.instance_org = release.instance_org;

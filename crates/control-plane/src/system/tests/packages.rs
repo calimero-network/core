@@ -1850,3 +1850,38 @@ fn a_site_grant_is_listed_once() {
         .unwrap_err();
     assert!(refused.message().contains("twice"), "{refused}");
 }
+
+/// A release recorded without the methods it calls as the person (`uses.<ref>.methods`) takes
+/// them when it is installed again, and a record that has them keeps them.
+#[test]
+fn installing_a_release_again_fills_the_methods_its_record_did_not_keep() {
+    let with = |methods: Value| -> super::PackageVersion {
+        serde_json::from_value(json!({
+            "version": "1.0.0", "mpk": "ab", "mpkSize": 3, "source": "upload",
+            "services": { "": "cd" }, "installedBy": "alice", "installedAt": 7,
+            "uses": { "cal": { "package": "q", "range": "^1", "methods": methods } },
+        }))
+        .unwrap()
+    };
+    let mut bare = with(json!(["m"]));
+    bare.uses.get_mut("cal").unwrap().methods = None;
+    let mut m = SystemMachine::default();
+    let _ok = m.run_authorized(genesis(all(Authority::Owner))).unwrap();
+    let _ok = m.run_authorized(account("alice")).unwrap();
+    let install = |release: super::PackageVersion| SystemCmd::InstallPackage {
+        package: "p".into(),
+        signer_id: "did:key:z".into(),
+        release,
+    };
+    let methods = |m: &SystemMachine| {
+        m.state.packages.records["p"].versions["1.0.0"].uses["cal"]
+            .methods
+            .clone()
+    };
+    let _ok = m.run_authorized(install(bare)).unwrap();
+    assert_eq!(methods(&m), None);
+    let _ok = m.run_authorized(install(with(json!(["m"])))).unwrap();
+    assert_eq!(methods(&m), Some(vec!["m".to_owned()]));
+    let _ok = m.run_authorized(install(with(json!(["other"])))).unwrap();
+    assert_eq!(methods(&m), Some(vec!["m".to_owned()]));
+}
