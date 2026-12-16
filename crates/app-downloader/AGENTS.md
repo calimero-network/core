@@ -2,7 +2,9 @@
 
 Fetches a signed release (`.mpk`) by `package@version` from the operator's
 package registry (`--registry-url`) and hands back the bytes **unverified**.
-That is the whole crate: one type, `HttpRegistry`, with one call, `fetch`.
+That is the whole crate: one type, `HttpRegistry`, with two calls: `fetch`, and
+`deny_lists`, which hands back the registry's signed deny-lists (`GET
+{base}/api/deny-list`), also unverified (`crates/node/src/deny_list.rs` checks them).
 
 What it deliberately does **not** do: verify signatures or digests, install,
 record the release, or ask a peer. Those belong to the node
@@ -14,7 +16,7 @@ record the release, or ask a peer. Those belong to the node
 
 - **Crate**: `calimero-app-downloader`
 - **Entry**: `src/lib.rs`
-- **Public API**: `HttpRegistry` (`new`, `with_header`, `fetch`), `RegistryStatus`
+- **Public API**: `HttpRegistry` (`new`, `with_header`, `fetch`, `deny_lists`), `RegistryStatus`
 - **Consumer**: `calimero-node` only (`crates/node/src/packages.rs`, `Node::registry`)
 - **Deps**: `reqwest`, `url`, `serde`/`serde_json` (refusal body), `tracing`,
   `calimero-primitives` (`utils::loggable_url`)

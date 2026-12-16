@@ -19,6 +19,7 @@
 
 mod approval;
 pub mod archive;
+mod deny_list;
 mod frontend;
 #[cfg(feature = "html")]
 mod html;
@@ -37,6 +38,10 @@ pub use approval::{merge_approval, Approval, MAX_OUTBOUND_APPROVALS};
 pub use archive::{
     extract_bundle_manifest, is_bundle_blob, validate_artifact_path, validate_path_component,
     verify_package, VerifiedBundle, VerifiedContents, VerifiedWasm, MAX_ARCHIVE_BYTES,
+};
+pub use deny_list::{
+    sign_deny_list, verify_deny_list, DenyEntry, DenyList, DENY_LIST_KIND, DENY_LIST_SCHEMA,
+    DENY_LIST_SIGNING_DOMAIN, MAX_DENY_LIST_ENTRIES,
 };
 pub use frontend::{
     is_connect_origin, mime_type, verify_frontend_file, BundleFrontend, FrontendError,

@@ -212,7 +212,7 @@ fn compute_abi_agrees(main: &Abi, compute: &Abi) -> Result<(), String> {
 impl Node {
     /// The operator's registry (`--registry-url`), with its credential (the URL's userinfo)
     /// only when `credential`.
-    fn registry(&self, credential: bool) -> Result<HttpRegistry, ApiError> {
+    pub(crate) fn registry(&self, credential: bool) -> Result<HttpRegistry, ApiError> {
         let mut url = self.registry_url()?;
         if !credential {
             let _user = url.set_username("");
@@ -418,6 +418,15 @@ impl Node {
                 ),
             ));
         }
+        // A version its signer never promoted is refused before anything of it is compiled or
+        // kept. A registry install fetches the list again, as it reaches the registry anyway.
+        self.refuse_denied(
+            &package,
+            &manifest.app_version,
+            &signer_id,
+            source == BundleSource::Registry,
+        )
+        .await?;
         if let Some(pinned) = self.sys(|s| {
             s.packages
                 .records

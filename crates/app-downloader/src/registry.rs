@@ -25,6 +25,11 @@ const TOTAL_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
 /// Largest refusal body read, only to find its JSON `error`.
 const MAX_REFUSAL_BYTES: u64 = 16 * 1024;
+/// Largest `GET /api/deny-list` answer read: room for many signers' lists at the
+/// registry's 10 000 entries each.
+const MAX_DENY_LISTS_BYTES: u64 = 16 * 1024 * 1024;
+/// The registry's signed deny-list route, under the base.
+const DENY_LIST_PATH: [&str; 2] = ["api", "deny-list"];
 
 /// The operator's package registry, addressed by `package@version`.
 #[derive(Clone, Debug)]
@@ -92,6 +97,45 @@ impl HttpRegistry {
             }
         }
     }
+
+    /// Every signer's deny-list the registry serves (`GET {base}/api/deny-list`),
+    /// each document exactly as served and **unverified**: the node checks each
+    /// signature, its signer and its sequence (`calimero_bundle::verify_deny_list`).
+    ///
+    /// - `Ok(lists)`: a `2xx` answer `{ "lists": [...] }`.
+    /// - `Err`: anything else, a status as a [`RegistryStatus`] inside the report
+    ///   (a `404` too: a registry that has the route always answers it).
+    pub async fn deny_lists(&self) -> eyre::Result<Vec<serde_json::Value>> {
+        let mut url = self.base.clone();
+        {
+            let mut segments = url
+                .path_segments_mut()
+                .map_err(|()| eyre::eyre!("registry base cannot address its deny-list"))?;
+            let _ = segments.pop_if_empty().extend(DENY_LIST_PATH);
+        }
+        let response = self
+            .client
+            .get(url.clone())
+            .headers(self.headers.clone())
+            .send()
+            .await?;
+        let status = response.status();
+        if !status.is_success() {
+            let error = refusal_error(response).await;
+            return Err(RegistryStatus { status, url, error }.into());
+        }
+        let body = read_capped(response, MAX_DENY_LISTS_BYTES).await?;
+        let answer: DenyLists = serde_json::from_slice(&body).map_err(|e| {
+            eyre::eyre!("registry deny-list answer is not {{\"lists\": [...]}}: {e}")
+        })?;
+        Ok(answer.lists)
+    }
+}
+
+/// `GET /api/deny-list`'s answer.
+#[derive(Deserialize)]
+struct DenyLists {
+    lists: Vec<serde_json::Value>,
 }
 
 /// The body of a refusal, as `{ "error": "..." }`.

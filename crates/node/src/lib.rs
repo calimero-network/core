@@ -29,6 +29,7 @@ pub mod cluster_key;
 pub mod compile;
 pub mod component;
 pub mod consent_page;
+pub mod deny_list;
 mod egress;
 pub mod error;
 pub mod event_streams;
