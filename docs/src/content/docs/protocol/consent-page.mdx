@@ -350,13 +350,18 @@ page beside this one, the **account page**, where an app's user signs up, and
 the account's first passkey is made on the node's own origin.
 
 1. **Request.** The app's page asks `POST /account/requests { package,
-   returnTo, holderKey, sealKey, mode: signUp | signIn, invite?, name? }`
+   returnTo, holderKey, sealKey, mode: signUp | signIn, invite?, name?,
+   deployment? }`
    inside the sealed channel, with no session (the person has none yet).
    `returnTo` must be an origin the cluster serves the package on (its
    package or deployment host, a served custom domain) or one registered for
    it: those alone may collect the session it hands off. An origin the
    package's manifest merely names, which a consent page may return to, is
-   refused here (`400 RETURN_TO_NOT_ALLOWED`). A sign-up is judged by the cluster's sign-up policy (with `invite`)
+   refused here (`400 RETURN_TO_NOT_ALLOWED`). The request records the
+   deployment the person comes through: on a deployment's host that one (a
+   `deployment` named must be it), elsewhere one it names that offers the
+   package, so one app's page never speaks for another app's deployment
+   (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). A sign-up is judged by the cluster's sign-up policy (with `invite`)
    and this node's pace of sign-ups before any page exists. The request is
    held in this node's memory for ten minutes, at most 1,000 at once, and is
    used once; the node answers `{ requestId, url, expiresAt }`.

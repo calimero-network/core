@@ -23,6 +23,7 @@ class AccountPageCreateBody:
         mode (AccountPageCreateBodyMode):
         invite (Union[Unset, str]):
         name (Union[Unset, str]):
+        deployment (Union[Unset, str]):
     """
 
     package: str
@@ -32,6 +33,7 @@ class AccountPageCreateBody:
     mode: AccountPageCreateBodyMode
     invite: Union[Unset, str] = UNSET
     name: Union[Unset, str] = UNSET
+    deployment: Union[Unset, str] = UNSET
 
     def to_dict(self) -> dict[str, Any]:
         package = self.package
@@ -48,6 +50,8 @@ class AccountPageCreateBody:
 
         name = self.name
 
+        deployment = self.deployment
+
         field_dict: dict[str, Any] = {}
 
         field_dict.update(
@@ -63,6 +67,8 @@ class AccountPageCreateBody:
             field_dict["invite"] = invite
         if name is not UNSET:
             field_dict["name"] = name
+        if deployment is not UNSET:
+            field_dict["deployment"] = deployment
 
         return field_dict
 
@@ -83,6 +89,8 @@ class AccountPageCreateBody:
 
         name = d.pop("name", UNSET)
 
+        deployment = d.pop("deployment", UNSET)
+
         account_page_create_body = cls(
             package=package,
             return_to=return_to,
@@ -91,6 +99,7 @@ class AccountPageCreateBody:
             mode=mode,
             invite=invite,
             name=name,
+            deployment=deployment,
         )
 
         return account_page_create_body
