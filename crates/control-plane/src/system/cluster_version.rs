@@ -64,9 +64,8 @@ pub enum Feature {
     /// A deployment's instances count against its owner's per-payer quotas, each customer capped
     /// at its own limit inside the pool, seeded at the crossing with the sum (`quota_payer`). An apply rule.
     DeploymentQuotaPayer,
-    /// One account's quota overrides (`SetAccountQuotas`), and, at the crossing, the new
-    /// default `maxOrgsPerAccount` for a cluster that holds no account yet (an apply rule: an
-    /// older node would keep the earlier one).
+    /// One account's quota overrides (`SetAccountQuotas`). The cluster's own
+    /// `maxOrgsPerAccount` is not moved by any version: it is state, set by the operator.
     AccountQuotas,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
