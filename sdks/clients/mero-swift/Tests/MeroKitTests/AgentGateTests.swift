@@ -234,22 +234,13 @@ final class AgentGateTests: XCTestCase {
         assertTeeRefusal(await teeAsyncThrownMessage { _ = try await tcb.verify(args) }, "TCB status")
     }
 
-    func testRefusesAWiderTCBListWithoutAnAcknowledgementAndAcceptsItWith() throws {
+    func testAcceptsUptodateWithOrWithoutOutofdateAndRefusesAnotherStatus() throws {
         var wider = try policy()
         wider.allowedTcbStatuses = ["uptodate", "outofdate"]
-        assertTeeRefusal(teeThrownMessage { _ = try self.verifier(wider) }, "tcb_recovery_ack")
-        wider.tcbRecoveryAck = "   "
-        assertTeeRefusal(teeThrownMessage { _ = try self.verifier(wider) }, "tcb_recovery_ack")
-        wider.tcbRecoveryAck = "tcb recovery"
         XCTAssertNoThrow(try self.verifier(wider))
-    }
-
-    func testNeverAcceptsAnotherStatusOrAListWithoutUptodateEvenAcknowledged() throws {
         for list in [["uptodate", "outofdate", "revoked"], ["uptodate", "swhardeningneeded"], ["outofdate"]] {
-            var wider = try policy()
             wider.allowedTcbStatuses = list
-            wider.tcbRecoveryAck = "tcb recovery"
-            assertTeeRefusal(teeThrownMessage { _ = try self.verifier(wider) }, "tcb_recovery_ack")
+            assertTeeRefusal(teeThrownMessage { _ = try self.verifier(wider) }, "only [\"uptodate\"]")
         }
     }
 
@@ -259,8 +250,7 @@ final class AgentGateTests: XCTestCase {
         assertTeeRefusal(teeThrownMessage { _ = try self.verifier(empty) }, "allowed_rtmr0 is empty")
         var unknown = try policy()
         unknown.allowedTcbStatuses = ["uptodate", "Fine"]
-        unknown.tcbRecoveryAck = "tcb recovery"
-        assertTeeRefusal(teeThrownMessage { _ = try self.verifier(unknown) }, "tcb_recovery_ack")
+        assertTeeRefusal(teeThrownMessage { _ = try self.verifier(unknown) }, "only [\"uptodate\"]")
     }
 
     func testASignedAgentPolicyIsOneTheKMSWorkflowSignedAndAnAgentAllowlist() throws {

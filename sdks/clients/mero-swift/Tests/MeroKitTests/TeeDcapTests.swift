@@ -382,11 +382,9 @@ final class TeeDcapTests: XCTestCase {
     // MARK: - trustedMeasurementsFromReleases
 
     private func release(
-        _ tag: String, _ rtmr3: String, _ statuses: [String] = ["uptodate", "outofdate"],
-        ack: String?? = .none
+        _ tag: String, _ rtmr3: String, _ statuses: [String] = ["uptodate", "outofdate"]
     ) -> PublishedMrtds {
         let image = TeeFixture.image
-        let ack = ack ?? (statuses.contains("outofdate") ? "tcb recovery" : nil)
         return PublishedMrtds(
             role: "node", tag: tag,
             profiles: [
@@ -396,35 +394,25 @@ final class TeeDcapTests: XCTestCase {
                 "debug": PublishedProfile(
                     mrtd: image.mrtd, rtmr0: image.rtmr0, rtmr1: image.rtmr1, rtmr2: image.rtmr2,
                     rtmr3: String(repeating: "dd", count: 48), allowedTcbStatuses: statuses),
-            ], tcbRecoveryAck: ack)
+            ])
     }
 
-    func testRefusesAWiderTCBListTheReleaseDoesNotAcknowledge() throws {
-        let wider = ["uptodate", "outofdate"]
-        for ack in [String??.some(nil), .some("  ")] {
-            let r = release("2.3.78", TeeFixture.rtmr3, wider, ack: ack)
-            assertTeeRefusal(
-                teeThrownMessage { _ = try trustedMeasurementsFromReleases([r], profile: "locked-read-only") },
-                "tcb_recovery_ack")
-        }
-        let acked = release("2.3.78", TeeFixture.rtmr3, wider, ack: .some("tcb recovery"))
-        XCTAssertEqual(
-            try trustedMeasurementsFromReleases([acked], profile: "locked-read-only").allowedTcbStatuses,
-            ["UpToDate", "OutOfDate"])
+    func testAcceptsAReleaseThatAllowsUptodateAloneOrWithOutofdate() throws {
+        let only = try trustedMeasurementsFromReleases(
+            [release("2.3.78", TeeFixture.rtmr3, ["uptodate"])], profile: "locked-read-only")
+        XCTAssertEqual(only.allowedTcbStatuses, ["UpToDate"])
+        let both = try trustedMeasurementsFromReleases(
+            [release("2.3.78", TeeFixture.rtmr3, ["uptodate", "outofdate"])], profile: "locked-read-only")
+        XCTAssertEqual(both.allowedTcbStatuses, ["UpToDate", "OutOfDate"])
     }
 
-    func testNeverAcceptsAnotherStatusOrAListWithoutUptodateEvenAcknowledged() throws {
+    func testRefusesAReleaseThatAllowsAnotherStatusOrNoUptodate() throws {
         for list in [["uptodate", "outofdate", "revoked"], ["uptodate", "swhardeningneeded"], ["outofdate"]] {
-            let r = release("2.3.78", TeeFixture.rtmr3, list, ack: .some("tcb recovery"))
+            let r = release("2.3.78", TeeFixture.rtmr3, list)
             assertTeeRefusal(
                 teeThrownMessage { _ = try trustedMeasurementsFromReleases([r], profile: "locked-read-only") },
-                "tcb_recovery_ack")
+                "only [\"uptodate\"]")
         }
-    }
-
-    func testReadsTheReleasesTcbRecoveryAck() throws {
-        let json = #"{"role":"node","tag":"2.3.78","tcb_recovery_ack":"tcb recovery","profiles":{}}"#
-        XCTAssertEqual(try MeroJSON.decode(PublishedMrtds.self, from: Data(json.utf8)).tcbRecoveryAck, "tcb recovery")
     }
 
     func testTrustsEachReleasesImageOfOneProfileByAllOfItsMeasurements() throws {
@@ -493,13 +481,13 @@ final class TeeDcapTests: XCTestCase {
         let unknown = release("2.3.78", TeeFixture.rtmr3, ["sometimes"])
         assertTeeRefusal(
             teeThrownMessage { _ = try trustedMeasurementsFromReleases([unknown], profile: profile) },
-            "tcb_recovery_ack")
+            "only [\"uptodate\"]")
         let disjoint = [
             release("2.3.76", TeeFixture.rtmr3, ["uptodate"]), release("2.3.78", TeeFixture.rtmr3, ["outofdate"]),
         ]
         assertTeeRefusal(
             teeThrownMessage { _ = try trustedMeasurementsFromReleases(disjoint, profile: profile) },
-            "tcb_recovery_ack")
+            "only [\"uptodate\"]")
     }
 }
 

@@ -28,8 +28,6 @@ public struct AgentPolicy: Codable, Sendable, Equatable {
     /// The mero-kms release it belongs to.
     public var version: String?
     public var allowedTcbStatuses: [String]
-    /// A reason, set by an emergency TCB recovery release: the list may add `outofdate`.
-    public var tcbRecoveryAck: String?
     public var allowedMrtd: [String]
     public var allowedRtmr0: [String]
     public var allowedRtmr1: [String]
@@ -38,15 +36,14 @@ public struct AgentPolicy: Codable, Sendable, Equatable {
 
     public init(
         schemaVersion: Int? = nil, role: String? = nil, profile: String? = nil, version: String? = nil,
-        allowedTcbStatuses: [String], tcbRecoveryAck: String? = nil, allowedMrtd: [String],
-        allowedRtmr0: [String], allowedRtmr1: [String], allowedRtmr2: [String], allowedRtmr3: [String]
+        allowedTcbStatuses: [String], allowedMrtd: [String], allowedRtmr0: [String], allowedRtmr1: [String],
+        allowedRtmr2: [String], allowedRtmr3: [String]
     ) {
         self.schemaVersion = schemaVersion
         self.role = role
         self.profile = profile
         self.version = version
         self.allowedTcbStatuses = allowedTcbStatuses
-        self.tcbRecoveryAck = tcbRecoveryAck
         self.allowedMrtd = allowedMrtd
         self.allowedRtmr0 = allowedRtmr0
         self.allowedRtmr1 = allowedRtmr1
@@ -58,7 +55,6 @@ public struct AgentPolicy: Codable, Sendable, Equatable {
         case schemaVersion = "schema_version"
         case role, profile, version
         case allowedTcbStatuses = "allowed_tcb_statuses"
-        case tcbRecoveryAck = "tcb_recovery_ack"
         case allowedMrtd = "allowed_mrtd"
         case allowedRtmr0 = "allowed_rtmr0"
         case allowedRtmr1 = "allowed_rtmr1"
@@ -147,8 +143,7 @@ public func agentQuoteVerifier(
     now: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }
 ) throws -> QuoteVerifier {
     try policy.checkLists()
-    try TeeTrust.requireTcbRecoveryAck(
-        policy.allowedTcbStatuses, ack: policy.tcbRecoveryAck, source: "The agent policy")
+    try TeeTrust.requireTcbList(policy.allowedTcbStatuses, source: "The agent policy")
     let statuses = try policy.allowedTcbStatuses.map { value -> String in
         guard let status = TeeTrust.tcbStatus(value.trimmingCharacters(in: .whitespacesAndNewlines)) else {
             throw TeeTrustError("The agent policy allows an unknown TCB status \(CanonicalJSON.quote(value))")

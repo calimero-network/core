@@ -35,18 +35,30 @@ final class TeeNodeReleaseTests: XCTestCase {
 
     // MARK: - trustSignedRelease
 
-    // The signed fixtures predate tcb_recovery_ack and list outofdate, so they are refused once their
-    // signature and floor pass; the rule itself is tested on unsigned releases in TeeDcapTests.
-    func testRefusesAShippedReleaseThatListsOutofdateWithoutAnAcknowledgement() throws {
+    func testTrustsOneProfileOfASignedReleaseAtOrAboveTheMinimum() throws {
+        let trusted = try trustSignedRelease(
+            TrustSignedReleaseOptions(
+                release: try TeeFixture.signed("2.3.87"), profile: "locked-read-only", minReleaseVersion: "2.3.86"))
+        let published = try MeroJSON.decode(
+            PublishedMrtds.self, from: Data(try TeeFixture.release("2.3.87").body.utf8))
+        let image = try XCTUnwrap(published.profiles["locked-read-only"])
+        XCTAssertEqual(
+            trusted.allowedMeasurements,
+            [
+                TrustedMeasurements(
+                    mrtd: image.mrtd, rtmr0: image.rtmr0, rtmr1: image.rtmr1, rtmr2: image.rtmr2, rtmr3: image.rtmr3)
+            ])
+        XCTAssertTrue(trusted.allowedTcbStatuses.contains("UpToDate"))
         let release = try TeeFixture.signed("2.3.87")
-        let trust = { (profile: String, debug: Bool) in
+        assertTeeRefusal(
+            teeThrownMessage {
+                _ = try trustSignedRelease(
+                    TrustSignedReleaseOptions(release: release, profile: "debug", minReleaseVersion: "2.3.87"))
+            }, "not a production profile")
+        XCTAssertNoThrow(
             try trustSignedRelease(
                 TrustSignedReleaseOptions(
-                    release: release, profile: profile, minReleaseVersion: "2.3.86", allowDebugProfile: debug))
-        }
-        assertTeeRefusal(teeThrownMessage { _ = try trust("locked-read-only", false) }, "tcb_recovery_ack")
-        assertTeeRefusal(teeThrownMessage { _ = try trust("debug", false) }, "not a production profile")
-        assertTeeRefusal(teeThrownMessage { _ = try trust("debug", true) }, "tcb_recovery_ack")
+                    release: release, profile: "debug", minReleaseVersion: "2.3.87", allowDebugProfile: true)))
     }
 
     func testRefusesAReleaseOlderThanTheMinimumComparedAsVersions() throws {
@@ -60,8 +72,8 @@ final class TeeNodeReleaseTests: XCTestCase {
             teeThrownMessage { _ = try trust(r86, "2.3.87") },
             "Release 2.3.86 is older than the minimum trusted, 2.3.87")
         assertTeeRefusal(teeThrownMessage { _ = try trust(r87, "2.3.100") }, "older than the minimum")
-        assertTeeRefusal(teeThrownMessage { _ = try trust(r87, "2.3.87-rc.1") }, "tcb_recovery_ack")
-        assertTeeRefusal(teeThrownMessage { _ = try trust(r87, "2.3.9") }, "tcb_recovery_ack")
+        XCTAssertNoThrow(try trust(r87, "2.3.87-rc.1"))
+        XCTAssertNoThrow(try trust(r87, "2.3.9"))
     }
 
     func testRequiresAMinimumThatIsAVersion() throws {
@@ -175,7 +187,7 @@ final class TeeNodeReleaseTests: XCTestCase {
 
     // MARK: - createSignedReleaseVerifier
 
-    func testAsksForTheSignedReleaseWhenItVerifiesAQuoteAndRefusesOneThatListsOutofdateUnacknowledged() async throws {
+    func testVerifiesTheQuoteAgainstTheSignedReleaseAndRefusesAnImageNotOfIt() async throws {
         let asked = Counter()
         let signed = try TeeFixture.signed("2.3.87")
         let verifier = try createSignedReleaseVerifier(
@@ -188,7 +200,7 @@ final class TeeNodeReleaseTests: XCTestCase {
         XCTAssertTrue(verifier.includeCollateral)
         let args = try TeeFixture.args(collateral: try TeeFixture.current)
         let refusal = await teeAsyncThrownMessage { _ = try await verifier.verify(args) }
-        assertTeeRefusal(refusal, "tcb_recovery_ack")
+        assertTeeRefusal(refusal, "are not an image this verifier trusts")
         XCTAssertEqual(asked.count, 1)
     }
 
