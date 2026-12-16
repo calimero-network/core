@@ -114,9 +114,7 @@ pub struct Quotas {
     pub max_bundle_bytes_per_account: u64,
     pub max_api_keys_per_account: u32,
     /// Organizations one account owns, its own override aside ([`AccountQuotas`],
-    /// [`SystemState::max_orgs_of`]). [`EARLIER_MAX_ORGS_PER_ACCOUNT`] until the cluster
-    /// version brings [`cluster_version::Feature::AccountQuotas`], which makes it
-    /// [`DEFAULT_MAX_ORGS_PER_ACCOUNT`] on a cluster that holds no account yet.
+    /// [`SystemState::max_orgs_of`]). An organization made for a standalone instance counts.
     pub max_orgs_per_account: u32,
     /// Accounts the cluster takes in all: where sign-up is open
     /// ([`Governance::sign_up`]), this is what keeps it from growing without
@@ -266,18 +264,6 @@ pub fn account_quotas_args(account: &str, quotas: &AccountQuotas) -> Value {
     json!({ "account": account, "quotas": quotas })
 }
 
-/// `maxOrgsPerAccount` of a cluster whose operator never set it, until the cluster version
-/// brings [`cluster_version::Feature::AccountQuotas`]: what every entry logged before is
-/// judged by.
-pub const EARLIER_MAX_ORGS_PER_ACCOUNT: u32 = 20;
-
-/// `maxOrgsPerAccount` of a cluster that logs the cluster version bringing
-/// [`cluster_version::Feature::AccountQuotas`] before it holds any account. An account over
-/// a bound keeps its organizations and makes no more.
-///
-/// Spec: [Quotas](https://calimero-network.github.io/core/protocol/limits/#quotas)
-pub const DEFAULT_MAX_ORGS_PER_ACCOUNT: u32 = 5;
-
 /// How many accounts the operator gives their own overrides.
 pub const MAX_ACCOUNT_QUOTAS: usize = 10_000;
 
@@ -384,9 +370,7 @@ impl Default for Quotas {
             max_apps_per_account: 100,
             max_bundle_bytes_per_account: 1024 * 1024 * 1024,
             max_api_keys_per_account: 50,
-            // A constant until the crossing: a cluster that never set its quotas holds no
-            // row, and reads this at every position before it.
-            max_orgs_per_account: EARLIER_MAX_ORGS_PER_ACCOUNT,
+            max_orgs_per_account: 20,
             max_accounts: 100_000,
             max_file_bytes_per_org: 50_000_000_000,
             max_concurrent_runs_per_org: 4,

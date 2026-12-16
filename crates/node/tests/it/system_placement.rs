@@ -65,13 +65,7 @@ async fn recorded_on_root(c: &Cluster, org: &str, voters: &[u64], removed: u64) 
 }
 
 /// `ORGS` organizations made by `owner`, with their ids.
-async fn orgs(c: &Cluster, owner: &Client) -> Vec<String> {
-    // More than a new cluster's default bound on the organizations one account owns.
-    let ops = c.client(0);
-    ops.use_api_key("ops-secret").await;
-    let _ok = harness::ops_signed(&ops, "ops/quotas", json!({ "maxOrgsPerAccount": ORGS }))
-        .await
-        .unwrap();
+async fn orgs(owner: &Client) -> Vec<String> {
     let mut made = Vec::new();
     for i in 0..ORGS {
         let org = owner
@@ -107,7 +101,7 @@ fn system_voters(c: &Cluster) -> BTreeSet<u64> {
 async fn new_groups_vote_on_nodes_across_the_fleet() {
     let c = Cluster::start(5).await;
     let (alice, mut pk) = signed_up(&c, 0, "alice").await;
-    let made = orgs(&c, &alice).await;
+    let made = orgs(&alice).await;
     assert_eq!(
         system_voters(&c).len(),
         5,
@@ -158,7 +152,7 @@ async fn new_groups_vote_on_nodes_across_the_fleet() {
 async fn a_node_is_drained_of_its_votes_before_it_is_removed() {
     let c = Cluster::start(5).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
-    let made = orgs(&c, &alice).await;
+    let made = orgs(&alice).await;
     let sys_leader = (0..5)
         .find(|i| {
             c.nodes[*i]

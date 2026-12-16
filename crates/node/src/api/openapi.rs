@@ -2026,8 +2026,8 @@ fn components() -> Vec<Component> {
         .of::<crate::system::AccountQuotas>(),
         component(
             "QuotaSettings",
-            "`GET /ops/quotas`: the cluster's limits, under `orgs` each payer's overrides by payer id, and under `accounts` each account's by account id.",
-            "{ maxAppsPerAccount: uint, maxBundleBytesPerAccount: uint, maxApiKeysPerAccount: uint, maxOrgsPerAccount: uint, maxAccounts: uint, maxFileBytesPerOrg: uint, maxConcurrentRunsPerOrg: uint, computeFuelPerOrg: uint, maxFuelPerDeveloperPerDay: u64, maxTeamsPerOrg: uint, maxMetadataBytesPerOrg: uint, maxMetadataBytesPerAccount: uint, maxBodiesPerAccount: uint, maxViewStreamsPerNode: uint, maxViewStreamsPerAccount: uint, maxViewStreamsPerApp: uint, maxAnonymousViewStreamsPerApp: uint, maxAnonymousViewStreamsPerNode: uint, maxEgressStartsPerMinute: uint, maxExportStreamsPerNode: uint, maxRefExportStreamsPerNode: uint, orgs: { [string]: #OrgQuotas }, accounts: { [string]: #AccountQuotas } }",
+            "`GET /ops/quotas`: the cluster's limits, under `orgs` each payer's overrides by payer id, and under `accounts` each account's by account id (left out when there are none).",
+            "{ maxAppsPerAccount: uint, maxBundleBytesPerAccount: uint, maxApiKeysPerAccount: uint, maxOrgsPerAccount: uint, maxAccounts: uint, maxFileBytesPerOrg: uint, maxConcurrentRunsPerOrg: uint, computeFuelPerOrg: uint, maxFuelPerDeveloperPerDay: u64, maxTeamsPerOrg: uint, maxMetadataBytesPerOrg: uint, maxMetadataBytesPerAccount: uint, maxBodiesPerAccount: uint, maxViewStreamsPerNode: uint, maxViewStreamsPerAccount: uint, maxViewStreamsPerApp: uint, maxAnonymousViewStreamsPerApp: uint, maxAnonymousViewStreamsPerNode: uint, maxEgressStartsPerMinute: uint, maxExportStreamsPerNode: uint, maxRefExportStreamsPerNode: uint, orgs: { [string]: #OrgQuotas }, accounts?: { [string]: #AccountQuotas } }",
         )
         .of::<QuotaSettings>(),
         component(
@@ -2408,6 +2408,7 @@ struct QuotaSettings {
     #[serde(flatten, serialize_with = "crate::system::Quotas::serialize_api")]
     quotas: crate::system::Quotas,
     orgs: BTreeMap<String, crate::system::OrgQuotas>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     accounts: BTreeMap<String, crate::system::AccountQuotas>,
 }
 

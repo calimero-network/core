@@ -7,6 +7,7 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from typing import cast
+from typing import Union
 
 if TYPE_CHECKING:
     from ..models.quota_settings_accounts import QuotaSettingsAccounts
@@ -19,7 +20,7 @@ T = TypeVar("T", bound="QuotaSettings")
 @_attrs_define
 class QuotaSettings:
     """`GET /ops/quotas`: the cluster's limits, under `orgs` each payer's overrides by payer id, and under `accounts` each
-    account's by account id.
+    account's by account id (left out when there are none).
 
         Attributes:
             max_apps_per_account (int):
@@ -44,7 +45,7 @@ class QuotaSettings:
             max_export_streams_per_node (int):
             max_ref_export_streams_per_node (int):
             orgs (QuotaSettingsOrgs):
-            accounts (QuotaSettingsAccounts):
+            accounts (Union[Unset, QuotaSettingsAccounts]):
     """
 
     max_apps_per_account: int
@@ -69,7 +70,7 @@ class QuotaSettings:
     max_export_streams_per_node: int
     max_ref_export_streams_per_node: int
     orgs: "QuotaSettingsOrgs"
-    accounts: "QuotaSettingsAccounts"
+    accounts: Union[Unset, "QuotaSettingsAccounts"] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -120,7 +121,9 @@ class QuotaSettings:
 
         orgs = self.orgs.to_dict()
 
-        accounts = self.accounts.to_dict()
+        accounts: Union[Unset, dict[str, Any]] = UNSET
+        if not isinstance(self.accounts, Unset):
+            accounts = self.accounts.to_dict()
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -148,9 +151,10 @@ class QuotaSettings:
                 "maxExportStreamsPerNode": max_export_streams_per_node,
                 "maxRefExportStreamsPerNode": max_ref_export_streams_per_node,
                 "orgs": orgs,
-                "accounts": accounts,
             }
         )
+        if accounts is not UNSET:
+            field_dict["accounts"] = accounts
 
         return field_dict
 
@@ -204,7 +208,12 @@ class QuotaSettings:
 
         orgs = QuotaSettingsOrgs.from_dict(d.pop("orgs"))
 
-        accounts = QuotaSettingsAccounts.from_dict(d.pop("accounts"))
+        _accounts = d.pop("accounts", UNSET)
+        accounts: Union[Unset, QuotaSettingsAccounts]
+        if isinstance(_accounts, Unset):
+            accounts = UNSET
+        else:
+            accounts = QuotaSettingsAccounts.from_dict(_accounts)
 
         quota_settings = cls(
             max_apps_per_account=max_apps_per_account,

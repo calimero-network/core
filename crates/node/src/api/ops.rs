@@ -911,7 +911,10 @@ async fn ops_quotas_get(State(node): State<Arc<Node>>, headers: HeaderMap) -> Ap
     });
     let mut shown = quotas.to_api_json();
     shown["orgs"] = serde_json::to_value(orgs).unwrap_or_default();
-    shown["accounts"] = serde_json::to_value(accounts).unwrap_or_default();
+    // Left out with none, as a node from before account overrides answers.
+    if !accounts.is_empty() {
+        shown["accounts"] = serde_json::to_value(accounts).unwrap_or_default();
+    }
     Ok(Json(shown))
 }
 

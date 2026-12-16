@@ -99,7 +99,7 @@ async fn an_accounts_own_bound_on_its_organizations() {
         .await
         .unwrap();
     let q = ops.ops().quotas_get().await.map(wire).unwrap();
-    assert_eq!(q["accounts"], json!({}), "{q}");
+    assert!(q.get("accounts").is_none(), "{q}");
     let owned = alice.auth().me().await.map(wire).unwrap()["orgs"]
         .as_array()
         .unwrap()

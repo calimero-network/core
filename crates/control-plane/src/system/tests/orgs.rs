@@ -3339,41 +3339,21 @@ fn owns(m: &SystemMachine, actor: &str) -> usize {
         .count()
 }
 
-/// A cluster that logs the cluster version bringing account quotas before it holds any
-/// account owns at most 5 organizations per account from then on. Below that version an
-/// account owns 20, as every entry logged before was judged, so a log of that time replays
-/// the same; a cluster that holds accounts when it crosses keeps the bound they were judged
-/// by, and so does one whose operator chose its own.
+/// No cluster version changes the bound on the organizations one account owns: a new cluster
+/// and one that crosses into the version bringing account quotas both keep 20, so a log
+/// replays the same whenever the version was raised; only the operator lowers it.
 #[test]
-fn orgs_per_account_are_five_on_a_cluster_from_the_version_that_brings_it() {
-    use super::super::{DEFAULT_MAX_ORGS_PER_ACCOUNT, EARLIER_MAX_ORGS_PER_ACCOUNT};
-    // A new cluster: crossed before its first account.
-    let mut m = orgs_cluster(&[]);
-    assert_eq!(m.state.max_orgs_of("carol"), EARLIER_MAX_ORGS_PER_ACCOUNT);
-    log_version(&mut m, "1.0.2");
-    assert_eq!(
-        m.state.fleet.quotas.max_orgs_per_account,
-        DEFAULT_MAX_ORGS_PER_ACCOUNT
-    );
-    let _ok = m.run_unproven(account("carol")).unwrap();
-    assert_eq!(orgs_until_refused(&mut m, "carol"), 5);
-    // A later version moves it no more.
-    m.state.fleet.quotas.max_orgs_per_account = EARLIER_MAX_ORGS_PER_ACCOUNT;
-    log_version(&mut m, "1.0.3");
-    assert_eq!(m.state.fleet.quotas.max_orgs_per_account, 20);
+fn no_cluster_version_moves_the_orgs_per_account_bound() {
+    let mut fresh = orgs_cluster(&[]);
+    log_version(&mut fresh, "1.0.2");
+    assert_eq!(fresh.state.fleet.quotas.max_orgs_per_account, 20);
+    let _ok = fresh.run_unproven(account("carol")).unwrap();
+    assert_eq!(orgs_until_refused(&mut fresh, "carol"), 20);
 
-    // Below the version, a log replays as it was judged: 20, then refused.
-    let mut replay = orgs_cluster(&["carol"]);
-    assert_eq!(orgs_until_refused(&mut replay, "carol"), 20);
-    // A cluster holding accounts crosses on the bound they were judged by.
     let mut held = orgs_cluster(&["carol"]);
     log_version(&mut held, "1.0.2");
     assert_eq!(held.state.fleet.quotas.max_orgs_per_account, 20);
-    // And one whose operator chose a bound keeps it.
-    let mut chosen = orgs_cluster(&[]);
-    chosen.state.fleet.quotas.max_orgs_per_account = 30;
-    log_version(&mut chosen, "1.0.2");
-    assert_eq!(chosen.state.fleet.quotas.max_orgs_per_account, 30);
+    assert_eq!(orgs_until_refused(&mut held, "carol"), 20);
 }
 
 /// An account over a lowered bound keeps every organization it owns and makes no more; an

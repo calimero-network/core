@@ -6424,7 +6424,7 @@ export interface components {
             /** Format: int64 */
             maxOrgs?: number;
         };
-        /** @description `GET /ops/quotas`: the cluster's limits, under `orgs` each payer's overrides by payer id, and under `accounts` each account's by account id. */
+        /** @description `GET /ops/quotas`: the cluster's limits, under `orgs` each payer's overrides by payer id, and under `accounts` each account's by account id (left out when there are none). */
         QuotaSettings: {
             /** Format: int64 */
             maxAppsPerAccount: number;
@@ -6471,7 +6471,7 @@ export interface components {
             orgs: {
                 [key: string]: components["schemas"]["OrgQuotas"];
             };
-            accounts: {
+            accounts?: {
                 [key: string]: components["schemas"]["AccountQuotas"];
             };
         };

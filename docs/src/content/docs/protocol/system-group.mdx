@@ -356,7 +356,7 @@ same command for the same reason:
 | `maxAppsPerAccount` | 100 | `CreateApp` |
 | `maxBundleBytesPerAccount` | 1 GiB | `PutBundle`, `InstallPackage` (operator installs count against no account) |
 | `maxApiKeysPerAccount` | 50 | `CreateApiKey` |
-| `maxOrgsPerAccount` | 5 on a cluster that logs version 1.0.2 before its first account, else 20 until the operator lowers it (organizations owned; one deleted in the last 60 seconds still counts, while every node drops its tenant group; an account's `maxOrgs` override goes first) | `CreateOrg` |
+| `maxOrgsPerAccount` | 20 (organizations owned, one made for a standalone instance included; one deleted in the last 60 seconds still counts, while every node drops its tenant group; an account's `maxOrgs` override goes first) | `CreateOrg` |
 | `maxAccounts` | 100 000 | `CreateAccount` (where sign-up is `open`, this bounds the cluster) |
 | `maxFileBytesPerOrg` | 50 000 000 000 | `ChargeFileBytes` (plaintext bytes of the files of an organization's apps) |
 | `maxConcurrentRunsPerOrg` | 4 | `AcquireRun`, `ReleaseRun` (compute runs of an organization's apps granted to job nodes at once; the rest wait, the payer served longest ago first) |

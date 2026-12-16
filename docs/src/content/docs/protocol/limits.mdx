@@ -220,7 +220,7 @@ A customer's `GET /auth/usage` file bytes no longer include its deployment insta
 | Apps owned | 100 |
 | Bundle and package bytes uploaded | 1 GiB |
 | API keys | 50 |
-| Organizations owned (`maxOrgsPerAccount`; one account's `maxOrgs` override) | 5 on a cluster that logs version 1.0.2 before its first account; 20 otherwise, until the operator lowers it |
+| Organizations owned (`maxOrgsPerAccount`; one account's `maxOrgs` override; an organization made for a standalone instance counts) | 20 |
 | Accounts on the cluster | 100 000 |
 | Stored file bytes per payer (`maxFileBytesPerOrg`; a deployment's instances count against its owner) | 50 GB |
 | Concurrent compute runs per payer (`maxConcurrentRunsPerOrg`; a deployment's instances count against its owner) | 4 |
@@ -237,14 +237,12 @@ A customer's `GET /auth/usage` file bytes no longer include its deployment insta
 
 The quotas are data in the replicated system state, not constants: a cluster that never set
 them reads the defaults, and apply judges every entry by the quotas in the state at its own
-position, so a default changed in code would change what an existing cluster enforces, and
-what its old log replays to. The organizations one account owns are bounded at 5 by default
-from cluster version 1.0.2 (`accountQuotas`) as data: when that version is logged, a cluster
-that holds no account yet, its `maxOrgsPerAccount` still the earlier default of 20, takes 5.
-A cluster that already holds accounts keeps the bound every one of them was judged by, and a
-bound the operator chose stays; the operator lowers it with `POST /ops/quotas
-{ maxOrgsPerAccount: 5 }`. Every entry logged before is judged by the bound it was logged
-under, so a log replays unchanged. Lowering the bound removes nothing: an account that owns
+position, so a default changed in code would change what an existing cluster enforces and what
+its old log replays to. The bound on the organizations one account owns therefore stays 20 by
+default; an operator who opens sign-up to anyone lowers it (`POST /ops/quotas
+{ maxOrgsPerAccount: 5 }`, say). An organization made for a standalone instance
+([Organizations](/protocol/organizations/)) counts toward it, so the bound also caps how many
+standalone instances one account makes. Lowering the bound removes nothing: an account that owns
 more keeps every organization and makes none until it is under the bound again (a deleted one
 counts for its hold, as below). The operator raises (or lowers) one account's bound alone with
 `POST /ops/quotas { account, maxOrgs }` (signed over `cluster / __set_account_quotas /

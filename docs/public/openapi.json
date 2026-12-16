@@ -41673,10 +41673,9 @@
           "maxEgressStartsPerMinute",
           "maxExportStreamsPerNode",
           "maxRefExportStreamsPerNode",
-          "orgs",
-          "accounts"
+          "orgs"
         ],
-        "description": "`GET /ops/quotas`: the cluster's limits, under `orgs` each payer's overrides by payer id, and under `accounts` each account's by account id."
+        "description": "`GET /ops/quotas`: the cluster's limits, under `orgs` each payer's overrides by payer id, and under `accounts` each account's by account id (left out when there are none)."
       },
       "UpgradePolicy": {
         "type": "object",

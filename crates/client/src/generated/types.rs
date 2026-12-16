@@ -4688,7 +4688,7 @@ pub struct AccountQuotas {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /ops/quotas`: the cluster's limits, under `orgs` each payer's overrides by payer id, and under `accounts` each account's by account id.
+/// `GET /ops/quotas`: the cluster's limits, under `orgs` each payer's overrides by payer id, and under `accounts` each account's by account id (left out when there are none).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct QuotaSettings {
     #[serde(rename = "maxAppsPerAccount")]
@@ -4735,7 +4735,8 @@ pub struct QuotaSettings {
     #[serde(rename = "maxRefExportStreamsPerNode")]
     pub max_ref_export_streams_per_node: u64,
     pub orgs: BTreeMap<String, OrgQuotas>,
-    pub accounts: BTreeMap<String, AccountQuotas>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accounts: Option<BTreeMap<String, AccountQuotas>>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

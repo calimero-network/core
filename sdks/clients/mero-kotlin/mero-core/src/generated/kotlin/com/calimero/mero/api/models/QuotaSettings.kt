@@ -31,7 +31,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /ops/quotas`: the cluster's limits, under `orgs` each payer's overrides by payer id, and under `accounts` each account's by account id.
+ * `GET /ops/quotas`: the cluster's limits, under `orgs` each payer's overrides by payer id, and under `accounts` each account's by account id (left out when there are none).
  *
  * @param maxAppsPerAccount 
  * @param maxBundleBytesPerAccount 
@@ -129,7 +129,7 @@ data class QuotaSettings (
     val orgs: kotlin.collections.Map<kotlin.String, OrgQuotas>,
 
     @Contextual @SerialName(value = "accounts")
-    val accounts: kotlin.collections.Map<kotlin.String, AccountQuotas>
+    val accounts: kotlin.collections.Map<kotlin.String, AccountQuotas>? = null
 
 ) {
 

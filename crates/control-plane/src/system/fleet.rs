@@ -304,14 +304,10 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
         } => genesis(state, governance, release, operator_key, nodes),
         SystemCmd::SetClusterVersion { version, nodes } => {
             let before = state.cluster_brings(cluster_version::Feature::DeploymentQuotaPayer);
-            let orgs_before = state.cluster_brings(cluster_version::Feature::AccountQuotas);
             let applied = cluster_version::apply(state, version, &nodes)?;
             if !before && state.cluster_brings(cluster_version::Feature::DeploymentQuotaPayer) {
                 state.seed_developer_limits();
                 state.requota();
-            }
-            if !orgs_before && state.cluster_brings(cluster_version::Feature::AccountQuotas) {
-                lower_orgs_default(state);
             }
             Ok(applied)
         }
@@ -447,18 +443,6 @@ fn set_org_quotas(
     }
     state.grant_runs();
     Ok(Value::Null)
-}
-
-/// The crossing into [`cluster_version::Feature::AccountQuotas`]: a cluster that holds no
-/// account yet, its `maxOrgsPerAccount` still the earlier default, takes the new one. One that
-/// holds accounts keeps the bound every one of them was judged by (the operator lowers it), and
-/// a bound the operator chose stays.
-fn lower_orgs_default(state: &mut SystemState) {
-    if state.accounts.records.is_empty()
-        && state.fleet.quotas.max_orgs_per_account == EARLIER_MAX_ORGS_PER_ACCOUNT
-    {
-        state.fleet.quotas.max_orgs_per_account = DEFAULT_MAX_ORGS_PER_ACCOUNT;
-    }
 }
 
 /// Set (or, with every field cleared, drop) an account's quota override: an account that
