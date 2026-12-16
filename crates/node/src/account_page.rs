@@ -56,10 +56,13 @@ use serde_json::{json, Value};
 use url::Url;
 
 use crate::api::{AppOrigin, PageBinding};
+
+mod manage;
 use crate::consent_page::{guarded, is_request_id, same_origin};
 use crate::error::ApiError;
 use crate::node::Node;
 use crate::types::now_secs;
+pub use manage::{ManageGrants, MANAGE_TTL, MAX_LISTED_APPS, MAX_MANAGE_GRANTS};
 
 /// How long an account request waits for its page.
 pub const ACCOUNT_REQUEST_TTL: u64 = 10 * 60;
@@ -757,14 +760,26 @@ enum SetupStep {
 /// goes on to the node's routes (`POST /account/requests` among them, sealed).
 pub async fn layer(State(node): State<Arc<Node>>, req: Request, next: Next) -> Response {
     let path = req.uri().path().to_owned();
+    let get = req.method() == Method::GET || req.method() == Method::HEAD;
+    if path == "/account" && get {
+        return manage::page();
+    }
     let Some(rest) = path.strip_prefix("/account/") else {
         return next.run(req).await;
     };
     let (id, tail) = rest.split_once('/').unwrap_or((rest, ""));
-    let (get, post) = (
-        req.method() == Method::GET || req.method() == Method::HEAD,
-        req.method() == Method::POST,
-    );
+    // The account screens: `POST /account/manage/{step}` from the page itself.
+    if id == "manage" && req.method() == Method::POST && !tail.is_empty() {
+        if let Err(e) = same_origin(&node, req.headers()) {
+            return guarded(e.into_response());
+        }
+        let step = tail.to_owned();
+        return match to_bytes(req.into_body(), MAX_ACCOUNT_BODY_BYTES).await {
+            Err(_) => guarded(ApiError::new(413, "TOO_LARGE", "body too large").into_response()),
+            Ok(body) => manage::post(&node, &step, &body).await,
+        };
+    }
+    let post = req.method() == Method::POST;
     let route = match tail {
         "" if get => PageRoute::Page,
         "model" if get => PageRoute::Model,

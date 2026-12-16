@@ -85,12 +85,13 @@ pub(crate) mod apps;
 mod auth;
 pub(crate) use auth::{
     account_name_fits, account_page_add_passkey_begin, account_page_add_passkey_finish,
-    account_page_login_begin, account_page_login_finish, account_page_register_begin,
-    account_page_register_finish, refuse_sign_up, PageBinding,
+    account_page_login_begin, account_page_login_finish, account_page_manage_begin,
+    account_page_manage_finish, account_page_register_begin, account_page_register_finish,
+    refuse_sign_up, remove_passkey, PageBinding,
 };
 pub use auth::{MAX_ACCOUNT_NAME_CHARS, MAX_PASSKEY_CEREMONY_BYTES};
 pub(crate) mod app_export;
-pub(crate) use app_export::clear_leftovers;
+pub(crate) use app_export::{clear_leftovers, export_app_as};
 mod backup_keys;
 mod bytes_egress;
 mod call_body;
@@ -170,7 +171,7 @@ use {
     backup_keys::{BackupKeyBody, OpsBackupKeyBody},
     calls::{EventsQuery, IntentBody, MethodBody, PresenceBody, ViewBody},
     deployments::{
-        ClusterOwnerBody, DeployerBody, DeploymentBody, DeploymentSecretBody,
+        ClusterOwnerBody, DeployerBody, DeploymentBody, DeploymentGateBody, DeploymentSecretBody,
         DeploymentTransferBody, OfferBody,
     },
     ops::{

@@ -380,3 +380,11 @@ not_covered("Accounts", "Signing up or in on the node's account page (`POST /acc
             "`a_passkey_made_on_the_account_page_approves_on_the_consent_page` and "
             "`the_account_page_offers_a_recovery_code_and_a_second_passkey_after_sign_up` (`consent_page/account_page.rs`) "
             "cover it on one build")
+
+not_covered("Accounts", "The account screens on the node (`GET /account`, `POST /account/manage/*`): passkeys, the "
+            "recovery code, organizations and apps, and an instance's export, each change approved with a passkey there",
+            "the screens' sign-in is held in one node's memory for minutes and writes nothing; each change writes the "
+            "entry its existing route writes (`RemovePasskey`, `AddPasskey`, `SetAccountRecoveryKey`, an export's log "
+            "row), whose stored shapes the `account-sessions` and export cases cover. "
+            "`the_account_screens_change_what_is_the_persons_with_a_passkey` (`consent_page/account_page.rs`) covers it "
+            "on one build")

@@ -21,7 +21,7 @@ use futures_util::{stream, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::bytes_egress::{manager, BytesEgressLog};
+use super::bytes_egress::{manager, manager_as, BytesEgressLog};
 use super::exports::{require_export_budget, spend_export};
 use super::files::sealed_file;
 use super::view_stream::{export_slot, pieces_of, serve_export};
@@ -296,23 +296,37 @@ async fn export_app(
             "an API key does not export a whole app",
         ));
     }
+    export_whole(node, p, app, body.confirm).await
+}
+
+/// `POST /apps/{app}/export` for the consent page's principal `p` on the node's account page
+/// ([`crate::account_page`]): the same judgement, step-up and stream.
+pub(crate) async fn export_app_as(
+    node: Arc<Node>,
+    p: super::Principal,
+    app_id: &str,
+    confirm: Option<ConfirmBody>,
+) -> Result<Response, ApiError> {
+    let app = manager_as(&node, &p, app_id, "exports it whole").await?;
+    export_whole(node, p, app, confirm).await
+}
+
+/// The whole export of `app` by `p`, its manager: the step-up, then the stream.
+async fn export_whole(
+    node: Arc<Node>,
+    p: super::Principal,
+    app: AppRecord,
+    confirm: Option<ConfirmBody>,
+) -> Result<Response, ApiError> {
     let account = p.account()?;
     let running = Running::take(&node, &app.app_id)?;
     let slot = export_slot(&node, &account, &app.app_id, true)?;
     let group = hosted_group(&node, &app)?;
     // The request that only asks for the step-up spends nothing, and a refused approval no token.
-    if body.confirm.is_some() {
+    if confirm.is_some() {
         require_export_budget(&node, &account)?;
     }
-    let _consent = consent(
-        &node,
-        &p,
-        &app.app_id,
-        EXPORT_METHOD,
-        &json!({}),
-        body.confirm,
-    )
-    .await?;
+    let _consent = consent(&node, &p, &app.app_id, EXPORT_METHOD, &json!({}), confirm).await?;
     spend_export(&node, &account)?;
     let (record, dir) = build_manifest(&node, &app, &group).await?;
     let manifest = record.manifest.as_ref().expect("export_record sets it");
