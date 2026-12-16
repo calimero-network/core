@@ -202,6 +202,7 @@ fn a_call_that_sends_an_xcall_or_starts_an_action_is_a_write() {
             method: "set".into(),
             args: Value::Null,
             on_behalf_of: None,
+            declared: None,
             budget: None,
         }],
         ..Outcome::default()
@@ -727,4 +728,227 @@ fn a_resume_charges_nothing_as_its_files_move_with_their_charge() {
         judged: false,
     }));
     assert_eq!(new_file_bytes(&cmd), Some(0));
+}
+
+/// A timer, an action's system follow-up and a run another app called serve no one, so their
+/// calls to other apps run as the app whatever the release lists; an account, an API key and
+/// an anonymous caller are passed on.
+#[test]
+fn only_a_person_is_forwarded_to_the_apps_a_run_calls() {
+    use calimero_app_host::Caller as H;
+    for caller in [H::System, H::App("a".into())] {
+        assert_eq!(forwarded(&caller), None, "{caller:?}");
+    }
+    assert!(forwarded(&H::Account("acc".into())).is_some());
+    // An anonymous caller is carried on, to be refused what needs a grant it cannot hold.
+    assert_eq!(forwarded(&H::Public), Some(Caller::Public));
+    assert_eq!(
+        forwarded(&H::Visitor {
+            link: "l".into(),
+            key: "k".into()
+        }),
+        Some(Caller::Visitor {
+            link: "l".into(),
+            key: "k".into()
+        })
+    );
+}
+
+/// An action serves who its record names, as the call that started it did.
+#[test]
+fn an_action_serves_who_its_record_names() {
+    assert_eq!(served(&Caller::System), None);
+    assert_eq!(served(&Caller::App { app: "a".into() }), None);
+    for caller in [
+        Caller::Account {
+            account: "acc".into(),
+        },
+        Caller::Public,
+        Caller::Visitor {
+            link: "l".into(),
+            key: "k".into(),
+        },
+    ] {
+        assert_eq!(served(&caller), Some(caller.clone()));
+    }
+}
+
+/// A system state with the app `src`, whose release's `uses` is `uses` (`null`: it keeps no
+/// record of its release), and the app `dst` of package `dst`.
+fn calling_state(uses: Value) -> crate::system::SystemState {
+    let mut s = crate::system::SystemState::default();
+    for id in ["src", "dst"] {
+        let app: AppRecord = serde_json::from_value(json!({
+            "appId": id, "name": id, "group": 1, "bundle": "b", "owner": "alice",
+            "org": "o1", "grants": [], "replicas": [1], "createdAt": 0,
+            "executor": "component", "links": {},
+            "release": { "package": id, "version": "1.0.0" },
+        }))
+        .unwrap();
+        let _prev = s.apps.records.insert(id.into(), app);
+        if id == "src" && uses.is_null() {
+            continue;
+        }
+        let version = serde_json::from_value(json!({
+            "version": "1.0.0", "mpk": "", "mpkSize": 0, "source": "upload",
+            "services": { "": format!("bundle-{id}") }, "installedBy": "alice", "installedAt": 0,
+            "uses": if id == "src" { uses.clone() } else { json!({}) },
+        }))
+        .unwrap();
+        let package = crate::system::PackageRecord {
+            name: id.into(),
+            signer_id: String::new(),
+            owner: "alice".into(),
+            versions: [("1.0.0".to_owned(), version)].into(),
+        };
+        let _prev = s.packages.records.insert(id.into(), package);
+    }
+    s
+}
+
+fn declaration_of(s: &crate::system::SystemState, method: &str) -> Declaration {
+    let (src, dst) = (&s.apps.records["src"], &s.apps.records["dst"]);
+    s.declaration(src, dst, method)
+}
+
+/// A release lists a method for the target's package only when its record says so; a record
+/// that kept no methods, or none at all, is the manifest's to say, never "nothing listed".
+#[test]
+fn a_release_lists_a_method_only_as_its_record_says() {
+    let uses = |methods: Value| {
+        json!({ "cal": { "package": "dst", "range": "^1", "methods": methods },
+                "other": { "package": "elsewhere", "range": "^1", "methods": ["send"] } })
+    };
+    let s = calling_state(uses(json!(["send", "read"])));
+    assert_eq!(declaration_of(&s, "send"), Declaration::Listed);
+    assert_eq!(declaration_of(&s, "write"), Declaration::Unlisted);
+    let none_listed = calling_state(uses(json!([])));
+    assert_eq!(declaration_of(&none_listed, "send"), Declaration::Unlisted);
+    let unrecorded = calling_state(json!({
+        "cal": { "package": "dst", "range": "^1" },
+    }));
+    assert_eq!(declaration_of(&unrecorded, "send"), Declaration::Unrecorded);
+    let no_record = calling_state(Value::Null);
+    assert_eq!(declaration_of(&no_record, "send"), Declaration::Unrecorded);
+}
+
+/// An app that runs no release, or whose target runs none, lists nothing: only a release's
+/// signed manifest declares methods.
+#[test]
+fn an_app_with_no_release_lists_nothing() {
+    let mut s =
+        calling_state(json!({ "cal": { "package": "dst", "range": "^1", "methods": ["send"] } }));
+    s.apps.records.get_mut("dst").unwrap().release = None;
+    assert_eq!(declaration_of(&s, "send"), Declaration::Unlisted);
+}
+
+/// A refusal's `details` reach the guest only for `DELEGATION_REQUIRED`: others name nodes
+/// and leaders.
+#[test]
+fn only_a_delegation_refusal_hands_its_details_to_the_guest() {
+    let leader = ApiError::new(421, "NOT_LEADER", "ask the leader")
+        .with_details(json!({ "leader": "http://10.0.0.3:2501" }));
+    let said: Value = serde_json::from_str(&refusal_text(&leader)).unwrap();
+    assert_eq!(
+        said,
+        json!({ "message": "ask the leader", "error": "NOT_LEADER" })
+    );
+    let delegation = ApiError::new(403, DELEGATION_REQUIRED, "no")
+        .with_details(json!({ "target": "t", "method": "m" }));
+    let said: Value = serde_json::from_str(&refusal_text(&delegation)).unwrap();
+    assert_eq!(said["details"], json!({ "target": "t", "method": "m" }));
+}
+
+/// An outbox row records what the release that ran lists: a state whose release is another
+/// (an upgrade since the run, or a replica behind it) says nothing, so the delivery reads it.
+#[test]
+fn an_outbox_row_records_the_declaration_only_of_the_release_that_ran() {
+    let s = calling_state(json!({
+        "cal": { "package": "dst", "range": "^1", "methods": ["send"] },
+    }));
+    assert_eq!(
+        declared_in(&s, "src", "dst", "send", "bundle-src"),
+        Some(true)
+    );
+    assert_eq!(
+        declared_in(&s, "src", "dst", "read", "bundle-src"),
+        Some(false)
+    );
+    assert_eq!(declared_in(&s, "src", "dst", "read", "bundle-older"), None);
+    assert_eq!(declared_in(&s, "src", "dst", "send", "bundle-older"), None);
+}
+
+/// A manifest the node cannot read for a release whose record kept no methods refuses the
+/// call, whatever the failure: an unreadable listing is never taken as "nothing listed".
+#[test]
+fn an_unreadable_manifest_refuses_the_call() {
+    let listed = || Ok(vec!["send".to_owned()]);
+    assert!(listed_by_manifest(listed(), "send").unwrap());
+    assert!(!listed_by_manifest(listed(), "read").unwrap());
+    for e in [
+        ApiError::not_found("no such release"),
+        ApiError::unavailable("no peer holds the blob"),
+        ApiError::internal("the release's uses are not readable"),
+    ] {
+        assert!(listed_by_manifest(Err(e), "send").is_err());
+    }
+}
+
+/// A state that cannot catch up judges nothing: no grant, no listed method and no unlisted one
+/// the record could not tie to the run is answered on it.
+#[test]
+fn a_call_is_judged_only_on_a_fresh_state() {
+    for granted in [true, false] {
+        for declared in [true, false] {
+            assert_eq!(verdict(granted, declared, false), Verdict::Stale);
+        }
+    }
+    assert_eq!(verdict(true, true, true), Verdict::Person);
+    assert_eq!(verdict(false, false, true), Verdict::App);
+    assert_eq!(verdict(false, true, true), Verdict::Refuse);
+    // A grant does not outlive the method the release lists.
+    assert_eq!(verdict(true, false, true), Verdict::App);
+}
+
+/// A grant the person's reach or key no longer backs is refused with its own words, and both
+/// refusals carry the target and method for the guest.
+#[test]
+fn a_grant_that_no_longer_reaches_is_refused_with_its_own_message() {
+    let never = delegation_required("src", "dst", "send", false);
+    let lost = delegation_required("src", "dst", "send", true);
+    assert!(
+        never.message.ends_with("the person has not granted it"),
+        "{}",
+        never.message
+    );
+    assert!(
+        lost.message.contains("no longer reaches it"),
+        "{}",
+        lost.message
+    );
+    for e in [never, lost] {
+        assert_eq!(e.code, DELEGATION_REQUIRED);
+        assert_eq!(*e.details, json!({ "target": "dst", "method": "send" }));
+    }
+}
+
+/// A key past its expiry reaches nothing through a grant, as at the request gate, so an action
+/// started with it before it expired cannot call on as the person after.
+#[test]
+fn an_expired_key_reaches_nothing() {
+    let mut s = calling_state(Value::Null);
+    let key = |expires_at: u64| -> crate::types::ApiKeyRecord {
+        serde_json::from_value(json!({
+            "keyId": "k", "account": "alice", "label": "", "expiresAt": expires_at,
+        }))
+        .unwrap()
+    };
+    let person = Caller::ApiKey {
+        key: "k".into(),
+        account: "alice".into(),
+    };
+    for (expires_at, reaches) in [(1, false), (u64::MAX, true)] {
+        let _prev = s.accounts.api_keys.insert("k".into(), key(expires_at));
+        assert_eq!(key_reaches(&s, &person, "dst", "send", false), reaches);
+    }
 }

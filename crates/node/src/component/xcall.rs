@@ -59,6 +59,9 @@ pub const XCALL_CHAIN_SPENT: &str = "the xcall chain used its budget of deliveri
 pub const UNRESOLVED_REF: &str = "a ref the message names is not a file the app can send";
 /// Why a message whose ref would name more origins than a file may is dead-lettered.
 pub const TOO_MANY_ORIGINS: &str = "a file may come from only so many apps";
+/// The refusal code of a call of a method the source's release lists to call as the person
+/// when the person has not granted it.
+pub const DELEGATION_REQUIRED: &str = "DELEGATION_REQUIRED";
 
 /// An xcall as a run's outcome carries it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -67,9 +70,16 @@ pub struct XcallOut {
     pub method: String,
     pub args: Value,
     /// The person the sending run served, set by its leader: the delivery runs as them where they granted the
-    /// source this method of the target (`Node::caller_for`), else as the source app.
+    /// source this method of the target (`Node::caller_for`); a method the source's release lists
+    /// without that grant is refused, any other runs as the source app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_behalf_of: Option<crate::types::Caller>,
+    /// Whether the sending release lists this method of the target to call as the person, as
+    /// its leader judged it when it logged the run. `None`: it could not say (the cluster
+    /// version is below `Feature::DeclaredXcalls`, or the release's record kept no methods),
+    /// and the delivery reads the release then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared: Option<bool>,
     /// Deliveries this message and every xcall it leads to may take ([`share_budget`]),
     /// set by the sending run's leader; `Some(0)` is dead-lettered at the send. `None`: no
     /// budget, and its delivery starts a chain.
@@ -95,6 +105,9 @@ pub struct Outgoing {
     /// delivered as the source app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_behalf_of: Option<crate::types::Caller>,
+    /// [`XcallOut::declared`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared: Option<bool>,
     /// [`XcallOut::budget`]: a row an earlier release wrote has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<u32>,
@@ -241,6 +254,7 @@ impl XcallHead {
                 args: x.args.clone(),
                 sent_ms: ts_ms,
                 on_behalf_of: x.on_behalf_of.clone(),
+                declared: x.declared,
                 budget: x.budget,
                 refs: x.refs.clone(),
             };
@@ -435,6 +449,7 @@ mod tests {
             method: "m".into(),
             args: Value::Null,
             on_behalf_of: None,
+            declared: None,
             budget: None,
         };
         vec![x; n]
