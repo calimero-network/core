@@ -7,9 +7,9 @@ from ...client import AuthenticatedClient, Client
 from ...types import Response, UNSET
 from ... import errors
 
+from ...models.change_started import ChangeStarted
 from ...models.confirm_only import ConfirmOnly
 from ...models.error import Error
-from ...models.recovery_remove_response_200 import RecoveryRemoveResponse200
 from typing import cast
 
 
@@ -34,9 +34,9 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[Error, RecoveryRemoveResponse200]]:
+) -> Optional[Union[ChangeStarted, Error]]:
     if response.status_code == 200:
-        response_200 = RecoveryRemoveResponse200.from_dict(response.json())
+        response_200 = ChangeStarted.from_dict(response.json())
 
         return response_200
 
@@ -54,6 +54,11 @@ def _parse_response(
         response_403 = Error.from_dict(response.json())
 
         return response_403
+
+    if response.status_code == 409:
+        response_409 = Error.from_dict(response.json())
+
+        return response_409
 
     if response.status_code == 412:
         response_412 = Error.from_dict(response.json())
@@ -83,7 +88,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[Error, RecoveryRemoveResponse200]]:
+) -> Response[Union[ChangeStarted, Error]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -96,10 +101,13 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
     body: ConfirmOnly,
-) -> Response[Union[Error, RecoveryRemoveResponse200]]:
+) -> Response[Union[ChangeStarted, Error]]:
     """Remove the recovery code
 
-     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
+     From cluster version 1.0.2 it waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change
+    is under way.
+
+    **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
     `details.challenge`.
 
@@ -112,7 +120,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, RecoveryRemoveResponse200]]
+        Response[Union[ChangeStarted, Error]]
     """
 
     kwargs = _get_kwargs(
@@ -130,10 +138,13 @@ def sync(
     *,
     client: AuthenticatedClient,
     body: ConfirmOnly,
-) -> Optional[Union[Error, RecoveryRemoveResponse200]]:
+) -> Optional[Union[ChangeStarted, Error]]:
     """Remove the recovery code
 
-     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
+     From cluster version 1.0.2 it waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change
+    is under way.
+
+    **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
     `details.challenge`.
 
@@ -146,7 +157,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, RecoveryRemoveResponse200]
+        Union[ChangeStarted, Error]
     """
 
     return sync_detailed(
@@ -159,10 +170,13 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
     body: ConfirmOnly,
-) -> Response[Union[Error, RecoveryRemoveResponse200]]:
+) -> Response[Union[ChangeStarted, Error]]:
     """Remove the recovery code
 
-     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
+     From cluster version 1.0.2 it waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change
+    is under way.
+
+    **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
     `details.challenge`.
 
@@ -175,7 +189,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, RecoveryRemoveResponse200]]
+        Response[Union[ChangeStarted, Error]]
     """
 
     kwargs = _get_kwargs(
@@ -191,10 +205,13 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
     body: ConfirmOnly,
-) -> Optional[Union[Error, RecoveryRemoveResponse200]]:
+) -> Optional[Union[ChangeStarted, Error]]:
     """Remove the recovery code
 
-     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
+     From cluster version 1.0.2 it waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change
+    is under way.
+
+    **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
     `details.challenge`.
 
@@ -207,7 +224,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, RecoveryRemoveResponse200]
+        Union[ChangeStarted, Error]
     """
 
     return (

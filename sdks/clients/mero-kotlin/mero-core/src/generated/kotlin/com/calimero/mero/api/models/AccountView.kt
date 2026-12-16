@@ -26,6 +26,7 @@ package com.calimero.mero.api.models
 import com.calimero.mero.api.models.AccountOrg
 import com.calimero.mero.api.models.AccountPasskey
 import com.calimero.mero.api.models.AccountRecoveryPending
+import com.calimero.mero.api.models.PendingChange
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -44,6 +45,7 @@ import kotlinx.serialization.Contextual
  * @param origin 
  * @param recoveryCode 
  * @param recoveryPending 
+ * @param pendingChanges 
  */
 @Serializable
 
@@ -77,7 +79,10 @@ data class AccountView (
     val recoveryCode: kotlin.Boolean,
 
     @SerialName(value = "recoveryPending")
-    val recoveryPending: AccountRecoveryPending?
+    val recoveryPending: AccountRecoveryPending?,
+
+    @SerialName(value = "pendingChanges")
+    val pendingChanges: kotlin.collections.List<PendingChange>
 
 ) {
 

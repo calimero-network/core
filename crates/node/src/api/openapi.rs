@@ -1452,14 +1452,14 @@ fn components() -> Vec<Component> {
         ),
         component(
             "ChangeStarted",
-            "What a change that may wait answers: the change under way, or `null` when it applied at once.",
-            "{ pending: #PendingChange | null }",
+            "What a change that may wait answers: the change under way, left out when it applied at once (`{}`).",
+            "{ pending?: #PendingChange }",
         )
         .of::<super::auth::ChangeStarted>(),
         component(
             "RecoveryKeySet",
-            "`POST /orgs/{org}/recovery`: the key change under way, or `null` when it applied at once.",
-            "{ pending: #PendingKeyChange | null }",
+            "`POST /orgs/{org}/recovery`: the key change under way, left out when it applied at once (`{}`).",
+            "{ pending?: #PendingKeyChange }",
         )
         .of::<super::recovery::RecoveryKeySet>(),
         component(
@@ -1524,8 +1524,8 @@ fn components() -> Vec<Component> {
         .of::<super::auth::PasskeyChallenge>(),
         component(
             "RecoveryCode",
-            "`POST /auth/recovery`: the account's recovery code, shown once; `pending` is the replacement under way when it waits (the code works once it finishes), `null` when the code works now.",
-            "{ code: string, pending: #PendingChange | null }",
+            "`POST /auth/recovery`: the account's recovery code, shown once; `pending` is the replacement under way when it waits (the code works once it finishes), left out when the code works now.",
+            "{ code: string, pending?: #PendingChange }",
         )
         .of::<super::recovery::RecoveryCode>(),
         component(
@@ -2512,7 +2512,7 @@ fn operations() -> Vec<Op> {
             .json::<super::PasskeyLabelBody>("{ label: string }")
             .ok("{}"),
         delete("/auth/passkeys/{cred}", "passkey_remove", AccountHolder, "Remove a passkey")
-            .about("Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2 the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (`pending: null`); `409 CHANGE_PENDING` while its removal is under way.")
+            .about("Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2 the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (`{}`); `409 CHANGE_PENDING` while its removal is under way.")
             .opt_json::<super::ConfirmOnlyBody>("#ConfirmOnly")
             .ok("#ChangeStarted")
             .step_up()

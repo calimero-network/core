@@ -1644,7 +1644,7 @@ export interface paths {
         post: operations["passkey_label"];
         /**
          * Remove a passkey
-         * @description Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2 the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (`pending: null`); `409 CHANGE_PENDING` while its removal is under way.
+         * @description Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2 the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (`{}`); `409 CHANGE_PENDING` while its removal is under way.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -5704,13 +5704,13 @@ export interface components {
             /** @enum {string} */
             kind: "recoveryCode";
         };
-        /** @description What a change that may wait answers: the change under way, or `null` when it applied at once. */
+        /** @description What a change that may wait answers: the change under way, left out when it applied at once (`{}`). */
         ChangeStarted: {
-            pending: components["schemas"]["PendingChange"] | null;
+            pending?: components["schemas"]["PendingChange"];
         };
-        /** @description `POST /orgs/{org}/recovery`: the key change under way, or `null` when it applied at once. */
+        /** @description `POST /orgs/{org}/recovery`: the key change under way, left out when it applied at once (`{}`). */
         RecoveryKeySet: {
-            pending: components["schemas"]["PendingKeyChange"] | null;
+            pending?: components["schemas"]["PendingKeyChange"];
         };
         /** @description `GET /auth/alerts`: the account's security alerts, newest first. */
         AlertList: {
@@ -5784,10 +5784,10 @@ export interface components {
             /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
             options: unknown;
         };
-        /** @description `POST /auth/recovery`: the account's recovery code, shown once; `pending` is the replacement under way when it waits (the code works once it finishes), `null` when the code works now. */
+        /** @description `POST /auth/recovery`: the account's recovery code, shown once; `pending` is the replacement under way when it waits (the code works once it finishes), left out when the code works now. */
         RecoveryCode: {
             code: string;
-            pending: components["schemas"]["PendingChange"] | null;
+            pending?: components["schemas"]["PendingChange"];
         };
         /** @description `GET /auth/sessions`: the account's live sessions, newest opened first. */
         SessionList: {

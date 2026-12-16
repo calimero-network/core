@@ -24,6 +24,7 @@
 package com.calimero.mero.api.models
 
 import com.calimero.mero.api.models.OrgRecoveryPending
+import com.calimero.mero.api.models.PendingKeyChange
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -35,6 +36,7 @@ import kotlinx.serialization.Contextual
  * @param publicKey 
  * @param setAt 
  * @param pending 
+ * @param rotation 
  */
 @Serializable
 
@@ -47,7 +49,10 @@ data class OrgRecovery (
     val setAt: kotlin.Long,
 
     @SerialName(value = "pending")
-    val pending: OrgRecoveryPending?
+    val pending: OrgRecoveryPending?,
+
+    @SerialName(value = "rotation")
+    val rotation: PendingKeyChange? = null
 
 ) {
 

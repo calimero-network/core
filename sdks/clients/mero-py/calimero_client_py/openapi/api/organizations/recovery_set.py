@@ -9,7 +9,7 @@ from ... import errors
 
 from ...models.error import Error
 from ...models.recovery_key_body import RecoveryKeyBody
-from ...models.recovery_set_response_200 import RecoverySetResponse200
+from ...models.recovery_key_set import RecoveryKeySet
 from typing import cast
 
 
@@ -37,9 +37,9 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[Error, RecoverySetResponse200]]:
+) -> Optional[Union[Error, RecoveryKeySet]]:
     if response.status_code == 200:
-        response_200 = RecoverySetResponse200.from_dict(response.json())
+        response_200 = RecoveryKeySet.from_dict(response.json())
 
         return response_200
 
@@ -91,7 +91,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[Error, RecoverySetResponse200]]:
+) -> Response[Union[Error, RecoveryKeySet]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -105,13 +105,15 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
     body: RecoveryKeyBody,
-) -> Response[Union[Error, RecoverySetResponse200]]:
+) -> Response[Union[Error, RecoveryKeySet]]:
     """Set the organization's recovery key
 
      Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an
     absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An
     organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before
-    the step-up (rotating stays allowed).
+    the step-up (rotating stays allowed). From cluster version 1.0.2 rotating or removing a key the
+    organization holds waits 72 hours (`pending`, finished with `/orgs/{org}/recovery/rotation/finish`),
+    and only then ends a recovery under way; `409 CHANGE_PENDING` while one is under way.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -126,7 +128,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, RecoverySetResponse200]]
+        Response[Union[Error, RecoveryKeySet]]
     """
 
     kwargs = _get_kwargs(
@@ -146,13 +148,15 @@ def sync(
     *,
     client: AuthenticatedClient,
     body: RecoveryKeyBody,
-) -> Optional[Union[Error, RecoverySetResponse200]]:
+) -> Optional[Union[Error, RecoveryKeySet]]:
     """Set the organization's recovery key
 
      Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an
     absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An
     organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before
-    the step-up (rotating stays allowed).
+    the step-up (rotating stays allowed). From cluster version 1.0.2 rotating or removing a key the
+    organization holds waits 72 hours (`pending`, finished with `/orgs/{org}/recovery/rotation/finish`),
+    and only then ends a recovery under way; `409 CHANGE_PENDING` while one is under way.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -167,7 +171,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, RecoverySetResponse200]
+        Union[Error, RecoveryKeySet]
     """
 
     return sync_detailed(
@@ -182,13 +186,15 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
     body: RecoveryKeyBody,
-) -> Response[Union[Error, RecoverySetResponse200]]:
+) -> Response[Union[Error, RecoveryKeySet]]:
     """Set the organization's recovery key
 
      Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an
     absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An
     organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before
-    the step-up (rotating stays allowed).
+    the step-up (rotating stays allowed). From cluster version 1.0.2 rotating or removing a key the
+    organization holds waits 72 hours (`pending`, finished with `/orgs/{org}/recovery/rotation/finish`),
+    and only then ends a recovery under way; `409 CHANGE_PENDING` while one is under way.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -203,7 +209,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, RecoverySetResponse200]]
+        Response[Union[Error, RecoveryKeySet]]
     """
 
     kwargs = _get_kwargs(
@@ -221,13 +227,15 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
     body: RecoveryKeyBody,
-) -> Optional[Union[Error, RecoverySetResponse200]]:
+) -> Optional[Union[Error, RecoveryKeySet]]:
     """Set the organization's recovery key
 
      Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an
     absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An
     organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before
-    the step-up (rotating stays allowed).
+    the step-up (rotating stays allowed). From cluster version 1.0.2 rotating or removing a key the
+    organization holds waits 72 hours (`pending`, finished with `/orgs/{org}/recovery/rotation/finish`),
+    and only then ends a recovery under way; `409 CHANGE_PENDING` while one is under way.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -242,7 +250,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, RecoverySetResponse200]
+        Union[Error, RecoveryKeySet]
     """
 
     return (

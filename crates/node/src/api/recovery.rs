@@ -802,7 +802,8 @@ pub(super) fn routes() -> Router<Arc<Node>> {
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct RecoveryCode {
     code: String,
-    /// The replacement under way, when it waits; `null` when the code works now.
+    /// The replacement under way, when it waits; left out when the code works now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pending: Option<crate::types::PendingChangeView>,
 }
 
@@ -810,5 +811,7 @@ pub(super) struct RecoveryCode {
 /// applied at once.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct RecoveryKeySet {
+    /// Left out when the key changed at once, so the answer is the `{}` it was before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pending: Option<crate::types::PendingKeyChange>,
 }

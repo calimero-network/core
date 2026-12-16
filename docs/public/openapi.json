@@ -12998,7 +12998,7 @@
         ],
         "x-calimero-group": "auth",
         "summary": "Remove a passkey",
-        "description": "Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2 the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (`pending: null`); `409 CHANGE_PENDING` while its removal is under way.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
+        "description": "Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2 the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (`{}`); `409 CHANGE_PENDING` while its removal is under way.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
         "security": [
           {
             "session": []
@@ -39385,39 +39385,19 @@
         "type": "object",
         "properties": {
           "pending": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/PendingChange"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "$ref": "#/components/schemas/PendingChange"
           }
         },
-        "required": [
-          "pending"
-        ],
-        "description": "What a change that may wait answers: the change under way, or `null` when it applied at once."
+        "description": "What a change that may wait answers: the change under way, left out when it applied at once (`{}`)."
       },
       "RecoveryKeySet": {
         "type": "object",
         "properties": {
           "pending": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/PendingKeyChange"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "$ref": "#/components/schemas/PendingKeyChange"
           }
         },
-        "required": [
-          "pending"
-        ],
-        "description": "`POST /orgs/{org}/recovery`: the key change under way, or `null` when it applied at once."
+        "description": "`POST /orgs/{org}/recovery`: the key change under way, left out when it applied at once (`{}`)."
       },
       "AlertList": {
         "type": "object",
@@ -39723,21 +39703,13 @@
             "type": "string"
           },
           "pending": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/PendingChange"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "$ref": "#/components/schemas/PendingChange"
           }
         },
         "required": [
-          "code",
-          "pending"
+          "code"
         ],
-        "description": "`POST /auth/recovery`: the account's recovery code, shown once; `pending` is the replacement under way when it waits (the code works once it finishes), `null` when the code works now."
+        "description": "`POST /auth/recovery`: the account's recovery code, shown once; `pending` is the replacement under way when it waits (the code works once it finishes), left out when the code works now."
       },
       "SessionList": {
         "type": "object",

@@ -948,6 +948,19 @@ extension CalimeroClient {
             }
         }
 
+        /// The account's security alerts: `GET /auth/alerts` (`alert_list`).
+        ///
+        /// Newest first, the last 100: passkeys added, removed or waiting to be, the recovery code set, replaced or removed, API keys made, recoveries started, cancelled or finished. Every passkey session reads them, one bound to an app's frontend included; never an API key, nor a session opened on an instance's own site. Kept from cluster version 1.0.2. There is no email: an account has no contact address, so clients show these.
+        ///
+        /// **Who:** a passkey session (an API key is refused).
+        @discardableResult
+        public func alertList(cursor: Swift.String? = nil, limit: Swift.Int64? = nil) async throws -> Components.Schemas.AlertList {
+            let input = Operations.AlertList.Input(query: .init(cursor: cursor, limit: limit))
+            return try await client.perform { api in
+                try await api.alertList(input).ok.body.json
+            }
+        }
+
         /// Remove an alias: `DELETE /auth/aliases/{alias}` (`alias_delete`).
         ///
         /// **Who:** signed in (a session or an API key).
@@ -1024,6 +1037,32 @@ extension CalimeroClient {
             let input = Operations.ApikeyRevoke.Input(path: .init(key: key))
             return try await client.perform(passkey: passkey) { api in
                 try await api.apikeyRevoke(input).ok.body.json
+            }
+        }
+
+        /// Cancel a change that waits: `POST /auth/changes/cancel` (`change_cancel`).
+        ///
+        /// With a passkey of the account other than one the change removes; `412` first. `403 PASSKEY_TOO_NEW` for a passkey added within the last 24 hours or after the change started; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+        ///
+        /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+        @discardableResult
+        public func changeCancel(change: Components.Schemas.AccountChange, passkey: (any PasskeyProvider)? = nil) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
+            let input = Operations.ChangeCancel.Input(body: .json(.init(change: change)))
+            return try await client.perform(passkey: passkey) { api in
+                try await api.changeCancel(input).ok.body.json
+            }
+        }
+
+        /// Finish a change that waited: `POST /auth/changes/finish` (`change_finish`).
+        ///
+        /// Once its `readyAt` passed, with no passkey: the passkey goes with its sessions, or the code is replaced or removed. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.
+        ///
+        /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+        @discardableResult
+        public func changeFinish(change: Components.Schemas.AccountChange) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
+            let input = Operations.ChangeFinish.Input(body: .json(.init(change: change)))
+            return try await client.perform { api in
+                try await api.changeFinish(input).ok.body.json
             }
         }
 
@@ -1127,11 +1166,11 @@ extension CalimeroClient {
 
         /// Remove a passkey: `DELETE /auth/passkeys/{cred}` (`passkey_remove`).
         ///
-        /// Its sessions end. `412` first; the retry's JSON body is `{ confirm }`.
+        /// Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2 the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (`{}`); `409 CHANGE_PENDING` while its removal is under way.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func passkeyRemove(cred: Swift.String, passkey: (any PasskeyProvider)? = nil) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
+        public func passkeyRemove(cred: Swift.String, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.ChangeStarted {
             let input = Operations.PasskeyRemove.Input(path: .init(cred: cred))
             return try await client.perform(passkey: passkey) { api in
                 try await api.passkeyRemove(input).ok.body.json
@@ -1140,7 +1179,7 @@ extension CalimeroClient {
 
         /// Make a recovery code: `POST /auth/recovery` (`recovery_create`).
         ///
-        /// Shown once, replacing any; `412` first.
+        /// Shown once, replacing any; `412` first. From cluster version 1.0.2 replacing a code waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
@@ -1153,9 +1192,11 @@ extension CalimeroClient {
 
         /// Remove the recovery code: `DELETE /auth/recovery` (`recovery_remove`).
         ///
+        /// From cluster version 1.0.2 it waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
+        ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func recoveryRemove(passkey: (any PasskeyProvider)? = nil) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
+        public func recoveryRemove(passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.ChangeStarted {
             let input = Operations.RecoveryRemove.Input()
             return try await client.perform(passkey: passkey) { api in
                 try await api.recoveryRemove(input).ok.body.json
@@ -2094,13 +2135,39 @@ extension CalimeroClient {
             }
         }
 
-        /// Set the organization's recovery key: `POST /orgs/{org}/recovery` (`recovery_set`).
+        /// Cancel a recovery key change: `POST /orgs/{org}/recovery/rotation/cancel` (`recovery_key_change_cancel`).
         ///
-        /// Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up (rotating stays allowed).
+        /// The owner; `412` first.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func recoverySet(org: Swift.String, publicKey: Swift.String?? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
+        public func recoveryKeyChangeCancel(org: Swift.String, passkey: (any PasskeyProvider)? = nil) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
+            let input = Operations.RecoveryKeyChangeCancel.Input(path: .init(org: org))
+            return try await client.perform(passkey: passkey) { api in
+                try await api.recoveryKeyChangeCancel(input).ok.body.json
+            }
+        }
+
+        /// Finish a recovery key change: `POST /orgs/{org}/recovery/rotation/finish` (`recovery_key_change_finish`).
+        ///
+        /// The owner, once its `readyAt` passed: the new key (or none) replaces the old and ends a recovery under way with it. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.
+        ///
+        /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+        @discardableResult
+        public func recoveryKeyChangeFinish(org: Swift.String) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
+            let input = Operations.RecoveryKeyChangeFinish.Input(path: .init(org: org))
+            return try await client.perform { api in
+                try await api.recoveryKeyChangeFinish(input).ok.body.json
+            }
+        }
+
+        /// Set the organization's recovery key: `POST /orgs/{org}/recovery` (`recovery_set`).
+        ///
+        /// Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up (rotating stays allowed). From cluster version 1.0.2 rotating or removing a key the organization holds waits 72 hours (`pending`, finished with `/orgs/{org}/recovery/rotation/finish`), and only then ends a recovery under way; `409 CHANGE_PENDING` while one is under way.
+        ///
+        /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+        @discardableResult
+        public func recoverySet(org: Swift.String, publicKey: Swift.String?? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.RecoveryKeySet {
             let input = Operations.RecoverySet.Input(path: .init(org: org), body: .json(.init(publicKey: publicKey ?? nil)))
             var nulls: Set<String> = []
             if case .some(.none) = publicKey { nulls.insert("publicKey") }

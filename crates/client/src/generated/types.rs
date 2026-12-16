@@ -2889,18 +2889,20 @@ pub enum AccountChange {
     RecoveryCode,
 }
 
-/// What a change that may wait answers: the change under way, or `null` when it applied at once.
+/// What a change that may wait answers: the change under way, left out when it applied at once (`{}`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ChangeStarted {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending: Option<PendingChange>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
-/// `POST /orgs/{org}/recovery`: the key change under way, or `null` when it applied at once.
+/// `POST /orgs/{org}/recovery`: the key change under way, left out when it applied at once (`{}`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RecoveryKeySet {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending: Option<PendingKeyChange>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
@@ -3156,10 +3158,11 @@ pub struct PasskeyChallenge {
     pub extra: Map<String, Value>,
 }
 
-/// `POST /auth/recovery`: the account's recovery code, shown once; `pending` is the replacement under way when it waits (the code works once it finishes), `null` when the code works now.
+/// `POST /auth/recovery`: the account's recovery code, shown once; `pending` is the replacement under way when it waits (the code works once it finishes), left out when the code works now.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RecoveryCode {
     pub code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending: Option<PendingChange>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]

@@ -193,7 +193,7 @@ async fn removing_a_passkey_waits_a_day_and_another_passkey_cancels_it() {
         .await
         .map(wire)
         .unwrap();
-    assert_eq!(gone["pending"], Value::Null, "{gone}");
+    assert!(gone["pending"].is_null(), "{gone}");
     let e = thief.auth().me().await.unwrap_err();
     assert_eq!(e.code(), Some("UNAUTHENTICATED"), "its sessions ended: {e}");
 

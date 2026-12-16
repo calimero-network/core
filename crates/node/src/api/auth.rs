@@ -2846,6 +2846,8 @@ pub(super) struct AccountView {
 /// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct ChangeStarted {
+    /// Left out when the change applied at once, so the answer is the `{}` it was before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) pending: Option<crate::types::PendingChangeView>,
 }
 
