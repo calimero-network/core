@@ -931,4 +931,37 @@ mod tests {
         let _ok = charge(&mut m, "i1", 100).unwrap();
         assert!(charge(&mut m, "i1", 1).is_err());
     }
+
+    /// The crossing sums each developer's pool from the limits as they were before it, so what
+    /// a developer is given does not hang on how its id sorts against its customers' ids.
+    #[test]
+    fn the_crossing_seeds_every_developer_from_the_limits_before_it() {
+        let seeded = |outer: &str| {
+            let mut m = developers();
+            m.state.deployments.records.clear();
+            for (id, owner) in [("d", outer), ("e", "m")] {
+                let _prev = m.state.deployments.records.insert(
+                    id.into(),
+                    serde_json::from_value(json!({
+                        "id": id, "name": id, "owner": { "org": owner }, "apps": {},
+                        "createdBy": "alice", "createdAt": 0
+                    }))
+                    .unwrap(),
+                );
+            }
+            instance(&mut m, "i1", "m", "d");
+            instance(&mut m, "x1", "x1", "e");
+            instance(&mut m, "x2", "x2", "e");
+            for org in [outer, "m"] {
+                let cap = crate::system::OrgQuotas {
+                    max_file_bytes: Some(100),
+                    ..crate::system::OrgQuotas::default()
+                };
+                let _prev = m.state.fleet.org_quotas.insert(org.into(), cap);
+            }
+            cross(&mut m);
+            m.state.payer_quotas(outer).2
+        };
+        assert_eq!(seeded("a"), seeded("z"));
+    }
 }

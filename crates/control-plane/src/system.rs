@@ -2562,17 +2562,25 @@ impl SystemState {
     /// sum of its pool's members' limits, so counting its customers' instances against it takes
     /// nothing from its total. A limit it has no override for is the sum already, and follows
     /// its customers from here on ([`Self::quotas_in`]); see `limits.mdx`, "Quotas".
+    ///
+    /// Every sum is read from the limits as they were before the crossing, so no developer's
+    /// seed hangs on whether a customer that is a developer itself was seeded first.
     fn seed_developer_limits(&mut self) {
-        for (developer, members) in self.developer_pools() {
-            let Some(own) = self.fleet.org_quotas.get(&developer).cloned() else {
-                continue;
-            };
-            let (runs, fuel, bytes) = self.sum_of_limits(&members);
-            let seeded = OrgQuotas {
-                max_concurrent_runs: own.max_concurrent_runs.map(|_| runs),
-                compute_fuel: own.compute_fuel.map(|_| fuel),
-                max_file_bytes: own.max_file_bytes.map(|_| bytes),
-            };
+        let seeds: Vec<(String, OrgQuotas)> = self
+            .developer_pools()
+            .into_iter()
+            .filter_map(|(developer, members)| {
+                let own = self.fleet.org_quotas.get(&developer)?;
+                let (runs, fuel, bytes) = self.sum_of_limits(&members);
+                let seeded = OrgQuotas {
+                    max_concurrent_runs: own.max_concurrent_runs.map(|_| runs),
+                    compute_fuel: own.compute_fuel.map(|_| fuel),
+                    max_file_bytes: own.max_file_bytes.map(|_| bytes),
+                };
+                Some((developer, seeded))
+            })
+            .collect();
+        for (developer, seeded) in seeds {
             let _prev = self.fleet.org_quotas.insert(developer, seeded);
         }
     }
