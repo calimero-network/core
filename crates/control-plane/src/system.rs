@@ -104,7 +104,7 @@ pub struct ScopedTeam {
     pub dropped: usize,
 }
 pub use rejection::{Rejection, RejectionKind};
-pub use sign_up::{InviteKeyAnswer, SignUps, ADMISSION_REQUIRED};
+pub use sign_up::{InviteKeyAnswer, SignUps, ADMISSION_REQUIRED, DEPLOYMENT_NOT_OFFERED};
 pub use updates::PolicyView;
 
 /// Per-account limits, replicated so every node enforces the same ones at apply.

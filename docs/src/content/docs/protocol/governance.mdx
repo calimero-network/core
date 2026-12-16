@@ -779,6 +779,22 @@ took by an organization or cluster sign-up invite is not judged by the
 deployment's setting nor counted against it, though the account still records
 the deployment.
 
+A sign-up names only a deployment that offers the app of the page it comes
+from, so one app's page cannot spend another's allowance nor pass by its own
+deployment's setting (`SystemState::deployment_offers_site`). The page's site
+(the site its new passkey is held to, `Account::passkey_sites`) qualifies when
+it is the host of a package the deployment offers, an origin registered for
+that package (its own or an instance's), or the deployment's own host; another
+deployment's host does not, even one of the same package. The node judges it on
+`register/begin` from the `origin` it names, on `register/finish` from the origin
+the new passkey signed, and `apply` judges it again from the account's recorded
+passkey site, invited or not: `403 SIGN_UP_REFUSED`. A page of the cluster's own
+(the console, a node page) names a deployment only on an app's behalf: the
+cluster's sign-in page checks the app's return origin and passes that origin's
+site to the same check (`refuse_deployment_for_site` in the node's API). Its
+passkey is the cluster's (no site), so the API alone judges that path; without
+an app's origin a cluster page naming a deployment is refused.
+
 - an unknown deployment, one whose policy is `none`, or under `deployments`
   one that never set its sign-up: `403 SIGN_UP_REFUSED`;
 - a `gated` one: `403 ADMISSION_REQUIRED`, before any account is made

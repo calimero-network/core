@@ -240,6 +240,10 @@ const DEPLOYMENT_TAKES_NONE: &str = "this deployment takes no new accounts";
 const DEPLOYMENT_NOT_OPENED: &str = "this deployment has not opened sign-up";
 /// A sign-up through a deployment the cluster does not have.
 const NO_SUCH_SIGN_UP_DEPLOYMENT: &str = "no such deployment";
+/// A sign-up naming a deployment that does not offer the app its passkey is made for
+/// ([`SystemState::deployment_offered_to`]).
+pub const DEPLOYMENT_NOT_OFFERED: &str =
+    "this deployment does not offer the app this sign-up comes from";
 /// A sign-up through a deployment that is `gated`, without an admission.
 pub const ADMISSION_REQUIRED: Rejection = Rejection::new(
     RejectionKind::AdmissionRequired,
@@ -270,6 +274,36 @@ impl DeploymentSignUps {
 }
 
 impl SystemState {
+    /// Whether a sign-up whose first passkey is held to `site` may name `deployment`: only a
+    /// deployment that offers the package that site serves ([`Self::deployment_offers_site`]),
+    /// so a page cannot spend another app's sign-up allowance nor pass by its own setting. A
+    /// sign-up naming no deployment, or whose passkey is the cluster's own (no site: made on
+    /// the cluster's sign-in page, which names a deployment on an app's behalf only after the
+    /// API checked the app's origin against it), is not judged here: what `apply` verifies is
+    /// what the account records.
+    ///
+    /// Spec: [Sign-up through a deployment](https://calimero-network.github.io/core/protocol/governance/#sign-up-through-a-deployment)
+    ///
+    /// # Errors
+    /// `403 SIGN_UP_REFUSED`: no such deployment, or [`DEPLOYMENT_NOT_OFFERED`].
+    pub fn deployment_offered_to(
+        &self,
+        deployment: Option<&str>,
+        site: Option<&str>,
+    ) -> Result<(), Rejection> {
+        let (Some(id), Some(site)) = (deployment, site) else {
+            return Ok(());
+        };
+        if !self.deployments.records.contains_key(id) {
+            return Err(Rejection::sign_up(NO_SUCH_SIGN_UP_DEPLOYMENT));
+        }
+        if self.deployment_offers_site(id, site) {
+            Ok(())
+        } else {
+            Err(Rejection::sign_up(DEPLOYMENT_NOT_OFFERED))
+        }
+    }
+
     /// Whether a sign-up through `deployment` at `at` (Unix seconds, the sign-up's own time),
     /// let in by the cluster's policy as `admission`, is admitted by that deployment's sign-up
     /// setting ([`DeploymentSignUp`]): its policy, its allowance in the minute of `at`

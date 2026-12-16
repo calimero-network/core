@@ -517,9 +517,11 @@ not_covered("Deployments", "A customer's instance outside every deployment on a 
 
 not_covered("Deployments", ("An account made through a deployment (`register/finish { deployment }`, the account's "
                             "`deployment` and the deployment's `signedUp`), its allowance a minute and its total "
-                            "(`429 QUOTA_EXCEEDED`), and the cluster's `deployments` sign-up policy"),
+                            "(`429 QUOTA_EXCEEDED`), the cluster's `deployments` sign-up policy, and the refusal of a "
+                            "deployment that does not offer the app of the sign-up's page"),
             "the finish carries a WebAuthn registration made by a new P-256 passkey, which the suite's standard-library "
             "Python cannot make, and meroctl's `login --dev-passkey` names no deployment; the cluster's policy is one "
             "every case shares, so switching it would refuse every other case's sign-ups. "
-            "`a_deployment_admits_only_the_sign_ups_its_setting_allows` (`tests/it/deployments.rs`) and "
+            "`a_deployment_admits_only_the_sign_ups_its_setting_allows`, "
+            "`a_sign_up_names_only_a_deployment_that_offers_its_pages_app` (`tests/it/deployments.rs`) and "
             "`system::tests::sign_up` cover them on one build")

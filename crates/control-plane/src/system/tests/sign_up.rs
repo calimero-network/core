@@ -405,12 +405,28 @@ fn through(id: &str, deployment: Option<&str>, at: u64) -> SystemCmd {
 
 /// [`through`], presenting invite `token` (signed for `id` at `at`).
 fn through_invited(id: &str, deployment: Option<&str>, token: Option<&str>, at: u64) -> SystemCmd {
+    through_from(id, deployment, None, token, at)
+}
+
+/// [`through_invited`], its passkey held to `site` (`None`: the cluster's own).
+fn through_from(
+    id: &str,
+    deployment: Option<&str>,
+    site: Option<&str>,
+    token: Option<&str>,
+    at: u64,
+) -> SystemCmd {
     let mut pk =
         calimero_identity::testing::SoftAuthenticator::new("localhost", "http://localhost:3000");
     let SystemCmd::CreateAccount { mut account, .. } = account_with(id, &mut pk) else {
         unreachable!()
     };
     account.deployment = deployment.map(str::to_owned);
+    if let (Some(site), Some(passkey)) = (site, account.passkeys.first()) {
+        let _prev = account
+            .passkey_sites
+            .insert(passkey.id.clone(), site.to_owned());
+    }
     let args = super::super::account_args(&account, None);
     SystemCmd::CreateAccount {
         at,
@@ -712,4 +728,118 @@ fn a_far_future_sign_up_does_not_block_sign_ups_at_real_time() {
     // Within the skew the window holds: a slightly slower clock gets no fresh allowance.
     let e = m.run(through("c", Some("d"), now + 61 - 60)).unwrap_err();
     assert_eq!(e.kind(), RejectionKind::QuotaExceeded, "{e}");
+}
+
+/// Package `name` signed by `signer`, with one release.
+fn package(m: &mut SystemMachine, name: &str, signer: &str) {
+    let _prev = m.state.packages.records.insert(
+        name.into(),
+        serde_json::from_value(json!({
+            "name": name, "signerId": signer, "owner": "alice",
+            "versions": { "1.0.0": {
+                "version": "1.0.0", "mpk": "00", "mpkSize": 1, "source": "upload",
+                "services": { "": "b1" }, "installedBy": "alice", "installedAt": 0
+            } }
+        }))
+        .unwrap(),
+    );
+}
+
+/// Deployment `id`, open, offering `package`.
+fn offering(m: &mut SystemMachine, id: &str, package: &str) {
+    deployment(m, id, Some(setting(DeploymentSignUpPolicy::Open, 10, 100)));
+    let offer = serde_json::from_value(json!({
+        "package": package, "version": "1.0.0", "addedBy": "alice", "addedAt": 0
+    }))
+    .unwrap();
+    let d = m.state.deployments.records.get_mut(id).unwrap();
+    let _prev = d.apps.insert("app".into(), offer);
+}
+
+/// A sign-up names only a deployment that offers the package of the site its passkey is made
+/// on: that package's own host, a registered origin of it, or the deployment's own host.
+/// Another package's site, or another deployment's host of the same package, is refused where
+/// the account applies, invited or not, and leaves no account and no count; a passkey of the
+/// cluster's own (no site) is the API's to judge.
+#[test]
+fn a_sign_up_names_only_a_deployment_that_offers_its_sites_package() {
+    use crate::origins::Site;
+    let mut m = machine(SignUp::Open);
+    package(&mut m, "com.a", "did:key:zA");
+    package(&mut m, "com.b", "did:key:zB");
+    offering(&mut m, "da", "com.a");
+    offering(&mut m, "da2", "com.a");
+    offering(&mut m, "db", "com.b");
+    let origin = |package: &str| crate::origins::PackageOrigin {
+        package: package.into(),
+        rp_id: "example.com".into(),
+        added_by: "alice".into(),
+        added_at: 0,
+        served: false,
+        app: None,
+        registration: "r1".into(),
+    };
+    let _prev = m
+        .state
+        .packages
+        .package_origins
+        .insert("https://a.example.com".into(), origin("com.a"));
+    let site = |m: &SystemMachine, package: &str, deployment: Option<&str>| {
+        m.state
+            .served_site(&Site {
+                package: package.into(),
+                deployment: deployment.map(str::to_owned),
+            })
+            .unwrap()
+    };
+    let b_host = site(&m, "com.b", None);
+    let db_host = site(&m, "com.b", Some("db"));
+    let da2_host = site(&m, "com.a", Some("da2"));
+    for (who, from) in [("x1", &b_host), ("x2", &db_host), ("x3", &da2_host)] {
+        let e = m
+            .run(through_from(who, Some("da"), Some(from), None, 60))
+            .unwrap_err();
+        assert_eq!(e.kind(), RejectionKind::SignUpRefused, "{from}: {e}");
+        assert!(
+            e.message().contains(super::super::DEPLOYMENT_NOT_OFFERED),
+            "{e}"
+        );
+    }
+    // Invited, too: the account would record a deployment that is not its app's.
+    let _ok = m
+        .run(sign_up_invite("sup_mismatch_000000", 1, 1_000))
+        .unwrap();
+    let e = m
+        .run(through_from(
+            "x4",
+            Some("da"),
+            Some(&b_host),
+            Some("sup_mismatch_000000"),
+            60,
+        ))
+        .unwrap_err();
+    assert_eq!(e.kind(), RejectionKind::SignUpRefused, "{e}");
+    assert!(m.state.accounts.records.is_empty());
+    assert!(m.state.sign_up.deployments.is_empty());
+
+    let a_host = site(&m, "com.a", None);
+    let da_host = site(&m, "com.a", Some("da"));
+    let registered = crate::origins::origin_site("https://a.example.com", "r1");
+    for (who, from) in [
+        ("a1", Some(&a_host)),
+        ("a2", Some(&da_host)),
+        ("a3", Some(&registered)),
+        ("a4", None),
+    ] {
+        let _ok = m
+            .run(through_from(
+                who,
+                Some("da"),
+                from.map(String::as_str),
+                None,
+                60,
+            ))
+            .unwrap();
+    }
+    assert_eq!(m.state.sign_up.deployments["da"].total, 4);
 }

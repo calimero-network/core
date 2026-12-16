@@ -3037,6 +3037,65 @@ async fn sign_up_setting(
         .unwrap()
 }
 
+/// A cluster of three that serves frontends under `localhost`.
+async fn frontend_cluster() -> Cluster {
+    Cluster::start_with(3, |cfg| cfg.apps_domain = Some("localhost".into())).await
+}
+
+/// `owner`'s deployment `name`, offering `package`'s frontend (uploaded here): its id and the
+/// origin of its host on `c`, where a page signs people up through it.
+async fn site_deployment(
+    c: &Cluster,
+    owner: &Client,
+    pk: &mut SoftAuthenticator,
+    name: &str,
+    package: &str,
+) -> (String, String) {
+    let release = mpk(
+        package,
+        "1.0.0",
+        &variant(&kv_wasm(), package),
+        &[("frontend/index.html", b"<p>site")],
+    );
+    let _ok = owner.packages().upload(release, None).await.unwrap();
+    let owner_id = account_of(owner).await;
+    let d = deploy(owner, pk, name, json!({ "account": owner_id })).await;
+    let _ok = offer(owner, pk, &d, "site", package, "1.0.0")
+        .await
+        .unwrap();
+    let port = url::Url::parse(&c.urls[0]).unwrap().port().unwrap();
+    let host = calimero_node::app_host::deployment_label(&d);
+    (d, format!("http://{host}.localhost:{port}"))
+}
+
+/// A new person signs up as `name` on node `i`, on a page at `origin` (its passkey made
+/// there; the begin names the origin when `at_begin`), naming `deployment`.
+#[allow(
+    clippy::result_large_err,
+    reason = "the client's own error type, as its route methods return it"
+)]
+async fn sign_up_from(
+    c: &Cluster,
+    i: usize,
+    name: &str,
+    origin: &str,
+    at_begin: bool,
+    invite: Option<&str>,
+    deployment: Option<&str>,
+) -> Result<(), calimero_client::Error> {
+    let mut pk = SoftAuthenticator::new("localhost", origin);
+    c.client(i)
+        .sign_up_through(
+            &mut pk,
+            name,
+            at_begin.then_some(origin),
+            invite,
+            deployment,
+        )
+        .await
+        .map(|_| ())
+}
+
 /// A deployment's managers set who may sign up through it; a sign-up names the deployment
 /// on both halves, and the node refuses what its setting refuses before any passkey is
 /// made: `none` (`403 SIGN_UP_REFUSED`), `gated` (`403 ADMISSION_REQUIRED`) and past its
@@ -3045,27 +3104,11 @@ async fn sign_up_setting(
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_deployment_admits_only_the_sign_ups_its_setting_allows() {
     use calimero_client::types::DeploymentSignUpPolicy as Policy;
-    let c = Cluster::start(3).await;
+    let c = frontend_cluster().await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
-    let alice_id = account_of(&alice).await;
-    let d = deploy(
-        &alice,
-        &mut alice_pk,
-        "labs",
-        json!({ "account": alice_id }),
-    )
-    .await;
-    let through = |i: usize, name: &'static str| {
-        let client = c.client(i);
-        let d = d.clone();
-        async move {
-            let mut pk = SoftAuthenticator::new("localhost", harness::ORIGIN);
-            client
-                .sign_up_through(&mut pk, name, None, None, Some(&d))
-                .await
-                .map(|_| ())
-        }
-    };
+    let (d, origin) = site_deployment(&c, &alice, &mut alice_pk, "labs", "com.test.labs").await;
+    let through =
+        |i: usize, name: &'static str| sign_up_from(&c, i, name, &origin, true, None, Some(&d));
     let code = |r: Result<(), calimero_client::Error>| r.unwrap_err().code().map(str::to_owned);
 
     // Someone else does not set it.
@@ -3117,15 +3160,15 @@ async fn a_deployment_admits_only_the_sign_ups_its_setting_allows() {
     ops.use_api_key("ops-secret").await;
     let _i = crate::sign_up::operator_invite(&ops, "sup_through_000000", 2).await;
     let invited = |i: usize, name: &'static str| {
-        let client = c.client(i);
-        let d = d.clone();
-        async move {
-            let mut pk = SoftAuthenticator::new("localhost", harness::ORIGIN);
-            client
-                .sign_up_through(&mut pk, name, None, Some("sup_through_000000"), Some(&d))
-                .await
-                .map(|_| ())
-        }
+        sign_up_from(
+            &c,
+            i,
+            name,
+            &origin,
+            true,
+            Some("sup_through_000000"),
+            Some(&d),
+        )
     };
     invited(2, "dave").await.unwrap();
     let _none = sign_up_setting(&alice, &mut alice_pk, &d, Policy::None, None).await;
@@ -3142,13 +3185,87 @@ async fn a_deployment_admits_only_the_sign_ups_its_setting_allows() {
         "invited: not counted"
     );
     // A deployment the cluster does not have admits no one.
-    let client = c.client(0);
-    let mut pk = SoftAuthenticator::new("localhost", harness::ORIGIN);
-    let e = client
-        .sign_up_through(&mut pk, "erin", None, None, Some("no-such-deployment"))
+    let e = sign_up_from(
+        &c,
+        0,
+        "erin",
+        &origin,
+        true,
+        None,
+        Some("no-such-deployment"),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.code(), Some("SIGN_UP_REFUSED"), "{e}");
+}
+
+/// A sign-up names only a deployment that offers the app of the page it comes from: from one
+/// deployment's host, naming another app's deployment is refused (`403 SIGN_UP_REFUSED`) on
+/// the begin and, when the begin names no origin, on the finish from the origin the passkey
+/// signed, and nothing is counted against either; a page of the cluster's own naming a
+/// deployment is refused too. Naming its own is admitted and counted; naming none is as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_sign_up_names_only_a_deployment_that_offers_its_pages_app() {
+    let c = frontend_cluster().await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let (labs, labs_origin) =
+        site_deployment(&c, &alice, &mut alice_pk, "labs", "com.test.labs").await;
+    let (other, other_origin) =
+        site_deployment(&c, &alice, &mut alice_pk, "other", "com.test.other").await;
+    let refused = |e: calimero_client::Error, needle: &str| {
+        assert_eq!(e.code(), Some("SIGN_UP_REFUSED"), "{e}");
+        assert!(e.to_string().contains(needle), "{e}");
+    };
+    // Another app's deployment, from labs's host: on the begin, then on the finish alone.
+    for at_begin in [true, false] {
+        let e = sign_up_from(&c, 1, "carol", &labs_origin, at_begin, None, Some(&other))
+            .await
+            .unwrap_err();
+        refused(e, "does not offer the app");
+    }
+    // The cluster's own page names no deployment for itself.
+    let e = sign_up_from(&c, 2, "carol", harness::ORIGIN, true, None, Some(&labs))
         .await
         .unwrap_err();
-    assert_eq!(e.code(), Some("SIGN_UP_REFUSED"), "{e}");
+    refused(e, "on that app's behalf");
+    let counted = || async {
+        let listed = alice
+            .deployments()
+            .list(None, None)
+            .await
+            .map(wire)
+            .unwrap();
+        listed["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| {
+                (
+                    d["id"].as_str().unwrap().to_owned(),
+                    d["signedUp"].as_u64().unwrap_or(0),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    assert!(counted().await.values().all(|n| *n == 0), "nothing counted");
+    // Its own deployment, from its host: admitted and counted there alone.
+    sign_up_from(&c, 1, "carol", &labs_origin, true, None, Some(&labs))
+        .await
+        .unwrap();
+    sign_up_from(&c, 2, "dave", &other_origin, false, None, Some(&other))
+        .await
+        .unwrap();
+    let n = counted().await;
+    assert_eq!((n[&labs], n[&other]), (1, 1), "{n:?}");
+    // No deployment named: as before, from the cluster's page or an app's.
+    sign_up_from(&c, 0, "erin", harness::ORIGIN, true, None, None)
+        .await
+        .unwrap();
+    sign_up_from(&c, 0, "frank", &labs_origin, true, None, None)
+        .await
+        .unwrap();
+    let n = counted().await;
+    assert_eq!((n[&labs], n[&other]), (1, 1), "{n:?}");
 }
 
 /// Under the cluster's `deployments` policy a deployment opts in: one whose managers never
@@ -3157,16 +3274,9 @@ async fn a_deployment_admits_only_the_sign_ups_its_setting_allows() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn under_the_deployments_policy_an_unset_deployment_takes_no_one() {
     use calimero_client::types::DeploymentSignUpPolicy as Policy;
-    let c = Cluster::start(3).await;
+    let c = frontend_cluster().await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
-    let alice_id = account_of(&alice).await;
-    let d = deploy(
-        &alice,
-        &mut alice_pk,
-        "labs",
-        json!({ "account": alice_id }),
-    )
-    .await;
+    let (d, origin) = site_deployment(&c, &alice, &mut alice_pk, "labs", "com.test.labs").await;
     let listed = alice
         .deployments()
         .list(None, None)
@@ -3184,17 +3294,7 @@ async fn under_the_deployments_policy_an_unset_deployment_takes_no_one() {
         .unwrap();
     let public = alice.deployments().get(&d).await.map(wire).unwrap();
     assert_eq!(public["signUp"], "none", "{public}");
-    let through = |name: &'static str| {
-        let client = c.client(1);
-        let d = d.clone();
-        async move {
-            let mut pk = SoftAuthenticator::new("localhost", harness::ORIGIN);
-            client
-                .sign_up_through(&mut pk, name, None, None, Some(&d))
-                .await
-                .map(|_| ())
-        }
-    };
+    let through = |name: &'static str| sign_up_from(&c, 1, name, &origin, true, None, Some(&d));
     let e = through("carol").await.unwrap_err();
     assert_eq!(e.code(), Some("SIGN_UP_REFUSED"), "{e}");
     assert!(e.to_string().contains("has not opened sign-up"), "{e}");

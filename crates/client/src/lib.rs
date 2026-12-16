@@ -402,7 +402,7 @@ impl Client {
     ///
     /// # Errors
     /// As [`Self::sign_up`]; `403 SIGN_UP_REFUSED` for a deployment that takes no new
-    /// accounts, `403 ADMISSION_REQUIRED` for a gated one, `429 QUOTA_EXCEEDED` past its
+    /// accounts or does not offer the app of the page at `origin` (the passkey's), `403 ADMISSION_REQUIRED` for a gated one, `429 QUOTA_EXCEEDED` past its
     /// allowance or its total.
     pub async fn sign_up_through(
         &self,

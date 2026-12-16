@@ -189,6 +189,48 @@ async fn refuse_sign_up(
     through(node).map_err(crate::node::rejected)
 }
 
+/// Why a sign-up from the cluster's own page names no deployment unless it acts for an app.
+const DEPLOYMENT_FROM_ITS_APP: &str =
+    "a sign-up names a deployment from a page of the app it offers, or from the cluster's \
+     sign-in page on that app's behalf";
+
+/// Refuse a sign-up that names `deployment` from a page whose passkey site is `site` (the
+/// site a passkey made there is held to, [`AppOrigin::site`]; `None`: the cluster's own
+/// origins), `403 SIGN_UP_REFUSED`, unless that deployment offers the site's package: the
+/// package's own host, a registered origin of it, or the deployment's own host
+/// ([`SystemState::deployment_offered_to`], which `apply` judges again from the account's
+/// recorded passkey site). So one app's page cannot spend another's sign-up allowance or pass
+/// by its own deployment's setting.
+///
+/// A page of the cluster's own (the console, a node page) names a deployment only on an app's
+/// behalf: the cluster's sign-in page validates the app's return origin, resolves it to that
+/// origin's [`AppOrigin`] and passes its site here, the one check both paths call. Without one
+/// it is refused. The account then records a passkey of the cluster's (no site), so this check
+/// is the one that judges that path.
+///
+/// Spec: [Sign-up through a deployment](https://calimero-network.github.io/core/protocol/governance/#sign-up-through-a-deployment)
+pub(crate) async fn refuse_deployment_for_site(
+    node: &Node,
+    deployment: Option<&str>,
+    site: Option<&str>,
+) -> Result<(), ApiError> {
+    let Some(id) = deployment else {
+        return Ok(());
+    };
+    let Some(site) = site else {
+        return Err(crate::node::rejected(crate::system::Rejection::sign_up(
+            DEPLOYMENT_FROM_ITS_APP,
+        )));
+    };
+    let judge = |node: &Node| node.sys(|s| s.deployment_offered_to(Some(id), Some(site)));
+    if judge(node).is_ok() {
+        return Ok(());
+    }
+    // An offer made through another node a moment ago, perhaps.
+    let _caught_up = node.sys_fresh().await;
+    judge(node).map_err(crate::node::rejected)
+}
+
 /// [`refuse_sign_up`] by the cluster's sign-up policy and the node's sign-up rate.
 async fn refuse_by_policy(
     node: &Node,
@@ -286,6 +328,12 @@ async fn register_begin(
     account_name_fits(&body.name)?;
     refuse_sign_up(&node, body.invite.as_deref(), body.deployment.as_deref()).await?;
     let rp_id = begin_rp_id(&node, body.origin.as_deref()).await?;
+    // The page's origin, unverified here: judged early when named, and again on the finish
+    // from the origin the passkey signs.
+    if let Some(origin) = body.origin.as_deref() {
+        let site = app_origin(&node, origin).map(|a| a.site);
+        refuse_deployment_for_site(&node, body.deployment.as_deref(), site.as_deref()).await?;
+    }
     let challenge = random::<32>();
     let user_id = random::<16>();
     let name = if body.name.is_empty() {
@@ -406,7 +454,10 @@ async fn register_finish(
         &body.registration,
     )
     .map_err(|e| ApiError::bad_request("BAD_REGISTRATION", &e.to_string()))?;
-    let passkey_sites = site_of(app.as_ref())?
+    let site = site_of(app.as_ref())?;
+    // From the origin the new passkey signed: the deployment named offers its app.
+    refuse_deployment_for_site(&node, body.deployment.as_deref(), site.as_deref()).await?;
+    let passkey_sites = site
         .map(|site| (cred.id.clone(), site))
         .into_iter()
         .collect();
@@ -516,6 +567,13 @@ async fn sign_up_confirmed(
         .passkeys
         .first()
         .ok_or_else(|| ApiError::internal("a sign-up without its passkey"))?;
+    // Judged on the first half; again here, on state that may have moved since.
+    refuse_deployment_for_site(
+        node,
+        deployment,
+        account.passkey_sites.get(&cred.id).map(String::as_str),
+    )
+    .await?;
     // From the origin the sign-up came from: the package's (the registered
     // origin itself, for one), or the cluster's.
     let from = claimed_app(node, &confirm.assertion.client_data_json)

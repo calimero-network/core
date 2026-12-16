@@ -141,6 +141,13 @@ POST /auth/passkey/register/begin   { "name": "Ada", "origin": "https://...", "d
 POST /auth/passkey/register/finish  { "challengeId": "...", "registration": {...}, "deployment": "<id>" }
 ```
 
+The deployment must offer the app of the page the sign-up comes from: the
+page is that app's host, an origin registered for it, or the deployment's own
+host. Another app's deployment, or a deployment named from a page of the
+cluster's own that does not act for an app, is `403 SIGN_UP_REFUSED`, judged on
+the begin from its `origin`, on the finish from the origin the new passkey
+signed, and again where the account applies.
+
 The deployment's own sign-up setting is judged on both halves, before any
 passkey is made or challenge spent, and again where the account applies: its
 policy (`open`, `gated` or `none`), the accounts a minute it takes on each node

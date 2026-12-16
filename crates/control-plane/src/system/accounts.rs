@@ -395,6 +395,12 @@ fn create_account(
     // Judged before anything changes: a refusal leaves no trace.
     let through = account.deployment.clone();
     let admission = state.admits(invite.as_ref(), through.as_deref())?;
+    // The deployment offers the app of the site the new passkey is held to, judged on the
+    // invite's path too: the account records the deployment either way. A passkey of the
+    // cluster's own (no site) was judged by the API alone.
+    for site in account.passkey_sites.values() {
+        state.deployment_offered_to(through.as_deref(), Some(site))?;
+    }
     state.admits_through(through.as_deref(), admission, at)?;
     if state.accounts.records.len() >= state.fleet.quotas.max_accounts as usize {
         return Err(Rejection::quota("accounts"));
