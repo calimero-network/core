@@ -5,6 +5,7 @@
 //! changes one is approved with a passkey (`--dev-passkey` on a development
 //! cluster, else the node answers `412 CONFIRM_REQUIRED`).
 
+use calimero_client::pages::all_pages;
 use std::io::{IsTerminal as _, Read as _, Write as _};
 use std::path::PathBuf;
 
@@ -19,7 +20,7 @@ use crate::env::{to_json, DevPasskey, Env};
 #[derive(Debug, Subcommand)]
 pub enum DeploymentCmd {
     /// The deployments this account manages: its own, and those of the
-    /// organizations where it holds `MANAGE_APPLICATION`; and in `offered`,
+    /// organizations where it holds `MANAGE_PACKAGE`; and in `offered`,
     /// those offered to it, waiting for `deployment accept`.
     #[command(alias = "ls")]
     List,
@@ -30,7 +31,7 @@ pub enum DeploymentCmd {
         deployment: String,
     },
     /// Create a deployment, owned by this account or by an organization
-    /// where it holds `MANAGE_APPLICATION` and which holds a recovery key
+    /// where it holds `MANAGE_PACKAGE` and which holds a recovery key
     /// (`POST /orgs/{org}/recovery`). Approved with a passkey.
     Create {
         /// The name customers see.
@@ -61,7 +62,7 @@ pub enum DeploymentCmd {
         dev_passkey: Option<PathBuf>,
     },
     /// Accept a deployment offered to this account (`--to account`) or to an
-    /// organization where it holds `MANAGE_APPLICATION` and which holds a
+    /// organization where it holds `MANAGE_PACKAGE` and which holds a
     /// recovery key. Approved with a passkey.
     Accept {
         /// The deployment's id (`deployment list` shows those offered).
@@ -215,7 +216,36 @@ async fn deployer(env: &Env, owner: Owner) -> eyre::Result<Deployer> {
 
 /// The deployments this account manages.
 async fn managed(env: &Env) -> eyre::Result<Vec<Deployment>> {
-    Ok(env.client.deployments().list().await?.deployments)
+    Ok(deployment_pages(env).await?.0)
+}
+
+/// Every deployment this account manages, and those offered to it (the first page lists them all).
+async fn deployment_pages(env: &Env) -> eyre::Result<(Vec<Deployment>, Vec<Value>)> {
+    let offered = std::cell::RefCell::new(Vec::new());
+    let items = all_pages(|c| {
+        let offered = &offered;
+        async move {
+            let p = env.client.deployments().list(c.as_deref(), None).await?;
+            if c.is_none() {
+                *offered.borrow_mut() = p.offered.iter().map(to_json).collect::<Result<_, _>>()?;
+            }
+            Ok((p.items, p.next))
+        }
+    })
+    .await?;
+    Ok((items, offered.into_inner()))
+}
+
+/// Every customer organization of deployment `id`, read page by page.
+async fn customer_orgs(env: &Env, id: &str) -> eyre::Result<DeploymentOrgs> {
+    let deployments = env.client.deployments();
+    let mut whole = deployments.orgs(id, None, None).await?;
+    while let Some(next) = whole.next.take() {
+        let page = deployments.orgs(id, Some(&next), None).await?;
+        whole.items.extend(page.items);
+        whole.next = page.next;
+    }
+    Ok(whole)
 }
 
 /// The id of the deployment `arg` names ([`resolve`]).
@@ -300,7 +330,7 @@ fn usage_csv(orgs: &DeploymentOrgs) -> String {
     let mut out = String::from(
         "org_id,name,instances,members,active_members_30d,releases,first_created_at\n",
     );
-    for o in &orgs.orgs {
+    for o in &orgs.items {
         let releases: Vec<String> = o
             .apps
             .iter()
@@ -340,7 +370,10 @@ fn csv_field(s: &str) -> String {
 pub async fn run(cmd: DeploymentCmd, env: &Env) -> eyre::Result<Value> {
     let deployments = env.client.deployments();
     Ok(match cmd {
-        DeploymentCmd::List => to_json(&deployments.list().await?)?,
+        DeploymentCmd::List => {
+            let (items, offered) = deployment_pages(env).await?;
+            json!({ "items": items, "offered": offered })
+        }
         DeploymentCmd::Get { deployment } => {
             // `GET /deployments/{id}` is public: without a session, the id.
             let id = if env.api_key.is_some() || env.home.session(&env.url).is_some() {
@@ -469,7 +502,7 @@ pub async fn run(cmd: DeploymentCmd, env: &Env) -> eyre::Result<Value> {
             to_json(&out?)?
         }
         DeploymentCmd::Orgs { deployment } => {
-            to_json(&deployments.orgs(&id_of(env, &deployment).await?).await?)?
+            to_json(&customer_orgs(env, &id_of(env, &deployment).await?).await?)?
         }
         DeploymentCmd::Usage {
             deployment,
@@ -485,7 +518,7 @@ pub async fn run(cmd: DeploymentCmd, env: &Env) -> eyre::Result<Value> {
                      day only (`meroctl account usage`, `meroctl raw get /orgs/ORG/usage`)"
                 );
             }
-            let orgs = deployments.orgs(&id_of(env, &deployment).await?).await?;
+            let orgs = customer_orgs(env, &id_of(env, &deployment).await?).await?;
             if csv {
                 print!("{}", usage_csv(&orgs));
                 if orgs.outside_orgs > 0 {
@@ -496,7 +529,7 @@ pub async fn run(cmd: DeploymentCmd, env: &Env) -> eyre::Result<Value> {
                 }
                 return Ok(Value::Null);
             }
-            json!({ "deployment": orgs.deployment, "by": "org", "orgs": orgs.orgs, "outsideOrgs": orgs.outside_orgs })
+            json!({ "deployment": orgs.deployment, "by": "org", "items": orgs.items, "outsideOrgs": orgs.outside_orgs })
         }
     })
 }
@@ -572,7 +605,7 @@ mod tests {
     fn usage_csv_has_a_row_per_customer_org() {
         let orgs = DeploymentOrgs {
             deployment: "d1".to_owned(),
-            orgs: vec![
+            items: vec![
                 DeploymentCustomer {
                     org_id: "o1".to_owned(),
                     name: Some("Globex, \"Inc\"".to_owned()),

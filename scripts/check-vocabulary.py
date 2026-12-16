@@ -18,8 +18,7 @@ in crates/meroctl/src/main.rs), and this script holds the rest:
 - the glossary lists every word this script retires.
 
 What may still say a retired word, and why, is in ALLOWED (a phrase) and EXEMPT (a
-page that is about the old names: a migration guide, the glossaries, the guides to
-the SDKs' 0.x-named app layer).
+page that is about the old names: a migration guide, the glossaries).
 
     python3 scripts/check-vocabulary.py
 """
@@ -64,10 +63,6 @@ ALLOWED_RE = re.compile("|".join(ALLOWED), re.IGNORECASE)
 EXEMPT = {
     GLOSSARY,  # defines the retired words
     f"{DOCS}/clients/mero-js/understand/glossary.mdx",  # maps v1's names for mero-js users
-    f"{DOCS}/clients/mero-kotlin/understand/glossary.mdx",  # maps 0.x names
-    f"{DOCS}/clients/mero-swift/guides/app-session.mdx",  # MeroAppBackend keeps 0.x names
-    f"{DOCS}/clients/mero-kotlin/guides/app-session.mdx",  # MeroAppBackend keeps 0.x names
-    f"{DOCS}/clients/mero-kotlin/guides/organizations.mdx",  # OrgInvitation links keep 0.x's keys
 }
 EXEMPT_NAME = re.compile(r"migrat", re.IGNORECASE)  # migration guides
 

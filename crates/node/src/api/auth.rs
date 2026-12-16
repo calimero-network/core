@@ -1293,14 +1293,14 @@ async fn logout_all(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiRes
     Ok(Json(out))
 }
 
-/// The most sessions `GET /auth/sessions` lists: the latest active.
+/// The most sessions `GET /auth/sessions` lists: the newest opened ([`session_key`]).
 const MAX_SESSIONS_LISTED: usize = 256;
 
 /// The longest session id `DELETE /auth/sessions/{session}` looks up (ids
 /// are 22 characters, `NewSession`); a longer one is no session.
 const MAX_SESSION_ID_CHARS: usize = 64;
 
-/// The account's live sessions, latest active first: each one's passkey, the
+/// The account's live sessions, newest opened first: each one's passkey, the
 /// package and registered origin it is bound to, when it opened (`null`:
 /// before the node kept it) and when its refresh token was last exchanged.
 /// A refresh token younger than `Config::refresh_rotate_after` (an hour) is
@@ -1333,11 +1333,8 @@ fn account_sessions(
             }
         }
     }
-    let mut sessions: Vec<RefreshRecord> = latest.into_values().collect();
-    sessions.sort_by_key(|r| std::cmp::Reverse(r.expires_at));
-    sessions
-        .into_iter()
-        .take(MAX_SESSIONS_LISTED)
+    let mut sessions: Vec<SessionView> = latest
+        .into_values()
         .map(|r| SessionView {
             session: r.session.clone(),
             passkey: r.passkey.clone(),
@@ -1347,7 +1344,10 @@ fn account_sessions(
             last_active_at: r.issued_at(),
             current: current == Some(r.session.as_str()),
         })
-        .collect()
+        .collect();
+    sessions.sort_by_key(session_key);
+    sessions.truncate(MAX_SESSIONS_LISTED);
+    sessions
 }
 
 /// `GET /auth/sessions`: the caller's own sessions ([`account_sessions`]).
@@ -1357,7 +1357,9 @@ fn account_sessions(
 async fn sessions_list(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<SessionList>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     let current = p.session.as_ref().map(|c| c.session.clone());
@@ -1371,12 +1373,19 @@ async fn sessions_list(
             g.read_local(|m, _| account_sessions(&m.state, &account, current.as_deref(), now)),
         );
     }
-    sessions.sort_by_key(|v| std::cmp::Reverse(v.last_active_at));
+    sessions.sort_by_key(session_key);
     // A session root opened is in its group too (`PutSession`): listed once.
     let mut seen = std::collections::BTreeSet::new();
     sessions.retain(|v| seen.insert(v.session.clone()));
     sessions.truncate(MAX_SESSIONS_LISTED);
-    Ok(Json(SessionList { sessions }))
+    let (items, next) = report::page_of(sessions, after.as_deref(), limit, session_key);
+    Ok(Json(SessionList { items, next }))
+}
+
+/// A session's place in the list: newest opened first, then by id. Neither changes as the
+/// session refreshes, so a page boundary holds.
+fn session_key(v: &SessionView) -> String {
+    format!("{:020}:{}", u64::MAX - v.opened_at.unwrap_or(0), v.session)
 }
 
 /// `DELETE /auth/sessions/{session}`: end one of the caller's own sessions,
@@ -1417,13 +1426,6 @@ async fn session_revoke(
     Ok(Json(json!({})))
 }
 
-#[derive(Deserialize)]
-pub(super) struct ActivityQuery {
-    /// Only entries after this time (Unix seconds).
-    #[serde(default)]
-    after: u64,
-}
-
 /// `GET /auth/activity`: what the caller's passkeys did, newest first
 /// (`Accounts::activity`): each sign-in, with the package and origin
 /// its session is bound to, and each change a passkey approved, with the
@@ -1435,23 +1437,26 @@ pub(super) struct ActivityQuery {
 async fn activity_list(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
-    Query(q): Query<ActivityQuery>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<ActivityList>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
-    let activity = node.sys(|s| {
-        s.accounts
-            .activity
-            .get(&account)
-            .map_or_else(Vec::new, |a| {
-                a.iter()
-                    .rev()
-                    .filter(|e| e.at > q.after)
-                    .map(activity_entry)
-                    .collect::<Vec<_>>()
-            })
+    let (items, next) = node.sys(|s| {
+        let log = s.accounts.activity.get(&account).unwrap_or_default();
+        activity_page(&log, after.as_deref(), limit)
     });
-    Ok(Json(ActivityList { activity }))
+    Ok(Json(ActivityList { items, next }))
+}
+
+/// One page of an activity `log`, newest first.
+fn activity_page(
+    log: &std::collections::VecDeque<crate::types::ActivityEntry>,
+    after: Option<&str>,
+    limit: usize,
+) -> (Vec<ActivityView>, Option<String>) {
+    let (page, next) = report::newest_first_page(log.iter(), |e| e.at, after, limit);
+    (page.into_iter().map(activity_entry).collect(), next)
 }
 
 /// One activity entry as `GET /auth/activity` lists it: every key present,
@@ -2134,9 +2139,11 @@ async fn apikey_create_here(node: &Arc<Node>, headers: &HeaderMap, body: ApiKeyB
 async fn apikey_list(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<ApiKeyList>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     let account = holder(&node, &headers).await?.account()?;
-    let keys: Vec<ApiKeyRecord> = node.sys(|s| {
+    let mut keys: Vec<ApiKeyRecord> = node.sys(|s| {
         s.accounts
             .api_keys
             .values()
@@ -2144,7 +2151,9 @@ async fn apikey_list(
             .cloned()
             .collect()
     });
-    Ok(Json(ApiKeyList { keys }))
+    keys.sort_by(|a, b| a.key_id.cmp(&b.key_id));
+    let (items, next) = report::page_of(keys, after.as_deref(), limit, |k| k.key_id.clone());
+    Ok(Json(ApiKeyList { items, next }))
 }
 
 /// Revoke an API key: the account's, approved with a passkey (412 first;
@@ -2261,7 +2270,9 @@ async fn alias_get(
 async fn alias_list(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<AliasList>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     let p = signed_in(&node, &headers).await?;
     p.beyond_instance(&node)?;
     let account = p.account()?;
@@ -2272,7 +2283,13 @@ async fn alias_list(
             .map(|a| a.aliases.clone())
             .unwrap_or_default()
     });
-    Ok(Json(AliasList { aliases }))
+    let (items, next) =
+        report::page_of(aliases, after.as_deref(), limit, |(alias, _)| alias.clone());
+    let items = items
+        .into_iter()
+        .map(|(alias, app_id)| AliasView { alias, app_id })
+        .collect();
+    Ok(Json(AliasList { items, next }))
 }
 
 #[derive(Deserialize)]
@@ -2366,9 +2383,9 @@ async fn account_apps(
 ) -> ApiResult {
     let p = signed_in(&node, &headers).await?;
     let account = p.account()?;
-    let limit = q.limit()?;
+    let (limit, after) = (q.limit()?, q.after()?);
     Ok(Json(json!(
-        scope_report(&node, &p, &account, None, &q, limit).await
+        scope_report(&node, &p, &account, None, after.as_deref(), limit).await
     )))
 }
 
@@ -2433,8 +2450,108 @@ mod tests {
         }
     }
 
+    fn live_session(n: u64, expires_at: u64) -> RefreshRecord {
+        serde_json::from_value(json!({
+            "account": "ada", "session": format!("s{n:04}"), "expiresAt": expires_at, "openedAt": n,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_listed_sessions_are_the_newest_opened_however_often_others_refresh() {
+        let mut s = SystemState::default();
+        let total = MAX_SESSIONS_LISTED as u64 + 20;
+        for n in 1..=total {
+            let _new = s
+                .sessions
+                .refresh
+                .insert(format!("h{n}"), live_session(n, 1_000 + n));
+        }
+        let listed = |s: &SystemState| -> Vec<String> {
+            let mut v = account_sessions(s, "ada", None, 0);
+            v.sort_by_key(session_key);
+            v.into_iter().map(|v| v.session).collect()
+        };
+        let before = listed(&s);
+        assert_eq!(before.len(), MAX_SESSIONS_LISTED);
+        // The oldest session refreshes: its token expires last now.
+        let _new = s
+            .sessions
+            .refresh
+            .insert("h1-again".into(), live_session(1, 9_999));
+        assert_eq!(listed(&s), before);
+    }
+
     /// Only a confirm call that applies in its own entry: an action answers
     /// before it runs, so a later failure could not undo the key.
+    fn approval(at: u64, subject: &str) -> crate::types::ActivityEntry {
+        crate::types::ActivityEntry {
+            at,
+            passkey: "pk".to_owned(),
+            what: crate::types::Activity::Approval {
+                method: "__m".to_owned(),
+                subject: subject.to_owned(),
+            },
+        }
+    }
+
+    fn subjects(page: &[ActivityView]) -> Vec<String> {
+        page.iter().filter_map(|v| v.subject.clone()).collect()
+    }
+
+    /// Every page of `log` from the cursor `after`, one entry each.
+    fn rest(
+        log: &std::collections::VecDeque<crate::types::ActivityEntry>,
+        mut after: Option<String>,
+    ) -> Vec<String> {
+        let mut seen = Vec::new();
+        loop {
+            let key = after.as_deref().map(|c| report::key_of(c).unwrap());
+            let (page, next) = activity_page(log, key.as_deref(), 1);
+            seen.extend(subjects(&page));
+            match next {
+                Some(n) => after = Some(n),
+                None => return seen,
+            }
+        }
+    }
+
+    #[test]
+    fn activity_pages_hold_when_the_oldest_entries_are_dropped_between_calls() {
+        let mut log = std::collections::VecDeque::new();
+        for i in 0..crate::types::ACTIVITY_KEPT {
+            crate::types::record_activity(&mut log, approval(1000, &format!("s{i:03}")));
+        }
+        let (first, next) = activity_page(&log, None, 2);
+        let mut seen = subjects(&first);
+        crate::types::record_activity(&mut log, approval(1000, "fresh"));
+        seen.extend(rest(&log, next));
+        let got: std::collections::BTreeSet<_> = seen.iter().cloned().collect();
+        assert_eq!(got.len(), seen.len(), "a repeat: {seen:?}");
+        let kept: Vec<String> = (1..crate::types::ACTIVITY_KEPT)
+            .map(|i| format!("s{i:03}"))
+            .collect();
+        for s in kept {
+            assert!(seen.contains(&s), "skipped {s}");
+        }
+    }
+
+    #[test]
+    fn activity_pages_hold_when_an_entry_is_added_between_calls() {
+        let mut log = std::collections::VecDeque::new();
+        for i in 0..5 {
+            crate::types::record_activity(&mut log, approval(1000, &format!("s{i}")));
+        }
+        let (first, next) = activity_page(&log, None, 2);
+        let mut seen = subjects(&first);
+        crate::types::record_activity(&mut log, approval(1000, "fresh"));
+        seen.extend(rest(&log, next));
+        let before: std::collections::BTreeSet<_> = (0..5).map(|i| format!("s{i}")).collect();
+        let got: std::collections::BTreeSet<_> = seen.iter().cloned().collect();
+        assert_eq!(got.len(), seen.len(), "a repeat: {seen:?}");
+        assert!(before.is_subset(&got), "a skip: {seen:?}");
+    }
+
     #[test]
     fn a_follow_up_is_a_confirm_call_a_client_makes() {
         assert!(takes_follow_up(&method(MethodKind::Call, true)));
@@ -2578,10 +2695,11 @@ pub(super) struct PasskeyAdded {
     credential_id: String,
 }
 
-/// `GET /auth/sessions`: the account's live sessions, latest active first.
+/// `GET /auth/sessions`: the account's live sessions, newest opened first.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct SessionList {
-    sessions: Vec<SessionView>,
+    items: Vec<SessionView>,
+    next: Option<String>,
 }
 
 /// One live session: its passkey, the package and origin it is bound to, when it opened
@@ -2601,7 +2719,8 @@ pub(super) struct SessionView {
 /// `GET /auth/activity`: what the account's passkeys did, newest first.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct ActivityList {
-    activity: Vec<ActivityView>,
+    items: Vec<ActivityView>,
+    next: Option<String>,
 }
 
 /// One activity entry: a sign-in (its package and origin) or an approval (its method and
@@ -2675,7 +2794,8 @@ pub(super) struct AccountUsage {
 /// `GET /auth/aliases`: the account's names for apps.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct AliasList {
-    aliases: BTreeMap<String, String>,
+    items: Vec<AliasView>,
+    next: Option<String>,
 }
 
 /// `GET /auth/aliases/{alias}`.
@@ -2698,5 +2818,6 @@ pub(super) struct ApiKeyMade {
 /// `GET /auth/apikeys`: the account's keys, never a key itself.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct ApiKeyList {
-    keys: Vec<ApiKeyRecord>,
+    items: Vec<ApiKeyRecord>,
+    next: Option<String>,
 }

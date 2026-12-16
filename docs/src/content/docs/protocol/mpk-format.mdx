@@ -7,7 +7,7 @@ sidebar:
 
 An `.mpk` is a gzip-compressed tar with a signed `manifest.json` at its root and every file the manifest lists beside it.
 This page is the format as `calimero-bundle` and the node read it.
-[Packages & frontends](/protocol/applications/) says what a node does with a release once it holds one.
+[Packages & frontends](/protocol/packages/) says what a node does with a release once it holds one.
 
 ## The archive
 
@@ -21,6 +21,7 @@ This page is the format as `calimero-bundle` and the node read it.
 
 `version` (`"1.0"`), `package`, `appVersion` and `minRuntimeVersion` are required.
 `package` and `appVersion` are single path components, with no `/`, `\`, `..` or NUL.
+`package` is at most 255 bytes.
 A node refuses a package whose `minRuntimeVersion` is above its own release.
 Every file the package ships is listed as `{ path, hash, size }`, `hash` being the lowercase hex SHA-256 of the file.
 A path is relative, uses `/` and has no `..`.

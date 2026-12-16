@@ -37,6 +37,9 @@ export class StandInNode {
   readonly requests: Array<{ head: RequestHead; body: Record<string, unknown> }> = [];
   /** Event streams the node still has open. */
   openStreams = 0;
+  /** In-session renewals served; with `oldNode` set, /sealed/renew is an unknown route (404). */
+  renewals = 0;
+  oldNode = false;
   answer: (head: RequestHead, body: Record<string, unknown>) => Reply = () => ({ status: 200, json: {} });
   private sessions = new Map<string, { requestKey: CryptoKey; responseKey: CryptoKey }>();
   private server!: Server;
@@ -92,9 +95,15 @@ export class StandInNode {
   private async handshake(body: Uint8Array, res: ServerResponse): Promise<void> {
     if (hex(body.slice(1, 33)) !== hex(this.transport.publicKey)) {
       res.statusCode = 409;
-      res.end(JSON.stringify({ error: { code: 'stale_transport_key', message: 'the transport key changed' } }));
+      res.end(JSON.stringify({ status: 409, error: 'stale_transport_key', message: 'the transport key changed' }));
       return;
     }
+    res.setHeader('content-type', SEALED_CONTENT_TYPE);
+    res.end(await this.open(body));
+  }
+
+  /** Run the NK responder over a handshake request body and register the session: `0x02 || message 2`. */
+  private async open(body: Uint8Array): Promise<Uint8Array> {
     const message1 = body.slice(33);
     const state = await SymmetricState.initialize();
     await state.mixHash(PROLOGUE);
@@ -114,8 +123,7 @@ export class StandInNode {
       requestKey: await crypto.subtle.importKey('raw', requestKey, 'AES-GCM', false, ['decrypt']),
       responseKey: await crypto.subtle.importKey('raw', responseKey, 'AES-GCM', false, ['encrypt']),
     });
-    res.setHeader('content-type', SEALED_CONTENT_TYPE);
-    res.end(concat(new Uint8Array([2]), message2));
+    return concat(new Uint8Array([2]), message2);
   }
 
   private async exchange(envelope: Uint8Array, req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -134,7 +142,8 @@ export class StandInNode {
     );
     const len = new DataView(inner.buffer).getUint32(0, false);
     const head = JSON.parse(new TextDecoder().decode(inner.slice(4, 4 + len))) as RequestHead;
-    const text = new TextDecoder().decode(inner.slice(4 + len));
+    const raw = inner.slice(4 + len);
+    const text = new TextDecoder().decode(raw);
     let body: Record<string, unknown> = {};
     try {
       body = text ? (JSON.parse(text) as Record<string, unknown>) : {};
@@ -142,7 +151,9 @@ export class StandInNode {
       body = { raw: text }; // a byte upload (a blob, a bundle)
     }
     this.requests.push({ head, body });
-    const reply = this.answer(head, body);
+    const renewing = head.path === '/sealed/renew' && !this.oldNode;
+    if (renewing) this.renewals += 1;
+    const reply: Reply = renewing ? { status: 200, bytes: await this.open(raw) } : this.answer(head, body);
     if (reply.drop) {
       req.socket.destroy();
       return;

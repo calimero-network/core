@@ -37,19 +37,19 @@ pub struct Governance {
     pub releases: Authority,
     /// Who upgrades an app to another bundle. `owner`: per app, as its
     /// package's signed manifest declares (`upgrades`): the instance's owner
-    /// or its organization's `MANAGE_APPLICATION` holders (`owner`, the
-    /// default), or the publisher's `MANAGE_APPLICATION` holders
+    /// or its organization's `MANAGE_PACKAGE` holders (`owner`, the
+    /// default), or the publisher's `MANAGE_PACKAGE` holders
     /// (`publisher`; nobody while its key is unbound); a package only ever
     /// loosens toward owners. `operator`:
     /// the operator.
     pub app_upgrades: Authority,
     /// Who approves the URL prefixes an app may call out to: the app's owner
-    /// (organization `MANAGE_APPLICATION` holders), per publisher key, or the
+    /// (organization `MANAGE_PACKAGE` holders), per publisher key, or the
     /// operator.
     pub outbound: Authority,
     /// Who may install apps (signed packages, raw bundles). `open`: any
     /// account. `granted`: only an account holding a live deployer grant, or
-    /// a `MANAGE_APPLICATION` holder of an organization holding one. Anyone
+    /// a `MANAGE_PACKAGE` holder of an organization holding one. Anyone
     /// else creates instances only from a deployment's offer or of a release
     /// the operator installed ([Deployers](https://calimero-network.github.io/core/protocol/governance/#deployers)).
     /// Left out of the JSON when `open`, so a cluster with the defaults
@@ -58,7 +58,7 @@ pub struct Governance {
     pub deployments: Deployments,
     /// Who grants deployers where deployments are `granted`. `operator`: the
     /// operator's key. `owner`: the cluster's owner (an account, or an
-    /// organization's `MANAGE_APPLICATION` holders) with a passkey, once the
+    /// organization's `MANAGE_PACKAGE` holders) with a passkey, once the
     /// operator names it; the operator until then. Left out when `operator`.
     #[serde(default, skip_serializing_if = "Deployers::is_default")]
     pub deployers: Deployers,
@@ -155,7 +155,7 @@ pub enum BackupHolder {
     /// the whole system group.
     Operator,
     /// An organization: its apps and its slice of the system state, the key
-    /// set by its org-wide `MANAGE_APPLICATION` holders.
+    /// set by its org-wide `MANAGE_PACKAGE` holders.
     Org(String),
     /// An account: its personal apps.
     Account(String),

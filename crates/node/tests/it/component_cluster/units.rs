@@ -2,6 +2,7 @@
 //! their instance.
 
 use super::*;
+use crate::common::run_apps;
 
 /// A release names the apps it calls in its signed manifest (`uses`): a node refuses one
 /// that breaks the rules before anything is recorded (`400 BAD_USES`), and the release's
@@ -103,14 +104,22 @@ async fn creating_an_instance_creates_the_apps_its_release_uses() {
         .unwrap_err();
     assert_eq!(e.code(), Some("USES_NOT_INSTALLED"), "{e}");
     let mine = |apps: Value| -> Vec<String> {
-        apps["apps"]
+        apps["items"]
             .as_array()
             .unwrap()
             .iter()
             .map(|a| a["name"].as_str().unwrap().to_owned())
             .collect()
     };
-    assert!(mine(alice.apps().list(None, None).await.map(wire).unwrap()).is_empty());
+    assert!(mine(
+        alice
+            .apps()
+            .list(None, None, None, None)
+            .await
+            .map(wire)
+            .unwrap()
+    )
+    .is_empty());
 
     let _ = alice
         .packages()
@@ -269,8 +278,13 @@ async fn a_unit_never_creates_a_member_from_a_private_release_its_creator_cannot
             "a stranger must not learn it exists"
         );
     }
-    let mine = bob.apps().list(None, None).await.map(wire).unwrap();
-    assert!(mine["apps"].as_array().unwrap().is_empty(), "{mine}");
+    let mine = bob
+        .apps()
+        .list(None, None, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert!(mine["items"].as_array().unwrap().is_empty(), "{mine}");
     let _ok = alice
         .apps()
         .create(typed(json!({ "name": "acme-vault", "package": vault })))
@@ -407,8 +421,13 @@ async fn a_deployments_unit_never_creates_a_member_from_a_private_release_it_doe
 
     let e = from_offer(&mallory, &d, wrap).await.unwrap_err();
     assert_eq!(e.code(), Some("USES_NOT_INSTALLED"), "{e}");
-    let mine = mallory.apps().list(None, None).await.map(wire).unwrap();
-    assert!(mine["apps"].as_array().unwrap().is_empty(), "{mine}");
+    let mine = mallory
+        .apps()
+        .list(None, None, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert!(mine["items"].as_array().unwrap().is_empty(), "{mine}");
 }
 
 /// A deployment's unit takes a member its owner may use though the deployment does not
@@ -497,8 +516,13 @@ async fn a_deployments_unit_takes_no_member_from_an_offer_that_no_longer_serves(
 
     let e = from_offer(&bob, &d, notes).await.unwrap_err();
     assert_eq!(e.code(), Some("USES_NOT_INSTALLED"), "{e}");
-    let mine = bob.apps().list(None, None).await.map(wire).unwrap();
-    assert!(mine["apps"].as_array().unwrap().is_empty(), "{mine}");
+    let mine = bob
+        .apps()
+        .list(None, None, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert!(mine["items"].as_array().unwrap().is_empty(), "{mine}");
 }
 
 /// A member names the instance that created it: `env::unit_of()` in the member's run answers
@@ -604,7 +628,7 @@ async fn deleting_an_instance_deletes_its_unit_and_never_a_member_alone() {
     let mid_record = alice.apps().get(&mid).await.map(wire).unwrap();
     let kv = mid_record["links"]["kv"].as_str().unwrap().to_owned();
     let names = |apps: Value| -> Vec<String> {
-        let mut n: Vec<String> = apps["apps"]
+        let mut n: Vec<String> = apps["items"]
             .as_array()
             .unwrap()
             .iter()
@@ -616,7 +640,14 @@ async fn deleting_an_instance_deletes_its_unit_and_never_a_member_alone() {
     let mut all = vec![outer.clone(), mid.clone(), kv.clone()];
     all.sort();
     assert_eq!(
-        names(alice.apps().list(None, None).await.map(wire).unwrap()),
+        names(
+            alice
+                .apps()
+                .list(None, None, None, None)
+                .await
+                .map(wire)
+                .unwrap()
+        ),
         all
     );
 
@@ -626,7 +657,14 @@ async fn deleting_an_instance_deletes_its_unit_and_never_a_member_alone() {
         assert_eq!(e.code(), Some("UNIT_MEMBER"), "{e}");
     }
     assert_eq!(
-        names(alice.apps().list(None, None).await.map(wire).unwrap()),
+        names(
+            alice
+                .apps()
+                .list(None, None, None, None)
+                .await
+                .map(wire)
+                .unwrap()
+        ),
         all
     );
 
@@ -637,7 +675,15 @@ async fn deleting_an_instance_deletes_its_unit_and_never_a_member_alone() {
     let mut expected = vec![mid.clone(), kv.clone()];
     expected.sort();
     assert_eq!(members, expected, "{gone}");
-    assert!(names(alice.apps().list(None, None).await.map(wire).unwrap()).is_empty());
+    assert!(names(
+        alice
+            .apps()
+            .list(None, None, None, None)
+            .await
+            .map(wire)
+            .unwrap()
+    )
+    .is_empty());
     for app in [&outer, &mid, &kv] {
         let e = alice.apps().get(app).await.unwrap_err();
         assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
@@ -706,8 +752,13 @@ async fn a_unit_upgrades_in_one_consent_and_its_members_keep_to_their_range() {
         .map(wire)
         .unwrap();
     assert_eq!(
-        run["targets"],
-        json!({ kv.clone(): { "package": "com.calimero.u-kv", "version": "0.1.1" } })
+        run["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["app"] == json!(kv))
+            .unwrap()["target"],
+        json!({ "package": "com.calimero.u-kv", "version": "0.1.1" })
     );
     let org = alice.apps().get(&notes).await.map(wire).unwrap()["org"]
         .as_str()
@@ -718,7 +769,7 @@ async fn a_unit_upgrades_in_one_consent_and_its_members_keep_to_their_range() {
     for _ in 0..100 {
         status = alice
             .orgs()
-            .upgrade_status(&org, &run_id)
+            .upgrade_status(&org, &run_id, None, None)
             .await
             .map(wire)
             .unwrap();
@@ -728,7 +779,7 @@ async fn a_unit_upgrades_in_one_consent_and_its_members_keep_to_their_range() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert_eq!(status["finished"], json!(true), "{status}");
-    assert_eq!(status["failed"], json!({}), "{status}");
+    assert!(run_apps(&status, "failed").is_empty(), "{status}");
     for (app, version) in [(&notes, "0.2.0"), (&kv, "0.1.1")] {
         let record = alice.apps().get(app).await.map(wire).unwrap();
         assert_eq!(record["release"]["version"], json!(version), "{record}");
@@ -796,7 +847,7 @@ async fn an_owner_attaches_an_app_and_the_instance_reads_it_with_linked() {
     let linked =
         |name: &'static str| strong_view(&alice, &notes, "linked", json!({ "name": name }));
     let row = |links: &Value, name: &str| {
-        links["links"]
+        links["items"]
             .as_array()
             .unwrap()
             .iter()
@@ -806,7 +857,18 @@ async fn an_owner_attaches_an_app_and_the_instance_reads_it_with_linked() {
     };
 
     // Before: the member is linked and in range; the attach reference holds nothing.
-    let links = alice.apps().links(&notes).await.map(wire).unwrap();
+    let links = alice
+        .apps()
+        .links(&notes, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    let paged = crate::common::paging::check(|cursor, limit| {
+        let (apps, app) = (alice.apps(), notes.clone());
+        async move { apps.links(&app, cursor.as_deref(), limit).await.map(wire) }
+    })
+    .await;
+    assert_eq!(&paged, links["items"].as_array().unwrap(), "by name");
     assert_eq!(
         row(&links, "kv"),
         json!({ "name": "kv", "package": "com.calimero.a-kv", "range": "^0.1", "mode": "create",
@@ -877,7 +939,12 @@ async fn an_owner_attaches_an_app_and_the_instance_reads_it_with_linked() {
         .unwrap();
     assert_eq!(got["inRange"], json!(false));
     assert_eq!(got["version"], json!("3.0.0"));
-    let links = alice.apps().links(&notes).await.map(wire).unwrap();
+    let links = alice
+        .apps()
+        .links(&notes, None, None)
+        .await
+        .map(wire)
+        .unwrap();
     assert_eq!(row(&links, "calendar")["inRange"], json!(false));
     assert_eq!(linked("calendar").await, json!(cal3));
 

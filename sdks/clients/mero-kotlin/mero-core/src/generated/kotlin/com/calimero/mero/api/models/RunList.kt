@@ -32,15 +32,15 @@ import kotlinx.serialization.Contextual
 /**
  * `GET /apps/{app}/runs`: a page of the app's compute runs, newest first, and the cursor of the next page (`null`: none).
  *
- * @param runs 
+ * @param items 
  * @param next 
  */
 @Serializable
 
 data class RunList (
 
-    @SerialName(value = "runs")
-    val runs: kotlin.collections.List<Run>,
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<Run>,
 
     @SerialName(value = "next")
     val next: kotlin.String?

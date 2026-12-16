@@ -7,9 +7,10 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from typing import cast
+from typing import cast, Union
 
 if TYPE_CHECKING:
-    from ..models.package import Package
+    from ..models.package_summary import PackageSummary
 
 
 T = TypeVar("T", bound="PackageList")
@@ -20,25 +21,31 @@ class PackageList:
     """The packages the caller may see.
 
     Attributes:
-        packages (list['Package']):
+        items (list['PackageSummary']):
+        next_ (Union[None, str]):
     """
 
-    packages: list["Package"]
+    items: list["PackageSummary"]
+    next_: Union[None, str]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        from ..models.package import Package
+        from ..models.package_summary import PackageSummary
 
-        packages = []
-        for packages_item_data in self.packages:
-            packages_item = packages_item_data.to_dict()
-            packages.append(packages_item)
+        items = []
+        for items_item_data in self.items:
+            items_item = items_item_data.to_dict()
+            items.append(items_item)
+
+        next_: Union[None, str]
+        next_ = self.next_
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
-                "packages": packages,
+                "items": items,
+                "next": next_,
             }
         )
 
@@ -46,18 +53,26 @@ class PackageList:
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
-        from ..models.package import Package
+        from ..models.package_summary import PackageSummary
 
         d = dict(src_dict)
-        packages = []
-        _packages = d.pop("packages")
-        for packages_item_data in _packages:
-            packages_item = Package.from_dict(packages_item_data)
+        items = []
+        _items = d.pop("items")
+        for items_item_data in _items:
+            items_item = PackageSummary.from_dict(items_item_data)
 
-            packages.append(packages_item)
+            items.append(items_item)
+
+        def _parse_next_(data: object) -> Union[None, str]:
+            if data is None:
+                return data
+            return cast(Union[None, str], data)
+
+        next_ = _parse_next_(d.pop("next"))
 
         package_list = cls(
-            packages=packages,
+            items=items,
+            next_=next_,
         )
 
         package_list.additional_properties = d

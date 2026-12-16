@@ -540,15 +540,15 @@ fn a_sign_in_consent_approves_only_the_follow_ups_it_states() {
 }
 
 /// A sign-in follow-up gives no authority the route would not: a member without
-/// organization-wide MANAGE_APPLICATION signs it and is refused where it applies.
+/// organization-wide MANAGE_PACKAGE signs it and is refused where it applies.
 #[test]
-fn a_sign_in_follow_up_needs_manage_application_as_the_route_does() {
+fn a_sign_in_follow_up_needs_manage_package_as_the_route_does() {
     let (mut m, _alice, mut bob) = cluster_with_outbound_package();
     let (sign_in, c) = sign_in_with(&mut bob, "bob", &[approve_at_sign_in(&[SIGN_IN_PREFIX])]);
     let _ok = m.run(sign_in).unwrap();
     assert_eq!(
         m.run(outbound_at_sign_in(&[SIGN_IN_PREFIX], "bob", c, 0)),
-        Err("approving outbound hosts needs MANAGE_APPLICATION in the organization".into())
+        Err("approving outbound hosts needs MANAGE_PACKAGE in the organization".into())
     );
     assert!(m.state.orgs.records["org"].outbound_approvals.is_empty());
 }

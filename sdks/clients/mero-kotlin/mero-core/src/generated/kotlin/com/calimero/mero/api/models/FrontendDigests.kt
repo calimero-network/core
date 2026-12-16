@@ -30,12 +30,13 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /packages/{package}/{version}/frontend`: the release's frontend entry and every file, by path relative to the frontend root, with its SHA-256 (lowercase hex) and size in bytes.
+ * `GET /packages/{package}/{version}/frontend`: the release's frontend entry and a page of its files, by path relative to the frontend root, with each SHA-256 (lowercase hex) and size in bytes.
  *
  * @param `package` 
  * @param version 
  * @param entry 
- * @param files 
+ * @param items 
+ * @param next 
  */
 @Serializable
 
@@ -50,8 +51,11 @@ data class FrontendDigests (
     @SerialName(value = "entry")
     val entry: kotlin.String,
 
-    @SerialName(value = "files")
-    val files: kotlin.collections.List<FrontendFileDigest>
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<FrontendFileDigest>,
+
+    @SerialName(value = "next")
+    val next: kotlin.String?
 
 ) {
 

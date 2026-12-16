@@ -13,7 +13,7 @@ calendar = { package = "com.calimero.example.calendar", range = "^0.1", mode = "
 3. Their `book` then adds the event to **their own** calendar as them, and `freeSlots`
    reads their own events; the calendar keeps their private ones out (`env::via()`).
 
-Without a grant the same calls run as booking itself.
+Without a grant the node refuses them (`DELEGATION_REQUIRED`); booking never runs as itself there.
 
 The calendar is called through `uses::calendar`, a typed client `build.rs` generates from
 the calendar's ABI vendored in `calimero/abi/calendar.json` and pinned in `calimero.lock`.

@@ -133,7 +133,7 @@ async fn new_groups_vote_on_nodes_across_the_fleet() {
     for i in 0..5 {
         let reader = c.client(i);
         let _s = reader.sign_in(&mut pk).await.unwrap();
-        let got = harness::wire(reader.orgs().get(org, None, None, None).await.unwrap());
+        let got = harness::wire(reader.orgs().get(org, None, None).await.unwrap());
         assert_eq!(
             got["metadata"],
             json!({ "placed": true }),
@@ -426,7 +426,7 @@ async fn a_request_for_an_organization_a_node_holds_no_copy_of_is_relayed_to_one
         .metadata(&org, json!({ "via": "relay" }))
         .await
         .unwrap();
-    let got = harness::wire(bob.orgs().get(&org, None, None, None).await.unwrap());
+    let got = harness::wire(bob.orgs().get(&org, None, None).await.unwrap());
     assert_eq!(got["metadata"], json!({ "via": "relay" }), "{got}");
     let _ = bob
         .orgs()
@@ -444,7 +444,7 @@ async fn a_request_for_an_organization_a_node_holds_no_copy_of_is_relayed_to_one
         calimero_node::metrics::relayed_of("/orgs/{org}/metadata") > metered,
         "the relay is counted by route"
     );
-    let seen = harness::wire(alice.orgs().get(&org, None, None, None).await.unwrap());
+    let seen = harness::wire(alice.orgs().get(&org, None, None).await.unwrap());
     assert!(
         seen.to_string().contains(&carol_id),
         "the member added through the relay: {seen}"
@@ -454,7 +454,7 @@ async fn a_request_for_an_organization_a_node_holds_no_copy_of_is_relayed_to_one
     for r in c.nodes.iter().flatten() {
         r.node.read_org_remotely(&org, true);
     }
-    let loop_refused = bob.orgs().get(&org, None, None, None).await.unwrap_err();
+    let loop_refused = bob.orgs().get(&org, None, None).await.unwrap_err();
     assert_eq!(loop_refused.code(), Some("UNAVAILABLE"), "{loop_refused}");
 }
 
@@ -772,7 +772,7 @@ async fn a_consent_request_and_an_invite_through_a_node_without_a_copy() {
         .as_str()
         .unwrap()
         .to_owned();
-    let seen = harness::wire(alice.orgs().get(&org, None, None, None).await.unwrap());
+    let seen = harness::wire(alice.orgs().get(&org, None, None).await.unwrap());
     assert_eq!(seen["members"][&carol_id], "member", "{seen}");
     assert_eq!(node.fresh_without_copy(), 0, "no fresh read without a copy");
 }
@@ -914,7 +914,7 @@ async fn an_invite_accepted_or_spent_through_a_node_without_a_copy() {
         SoftAuthenticator::with_key(&dave_pk, "localhost", &crate::consent_page::origin(&url));
     let ((code, done), _args) = page.approve(&c, &mut on_page).await;
     assert_eq!(code, 200, "{done}");
-    let seen = harness::wire(alice.orgs().get(&org, None, None, None).await.unwrap());
+    let seen = harness::wire(alice.orgs().get(&org, None, None).await.unwrap());
     assert_eq!(seen["members"][&dave_id], "member", "{seen}");
 
     // Carol signs up with another invite through the same node: once spent, it leaves root's
@@ -961,7 +961,7 @@ async fn a_relayed_read_goes_on_to_the_next_holder_when_one_is_down() {
     // When the stopped holder led the group, the next one answers `503` until it has a leader
     // again; the relay passes that on as any holder's answer.
     let seen = harness::poll::eventually(FOUNDED, "a read through the next holder", || {
-        reader.orgs().get(&org, None, None, None)
+        reader.orgs().get(&org, None, None)
     })
     .await;
     let seen = harness::wire(seen);
@@ -1006,7 +1006,7 @@ async fn a_client_following_holders_skips_the_relay_after_its_first_request() {
     reader.use_session(alice.session().await.unwrap()).await;
     let before = node.relayed_requests();
     for _ in 0..4 {
-        let seen = harness::wire(reader.orgs().get(&org, None, None, None).await.unwrap());
+        let seen = harness::wire(reader.orgs().get(&org, None, None).await.unwrap());
         assert_eq!(seen["orgId"], org.as_str(), "{seen}");
     }
     assert_eq!(
@@ -1023,7 +1023,7 @@ async fn a_client_following_holders_skips_the_relay_after_its_first_request() {
     // The stopped holder may have led the tenant group or root: until the survivors elect
     // another, a fresh read answers `503`, as the test above shows. Read once they have.
     led_without(&c, &org, named).await;
-    let seen = harness::wire(reader.orgs().get(&org, None, None, None).await.unwrap());
+    let seen = harness::wire(reader.orgs().get(&org, None, None).await.unwrap());
     assert_eq!(seen["orgId"], org.as_str(), "{seen}");
     assert_eq!(
         node.relayed_requests(),
@@ -1355,5 +1355,425 @@ async fn an_operators_request_through_a_node_without_a_copy_is_vouched_for_by_th
         node.fresh_without_copy(),
         0,
         "no fresh read judged without a copy"
+    );
+}
+
+/// How long root's mirror may take to show a membership change in a listing; generous, as
+/// other clusters share the machine.
+const LISTING_LAG_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Whether `GET /apps` answers `app`, as the caller of `client` sees it.
+async fn lists(client: &Client, app: &str) -> bool {
+    let list = client.apps().list(None, None, None, None).await.unwrap();
+    list.items.iter().any(|a| a.app_id == app)
+}
+
+/// An organization with an app, and a node that is neither a voter of the organization nor a
+/// replica of the app, so it holds no copy: `(org, app, that node's index, holder's index)`.
+/// Three voters and three replicas of five nodes leave one out for some of a few organizations.
+async fn app_in_an_org_a_node_holds_no_copy_of(
+    c: &Cluster,
+    alice: &Client,
+) -> (String, String, usize, usize) {
+    let bundle = alice
+        .packages()
+        .bundle_put(harness::kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    for i in 0..ORGS {
+        let org = alice
+            .orgs()
+            .create(&format!("Org {i}"), None, None)
+            .await
+            .unwrap()
+            .org_id;
+        let voters = voters_of(c, &org, 3).await;
+        let app = alice
+            .apps()
+            .create(harness::typed(
+                json!({ "name": "kv", "bundle": &bundle, "org": &org }),
+            ))
+            .await
+            .unwrap()
+            .app_id;
+        let replicas = c.nodes[0]
+            .as_ref()
+            .unwrap()
+            .node
+            .sys(|s| s.apps.records.get(&app).map(|a| a.replicas.clone()))
+            .unwrap();
+        let out = (0..5usize).find(|n| {
+            let id = *n as u64 + 1;
+            !voters.contains(&id) && !replicas.contains(&id)
+        });
+        if let Some(n) = out {
+            return (org, app, n, (voters[0] - 1) as usize);
+        }
+    }
+    panic!("no organization with a node outside its voters and its app's replicas");
+}
+
+/// Whether `client`'s `GET /apps/{app}` opens the app, or is refused `NOT_FOUND` (a relayed
+/// request judged on a holder); any other answer fails the test.
+async fn opens(client: &Client, app: &str) -> bool {
+    match client.apps().get(app).await {
+        Ok(_) => true,
+        Err(e) => {
+            assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
+            false
+        }
+    }
+}
+
+/// Keeps every node from mirroring a tenant to root, or lets them again.
+fn hold_mirrors(c: &Cluster, hold: bool) {
+    for r in c.nodes.iter().flatten() {
+        calimero_node::testing::hold_mirror(&r.node.config.public_url, hold);
+    }
+}
+
+/// `bob_id` added to `org` through `at_holder`: `bob` (on a node without a copy) opens `app` at
+/// once, and this waits for his listing to show it, answering how long that took.
+async fn added_to_the_listing(
+    at_holder: &Client,
+    bob: &Client,
+    org: &str,
+    app: &str,
+    bob_id: &str,
+    alice_pk: &mut calimero_identity::testing::SoftAuthenticator,
+) -> std::time::Duration {
+    use calimero_client::types::OrgRole;
+
+    let _ = at_holder
+        .orgs()
+        .set_member(org, bob_id, OrgRole::Member, Some(alice_pk))
+        .await
+        .unwrap();
+    let added = std::time::Instant::now();
+    assert!(
+        opens(bob, app).await,
+        "the added member opens the app at once"
+    );
+    while !lists(bob, app).await {
+        assert!(
+            added.elapsed() < LISTING_LAG_BOUND,
+            "the added member's listing never showed the app"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    added.elapsed()
+}
+
+/// `GET /apps` through a node that holds no copy of an organization judges membership on
+/// root's mirror, which trails the tenant group. A member added through a holder opens the app
+/// at once and sees the organization's apps listed there after the mirror's lag (printed). A
+/// member removed through a holder is refused the app at once, and while root's mirror is held
+/// back the listing still shows it; once the mirror catches up the listing drops it (lag
+/// printed, with the mirror not held).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_listing_through_a_node_without_a_copy_trails_a_membership_change_by_the_mirrors_lag() {
+    use std::time::Instant;
+
+    let c = Cluster::start(5).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let (org, app, n, holder) = app_in_an_org_a_node_holds_no_copy_of(&c, &alice).await;
+    let node = &c.nodes[n].as_ref().unwrap().node;
+    let grace = node.config.tenant_drop_grace + FOUNDED;
+    harness::poll::until(grace, "the node holds no copy of the organization", || {
+        node.reads_org_remotely_for_test(&org)
+    })
+    .await;
+    let (bob, _bob_pk) = signed_up(&c, n, "bob").await;
+    let bob_id = harness::wire(bob.auth().me().await.unwrap())["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(!lists(&bob, &app).await, "a non-member lists nothing");
+    assert!(!opens(&bob, &app).await, "a non-member opens nothing");
+
+    let at_holder = c.client(holder);
+    let _s = at_holder.sign_in(&mut alice_pk).await.unwrap();
+    eprintln!(
+        "listing lag, member added: {:?}",
+        added_to_the_listing(&at_holder, &bob, &org, &app, &bob_id, &mut alice_pk).await
+    );
+
+    // Removed with the mirror running: the lag as it is.
+    let _ = at_holder
+        .orgs()
+        .remove_member(&org, &bob_id, Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let removed = Instant::now();
+    assert!(
+        !opens(&bob, &app).await,
+        "the removed member is refused at once"
+    );
+    while lists(&bob, &app).await {
+        assert!(
+            removed.elapsed() < LISTING_LAG_BOUND,
+            "the removed member's listing still shows the app"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    eprintln!("listing lag, member removed: {:?}", removed.elapsed());
+
+    // Removed with the mirror held back: the window is certain, not a race.
+    let _ = added_to_the_listing(&at_holder, &bob, &org, &app, &bob_id, &mut alice_pk).await;
+    hold_mirrors(&c, true);
+    let _ = at_holder
+        .orgs()
+        .remove_member(&org, &bob_id, Some(&mut alice_pk))
+        .await
+        .unwrap();
+    assert!(
+        !opens(&bob, &app).await,
+        "the removed member is refused at once"
+    );
+    assert!(
+        lists(&bob, &app).await,
+        "the listing still shows the app while root's mirror is behind"
+    );
+    assert!(!opens(&bob, &app).await, "listed, and still refused");
+    hold_mirrors(&c, false);
+    let released = Instant::now();
+    while lists(&bob, &app).await {
+        assert!(
+            released.elapsed() < LISTING_LAG_BOUND,
+            "the listing never dropped the app once the mirror ran again"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    eprintln!(
+        "listing lag after the mirror was held: {:?}",
+        released.elapsed()
+    );
+    assert_eq!(node.fresh_without_copy(), 0, "no fresh read without a copy");
+}
+
+/// An organization `bob`, an admin of it, owns an app in, and a node that is neither a voter of
+/// the organization nor a replica of the app: `(org, app, that node's index, a holder's index)`.
+async fn bobs_app_in_an_org_a_node_holds_no_copy_of(
+    c: &Cluster,
+    alice: &Client,
+    alice_pk: &mut calimero_identity::testing::SoftAuthenticator,
+    bob: &Client,
+    bob_id: &str,
+) -> (String, String, usize, usize) {
+    use calimero_client::types::OrgRole;
+
+    let bundle = bob
+        .packages()
+        .bundle_put(harness::kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    for i in 0..ORGS {
+        let org = alice
+            .orgs()
+            .create(&format!("Org {i}"), None, None)
+            .await
+            .unwrap()
+            .org_id;
+        let voters = voters_of(c, &org, 3).await;
+        let _ = alice
+            .orgs()
+            .set_member(&org, bob_id, OrgRole::Admin, Some(alice_pk))
+            .await
+            .unwrap();
+        let app = bob
+            .apps()
+            .create(harness::typed(
+                json!({ "name": "kv", "bundle": &bundle, "org": &org }),
+            ))
+            .await
+            .unwrap()
+            .app_id;
+        let replicas = c.nodes[0]
+            .as_ref()
+            .unwrap()
+            .node
+            .sys(|s| s.apps.records.get(&app).map(|a| a.replicas.clone()))
+            .unwrap();
+        let out = (0..5usize).find(|n| {
+            let id = *n as u64 + 1;
+            !voters.contains(&id) && !replicas.contains(&id)
+        });
+        if let Some(n) = out {
+            return (org, app, n, (voters[0] - 1) as usize);
+        }
+    }
+    panic!("no organization with a node outside its voters and its app's replicas");
+}
+
+/// Whether `GET /auth/apps` answers `app`, as the caller of `client` sees it.
+async fn account_lists(client: &Client, app: &str) -> bool {
+    let report = client.auth().account_apps(None, None).await.unwrap();
+    report.items.iter().any(|a| a.app == app)
+}
+
+/// `GET /auth/apps` reads an organization from its tenant group on a node that holds a copy,
+/// and from root's mirror on one that holds none. An owner removed from the organization,
+/// with root's mirror held back, no longer lists their app through a holder and still lists
+/// it through a node without a copy, until the mirror catches up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_accounts_apps_through_a_node_without_a_copy_trail_a_removal_a_holder_sees_at_once() {
+    let c = Cluster::start(5).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let (bob, _bob_pk) = signed_up(&c, 0, "bob").await;
+    let bob_id = harness::wire(bob.auth().me().await.unwrap())["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (org, app, n, holder) =
+        bobs_app_in_an_org_a_node_holds_no_copy_of(&c, &alice, &mut alice_pk, &bob, &bob_id).await;
+    let node = &c.nodes[n].as_ref().unwrap().node;
+    let grace = node.config.tenant_drop_grace + FOUNDED;
+    harness::poll::until(grace, "the node holds no copy of the organization", || {
+        node.reads_org_remotely_for_test(&org)
+    })
+    .await;
+    let session = bob.session().await.unwrap();
+    let (bob_at_n, bob_at_holder) = (c.client(n), c.client(holder));
+    bob_at_n.use_session(session.clone()).await;
+    bob_at_holder.use_session(session).await;
+    assert!(
+        account_lists(&bob_at_n, &app).await,
+        "listed before the removal"
+    );
+    assert!(account_lists(&bob_at_holder, &app).await);
+
+    let at_holder = c.client(holder);
+    let _s = at_holder.sign_in(&mut alice_pk).await.unwrap();
+    // An admin approves the organization's upgrades, which root's mirror says on every node
+    // (`SystemState::may_upgrade`): demoted first, so only membership keeps the app listed.
+    let _ = at_holder
+        .orgs()
+        .set_member(
+            &org,
+            &bob_id,
+            calimero_client::types::OrgRole::Member,
+            Some(&mut alice_pk),
+        )
+        .await
+        .unwrap();
+    harness::poll::until(FOUNDED, "root's mirror shows the owner as a member", || {
+        !node.sys(|s| s.approves_upgrades(&org, &bob_id))
+    })
+    .await;
+    hold_mirrors(&c, true);
+    let _ = at_holder
+        .orgs()
+        .remove_member(&org, &bob_id, Some(&mut alice_pk))
+        .await
+        .unwrap();
+    assert!(
+        !account_lists(&bob_at_holder, &app).await,
+        "a holder reads the tenant group: the app is gone at once"
+    );
+    assert!(
+        account_lists(&bob_at_n, &app).await,
+        "a node without a copy reads root's mirror, which is behind"
+    );
+    hold_mirrors(&c, false);
+    let released = std::time::Instant::now();
+    while account_lists(&bob_at_n, &app).await {
+        assert!(
+            released.elapsed() < LISTING_LAG_BOUND,
+            "the listing never dropped the app once the mirror ran again"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    eprintln!(
+        "account apps lag after the mirror was held: {:?}",
+        released.elapsed()
+    );
+}
+
+/// `GET /auth/me`, private releases in `GET /packages` and the updates page read root's mirror
+/// of each organization on every node, a holder included. With the mirror held back, an admin
+/// added through a holder is judged a member by the holder at once (they read the
+/// organization), yet through the same holder lists no organization in `/auth/me`, sees no
+/// private release of it and gets none of it on the updates page, until the mirror catches up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn three_listings_read_roots_mirror_on_a_holder_too() {
+    use calimero_client::types::OrgRole;
+
+    let c = Cluster::start(5).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let org = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .unwrap()
+        .org_id;
+    let holder = (voters_of(&c, &org, 3).await[0] - 1) as usize;
+    let at_holder = c.client(holder);
+    let _s = at_holder.sign_in(&mut alice_pk).await.unwrap();
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
+    let _ = at_holder
+        .packages()
+        .upload(
+            crate::cluster::mpk("com.acme.tool", "1.0.0", &harness::kv_wasm(), &publisher),
+            Some(&org),
+        )
+        .await
+        .unwrap();
+    let (bob, _bob_pk) = signed_up(&c, holder, "bob").await;
+    let bob_id = harness::wire(bob.auth().me().await.unwrap())["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let node = &c.nodes[holder].as_ref().unwrap().node;
+    let me_lists = || async {
+        let me = bob.auth().me().await.unwrap();
+        me.orgs.iter().any(|o| o.org_id == org)
+    };
+    let packages_list = || async {
+        let list = bob.packages().list(None, None).await.unwrap();
+        list.items.iter().any(|p| p.package == "com.acme.tool")
+    };
+    let page_lists = || async {
+        let orgs = calimero_node::testing::updates_page_orgs(node, &bob_id).await;
+        orgs.contains(&org)
+    };
+    assert!(!me_lists().await && !packages_list().await && !page_lists().await);
+
+    hold_mirrors(&c, true);
+    let _ = at_holder
+        .orgs()
+        .set_member(&org, &bob_id, OrgRole::Admin, Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let _ = bob.orgs().get(&org, None, None).await.unwrap();
+    assert!(
+        !me_lists().await,
+        "/auth/me reads root's mirror on a holder"
+    );
+    assert!(
+        !packages_list().await,
+        "/packages reads root's mirror on a holder"
+    );
+    assert!(
+        !page_lists().await,
+        "the updates page reads root's mirror on a holder"
+    );
+    hold_mirrors(&c, false);
+    let released = std::time::Instant::now();
+    loop {
+        let (me, packages, page) = (me_lists().await, packages_list().await, page_lists().await);
+        if me && packages && page {
+            break;
+        }
+        assert!(
+            released.elapsed() < LISTING_LAG_BOUND,
+            "once the mirror ran again: /auth/me {me}, /packages {packages}, updates page {page}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    eprintln!(
+        "three listings lag after the mirror was held: {:?}",
+        released.elapsed()
     );
 }

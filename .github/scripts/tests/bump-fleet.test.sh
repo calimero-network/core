@@ -1246,6 +1246,35 @@ commit "$D"
 expect_exit 4 "a second cut finds the staging set already there" \
   bash "$BUMP" --surface cargo --version 0.11.0-rc.2 --dir "$D" --no-lock
 
+# sylence: one standalone component crate, no [workspace.dependencies], so the
+# core tag in pins.toml is mero-apps.component-core-tag.
+mkcomponentline() {
+  local d; d=$(mkreleaseline "$1")
+  cat > "$d/pins/staging/pins.toml" <<'EOF'
+"Cargo.toml:mero-apps.component-core-tag" = "0.11.0-rc.1"
+"Cargo.toml:mero-apps.component-min-runtime-version" = "0.11.0-rc.1"
+"apps/one/logic/Cargo.toml:dependencies.calimero-sdk" = "0.11.0-rc.1"
+"scripts/install-meroctl.sh:TAG" = "0.11.0-rc.1"
+"pnpm-workspace.yaml:catalogs.component.@calimero-network/mero-js" = "0.11.0-rc.1"
+EOF
+  printf '%s\n' "$d"
+}
+D=$(mkcomponentline release-cut-component); commit "$D"
+expect_exit 0 "cut finds the core tag in component-core-tag (no [workspace.dependencies])" \
+  bash "$BUMP" --surface cargo --version 0.11.0-rc.2 --dir "$D" --no-lock
+S="$D/pins/staging/pins.toml"
+expect_file "$S" '"Cargo.toml:mero-apps.component-core-tag" = "0.11.0-rc.2"' "  the staging core tag moved"
+expect_file "$S" '"apps/one/logic/Cargo.toml:dependencies.calimero-sdk" = "0.11.0-rc.2"' "  the contract's SDK pin moved"
+expect_file "$S" '"scripts/install-meroctl.sh:TAG" = "0.11.0-rc.2"' "  the generator pin moved"
+expect_file "$S" '"pnpm-workspace.yaml:catalogs.component.@calimero-network/mero-js" = "0.11.0-rc.1"' "  the cargo surface leaves the npm catalog"
+commit "$D"
+bash "$BUMP" --surface npm --version 0.11.0-rc.2 --dir "$D" --no-lock --pkg @calimero-network/mero-js=0.11.0-rc.2 >/dev/null 2>&1
+python3 -c 'import json,sys,tomllib; print(json.dumps({k: "0.11.0-rc.1" for k in tomllib.load(open(sys.argv[1],"rb"))}))' "$S" > "$D/pinned.json"
+commit "$D"
+expect_exit 0 "promotion reads production's core tag from component-core-tag" \
+  bash "$BUMP" --mode promotion --surface cargo --version 0.11.0-rc.2 --dir "$D"
+expect_file "$D/pinned.json" '"Cargo.toml:mero-apps.component-core-tag": "0.11.0-rc.2"' "  the committed core tag is the staged one"
+
 # The npm packages core publishes, as fleet-bump.yml passes them (one version).
 RL_NPM="--pkg @calimero-network/mero-js=0.11.0-rc.2 --pkg @calimero-network/mero-react=0.11.0-rc.2 --pkg @calimero-network/mero-design=0.11.0-rc.2 --pkg @calimero-network/mero-icons=0.11.0-rc.2"
 D=$(mkreleaseline release-cut-npm); commit "$D"

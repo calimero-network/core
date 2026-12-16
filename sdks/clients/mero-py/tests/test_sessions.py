@@ -11,15 +11,15 @@ import inspect
 
 from calimero_client_py.facade import Auth
 
-UNSET = inspect.signature(Auth.activity_list).parameters["after"].default
+UNSET = inspect.signature(Auth.activity_list).parameters["cursor"].default
 
 
 def params(method) -> list:
     return list(inspect.signature(getattr(Auth, method)).parameters)
 
 
-def test_sessions_list_takes_nothing():
-    assert params("sessions_list")[1:] == []
+def test_sessions_list_takes_a_cursor_and_limit():
+    assert params("sessions_list")[1:] == ["cursor", "limit"]
 
 
 def test_session_revoke_takes_the_session_id():
@@ -34,7 +34,7 @@ def test_me_documents_the_passkey_times():
         assert field in doc, field
 
 
-def test_activity_list_takes_an_optional_after():
+def test_activity_list_takes_an_optional_cursor_and_limit():
     sig = inspect.signature(Auth.activity_list)
-    assert list(sig.parameters)[1:] == ["after"]
-    assert sig.parameters["after"].default is UNSET
+    assert list(sig.parameters)[1:] == ["cursor", "limit"]
+    assert sig.parameters["cursor"].default is UNSET

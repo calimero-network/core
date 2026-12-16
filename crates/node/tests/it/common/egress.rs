@@ -78,7 +78,11 @@ pub fn logged_on(c: &Cluster, i: usize) -> bool {
         .sys(|s| s.cluster_version.clone());
     check(
         logged.as_deref(),
-        &[Feature::CallEgressRows, Feature::PageKeyRetention],
+        &[
+            Feature::CallEgressRows,
+            Feature::PageKeyRetention,
+            Feature::DeclaredXcalls,
+        ],
     )
     .is_ok()
 }
@@ -244,8 +248,13 @@ async fn write_switch(w: &mut World, on: bool) -> u64 {
         .index
 }
 
-pub async fn log(w: &World) -> Vec<calimero_client::types::BytesEgressLogRowsItem> {
-    w.alice.apps().bytes_egress_log(&w.app).await.unwrap().rows
+pub async fn log(w: &World) -> Vec<calimero_client::types::BytesEgressLogItemsItem> {
+    w.alice
+        .apps()
+        .bytes_egress_log(&w.app, None, None)
+        .await
+        .unwrap()
+        .items
 }
 
 #[allow(clippy::result_large_err, reason = "the client's own error type")]

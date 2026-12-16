@@ -12,6 +12,9 @@ use common::{signed_up, typed, wire, Cluster};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 
+/// The watch interval the test asks for: longer than three writes take, on a slow runner too.
+const INTERVAL: Duration = Duration::from_millis(1000);
+
 /// The next frame within `secs`, `None` if none came.
 async fn frame(s: &mut WatchStream, secs: u64) -> Option<(String, String, Value)> {
     tokio::time::timeout(Duration::from_secs(secs), s.frames.next())
@@ -145,7 +148,13 @@ async fn a_watched_view_is_noticed_on_any_node_only_when_what_it_read_changes() 
         }
         let key = format!("k-{name}");
         let w = alice
-            .add_watch(&app, &s.id, "get", json!({ "key": key }), None)
+            .add_watch(
+                &app,
+                &s.id,
+                "get",
+                json!({ "key": key }),
+                Some(INTERVAL.as_millis() as u64),
+            )
             .await
             .unwrap();
         assert_eq!(w.answer, Value::Null, "{name}");
@@ -155,20 +164,32 @@ async fn a_watched_view_is_noticed_on_any_node_only_when_what_it_read_changes() 
         assert!(frames_for(&mut s, 700).await.is_empty(), "{name}");
 
         // The first write is pushed at once; the ones within the interval after it come
-        // as one more frame, with the newest answer.
-        let mut last = 0;
-        for v in ["1", "2", "3"] {
-            last = set(&owner, &app, &key, v).await;
+        // as one more frame, with the newest answer. Only writes that all landed inside one
+        // interval show that, so a slow attempt is thrown away and tried again.
+        let mut settled = None;
+        for attempt in 0..5 {
+            let started = tokio::time::Instant::now();
+            let mut last = 0;
+            for n in 1..=3 {
+                last = set(&owner, &app, &key, &format!("{attempt}-{n}")).await;
+            }
+            let landed_within = started.elapsed() < INTERVAL;
+            let got = frames_for(&mut s, 1500).await;
+            if landed_within {
+                settled = Some((attempt, last, got));
+                break;
+            }
         }
-        let got = frames_for(&mut s, 1500).await;
+        let (attempt, last, got) = settled.expect("three writes inside one interval");
         assert!(!got.is_empty() && got.len() < 3, "{name}: {got:?}");
         let (id, kind, data) = got.last().unwrap();
         let (index, answer) = result_of(kind, id, data, &w.sub);
         assert_eq!(index, last, "{name}");
-        assert_eq!(answer, json!("3"), "{name}");
+        let newest = format!("{attempt}-3");
+        assert_eq!(answer, json!(newest), "{name}");
 
         // The same answer again is not sent.
-        let _i = set(&owner, &app, &key, "3").await;
+        let _i = set(&owner, &app, &key, &newest).await;
         assert!(frames_for(&mut s, 700).await.is_empty(), "{name}");
 
         // Removed, it is noticed no more.

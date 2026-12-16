@@ -51,8 +51,8 @@ Someone without an account yet signs up with the invite and joins in the same st
 `SignUpRefused` with a `reason`.
 
 Apps pass invites around as an `OrgInvitation`; in a link it is
-`base58(deflate({"invitation": "inv_…", "namespaceId": "<orgId>", "contextId"?, "name"?}))` in the
-`invitation` query parameter, the same keys 0.x links had:
+`base58(deflate({"invitation": "inv_…", "orgId": "<orgId>", "instanceId"?, "name"?}))` in the
+`invitation` query parameter:
 
 ```kotlin
 val link = OrgInvitation(org, token, name = "Acme").link("com.calimero.chat")
@@ -61,7 +61,7 @@ val parsed = OrgInvitation.parse(pastedLink, expectedSlug = "com.calimero.chat")
 
 Deleting an organization needs the owner's passkey: `client.orgs.delete(org = org, passkey = PlatformPasskey(activity))`.
 
-In the app layer (`MeroAppBackend`), `createInvitation`, `leaveNamespace`, `leaveSubgroup`,
+In the app layer (`MeroInstanceBackend`), `createInvitation`, `leaveOrganization`, `leaveTeam`,
 `setMemberRole` and `removeMember` are step-ups too: they use `MeroAppSession.passkey`, which the
 app sets from the Activity on screen (`session.passkey = PlatformPasskey(this)`). While it is null
 they throw `ConfirmRequired`.

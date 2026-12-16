@@ -99,27 +99,27 @@ public struct AppsReport: Codable, Sendable, Equatable {
     public var governance: Governance
     public var approvedReleases: [String]?
     public var clusterReleases: [ClusterRelease]
-    public var apps: [ReportedApp]
-    /// Pass as `after` for the next page; `nil` on the last.
+    public var items: [ReportedApp]
+    /// Pass as `cursor` for the next page; `nil` on the last.
     public var next: String?
 }
 
-/// A page of a report. (== mero-js `PageOptions`.)
+/// A page of a list route. (== mero-js `PageOptions`.)
 public struct PageOptions: Sendable, Equatable {
-    public var after: String?
+    public var cursor: String?
     /// 1 to ``maxReportPage``.
     public var limit: Int?
 
-    public init(after: String? = nil, limit: Int? = nil) {
-        self.after = after
+    public init(cursor: String? = nil, limit: Int? = nil) {
+        self.cursor = cursor
         self.limit = limit
     }
 
-    /// `?after=&limit=`; a `limit` outside 1 to 100 is refused before sending. (== mero-js `pageQuery`.)
+    /// `?cursor=&limit=`; a `limit` outside 1 to 100 is refused before sending. (== mero-js `pageQuery`.)
     public func query() throws -> String {
         var items: [String] = []
-        if let after {
-            items.append("after=\(after.addingPercentEncoding(withAllowedCharacters: .urlQueryValue) ?? after)")
+        if let cursor {
+            items.append("cursor=\(cursor.addingPercentEncoding(withAllowedCharacters: .urlQueryValue) ?? cursor)")
         }
         if let limit {
             guard (1...maxReportPage).contains(limit) else {
@@ -131,8 +131,27 @@ public struct PageOptions: Sendable, Equatable {
     }
 }
 
-/// The most entries one page of a report answers. (== mero-js `MAX_REPORT_PAGE`.)
+/// The most items one page of a list route answers. (== mero-js `MAX_REPORT_PAGE`.)
 public let maxReportPage = 100
+
+/// Every item of a list route, reading pages until one has no `next`. (== mero-js `allPages`.)
+public func allPages<Item>(
+    _ fetch: (PageOptions) async throws -> (items: [Item], next: String?)
+) async throws -> [Item] {
+    var all: [Item] = []
+    var seen = Set<String>()
+    var cursor: String?
+    while true {
+        let page = try await fetch(PageOptions(cursor: cursor))
+        all += page.items
+        guard let next = page.next else { return all }
+        guard seen.insert(next).inserted else {
+            throw AccountError.protocolViolation(
+                "the node repeated cursor \(next) (a node of an older release ignores cursor)")
+        }
+        cursor = next
+    }
+}
 
 /// A release's end-of-new-work deadline. (== mero-js `ReleaseDeadline`.)
 public struct ReleaseDeadline: Codable, Sendable, Equatable {
@@ -611,7 +630,7 @@ public func pendingApprovalsFrom(
                 releaseNotesUrl: releaseNotesUrl(r.release), verifyUrl: verifyReleaseUrl(r.release),
                 deadline: rules.deadlines.first { $0.version == r.release })
         }
-    let upgrades: [PendingUpgrade] = report.apps.compactMap { a in
+    let upgrades: [PendingUpgrade] = report.items.compactMap { a in
         guard let package = a.package, let available = a.availableVersions, let to = available.last else {
             return nil
         }

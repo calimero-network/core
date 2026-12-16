@@ -119,69 +119,133 @@ async fn package_install(
     ))
 }
 
-/// `p` as `who` (an account, or `system::OPERATOR`) may see it: only the
-/// releases [`SystemState::sees_release`] lets them see, `None` when that is
-/// none, so a package they may not use is not listed and answers `404`.
-/// `frontend`: `who` came through `p`'s own frontend
+/// The releases of `p` that `who` (an account, or `system::OPERATOR`) may see, oldest first,
+/// `None` when that is none, so a package they may not use is not listed and answers `404`
+/// ([`SystemState::sees_release`]). `frontend`: `who` came through `p`'s own frontend
 /// ([`SystemState::sees_release_from`]).
-pub(super) fn package_json(
+pub(super) fn visible_releases<'a>(
+    s: &'a SystemState,
+    p: &crate::system::PackageRecord,
+    who: &'a str,
+    frontend: bool,
+) -> Option<Vec<&'a crate::system::PackageVersion>> {
+    let mut versions: Vec<_> = s.releases_used(&p.name, who, frontend).collect();
+    versions.sort_by(|a, b| crate::system::compare_versions(&a.version, &b.version));
+    (!versions.is_empty()).then_some(versions)
+}
+
+/// One release as `who` sees it.
+fn release_view(
+    s: &SystemState,
+    v: &crate::system::PackageVersion,
+    who: &str,
+) -> PackageVersionView {
+    PackageVersionView {
+        visibility: v.visibility_shown(),
+        orgs: if v.visibility_shown() == Some(crate::system::Visibility::Private) {
+            s.release_orgs_of(v, who)
+                .map(|o| ReleaseOrg {
+                    org_id: o.org_id.clone(),
+                    name: o.name.clone(),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        },
+        version: v.version.clone(),
+        mpk: v.mpk.clone(),
+        size: v.mpk_size,
+        source: v.source,
+        services: v.services.clone(),
+        components: v.components,
+        metadata: v.metadata.clone(),
+        outbound: v.outbound.clone(),
+        installed_by: v.installed_by.clone(),
+        installed_at: v.installed_at,
+    }
+}
+
+/// `p` for `GET /packages`: its newest release the caller sees and how many they see.
+pub(super) fn package_summary(
     s: &SystemState,
     p: &crate::system::PackageRecord,
     who: &str,
     frontend: bool,
-) -> Option<PackageAnswer> {
-    let mut versions: Vec<&crate::system::PackageVersion> =
-        s.releases_used(&p.name, who, frontend).collect();
-    if versions.is_empty() {
-        return None;
-    }
-    versions.sort_by(|a, b| crate::system::compare_versions(&a.version, &b.version));
-    Some(PackageAnswer {
+) -> Option<PackageSummary> {
+    let versions = visible_releases(s, p, who, frontend)?;
+    let latest = versions.last()?;
+    Some(PackageSummary {
         package: p.name.clone(),
         signer_id: p.signer_id.clone(),
         owner: p.owner.clone(),
-        latest: versions.last()?.version.clone(),
-        versions: versions
-            .iter()
-            .map(|v| PackageVersionView {
-                visibility: v.visibility_shown(),
-                orgs: if v.visibility_shown() == Some(crate::system::Visibility::Private) {
-                    s.release_orgs_of(v, who)
-                        .map(|o| ReleaseOrg {
-                            org_id: o.org_id.clone(),
-                            name: o.name.clone(),
-                        })
-                        .collect()
-                } else {
-                    Vec::new()
-                },
-                version: v.version.clone(),
-                mpk: v.mpk.clone(),
-                size: v.mpk_size,
-                source: v.source,
-                services: v.services.clone(),
-                components: v.components,
-                metadata: v.metadata.clone(),
-                outbound: v.outbound.clone(),
-                installed_by: v.installed_by.clone(),
-                installed_at: v.installed_at,
-            })
-            .collect(),
+        latest: latest.version.clone(),
+        latest_release: release_view(s, latest, who),
+        version_count: versions.len(),
     })
 }
 
-/// A package as the API answers it (`#Package`): the releases the caller sees, oldest first.
+/// One page of `p`'s releases for `GET /packages/{package}`, oldest first by version.
+pub(super) fn package_versions(
+    s: &SystemState,
+    p: &crate::system::PackageRecord,
+    who: &str,
+    frontend: bool,
+    after: Option<&str>,
+    limit: usize,
+) -> Option<PackageVersions> {
+    let versions = visible_releases(s, p, who, frontend)?;
+    let latest = versions.last()?.version.clone();
+    let mut page: Vec<_> = versions
+        .into_iter()
+        .filter(|v| {
+            after.is_none_or(|a| {
+                crate::system::compare_versions(&v.version, a) == std::cmp::Ordering::Greater
+            })
+        })
+        .take(limit.saturating_add(1))
+        .collect();
+    let next = (page.len() > limit)
+        .then(|| {
+            page.truncate(limit);
+            page.last().map(|v| report::cursor_of(&v.version))
+        })
+        .flatten();
+    Some(PackageVersions {
+        package: p.name.clone(),
+        signer_id: p.signer_id.clone(),
+        owner: p.owner.clone(),
+        latest,
+        items: page.into_iter().map(|v| release_view(s, v, who)).collect(),
+        next,
+    })
+}
+
+/// A package in `GET /packages` (`#PackageSummary`): its newest release the caller sees.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct PackageAnswer {
+pub(super) struct PackageSummary {
     package: String,
     signer_id: String,
     owner: String,
     latest: String,
-    versions: Vec<PackageVersionView>,
+    latest_release: PackageVersionView,
+    version_count: usize,
 }
 
-/// One release of a [`PackageAnswer`].
+/// A package as `GET /packages/{package}` answers it (`#Package`): a page of the releases the
+/// caller sees, oldest first.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PackageVersions {
+    package: String,
+    signer_id: String,
+    owner: String,
+    latest: String,
+    items: Vec<PackageVersionView>,
+    next: Option<String>,
+}
+
+/// One release of a package.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct PackageVersionView {
@@ -211,21 +275,23 @@ pub(super) struct ReleaseOrg {
     name: String,
 }
 
-/// The packages the caller may see (`package_json`): on a cluster several
+/// The packages the caller may see (`package_summary`): on a cluster several
 /// organizations share, one organization's releases are not another's to list.
 async fn package_list(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<PackageList>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     let principal = signed_in(&node, &headers).await?;
     let account = principal.account()?;
     node.sys_fresh_from(principal.sys_index).await;
-    let packages: Vec<PackageAnswer> = node.sys(|s| {
+    let packages: Vec<PackageSummary> = node.sys(|s| {
         s.packages
             .records
             .values()
             .filter_map(|p| {
-                package_json(
+                package_summary(
                     s,
                     p,
                     &account,
@@ -234,24 +300,29 @@ async fn package_list(
             })
             .collect()
     });
-    Ok(Json(PackageList { packages }))
+    let (items, next) = report::page_of(packages, after.as_deref(), limit, |p| p.package.clone());
+    Ok(Json(PackageList { items, next }))
 }
 
 async fn package_get(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(package): Path<String>,
-) -> ApiResult<Json<PackageAnswer>> {
+    Query(q): Query<PageQuery>,
+) -> ApiResult<Json<PackageVersions>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     let principal = signed_in(&node, &headers).await?;
     let account = principal.account()?;
     let frontend = principal.bound_app() == Some(package.as_str());
     node.sys_fresh_from(principal.sys_index).await;
     node.sys(|s| {
-        package_json(
+        package_versions(
             s,
             s.package_used(&package, &account, frontend)?,
             &account,
             frontend,
+            after.as_deref(),
+            limit,
         )
     })
     .map(Json)
@@ -290,8 +361,10 @@ pub(super) struct FrontendDigests {
     version: String,
     /// The entry's path, relative to the frontend root (`index.html`).
     entry: String,
-    /// Every file the node serves for this release, by path.
-    files: Vec<FrontendFileDigest>,
+    /// A page of the files the node serves for this release, by path (a cursor names a position, as
+    /// a path may be longer than a cursor carries).
+    items: Vec<FrontendFileDigest>,
+    next: Option<String>,
 }
 
 /// One frontend file: its path relative to the frontend root (served at
@@ -311,7 +384,9 @@ pub(super) struct FrontendFileDigest {
 async fn package_frontend(
     State(node): State<Arc<Node>>,
     Path((package, version)): Path<(String, String)>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<FrontendDigests>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     if package.len() > MAX_FRONTEND_PACKAGE_BYTES
         || version.len() > crate::system::MAX_RELEASE_VERSION_BYTES
     {
@@ -321,16 +396,18 @@ async fn package_frontend(
         .frontend(&package, &version)
         .await?
         .ok_or_else(|| ApiError::not_found("no such frontend"))?;
+    let files = frontend
+        .digests()
+        .map(|(path, sha256, size)| FrontendFileDigest {
+            path: path.to_owned(),
+            sha256: sha256.to_owned(),
+            size,
+        });
+    let (items, next) = report::position_page(files, after.as_deref(), limit);
     Ok(Json(FrontendDigests {
         entry: frontend.entry().to_owned(),
-        files: frontend
-            .digests()
-            .map(|(path, sha256, size)| FrontendFileDigest {
-                path: path.to_owned(),
-                sha256: sha256.to_owned(),
-                size,
-            })
-            .collect(),
+        items,
+        next,
         package,
         version,
     }))
@@ -490,18 +567,21 @@ async fn ops_package_install(
 async fn ops_package_list(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<PackageList>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     operator(&node, &headers)?;
     // An install committed through another node is listed (read index).
     node.sys_fresh().await;
-    let packages: Vec<PackageAnswer> = node.sys(|s| {
+    let packages: Vec<PackageSummary> = node.sys(|s| {
         s.packages
             .records
             .values()
-            .filter_map(|p| package_json(s, p, crate::system::OPERATOR, false))
+            .filter_map(|p| package_summary(s, p, crate::system::OPERATOR, false))
             .collect()
     });
-    Ok(Json(PackageList { packages }))
+    let (items, next) = report::page_of(packages, after.as_deref(), limit, |p| p.package.clone());
+    Ok(Json(PackageList { items, next }))
 }
 
 /// The operator uninstalls a package it installed.
@@ -690,7 +770,8 @@ pub(super) struct BundleStored {
 /// The packages the caller may see.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct PackageList {
-    packages: Vec<PackageAnswer>,
+    items: Vec<PackageSummary>,
+    next: Option<String>,
 }
 
 /// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release,

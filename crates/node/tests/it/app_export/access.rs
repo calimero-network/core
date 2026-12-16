@@ -44,7 +44,14 @@ async fn only_the_owner_or_an_admin_exports_the_whole_app() {
         ("a plain member", &w.bob, None),
         ("a non-member", &w.carol[0], Some(&mut w.carol_pk)),
     ] {
-        let want = code(&client.apps().bytes_egress_log(&w.app).await.unwrap_err()).0;
+        let want = code(
+            &client
+                .apps()
+                .bytes_egress_log(&w.app, None, None)
+                .await
+                .unwrap_err(),
+        )
+        .0;
         let e = export_whole(client, &w.app, dir.path(), pk)
             .await
             .unwrap_err();

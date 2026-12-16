@@ -108,7 +108,7 @@ def sync_detailed(
 ) -> Response[Union[Error, PublisherBound]]:
     """Bind a package signing key
 
-     The key's signature over the binding proves the organization holds it; then its `MANAGE_APPLICATION`
+     The key's signature over the binding proves the organization holds it; then its `MANAGE_PACKAGE`
     holders upgrade the apps of packages that name `publisher`. Answers the key's binding generation
     now.
 
@@ -148,7 +148,7 @@ def sync(
 ) -> Optional[Union[Error, PublisherBound]]:
     """Bind a package signing key
 
-     The key's signature over the binding proves the organization holds it; then its `MANAGE_APPLICATION`
+     The key's signature over the binding proves the organization holds it; then its `MANAGE_PACKAGE`
     holders upgrade the apps of packages that name `publisher`. Answers the key's binding generation
     now.
 
@@ -183,7 +183,7 @@ async def asyncio_detailed(
 ) -> Response[Union[Error, PublisherBound]]:
     """Bind a package signing key
 
-     The key's signature over the binding proves the organization holds it; then its `MANAGE_APPLICATION`
+     The key's signature over the binding proves the organization holds it; then its `MANAGE_PACKAGE`
     holders upgrade the apps of packages that name `publisher`. Answers the key's binding generation
     now.
 
@@ -221,7 +221,7 @@ async def asyncio(
 ) -> Optional[Union[Error, PublisherBound]]:
     """Bind a package signing key
 
-     The key's signature over the binding proves the organization holds it; then its `MANAGE_APPLICATION`
+     The key's signature over the binding proves the organization holds it; then its `MANAGE_PACKAGE`
     holders upgrade the apps of packages that name `publisher`. Answers the key's binding generation
     now.
 

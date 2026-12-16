@@ -237,7 +237,7 @@ async fn a_jobs_ticks_run_on_job_nodes_carrying_the_runners_state_until_it_finis
     let t0 = format!("{job}:t0");
     let listed = owner.apps().runs(&app, None, None).await.unwrap();
     assert!(
-        listed.runs.iter().all(|r| r.run != t0),
+        listed.items.iter().all(|r| r.run != t0),
         "a job's run is listed"
     );
     let e = owner.apps().run(&app, &t0).await.unwrap_err();

@@ -18,6 +18,7 @@ mod app_export;
 pub mod attest;
 mod files;
 mod generated;
+pub mod pages;
 pub mod receipt;
 pub mod recovery;
 mod route;

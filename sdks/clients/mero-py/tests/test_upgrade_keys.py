@@ -92,7 +92,7 @@ def test_an_upgrade_key_upgrades_its_app_and_nothing_else(cluster):
 
     made = alice.json.auth.apikey_create(label="ci", upgrades={"app": app}, confirm=apk)
     key_id, key = made["keyId"], made["key"]
-    listed = {k["keyId"]: k for k in alice.json.auth.apikey_list()["keys"]}[key_id]
+    listed = {k["keyId"]: k for k in alice.json.auth.apikey_list()["items"]}[key_id]
     assert listed["upgrades"]["app"] == app
     assert listed["upgrades"]["package"] == package
     assert listed["upgrades"]["proofKey"] == CloudClient.api_key_public(key)

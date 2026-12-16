@@ -18,11 +18,11 @@ import com.calimero.mero.ServedPagePasskey
 import com.calimero.mero.WebAuthenticating
 import com.calimero.mero.WebAuthenticationCancelled
 import com.calimero.mero.app.CalimeroAppBackend
-import com.calimero.mero.app.ContextContract
-import com.calimero.mero.app.MeroAppBackend
+import com.calimero.mero.app.InstanceContract
+import com.calimero.mero.app.MeroInstanceBackend
 import com.calimero.mero.app.OrgConsentApprover
 import com.calimero.mero.app.OrgInvitation
-import com.calimero.mero.app.SignedOutContextContract
+import com.calimero.mero.app.SignedOutInstanceContract
 import com.calimero.mero.app.servedPageConsent
 import com.calimero.mero.consentReturn
 import com.calimero.mero.invite.InviteLink
@@ -74,7 +74,7 @@ data class MeroAppSessionOptions(
 
 /**
  * A Calimero app's signed-in account on Calimero 1.0: a passkey session on the app's cluster
- * (`v2.…` session token, `rt_…` refresh token, kept encrypted), and the [MeroAppBackend] built over
+ * (`v2.…` session token, `rt_…` refresh token, kept encrypted), and the [MeroInstanceBackend] built over
  * it. Keep one for the app's life (in an `AndroidViewModel`, with its `viewModelScope`). (Swift
  * `MeroKitUI.MeroAppSession`.)
  *
@@ -86,7 +86,7 @@ data class MeroAppSessionOptions(
  * ```
  *
  * Screens collect [backend] (and re-read when [revision] moves); view models take it as a
- * [MeroAppBackend], so a test hands them mero-testkit's `InMemoryAppBackend`. A generated
+ * [MeroInstanceBackend], so a test hands them mero-testkit's `InMemoryAppBackend`. A generated
  * contract client calls `session.contract.bound(appId)`.
  *
  * @param callbackUrl where the node's consent page sends the person back (an App Link or an app
@@ -102,10 +102,10 @@ class MeroAppSession(
     val options: MeroAppSessionOptions = MeroAppSessionOptions(),
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
 ) {
-    private val _backend = MutableStateFlow<MeroAppBackend?>(null)
+    private val _backend = MutableStateFlow<MeroInstanceBackend?>(null)
 
     /** The signed-in account's backend, or null when signed out. */
-    val backend: StateFlow<MeroAppBackend?> = _backend.asStateFlow()
+    val backend: StateFlow<MeroInstanceBackend?> = _backend.asStateFlow()
 
     private val _revision = MutableStateFlow(0)
 
@@ -197,11 +197,11 @@ class MeroAppSession(
     /** Whether the account reaches the cluster: `true` while signed in (0.x: "a relay serves it"). */
     val hasRelay: Boolean get() = _backend.value?.hasRelay ?: false
 
-    /** Whether [MeroAppBackend.events] streams: `true` while signed in. */
+    /** Whether [MeroInstanceBackend.events] streams: `true` while signed in. */
     val canSubscribe: Boolean get() = _backend.value?.canSubscribe ?: false
 
-    /** The contract in any app instance: [SignedOutContextContract] while signed out. */
-    val contract: ContextContract get() = _backend.value?.contract ?: SignedOutContextContract
+    /** The contract in any app instance: [SignedOutInstanceContract] while signed out. */
+    val contract: InstanceContract get() = _backend.value?.contract ?: SignedOutInstanceContract
 
     // ---- sign-in -------------------------------------------------------------------------
 
@@ -437,14 +437,14 @@ class MeroAppSession(
             _backend.value ?: throw com.calimero.mero.app
                 .SignedOutException("redeemPendingInvitation")
         val invitation = pendingOrgInvitation ?: return null
-        val joined = backend.joinNamespace(invitation.namespaceId, invitation)
+        val joined = backend.joinOrganization(invitation.orgId, invitation)
         dismissPendingInvitation()
-        didJoinNamespace()
-        return joined.namespaceId
+        didJoinOrganization()
+        return joined.orgId
     }
 
     /** After redeeming an invitation: the account is a member at once on 1.0, so screens only re-read. */
-    suspend fun didJoinNamespace() {
+    suspend fun didJoinOrganization() {
         _revision.value += 1
     }
 

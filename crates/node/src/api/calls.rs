@@ -726,22 +726,13 @@ async fn app_run(
     Ok(Json(answer.result))
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct RunsQuery {
-    #[serde(default)]
-    limit: Option<String>,
-    #[serde(default)]
-    before: Option<String>,
-}
-
 /// A page of an app's compute runs, newest first, each as `app_run` shows it, with the cursor of
 /// the next page.
 async fn app_runs(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(app_id): Path<String>,
-    Query(q): Query<RunsQuery>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult {
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
@@ -750,17 +741,12 @@ async fn app_runs(
     }
     let p = gate(&node, &headers, &app, "*", false).await?;
     let files = may_handle_files(&node, &app, p.caller.account());
-    let limit = match q.limit {
-        None => Value::Null,
-        Some(l) => json!(l
-            .parse::<u64>()
-            .map_err(|_| { ApiError::bad_request("BAD_LIMIT", "limit is a whole number") })?),
-    };
+    let limit = q.limit()?;
     let answer = node
         .view(&ViewRequest::new(
             app_id,
             crate::node::RUN_VIEW.to_owned(),
-            json!({ "limit": limit, "before": q.before, "files": files }),
+            json!({ "limit": limit, "cursor": q.cursor, "files": files }),
             p.caller,
         ))
         .await?;

@@ -70,6 +70,13 @@ struct KeyArg<'a> {
     key: &'a str,
 }
 
+/// `{ app, key }`, as `startWho` passes them to its action.
+#[derive(serde::Serialize)]
+struct WhoArgs<'a> {
+    app: &'a str,
+    key: &'a str,
+}
+
 /// A method that takes no arguments, as an xcall sends them.
 #[derive(serde::Serialize)]
 struct NoArgs {}
@@ -605,9 +612,51 @@ impl Kv {
         Ok(())
     }
 
+    /// [`Self::call_who`] as a public method: a visitor through a link calls it.
+    #[app::public]
+    pub async fn visit_who(&mut self, app: String, key: String) -> app::Result<()> {
+        let _done: Option<()> = env::xcall_call(&app, "recordWho", &KeyArg { key: &key }).await?;
+        Ok(())
+    }
+
+    /// Starts the `whoAction` action for `app` and `key`; returns its key.
+    pub fn start_who(&mut self, app: String, key: String) -> app::Result<String> {
+        env::start_action("whoAction", &WhoArgs { app: &app, key: &key })
+    }
+
+    /// An action: asks app `app`'s `whoView` and writes what it answered, or the refusal,
+    /// under `key` through `applyEnrichment`.
+    #[app::action]
+    pub fn who_action(ctx: &mut ActionCtx, app: String, key: String) -> app::Result<()> {
+        let seen = app::block_on(env::xcall_view::<String, _>(&app, "whoView", &NoArgs {}));
+        let value = seen.unwrap_or_else(|e| format!("error:{}", e.fields));
+        ctx.call::<(), _>(
+            "applyEnrichment",
+            &SetArgs {
+                key: &key,
+                value: &value,
+            },
+        )?;
+        Ok(())
+    }
+
     /// Asks app `app`'s `whoView` synchronously: whom it saw this run serve.
     pub async fn ask_who(&mut self, app: String) -> app::Result<String> {
         env::xcall_view(&app, "whoView", &NoArgs {}).await
+    }
+
+    /// Calls `recordWho { key }` and views `whoView` on app `app` in one batch: answers each
+    /// outcome (`ok`, the view's answer, or `error:<fields>`), so one refused request does
+    /// not hide the other.
+    pub async fn who_both(&mut self, app: String, key: String) -> app::Result<Vec<String>> {
+        let (call, view) = app::join!(
+            env::xcall_call::<Option<()>, _>(&app, "recordWho", &KeyArg { key: &key }),
+            env::xcall_view::<String, _>(&app, "whoView", &NoArgs {}),
+        );
+        Ok(vec![
+            call.map_or_else(|e| format!("error:{}", e.fields), |_| "ok".to_owned()),
+            view.unwrap_or_else(|e| format!("error:{}", e.fields)),
+        ])
     }
 
     /// Views `method` of app `app` with `{ run }`, as a hand-written xcall would.

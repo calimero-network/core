@@ -291,7 +291,9 @@ async fn deployer_revoke(
 async fn deployer_list(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<DeployerList>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     if operator(&node, &headers).is_err() {
         let p = signed_in(&node, &headers).await?;
         p.beyond_instance(&node)?;
@@ -314,24 +316,28 @@ async fn deployer_list(
     }
     Ok(Json(node.sys(|s| {
         let g = s.governance();
-        let grants = s
-            .deployments
-            .deployers
-            .iter()
-            .map(|(key, grant)| DeployerGrantView {
-                key: key.clone(),
-                deployer: Deployer::from_key(key),
-                until: grant.until.map(crate::system::rfc3339),
-                until_secs: grant.until,
-                granted_at: crate::system::rfc3339(grant.granted_at),
-                granted_by: grant.granted_by.clone(),
-            })
-            .collect();
+        let (items, next) = report::page_of(
+            s.deployments
+                .deployers
+                .iter()
+                .map(|(key, grant)| DeployerGrantView {
+                    key: key.clone(),
+                    deployer: Deployer::from_key(key),
+                    until: grant.until.map(crate::system::rfc3339),
+                    until_secs: grant.until,
+                    granted_at: crate::system::rfc3339(grant.granted_at),
+                    granted_by: grant.granted_by.clone(),
+                }),
+            after.as_deref(),
+            limit,
+            |g: &DeployerGrantView| g.key.clone(),
+        );
         DeployerList {
             deployments: g.deployments,
             deployers: g.deployers,
             owner: s.deployments.cluster_owner.clone(),
-            grants,
+            items,
+            next,
         }
     })))
 }
@@ -377,11 +383,12 @@ async fn managed_deployment(node: &Node, p: &Principal, id: &str) -> Result<Depl
     node.sys(|s| {
         let d = s
             .deployments
-            .records.get(id)
+            .records
+            .get(id)
             .ok_or_else(|| ApiError::not_found("no such deployment"))?;
         if !s.acts_for_with(&d.owner, account, &judged) {
             return Err(ApiError::forbidden(
-                "only the deployment's owner, or MANAGE_APPLICATION in its organization, manages it",
+                "only the deployment's owner, or MANAGE_PACKAGE in its organization, manages it",
             ));
         }
         Ok(d.clone())
@@ -461,7 +468,8 @@ pub(super) struct DeployerList {
     deployments: crate::system::Deployments,
     deployers: crate::system::Deployers,
     owner: Option<Deployer>,
-    grants: Vec<DeployerGrantView>,
+    items: Vec<DeployerGrantView>,
+    next: Option<String>,
 }
 
 /// One grant of [`DeployerList`]: `until` RFC 3339, `untilSecs` Unix seconds.
@@ -522,7 +530,8 @@ pub(super) struct DeploymentOffer {
 /// `GET /deployments`.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct DeploymentList {
-    deployments: Vec<DeploymentView>,
+    items: Vec<DeploymentView>,
+    next: Option<String>,
     offered: Vec<OfferedDeployment>,
 }
 
@@ -621,7 +630,8 @@ pub(super) struct SecretDeclarer {
 #[serde(rename_all = "camelCase")]
 pub(super) struct DeploymentOrgs {
     deployment: String,
-    orgs: Vec<DeploymentCustomer>,
+    items: Vec<DeploymentCustomer>,
+    next: Option<String>,
     outside_orgs: u64,
 }
 
@@ -647,7 +657,7 @@ pub(super) struct CustomerApp {
 }
 
 /// Create a deployment of `owner` (the caller's own account, or an
-/// organization where it holds `MANAGE_APPLICATION` org-wide), with a passkey
+/// organization where it holds `MANAGE_PACKAGE` org-wide), with a passkey
 /// assertion over `cluster / __create_deployment / { name, owner }` (a `412`
 /// asks for it). Its id comes from that consent ([`deployment_id`]).
 async fn deployment_create(
@@ -665,7 +675,7 @@ async fn deployment_create(
     let judged = crate::system::SystemState::judged_orgs(standings.clone());
     if !node.sys(|s| s.acts_for_with(&body.owner, &account, &judged)) {
         return Err(ApiError::forbidden(
-            "a deployment is created by its owner account, or by MANAGE_APPLICATION in its organization",
+            "a deployment is created by its owner account, or by MANAGE_PACKAGE in its organization",
         ));
     }
     node.refuse_undeployable(&account).await?;
@@ -898,7 +908,7 @@ async fn deployment_transfer_accept(
             .ok_or_else(|| ApiError::not_found("no such deployment"))?;
         if !s.acts_for_with(&body.to, &account, &judged) {
             return Err(ApiError::forbidden(
-                "a deployment is accepted by the account it is offered to, or by MANAGE_APPLICATION in that organization",
+                "a deployment is accepted by the account it is offered to, or by MANAGE_PACKAGE in that organization",
             ));
         }
         let t = d
@@ -1003,12 +1013,14 @@ async fn deployment_transfer_cancel(
 }
 
 /// The deployments the caller manages: its own account's, and those of the
-/// organizations where it holds `MANAGE_APPLICATION` org-wide; and, in `offered`, those
+/// organizations where it holds `MANAGE_PACKAGE` org-wide; and, in `offered`, those
 /// offered to an owner it acts for, waiting for its acceptance.
 async fn deployment_list(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<DeploymentList>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     let p = signed_in(&node, &headers).await?;
     p.unbound()?;
     let account = p.account()?;
@@ -1043,7 +1055,7 @@ async fn deployment_list(
             .values()
             .filter(|d| s.acts_for_with(&d.owner, &account, &judged))
             .map(|d| deployment_json(&node, d))
-            .collect();
+            .collect::<Vec<DeploymentView>>();
         let offered = s
             .deployments
             .records
@@ -1058,8 +1070,15 @@ async fn deployment_list(
             .collect();
         (managed, offered)
     });
-    Ok(Json(DeploymentList {
+    let (items, next) = report::page_of(
         deployments,
+        after.as_deref(),
+        limit,
+        |d: &DeploymentView| d.id.clone(),
+    );
+    Ok(Json(DeploymentList {
+        items,
+        next,
         offered,
     }))
 }
@@ -1296,7 +1315,9 @@ async fn deployment_orgs(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(id): Path<String>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<DeploymentOrgs>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     let p = signed_in(&node, &headers).await?;
     p.unbound()?;
     let d = managed_deployment(&node, &p, &id).await?;
@@ -1326,7 +1347,9 @@ async fn deployment_orgs(
                 }
             }
         }
-        let orgs = orgs
+        let (page, next) =
+            crate::report::page_of(orgs, after.as_deref(), limit, |(org, _)| (*org).to_owned());
+        let items = page
             .into_iter()
             .map(|(org, c)| {
                 // Counts only: how many people, and how many were active in
@@ -1357,7 +1380,8 @@ async fn deployment_orgs(
             .collect();
         DeploymentOrgs {
             deployment: id.clone(),
-            orgs,
+            items,
+            next,
             outside_orgs: 0,
         }
     })))
@@ -1428,7 +1452,7 @@ mod answer_tests {
                 deployments: crate::system::Deployments::Granted,
                 deployers: crate::system::Deployers::Owner,
                 owner: None,
-                grants: vec![DeployerGrantView {
+                items: vec![DeployerGrantView {
                     key: "account:alice".to_owned(),
                     deployer: Deployer::from_key("account:alice"),
                     until: until.map(crate::system::rfc3339),
@@ -1436,6 +1460,7 @@ mod answer_tests {
                     granted_at: crate::system::rfc3339(7),
                     granted_by: "operator".to_owned(),
                 }],
+                next: None,
             };
             let grant = json!({
                 "key": "account:alice",
@@ -1449,7 +1474,8 @@ mod answer_tests {
                 "deployments": crate::system::Deployments::Granted,
                 "deployers": crate::system::Deployers::Owner,
                 "owner": Option::<Deployer>::None,
-                "grants": [grant],
+                "items": [grant],
+                "next": null,
             });
             same(&typed, &before);
         }
@@ -1541,10 +1567,11 @@ mod answer_tests {
             });
             same(
                 &DeploymentList {
-                    deployments: vec![view],
+                    items: vec![view],
+                    next: None,
                     offered: vec![offered],
                 },
-                &json!({ "deployments": [before], "offered": [offered_before] }),
+                &json!({ "items": [before], "next": null, "offered": [offered_before] }),
             );
             let public = PublicDeployment {
                 id: d.id.clone(),
@@ -1646,7 +1673,7 @@ mod answer_tests {
         same(
             &DeploymentOrgs {
                 deployment: "d1".to_owned(),
-                orgs: vec![DeploymentCustomer {
+                items: vec![DeploymentCustomer {
                     org_id: "o2".to_owned(),
                     name: Some("Customer".to_owned()),
                     member_count: count,
@@ -1658,9 +1685,10 @@ mod answer_tests {
                     }],
                     first_created_at: crate::system::rfc3339(4),
                 }],
+                next: None,
                 outside_orgs: 1,
             },
-            &json!({ "deployment": "d1", "orgs": [json!({
+            &json!({ "deployment": "d1", "items": [json!({
                 "orgId": "o2",
                 "name": Some("Customer"),
                 "memberCount": count,
@@ -1668,7 +1696,7 @@ mod answer_tests {
                 "instances": instances,
                 "apps": [json!({ "app": "kv", "version": "1.0.0" })],
                 "firstCreatedAt": crate::system::rfc3339(4),
-            })], "outsideOrgs": 1_u64 }),
+            })], "next": null, "outsideOrgs": 1_u64 }),
         );
     }
 }

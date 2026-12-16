@@ -26,13 +26,13 @@ class OpsApps:
         governance (Governance): Who decides what on this cluster: release approvals, app upgrades and outbound
             approvals (`owner`: each app's owner; `operator`: the operator), and, left out at their defaults, `deployments`
             (`open`), `deployers` (`operator`) and `signUp` (`open`).
-        apps (list['ReportApp']):
+        items (list['ReportApp']):
         next_ (Union[None, str]):
     """
 
     fresh: bool
     governance: "Governance"
-    apps: list["ReportApp"]
+    items: list["ReportApp"]
     next_: Union[None, str]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -44,10 +44,10 @@ class OpsApps:
 
         governance = self.governance.to_dict()
 
-        apps = []
-        for apps_item_data in self.apps:
-            apps_item = apps_item_data.to_dict()
-            apps.append(apps_item)
+        items = []
+        for items_item_data in self.items:
+            items_item = items_item_data.to_dict()
+            items.append(items_item)
 
         next_: Union[None, str]
         next_ = self.next_
@@ -58,7 +58,7 @@ class OpsApps:
             {
                 "fresh": fresh,
                 "governance": governance,
-                "apps": apps,
+                "items": items,
                 "next": next_,
             }
         )
@@ -75,12 +75,12 @@ class OpsApps:
 
         governance = Governance.from_dict(d.pop("governance"))
 
-        apps = []
-        _apps = d.pop("apps")
-        for apps_item_data in _apps:
-            apps_item = ReportApp.from_dict(apps_item_data)
+        items = []
+        _items = d.pop("items")
+        for items_item_data in _items:
+            items_item = ReportApp.from_dict(items_item_data)
 
-            apps.append(apps_item)
+            items.append(items_item)
 
         def _parse_next_(data: object) -> Union[None, str]:
             if data is None:
@@ -92,7 +92,7 @@ class OpsApps:
         ops_apps = cls(
             fresh=fresh,
             governance=governance,
-            apps=apps,
+            items=items,
             next_=next_,
         )
 

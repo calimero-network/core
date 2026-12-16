@@ -25,7 +25,7 @@ The unit tests need no network and no node:
 | `mero-core` `tee/*` | The sealed transport's wire format, DCAP, Sigstore releases and PCCS collateral, against pinned vectors. |
 | `mero-core` `ReceiptsTest` | Job receipt verification over core's `receipt_vectors` (`crates/client/tests/fixtures/receipt-vectors.json`, read in place): receipt-key bindings, replica attestation, the receipt's signature and schema, each job's report and job node attestation, the job receipt's own domain, run order and run ids, the one-call `verifyJobReceipt`, and lone surrogates. |
 | `mero-core` `StreamTest` | The streamed-view reader and `viewStream` over core's `stream_vectors` (`fixtures/stream-vectors.json`, copied by `scripts/refresh-vectors.sh`) at chunk sizes 1, 7 and whole, and `callWithBody`, with the `429 Retry-After` and `503` retry rules. |
-| `mero-core` `app/*` | `ContextContract`, `InMemoryAppBackend`. |
+| `mero-core` `app/*` | `InstanceContract`, `InMemoryAppBackend`. |
 | `mero-core` `agentgate/*` | The agent gate client. |
 | `mero-compose` `MeroAppSessionConsentTest` | The consent request id kept in the session's store across restarts. |
 | `sample-app` `ChatServiceTest` | The chat on `InMemoryAppBackend`. |

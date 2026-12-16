@@ -1,0 +1,17 @@
+package calimero:app@1.0.8;
+
+interface types {
+  record app-error { code: string, message: string }
+  enum invocation-kind { call, view, action, timer, xcall-deliver, init, migrate }
+}
+
+// The `storage` read of the 1.0 world, which the 1.1 host still serves.
+interface storage {
+  get: func(key: list<u8>) -> option<list<u8>>;
+}
+
+world app {
+  import storage;
+  use types.{invocation-kind, app-error};
+  export handle: func(kind: invocation-kind, method: string, args: list<u8>) -> result<list<u8>, app-error>;
+}

@@ -12,7 +12,6 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
-use std::ops::Bound;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -159,11 +158,11 @@ use {
         TransferBody,
     },
     auth::{
-        ActivityQuery, AddPasskeyFinish, AliasBody, ApiKeyBody, AssertionBody, LoginBegin,
-        PasskeyLabelBody, RefreshBody, RegisterBegin, RegisterFinish,
+        AddPasskeyFinish, AliasBody, ApiKeyBody, AssertionBody, LoginBegin, PasskeyLabelBody,
+        RefreshBody, RegisterBegin, RegisterFinish,
     },
     backup_keys::{BackupKeyBody, OpsBackupKeyBody},
-    calls::{EventsQuery, IntentBody, MethodBody, PresenceBody, RunsQuery, ViewBody},
+    calls::{EventsQuery, IntentBody, MethodBody, PresenceBody, ViewBody},
     deployments::{
         ClusterOwnerBody, DeployerBody, DeploymentBody, DeploymentSecretBody,
         DeploymentTransferBody, OfferBody,
@@ -173,14 +172,14 @@ use {
         ReplicaBody,
     },
     orgs::{
-        AllAppsBody, MemberBody, MembersQuery, OrgBody, OrgQuery, OrgSettingsBody, RenameOrgBody,
+        AllAppsBody, MemberBody, MembersQuery, OrgBody, OrgSettingsBody, RenameOrgBody,
         ScopeAppsBody, TeamBody, TeamDeleteBody, TeamIdsBody, TeamMemberBody, TeamRowsBody,
         TeamUpdateBody,
     },
     packages::{AccountInstallBody, InstallBody, PublisherBody, UploadQuery},
     recovery::{RecoveryBegin, RecoveryFinish, RecoveryKeyBody, RecoveryStart, RecoveryStartBody},
     sign_up::{OpsSignUpInviteBody, SignUpBody, SignUpInviteBody},
-    update_policies::{UpdatesQuery, UpgradeApprovalBody, UpgradePolicyBody},
+    update_policies::{UpgradeApprovalBody, UpgradePolicyBody},
     upgrades::{OpsUpgradeBody, OrgUpgradeBody, PublisherUpgradeBody},
 };
 
@@ -2957,28 +2956,33 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
 /// its release; one that does not answer by then is listed with none.
 pub(crate) const PLACEMENT_RELEASE_WAIT: Duration = Duration::from_secs(2);
 
-/// A page of a report (`ops/apps`, `ops/orgs`, `orgs/{org}/apps`,
-/// `auth/apps`): the entries after the id `after`, at most `limit` of them
-/// (default and most: [`MAX_REPORT_PAGE`]).
+/// A page of a list: the items after `cursor` (opaque, from the last page's `next`), at most
+/// `limit` of them (default and most: [`MAX_REPORT_PAGE`]). Every list route takes it
+/// ([Pagination](https://calimero-network.github.io/core/operate/api-reference/#pagination)).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PageQuery {
     #[serde(default)]
-    after: Option<String>,
+    cursor: Option<String>,
     #[serde(default)]
-    limit: Option<usize>,
+    limit: Option<String>,
 }
 
 impl PageQuery {
     fn limit(&self) -> Result<usize, ApiError> {
-        match self.limit {
+        match self.limit.as_deref().map(str::parse::<usize>) {
             None => Ok(MAX_REPORT_PAGE),
-            Some(n) if (1..=MAX_REPORT_PAGE).contains(&n) => Ok(n),
+            Some(Ok(n)) if (1..=MAX_REPORT_PAGE).contains(&n) => Ok(n),
             Some(_) => Err(ApiError::bad_request(
                 "BAD_LIMIT",
                 &format!("limit is 1 to {MAX_REPORT_PAGE}"),
             )),
         }
+    }
+
+    /// The key the cursor resumes after.
+    fn after(&self) -> Result<Option<String>, ApiError> {
+        self.cursor.as_deref().map(report::key_of).transpose()
     }
 }
 
@@ -3041,7 +3045,7 @@ async fn scope_report(
     p: &Principal,
     account: &str,
     org: Option<&str>,
-    q: &PageQuery,
+    after: Option<&str>,
     limit: usize,
 ) -> AppsReport {
     // A peer is attested once and its release kept (`Node::release_of_node`),
@@ -3084,7 +3088,7 @@ async fn scope_report(
                 && p.origin_admits(s, Some(&a.app_id))
                 && key_apps.is_none_or(|apps| apps.contains(&a.app_id))
         };
-        let (page, next) = report::page(s, q.after.as_deref(), limit, keep);
+        let (page, next) = report::page(s, after, limit, keep);
         let apps: Vec<Value> = page
             .into_iter()
             .map(|a| report::app_json(s, a, &releases, &runtimes, Reader::Account(account)))
@@ -3110,11 +3114,11 @@ async fn scope_report(
             governance: s.governance(),
             approved_releases: report::approved_releases(approved),
             cluster_releases: report::cluster_releases(&releases, approved),
-            apps,
+            items: apps,
             next,
         }
     });
-    with_last_writes(node, &mut out.apps).await;
+    with_last_writes(node, &mut out.items).await;
     out
 }
 
@@ -3127,7 +3131,7 @@ pub(crate) struct AppsReport {
     governance: crate::system::Governance,
     approved_releases: Option<Vec<String>>,
     cluster_releases: Vec<report::ClusterRelease>,
-    apps: Vec<Value>,
+    items: Vec<Value>,
     next: Option<String>,
 }
 
@@ -3588,6 +3592,19 @@ mod tests {
         SystemState, UnknownApiKeys, MAX_ACCOUNT_CHALLENGES, MAX_CEREMONIES_PER_SESSION,
         MAX_CHALLENGES_PER_ACCOUNT, MAX_PENDING_CHALLENGES, MAX_UNKNOWN_API_KEYS,
     };
+
+    #[test]
+    fn any_limit_that_is_not_one_to_the_most_is_bad_limit() {
+        for bad in ["abc", "-1", "0", "101", "1.5", ""] {
+            let uri: axum::http::Uri = format!("/x?limit={bad}").parse().unwrap();
+            let q = axum::extract::Query::<super::PageQuery>::try_from_uri(&uri)
+                .unwrap_or_else(|e| panic!("limit={bad:?} is refused as {e}, not BAD_LIMIT"));
+            assert_eq!(q.limit().unwrap_err().code, "BAD_LIMIT", "limit={bad:?}");
+        }
+        let uri: axum::http::Uri = "/x?limit=100".parse().unwrap();
+        let q = axum::extract::Query::<super::PageQuery>::try_from_uri(&uri).unwrap();
+        assert_eq!(q.limit().unwrap(), 100);
+    }
 
     /// A site's passkey answers on its own frontend alone; one made elsewhere (the cluster's, or
     /// A site's passkey answers on its own site alone; the cluster's anywhere but a registered

@@ -2,5 +2,6 @@
 //! refuses.
 
 mod compute;
+mod package;
 mod recipes;
 mod sparse_entry;

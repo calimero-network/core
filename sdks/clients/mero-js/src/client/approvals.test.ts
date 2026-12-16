@@ -7,6 +7,7 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
+import { allPages, pageQuery } from './paging.js';
 import { StandInNode } from '../../tests/support/stand-in-node.js';
 import {
   CalimeroClient,
@@ -17,7 +18,6 @@ import {
   RuntimeTooOld,
   confirmationCode,
   consentReturn,
-  pageQuery,
   pendingApprovalsFrom,
   publisherBindingBytes,
   publisherBindingMessage,
@@ -78,7 +78,7 @@ const REPORT: AppsReport = {
     { release: '2.3.120', nodes: 1, approved: false },
     { release: '2.3.130', nodes: 1, approved: false },
   ],
-  apps: [app('a-1', '1.0.0', ['1.0.1', '1.1.0']), app('a-2', '2.0.0', [])],
+  items: [app('a-1', '1.0.0', ['1.0.1', '1.1.0']), app('a-2', '2.0.0', [])],
   next: null,
 };
 const at = (iso: string) => Date.parse(iso) / 1000;
@@ -137,7 +137,7 @@ describe('pendingApprovalsFrom', () => {
     };
     const behind = { ...app('a-1', '1.0.0', ['1.0.1', '1.1.0']), latestReachable: '1.0.1', latestBlocked: blocked };
     const stuck = { ...app('a-2', '1.0.0', ['1.1.0']), latestReachable: null, latestBlocked: { ...blocked } };
-    const pending = pendingApprovalsFrom({ ...REPORT, apps: [behind, stuck] }, RULES, at('2027-01-01T00:00:00Z'));
+    const pending = pendingApprovalsFrom({ ...REPORT, items: [behind, stuck] }, RULES, at('2027-01-01T00:00:00Z'));
     expect(pending.upgrades).toEqual([
       expect.objectContaining({ app: 'a-1', to: '1.0.1', reachable: true, blocked }),
       expect.objectContaining({ app: 'a-2', to: '1.1.0', reachable: false, blocked }),
@@ -176,9 +176,33 @@ describe('helpers', () => {
 
   it('pages reports and refuses a limit core would', () => {
     expect(pageQuery()).toBe('');
-    expect(pageQuery({ after: 'a-1', limit: 50 })).toBe('?after=a-1&limit=50');
+    expect(pageQuery({ cursor: 'a-1', limit: 50 })).toBe('?cursor=a-1&limit=50');
     expect(() => pageQuery({ limit: 101 })).toThrow(RangeError);
     expect(() => pageQuery({ limit: 0 })).toThrow(RangeError);
+  });
+
+  it('reads every page of a list to the one without a next', async () => {
+    const pages: Record<string, { items: number[]; next: string | null }> = {
+      first: { items: [1, 2], next: 'b' },
+      b: { items: [3], next: null },
+    };
+    const seen: (string | undefined)[] = [];
+    const all = await allPages(async ({ cursor }) => {
+      seen.push(cursor);
+      return pages[cursor ?? 'first'];
+    });
+    expect(all).toEqual([1, 2, 3]);
+    expect(seen).toEqual([undefined, 'b']);
+  });
+
+  it('allPages refuses a server that repeats a cursor', async () => {
+    let calls = 0;
+    const loop = allPages<number>(async () => {
+      if (++calls > 5) throw new Error('kept asking');
+      return { items: [calls], next: 'same' };
+    });
+    await expect(loop).rejects.toThrow(/repeated cursor/);
+    expect(calls).toBe(2);
   });
 
   it('has the APPROVE_RELEASES capability on bit 10', () => {
@@ -189,8 +213,8 @@ describe('helpers', () => {
 describe('over the sealed channel', () => {
   it('pendingApprovals reads every page of the report and the release rules', async () => {
     node.answer = (head) => {
-      if (head.path === '/auth/apps') return { status: 200, json: { ...REPORT, apps: [REPORT.apps[0]], next: 'a-1' } };
-      if (head.path === '/auth/apps?after=a-1') return { status: 200, json: { ...REPORT, apps: [REPORT.apps[1]], next: null } };
+      if (head.path === '/auth/apps') return { status: 200, json: { ...REPORT, items: [REPORT.items[0]], next: 'a-1' } };
+      if (head.path === '/auth/apps?cursor=a-1') return { status: 200, json: { ...REPORT, items: [REPORT.items[1]], next: null } };
       if (head.path === '/releases') return { status: 200, json: RULES };
       return { status: 404, json: { error: 'NOT_FOUND', message: head.path } };
     };
@@ -198,7 +222,7 @@ describe('over the sealed channel', () => {
     expect(sent()).toEqual(
       expect.arrayContaining([
         ['GET', '/auth/apps'],
-        ['GET', '/auth/apps?after=a-1'],
+        ['GET', '/auth/apps?cursor=a-1'],
         ['GET', '/releases'],
       ]),
     );
@@ -385,15 +409,15 @@ describe('over the sealed channel', () => {
   it("calls the operator's reports and deadline routes", async () => {
     const c = client();
     c.useApiKey('ops-token');
-    node.answer = () => ({ status: 200, json: { fresh: true, governance: OWNERS, apps: [], orgs: [], next: null } });
+    node.answer = () => ({ status: 200, json: { fresh: true, governance: OWNERS, items: [], next: null } });
     await c.ops.apps({ limit: 100 });
-    await c.ops.orgs({ after: 'org-1' });
+    await c.ops.orgs({ cursor: 'org-1' });
     await c.ops.releaseDeadline({ version: '2.3.120', after: new Date('2027-03-12T00:00:00Z').toISOString() });
     expect(last().body).toEqual({ after: '2027-03-12T00:00:00.000Z' });
     await c.ops.releaseDeadlineLift({ version: '2.3.120' });
     expect(sent()).toEqual([
       ['GET', '/ops/apps?limit=100'],
-      ['GET', '/ops/orgs?after=org-1'],
+      ['GET', '/ops/orgs?cursor=org-1'],
       ['POST', '/ops/releases/2.3.120/deadline'],
       ['DELETE', '/ops/releases/2.3.120/deadline'],
     ]);

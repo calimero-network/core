@@ -40,7 +40,7 @@ struct MeroExample {
         }
 
         section("Invitation link payload")
-        let invitation = OrgInvitation(namespaceId: "org_example", token: "inv_example")
+        let invitation = OrgInvitation(orgId: "org_example", token: "inv_example")
         if let token = try? InviteCodec.encode(invitation) {
             print("link:", InviteLink.invitation(token: token, slug: "com.calimero.chat"))
         }
@@ -54,7 +54,7 @@ struct MeroExample {
         do {
             let session = try await client.signUp(passkey, name: env("MERO_NAME") ?? "example")
             print("signed up as", session.accountId)
-            let apps = try await client.apps.list().apps
+            let apps = try await client.apps.list().items
             print("apps:", apps.map(\.name))
             if let app = env("MERO_APP") {
                 let answer = try await client.view(app, env("MERO_METHOD") ?? "get", [:])

@@ -114,9 +114,9 @@ def sync_detailed(
     """Offer a deployment to another owner
 
      The deployment's owner account, or an owner or admin of its organization (managing it,
-    `MANAGE_APPLICATION`, is not enough: `403`), offers it to `to`, another account or organization,
-    with a step-up over `deployment:{id} / __offer_deployment / { to }`. It changes hands only when a
-    manager of `to` accepts within 7 days. One offer waits at a time: `409 TRANSFER_PENDING` until it is
+    `MANAGE_PACKAGE`, is not enough: `403`), offers it to `to`, another account or organization, with a
+    step-up over `deployment:{id} / __offer_deployment / { to }`. It changes hands only when a manager
+    of `to` accepts within 7 days. One offer waits at a time: `409 TRANSFER_PENDING` until it is
     cancelled or lapses. `400 SAME_OWNER` for its own owner, `404` for an unknown receiver.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
@@ -156,9 +156,9 @@ def sync(
     """Offer a deployment to another owner
 
      The deployment's owner account, or an owner or admin of its organization (managing it,
-    `MANAGE_APPLICATION`, is not enough: `403`), offers it to `to`, another account or organization,
-    with a step-up over `deployment:{id} / __offer_deployment / { to }`. It changes hands only when a
-    manager of `to` accepts within 7 days. One offer waits at a time: `409 TRANSFER_PENDING` until it is
+    `MANAGE_PACKAGE`, is not enough: `403`), offers it to `to`, another account or organization, with a
+    step-up over `deployment:{id} / __offer_deployment / { to }`. It changes hands only when a manager
+    of `to` accepts within 7 days. One offer waits at a time: `409 TRANSFER_PENDING` until it is
     cancelled or lapses. `400 SAME_OWNER` for its own owner, `404` for an unknown receiver.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
@@ -193,9 +193,9 @@ async def asyncio_detailed(
     """Offer a deployment to another owner
 
      The deployment's owner account, or an owner or admin of its organization (managing it,
-    `MANAGE_APPLICATION`, is not enough: `403`), offers it to `to`, another account or organization,
-    with a step-up over `deployment:{id} / __offer_deployment / { to }`. It changes hands only when a
-    manager of `to` accepts within 7 days. One offer waits at a time: `409 TRANSFER_PENDING` until it is
+    `MANAGE_PACKAGE`, is not enough: `403`), offers it to `to`, another account or organization, with a
+    step-up over `deployment:{id} / __offer_deployment / { to }`. It changes hands only when a manager
+    of `to` accepts within 7 days. One offer waits at a time: `409 TRANSFER_PENDING` until it is
     cancelled or lapses. `400 SAME_OWNER` for its own owner, `404` for an unknown receiver.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
@@ -233,9 +233,9 @@ async def asyncio(
     """Offer a deployment to another owner
 
      The deployment's owner account, or an owner or admin of its organization (managing it,
-    `MANAGE_APPLICATION`, is not enough: `403`), offers it to `to`, another account or organization,
-    with a step-up over `deployment:{id} / __offer_deployment / { to }`. It changes hands only when a
-    manager of `to` accepts within 7 days. One offer waits at a time: `409 TRANSFER_PENDING` until it is
+    `MANAGE_PACKAGE`, is not enough: `403`), offers it to `to`, another account or organization, with a
+    step-up over `deployment:{id} / __offer_deployment / { to }`. It changes hands only when a manager
+    of `to` accepts within 7 days. One offer waits at a time: `409 TRANSFER_PENDING` until it is
     cancelled or lapses. `400 SAME_OWNER` for its own owner, `404` for an unknown receiver.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers

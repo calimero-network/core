@@ -30,16 +30,20 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /ops/secrets`: the operator's secrets by name, never a value.
+ * `GET /ops/secrets`: a page of the operator's secrets by name, never a value.
  *
- * @param secrets 
+ * @param items 
+ * @param next 
  */
 @Serializable
 
 data class OperatorSecretList (
 
-    @Contextual @SerialName(value = "secrets")
-    val secrets: kotlin.collections.Map<kotlin.String, OperatorSecretView>
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<OperatorSecretView>,
+
+    @SerialName(value = "next")
+    val next: kotlin.String?
 
 ) {
 

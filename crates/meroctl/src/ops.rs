@@ -4,6 +4,7 @@
 //! operator (`merod --release-approvals/--app-upgrades/--outbound-approvals
 //! operator`) are made here; the node refuses the others.
 
+use calimero_client::pages::all_pages;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -230,7 +231,15 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
     };
     let operator: Option<&OperatorSigner<'_>> = key.is_some().then_some(&sign);
     Ok(match cmd {
-        OpsCmd::Status => to_json(&ops.status().await?)?,
+        OpsCmd::Status => {
+            let mut whole = ops.status(None, None).await?;
+            while let Some(next) = whole.next.take() {
+                let more = ops.status(Some(&next), None).await?;
+                whole.items.extend(more.items);
+                whole.next = more.next;
+            }
+            to_json(&whole)?
+        }
         OpsCmd::Cluster => to_json(&ops.cluster().await?)?,
         OpsCmd::Metrics => {
             print!("{}", ops.metrics().await?);
@@ -381,7 +390,13 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
             )
             .await,
         )?,
-        OpsCmd::Packages => to_json(&ops.package_list().await?)?,
+        OpsCmd::Packages => json!({
+            "items": all_pages(|c| async move {
+                let p = ops.package_list(c.as_deref(), None).await?;
+                Ok((p.items, p.next))
+            })
+            .await?
+        }),
         OpsCmd::Install {
             coords,
             version,
@@ -431,7 +446,15 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
                 migrate,
                 confirm: None,
             };
-            decided(ops.org_upgrade(&namespace, body, operator).await)?
+            let mut run = signed(ops.org_upgrade(&namespace, body, operator).await)?;
+            while let Some(next) = run.next.take() {
+                let more = ops
+                    .org_upgrade_status(&namespace, &run.run_id, Some(&next), None)
+                    .await?;
+                run.items.extend(more.items);
+                run.next = more.next;
+            }
+            to_json(&run)?
         }
     })
 }
@@ -505,11 +528,16 @@ fn operator_key(env: &Env) -> eyre::Result<Option<SigningKey>> {
 /// An operator decision's answer; asked for the operator's signature without
 /// a key to give it, says how to give one.
 fn decided<T: Serialize>(out: Result<T, calimero_client::Error>) -> eyre::Result<Value> {
+    to_json(&signed(out)?)
+}
+
+/// [`decided`], keeping the answer typed.
+fn signed<T>(out: Result<T, calimero_client::Error>) -> eyre::Result<T> {
     match out {
         Err(e) if e.code() == Some("OPERATOR_SIGNATURE_REQUIRED") => Err(eyre::eyre!(
             "{e}: pass --operator-key-file (the operator's Ed25519 key)"
         )),
-        other => to_json(&other?),
+        other => Ok(other?),
     }
 }
 

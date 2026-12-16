@@ -7,6 +7,7 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from typing import cast
+from typing import cast, Union
 
 if TYPE_CHECKING:
     from ..models.package_origin import PackageOrigin
@@ -21,11 +22,13 @@ class AppOriginList:
 
     Attributes:
         app (str):
-        origins (list['PackageOrigin']):
+        items (list['PackageOrigin']):
+        next_ (Union[None, str]):
     """
 
     app: str
-    origins: list["PackageOrigin"]
+    items: list["PackageOrigin"]
+    next_: Union[None, str]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -33,17 +36,21 @@ class AppOriginList:
 
         app = self.app
 
-        origins = []
-        for origins_item_data in self.origins:
-            origins_item = origins_item_data.to_dict()
-            origins.append(origins_item)
+        items = []
+        for items_item_data in self.items:
+            items_item = items_item_data.to_dict()
+            items.append(items_item)
+
+        next_: Union[None, str]
+        next_ = self.next_
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
                 "app": app,
-                "origins": origins,
+                "items": items,
+                "next": next_,
             }
         )
 
@@ -56,16 +63,24 @@ class AppOriginList:
         d = dict(src_dict)
         app = d.pop("app")
 
-        origins = []
-        _origins = d.pop("origins")
-        for origins_item_data in _origins:
-            origins_item = PackageOrigin.from_dict(origins_item_data)
+        items = []
+        _items = d.pop("items")
+        for items_item_data in _items:
+            items_item = PackageOrigin.from_dict(items_item_data)
 
-            origins.append(origins_item)
+            items.append(items_item)
+
+        def _parse_next_(data: object) -> Union[None, str]:
+            if data is None:
+                return data
+            return cast(Union[None, str], data)
+
+        next_ = _parse_next_(d.pop("next"))
 
         app_origin_list = cls(
             app=app,
-            origins=origins,
+            items=items,
+            next_=next_,
         )
 
         app_origin_list.additional_properties = d

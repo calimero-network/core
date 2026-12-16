@@ -26,7 +26,7 @@ package com.calimero.mero.api.models
 import com.calimero.mero.api.models.Governance
 import com.calimero.mero.api.models.GroupStatus
 import com.calimero.mero.api.models.NodeRecord
-import com.calimero.mero.api.models.OpsStatusGroupsInner
+import com.calimero.mero.api.models.OpsStatusItemsInner
 import com.calimero.mero.api.models.OpsStatusOutbound
 import com.calimero.mero.api.models.RollbackStatus
 
@@ -35,12 +35,13 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /ops/status`: this node's view of the cluster: its system group, governance, the app groups it hosts, the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret.
+ * `GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret.
  *
  * @param node 
  * @param system 
  * @param governance 
- * @param groups 
+ * @param items 
+ * @param next 
  * @param nodes 
  * @param apps 
  * @param accounts 
@@ -60,8 +61,11 @@ data class OpsStatus (
     @SerialName(value = "governance")
     val governance: Governance,
 
-    @SerialName(value = "groups")
-    val groups: kotlin.collections.List<OpsStatusGroupsInner>,
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<OpsStatusItemsInner>,
+
+    @SerialName(value = "next")
+    val next: kotlin.String?,
 
     @SerialName(value = "nodes")
     val nodes: kotlin.collections.List<NodeRecord>,

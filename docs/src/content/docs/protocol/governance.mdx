@@ -35,7 +35,7 @@ shared or dedicated:
 | --- | --- | --- | --- |
 | Release (node image) approvals | The app's **publisher**: the organization its package's signing key is bound to ([Publishers](#publishers)). For a package whose key is not bound yet, or a raw bundle (development only), the app's owning organization | Members of that organization holding `APPROVE_RELEASES` (its owner and admins hold it) | `POST /orgs/{org}/releases` |
 | App upgrades | The app's owning organization, whatever its package's manifest declares ([App upgrades](#app-upgrades)) | Its owner and admins, each with a passkey step-up over the exact upgrade | `POST /apps/{app}/upgrade`, `POST /orgs/{org}/upgrade`, the consent page's upgrade sheet |
-| Outbound approvals | The app's owning organization, per publisher key | `MANAGE_APPLICATION` holders organization-wide | `POST /orgs/{org}/outbound` |
+| Outbound approvals | The app's owning organization, per publisher key | `MANAGE_PACKAGE` holders organization-wide | `POST /orgs/{org}/outbound` |
 | Who publishes a package | The holder of the package's pinned signing key, whatever governance says | A member holding `APPROVE_RELEASES` in the organization, sending the key's signature | `POST /orgs/{org}/publishers` |
 | Release deadlines | Always the operator ([below](#release-deadlines)) | The operator | `POST /ops/releases/{version}/deadline` |
 
@@ -79,7 +79,7 @@ trust it with data ([Attestation & receipts](/protocol/tee-attestation/#verifyin
 
 A package is identified by its name and its **pinned signer**, the publisher
 key (`did:key`) that signed its first release
-([Packages](/protocol/applications/#installing-a-release)). Who installed a
+([Packages](/protocol/packages/#installing-a-release)). Who installed a
 package first says nothing about who publishes it: anyone may install a
 registry package, and the first installer (`PackageRecord::owner`) is never
 the publisher. An organization becomes the **publisher** of every package a
@@ -168,7 +168,7 @@ package that ships it is refused at install (`409`, `SHIPS_IN_OTHER_PACKAGE`).
 | --- | --- | --- |
 | Which mero-tee releases hold the instance ([Release approvals](#release-approvals)) | The publisher's `approvedReleases`, set by its `APPROVE_RELEASES` holders | The instance's own organization's set |
 | Upgrades ([App upgrades](#app-upgrades)), whatever the package declares | Unchanged: the owner and admins of the instance's own organization; the publisher's [run](/protocol/upgrades/#upgrade-runs) moves only the instances of organizations its starter is an owner or admin of | The same |
-| The package's registered origins ([Registered origins](/protocol/identities/#registered-origins)) | The publisher's organization-wide `MANAGE_APPLICATION` holders | The package's first installer |
+| The package's registered origins ([Registered origins](/protocol/identities/#registered-origins)) | The publisher's organization-wide `MANAGE_PACKAGE` holders | The package's first installer |
 | Outbound approvals ([below](#outbound-approvals)) | Unchanged: always the instance's own organization, per publisher key | The same |
 
 Where governance gives release approvals or app upgrades to the operator, the
@@ -316,7 +316,7 @@ itself (`/ops/packages`, recorded as installed by `operator`). Otherwise each
 app is upgraded by its own organization: its **owner and admins**
 (`OrgRole::Admin` or above, `SystemState::approves_upgrades`), and nobody else.
 Not the member who created the app, a team's lead, or a member holding
-`MANAGE_APPLICATION`; and not the publisher, for an instance of another
+`MANAGE_PACKAGE`; and not the publisher, for an instance of another
 organization, whatever the package's manifest declares
 (`upgrades: "owner" | "publisher"`, `calimero_bundle::UpgradeAuthority`), its
 key bound or not. A person approves from inside the app: its frontend reads
@@ -359,7 +359,7 @@ own](/protocol/upgrades/#updates-that-apply-on-their-own)).
 An app's signed manifest declares the URL prefixes it may call. A declared
 prefix is usable only once it is approved for the app's **publisher** (the
 package's pinned signer) in the app's organization, by whoever holds
-`MANAGE_APPLICATION` across it (`POST /orgs/{org}/outbound`; a grant on one
+`MANAGE_PACKAGE` across it (`POST /orgs/{org}/outbound`; a grant on one
 team is not enough, since the approval covers every app of the organization;
 for an account's own apps, the owner of their organization), with a
 passkey step-up, or by the operator (`POST /ops/outbound`). The approval records both
@@ -416,7 +416,7 @@ code it runs to the deployers it granted.
 
 - **`open`** (the default): any account installs.
 - **`granted`**: an account installs only with a live **deployer grant**:
-  its own (`account:<id>`), or, holding `MANAGE_APPLICATION` organization-wide,
+  its own (`account:<id>`), or, holding `MANAGE_PACKAGE` organization-wide,
   one its organization holds (`org:<id>`). A grant may end (`until`), judged
   at the install's own time, never a node's clock. The API refuses before it
   fetches or stores anything (`403 DEPLOY_NOT_GRANTED`), and `apply` refuses
@@ -445,7 +445,7 @@ Who grants deployers (`Governance::deployers`, `--deployers`):
 - **`owner`**: a dedicated cluster handed to its customer. The operator grants
   until it names the cluster's owner, an account or an organization, once
   (`POST /ops/cluster-owner { owner }`, `__cluster_owner`). From then on the
-  owner, or the owner organization's organization-wide `MANAGE_APPLICATION`
+  owner, or the owner organization's organization-wide `MANAGE_PACKAGE`
   holders, grant and revoke with a passkey step-up (`POST /deployers`,
   `DELETE /deployers/{key}`, `412` first), and the operator's signature is
   refused.
@@ -562,7 +562,7 @@ organization (right), which owns and governs it, and its usage is labelled
 with both.
 
 **Who manages it**: for an account owner, that account; for an organization,
-whoever holds `MANAGE_APPLICATION` there organization-wide (the owner and
+whoever holds `MANAGE_PACKAGE` there organization-wide (the owner and
 admins included). Each change carries the actor's own passkey consent,
 verified where it applies on every node, and is judged against the state it
 applies to, so a member whose capability was withdrawn, or who left, can no
@@ -599,7 +599,7 @@ remove a key it later sets. An account's deployment needs no key.
 
 **Transfer**: a deployment changes hands in two steps, from any owner to any
 other. Its owner account, or an owner or admin of its organization, offers it
-(`MANAGE_APPLICATION` manages a deployment but does not hand it over;
+(`MANAGE_PACKAGE` manages a deployment but does not hand it over;
 `POST /deployments/{id}/transfer { to }`,
 `deployment:{id} / __offer_deployment / { to }`) to an account or organization
 that exists and does not own it already; one offer waits at a time
@@ -733,12 +733,12 @@ customer who wants a deployer's offer creates an instance from it.
 Frontends open at a deployment's release with `/d/{deployment}/`, or on the
 deployment's own host, `{dlabel}.{apps-domain}`, which `POST /deployments` and
 the reads above return as `host`
-([Deployment hosts](/protocol/applications/#deployment-hosts)).
+([Deployment hosts](/protocol/packages/#deployment-hosts)).
 
 ## Reading the approvals
 
 Before approving, the approver needs to see what is waiting. Read-only reports
-show it, each paged (`?after=ID&limit=N`, at most 100 per page):
+show it, each paged (`?cursor&limit`, at most 100 per page):
 
 - **An organization's members:** `GET /orgs/{org}/apps` (any member; `404`
   to anyone else, as `GET /orgs/{org}`).

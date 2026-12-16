@@ -16,13 +16,13 @@ from typing import Union
 
 def _get_kwargs(
     *,
-    after: Union[Unset, str] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
     limit: Union[Unset, int] = UNSET,
 ) -> dict[str, Any]:
 
     params: dict[str, Any] = {}
 
-    params["after"] = after
+    params["cursor"] = cursor
 
     params["limit"] = limit
 
@@ -80,19 +80,21 @@ def _build_response(
 def sync_detailed(
     *,
     client: AuthenticatedClient,
-    after: Union[Unset, str] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
     limit: Union[Unset, int] = UNSET,
 ) -> Response[Union[AppsReport, Error]]:
     """The account's own apps
 
      The apps the account owns, in any organization (a package-bound session: its package's), with its
     only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to,
-    its last upgrade, its replicas' releases and `lastWriteAt`.
+    its last upgrade, its replicas' releases and `lastWriteAt`. On a node without a copy of an
+    organization the listing can trail a membership change by the mirror's lag, and an owner or admin of
+    an organization is judged from root's mirror on every node.
 
     **Who:** signed in (a session or an API key).
 
     Args:
-        after (Union[Unset, str]):
+        cursor (Union[Unset, str]):
         limit (Union[Unset, int]):
 
     Raises:
@@ -104,7 +106,7 @@ def sync_detailed(
     """
 
     kwargs = _get_kwargs(
-        after=after,
+        cursor=cursor,
         limit=limit,
     )
 
@@ -118,19 +120,21 @@ def sync_detailed(
 def sync(
     *,
     client: AuthenticatedClient,
-    after: Union[Unset, str] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
     limit: Union[Unset, int] = UNSET,
 ) -> Optional[Union[AppsReport, Error]]:
     """The account's own apps
 
      The apps the account owns, in any organization (a package-bound session: its package's), with its
     only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to,
-    its last upgrade, its replicas' releases and `lastWriteAt`.
+    its last upgrade, its replicas' releases and `lastWriteAt`. On a node without a copy of an
+    organization the listing can trail a membership change by the mirror's lag, and an owner or admin of
+    an organization is judged from root's mirror on every node.
 
     **Who:** signed in (a session or an API key).
 
     Args:
-        after (Union[Unset, str]):
+        cursor (Union[Unset, str]):
         limit (Union[Unset, int]):
 
     Raises:
@@ -143,7 +147,7 @@ def sync(
 
     return sync_detailed(
         client=client,
-        after=after,
+        cursor=cursor,
         limit=limit,
     ).parsed
 
@@ -151,19 +155,21 @@ def sync(
 async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
-    after: Union[Unset, str] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
     limit: Union[Unset, int] = UNSET,
 ) -> Response[Union[AppsReport, Error]]:
     """The account's own apps
 
      The apps the account owns, in any organization (a package-bound session: its package's), with its
     only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to,
-    its last upgrade, its replicas' releases and `lastWriteAt`.
+    its last upgrade, its replicas' releases and `lastWriteAt`. On a node without a copy of an
+    organization the listing can trail a membership change by the mirror's lag, and an owner or admin of
+    an organization is judged from root's mirror on every node.
 
     **Who:** signed in (a session or an API key).
 
     Args:
-        after (Union[Unset, str]):
+        cursor (Union[Unset, str]):
         limit (Union[Unset, int]):
 
     Raises:
@@ -175,7 +181,7 @@ async def asyncio_detailed(
     """
 
     kwargs = _get_kwargs(
-        after=after,
+        cursor=cursor,
         limit=limit,
     )
 
@@ -187,19 +193,21 @@ async def asyncio_detailed(
 async def asyncio(
     *,
     client: AuthenticatedClient,
-    after: Union[Unset, str] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
     limit: Union[Unset, int] = UNSET,
 ) -> Optional[Union[AppsReport, Error]]:
     """The account's own apps
 
      The apps the account owns, in any organization (a package-bound session: its package's), with its
     only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to,
-    its last upgrade, its replicas' releases and `lastWriteAt`.
+    its last upgrade, its replicas' releases and `lastWriteAt`. On a node without a copy of an
+    organization the listing can trail a membership change by the mirror's lag, and an owner or admin of
+    an organization is judged from root's mirror on every node.
 
     **Who:** signed in (a session or an API key).
 
     Args:
-        after (Union[Unset, str]):
+        cursor (Union[Unset, str]):
         limit (Union[Unset, int]):
 
     Raises:
@@ -213,7 +221,7 @@ async def asyncio(
     return (
         await asyncio_detailed(
             client=client,
-            after=after,
+            cursor=cursor,
             limit=limit,
         )
     ).parsed

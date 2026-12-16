@@ -202,7 +202,7 @@ refreshToken }`.
   the account's sessions from another (`404` for any session the account
   does not hold live, another account's included).
 - **Listing sessions:** `GET /auth/sessions` (`meroctl account session
-  list`) answers the account's live sessions, latest active first, at most
+  list`) answers the account's live sessions, newest opened first, at most
   256: `{ session, passkey, app, origin, openedAt, lastActiveAt, current }`.
   `passkey` is the device it was opened with, `app` and `origin` the package
   and registered origin it is bound to (`null`: the cluster's own origin),
@@ -224,8 +224,8 @@ refreshToken }`.
 ### Activity
 
 `GET /auth/activity` (`meroctl account activity`) answers what the account's
-passkeys did, newest first: `{ activity: [{ at, passkey, kind, app, origin,
-method, subject }] }`. Every key is present; the ones an entry's kind does
+passkeys did, newest first: `{ items: [{ at, passkey, kind, app, origin,
+method, subject }], next }`. Every key is present; the ones an entry's kind does
 not have are `null`.
 
 - `kind: "signIn"`: a sign-up, a sign-in or a recovery's finish with
@@ -241,7 +241,9 @@ not have are `null`.
   are not listed.
 
 The account keeps the last 100 entries; the oldest goes first. A removed
-passkey's entries stay. `?after=T` answers only entries after `T`. Entries
+passkey's entries stay.
+The route pages like every list (`?cursor&limit`), and has no time filter.
+Entries
 are kept from 1.0.0-rc.15: what a release before did is not listed (its log
 entries carry no time, and replaying them adds nothing). The route takes the
 account holder's own session on the cluster's origin, as `GET /auth/sessions`

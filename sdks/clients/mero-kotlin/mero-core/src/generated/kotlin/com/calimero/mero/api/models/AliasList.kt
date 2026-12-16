@@ -23,6 +23,7 @@
 
 package com.calimero.mero.api.models
 
+import com.calimero.mero.api.models.AliasView
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -31,14 +32,18 @@ import kotlinx.serialization.Contextual
 /**
  * `GET /auth/aliases`: the account's names for apps.
  *
- * @param aliases 
+ * @param items 
+ * @param next 
  */
 @Serializable
 
 data class AliasList (
 
-    @SerialName(value = "aliases")
-    val aliases: kotlin.collections.Map<kotlin.String, kotlin.String>
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<AliasView>,
+
+    @SerialName(value = "next")
+    val next: kotlin.String?
 
 ) {
 

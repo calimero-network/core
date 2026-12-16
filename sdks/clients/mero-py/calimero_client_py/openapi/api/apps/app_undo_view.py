@@ -78,11 +78,11 @@ def sync_detailed(
 ) -> Response[Union[Error, UndoView]]:
     """The upgrade an app may undo
 
-     For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now
-    (within a week of it, while it runs what the upgrade moved it to, its restore point's node
-    answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with
-    it, each with what the undo loses: the restore point is the state just before the upgrade, so
-    whatever the app wrote since is gone.
+     `apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app.
+    `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it
+    runs what the upgrade moved it to, its restore point's node answering); else `reason` says why.
+    `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses:
+    the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -115,11 +115,11 @@ def sync(
 ) -> Optional[Union[Error, UndoView]]:
     """The upgrade an app may undo
 
-     For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now
-    (within a week of it, while it runs what the upgrade moved it to, its restore point's node
-    answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with
-    it, each with what the undo loses: the restore point is the state just before the upgrade, so
-    whatever the app wrote since is gone.
+     `apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app.
+    `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it
+    runs what the upgrade moved it to, its restore point's node answering); else `reason` says why.
+    `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses:
+    the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -147,11 +147,11 @@ async def asyncio_detailed(
 ) -> Response[Union[Error, UndoView]]:
     """The upgrade an app may undo
 
-     For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now
-    (within a week of it, while it runs what the upgrade moved it to, its restore point's node
-    answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with
-    it, each with what the undo loses: the restore point is the state just before the upgrade, so
-    whatever the app wrote since is gone.
+     `apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app.
+    `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it
+    runs what the upgrade moved it to, its restore point's node answering); else `reason` says why.
+    `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses:
+    the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -182,11 +182,11 @@ async def asyncio(
 ) -> Optional[Union[Error, UndoView]]:
     """The upgrade an app may undo
 
-     For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now
-    (within a week of it, while it runs what the upgrade moved it to, its restore point's node
-    answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with
-    it, each with what the undo loses: the restore point is the state just before the upgrade, so
-    whatever the app wrote since is gone.
+     `apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app.
+    `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it
+    runs what the upgrade moved it to, its restore point's node answering); else `reason` says why.
+    `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses:
+    the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 

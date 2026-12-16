@@ -2,7 +2,7 @@
 //! control plane's ([`calimero_control_plane::origins`], re-exported here whole); a new
 //! registration's random id is drawn here, where the API takes the request.
 //!
-//! Design: [Custom domains](https://calimero-network.github.io/core/protocol/applications/#custom-domains).
+//! Design: [Custom domains](https://calimero-network.github.io/core/protocol/packages/#custom-domains).
 
 pub use calimero_control_plane::origins::*;
 

@@ -11,7 +11,7 @@
 //!     -> Err(RegistryStatus | ..)    any other status, unreachable, too large, bad coordinates
 //! ```
 //!
-//! Spec: [Installing a release](https://calimero-network.github.io/core/protocol/applications/#installing-a-release).
+//! Spec: [Installing a release](https://calimero-network.github.io/core/protocol/packages/#installing-a-release).
 //! Crate guide: [`crates/app-downloader/AGENTS.md`](https://github.com/calimero-network/core/blob/master/crates/app-downloader/AGENTS.md).
 
 mod artifact;

@@ -11,7 +11,7 @@ import java.util.Locale
 /**
  * The Diagnostics log: what the session did (sign-in, node login, chat steps), newest last.
  * Shown by the Diagnostics screen, copyable, and mirrored to logcat under `MeroSample` in debug
- * builds only (it names spaces, contexts and accounts).
+ * builds only (it names orgs, instances and accounts).
  */
 object SampleLog {
     enum class Level(

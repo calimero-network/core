@@ -19,7 +19,7 @@ def params(cls, method) -> list:
 
 
 def test_the_origin_methods_take_what_the_routes_take():
-    assert params(Packages, "origins_list")[1:] == ["package"]
+    assert params(Packages, "origins_list")[1:] == ["package", "cursor", "limit"]
     assert params(Packages, "origins_add")[1:] == [
         "package",
         "origin",
@@ -31,7 +31,7 @@ def test_the_origin_methods_take_what_the_routes_take():
 
 
 def test_the_operator_lists_served_origins():
-    assert params(Ops, "served")[1:] == []
+    assert params(Ops, "served")[1:] == ["cursor", "limit"]
 
 
 def test_sign_up_and_sign_in_take_an_optional_origin():

@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::routing::get;
 use axum::{Json, Router};
@@ -86,10 +86,29 @@ pub struct BytesEgress {
 /// What `GET /apps/{app}/egress/bytes/log` and `GET /apps/{app}/export/log` answer.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct BytesEgressLog {
-    /// The newest rows, oldest first.
-    pub(super) rows: Vec<EgressRow>,
+    /// A page of the newest rows, oldest first.
+    pub(super) items: Vec<EgressRow>,
+    pub(super) next: Option<String>,
     /// Streams and bytes ever logged, which trimming the rows does not lower.
     pub(super) totals: EgressTotals,
+}
+
+impl BytesEgressLog {
+    /// The page of `rows` (by `seq`) after the cursor `after`.
+    pub(super) fn page(
+        rows: Vec<EgressRow>,
+        totals: EgressTotals,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Self {
+        let (items, next) =
+            crate::report::page_of(rows, after, limit, |r| format!("{:020}", r.seq));
+        Self {
+            items,
+            next,
+            totals,
+        }
+    }
 }
 
 /// The caller and the app, when the caller is the app's owner or manages its organization's
@@ -274,10 +293,17 @@ pub(super) async fn bytes_egress_log(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(app_id): Path<String>,
+    Query(q): Query<super::PageQuery>,
 ) -> ApiResult<Json<BytesEgressLog>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     let (_p, app) = manager(&node, &headers, &app_id, "reads its public file links log").await?;
     let EgressState { rows, totals, .. } = node.bytes_egress_strong(&app, true).await?;
-    Ok(Json(BytesEgressLog { rows, totals }))
+    Ok(Json(BytesEgressLog::page(
+        rows,
+        totals,
+        after.as_deref(),
+        limit,
+    )))
 }
 
 /// A stream asking, off its send loop, whether egress is still open for its app (unless the
@@ -446,7 +472,7 @@ impl Node {
 
     /// [`Node::org_fresh_from`] for a read made now, given up on after `read_wait`: a leader
     /// whose own log is stuck answers no round at all.
-    async fn caught_up_within_read_wait(&self, org: &str) -> bool {
+    pub(crate) async fn caught_up_within_read_wait(&self, org: &str) -> bool {
         let fresh = self.org_fresh_from(None, org);
         tokio::time::timeout(self.config.read_wait, fresh)
             .await

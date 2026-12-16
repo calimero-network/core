@@ -18,11 +18,12 @@ use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::system::Deployments;
 use serde_json::{json, Value};
 
+use crate::common::run_apps;
 use crate::harness;
 
 use harness::{home_org, kv_wasm, ops_signed, signed_up, typed, wire, Cluster};
 
-const MANAGE_APPLICATION: u32 = 1 << 4;
+const MANAGE_PACKAGE: u32 = 1 << 4;
 
 /// A signed single-service `.mpk` shipping `frontend` files (paths under
 /// `frontend/`, the first is the entry).
@@ -293,6 +294,56 @@ fn forbidden(e: &calimero_client::Error) {
     assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
 }
 
+/// Two customer organizations of one deployment, listed a page at a time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_customer_list_pages_by_cursor() {
+    let c = Cluster::start(3).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let alice_id = account_of(&alice).await;
+    let (carol, _carol_pk) = signed_up(&c, 1, "carol").await;
+    let (erin, _erin_pk) = signed_up(&c, 2, "erin").await;
+    let _ok = alice
+        .packages()
+        .upload(release("com.test.notes", "1.0.0"), None)
+        .await
+        .unwrap();
+    let da = deploy(
+        &alice,
+        &mut alice_pk,
+        "alpha",
+        json!({ "account": alice_id }),
+    )
+    .await;
+    let _ok = offer(
+        &alice,
+        &mut alice_pk,
+        &da,
+        "notes",
+        "com.test.notes",
+        "1.0.0",
+    )
+    .await
+    .unwrap();
+    for (who, name) in [(&carol, "Globex"), (&erin, "Initech")] {
+        let org = org(who, name).await;
+        let _id = instance(who, &da, "com.test.notes", None, Some(&org))
+            .await
+            .unwrap();
+    }
+
+    let listed = crate::common::paging::check(|cursor, limit| {
+        let (deployments, id) = (alice.deployments(), da.clone());
+        async move {
+            deployments
+                .orgs(&id, cursor.as_deref(), limit)
+                .await
+                .map(wire)
+        }
+    })
+    .await;
+    assert_eq!(listed.len(), 2);
+}
+
 /// An organization creates a deployment only holding a recovery key, so a lost passkey
 /// never locks its deployment, and keeps the key while it owns one: rotating it is
 /// allowed, removing it is not. An account's deployment needs none. Each refusal comes
@@ -332,12 +383,7 @@ async fn an_organization_deploys_only_holding_a_recovery_key() {
             .unwrap_err(),
     );
     recoverable(&alice, &mut alice_pk, &acme, [6; 32]).await;
-    let o = alice
-        .orgs()
-        .get(&acme, None, None, None)
-        .await
-        .map(wire)
-        .unwrap();
+    let o = alice.orgs().get(&acme, None, None).await.map(wire).unwrap();
     assert_eq!(
         o["recovery"]["publicKey"],
         json!(calimero_identity::recovery::recovery_public(&[6; 32])),
@@ -468,9 +514,9 @@ async fn a_deployment_changes_hands_when_its_receiver_accepts() {
         .transfer_offer(&d, to_bee(), Some(&mut alice_pk))
         .await
         .unwrap();
-    let listed = bob.deployments().list().await.map(wire).unwrap();
+    let listed = bob.deployments().list(None, None).await.map(wire).unwrap();
     assert_eq!(listed["offered"][0]["id"], json!(d), "{listed}");
-    assert_eq!(listed["deployments"], json!([]), "{listed}");
+    assert_eq!(listed["items"], json!([]), "{listed}");
     forbidden(
         &carol
             .deployments()
@@ -523,10 +569,10 @@ async fn a_deployment_changes_hands_when_its_receiver_accepts() {
         .await
         .unwrap_err(),
     );
-    let listed = bob.deployments().list().await.map(wire).unwrap();
-    assert_eq!(listed["deployments"][0]["id"], json!(d), "{listed}");
+    let listed = bob.deployments().list(None, None).await.map(wire).unwrap();
+    assert_eq!(listed["items"][0]["id"], json!(d), "{listed}");
     assert_eq!(
-        listed["deployments"][0]["transferred"]["from"],
+        listed["items"][0]["transferred"]["from"],
         json!({ "account": alice_id }),
         "{listed}"
     );
@@ -549,12 +595,17 @@ async fn a_deployment_changes_hands_when_its_receiver_accepts() {
         .transfer_offer(&d, typed(json!({ "account": alice_id })), Some(&mut bob_pk))
         .await
         .unwrap();
-    let listed = alice.deployments().list().await.map(wire).unwrap();
+    let listed = alice
+        .deployments()
+        .list(None, None)
+        .await
+        .map(wire)
+        .unwrap();
     assert_eq!(listed["offered"][0]["id"], json!(d), "{listed}");
 }
 
 /// An account owns a deployment it alone changes; an organization owns one
-/// its `MANAGE_APPLICATION` holders change, each with their own passkey.
+/// its `MANAGE_PACKAGE` holders change, each with their own passkey.
 /// Anyone else, a member without the capability, and a manager whose
 /// capability was withdrawn are refused at the API and, logged anyway with
 /// their own valid consent, where the command applies. Its offers are public
@@ -654,10 +705,15 @@ async fn accounts_and_organizations_own_deployments_their_managers_change() {
         json!([{ "app": "notes", "package": "com.test.notes", "version": "1.0.0" }])
     );
     // The managers' listing.
-    let listed = alice.deployments().list().await.map(wire).unwrap();
-    assert_eq!(listed["deployments"][0]["id"], json!(mine), "{listed}");
-    let listed = bob.deployments().list().await.map(wire).unwrap();
-    assert_eq!(listed["deployments"], json!([]), "{listed}");
+    let listed = alice
+        .deployments()
+        .list(None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(listed["items"][0]["id"], json!(mine), "{listed}");
+    let listed = bob.deployments().list(None, None).await.map(wire).unwrap();
+    assert_eq!(listed["items"], json!([]), "{listed}");
 
     // Withdrawn, then deleted once it offers nothing.
     let e = alice
@@ -680,11 +736,11 @@ async fn accounts_and_organizations_own_deployments_their_managers_change() {
     assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
 
     // An organization's deployment: alice owns the org, carol holds
-    // MANAGE_APPLICATION org-wide, bob is a plain member.
+    // MANAGE_PACKAGE org-wide, bob is a plain member.
     let acme = org(&alice, "Acme").await;
     join(&alice, &mut alice_pk, &acme, &bob).await;
     join(&alice, &mut alice_pk, &acme, &carol).await;
-    set_caps(&alice, &mut alice_pk, &acme, &carol_id, MANAGE_APPLICATION).await;
+    set_caps(&alice, &mut alice_pk, &acme, &carol_id, MANAGE_PACKAGE).await;
     recoverable(&alice, &mut alice_pk, &acme, [3; 32]).await;
     // carol needs to see the release to offer it: alice installs it for Acme too.
     let _ok = alice
@@ -710,8 +766,13 @@ async fn accounts_and_organizations_own_deployments_their_managers_change() {
     .await
     .unwrap();
     // The org's owner manages it too.
-    let listed = alice.deployments().list().await.map(wire).unwrap();
-    assert_eq!(listed["deployments"][0]["id"], json!(theirs), "{listed}");
+    let listed = alice
+        .deployments()
+        .list(None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(listed["items"][0]["id"], json!(theirs), "{listed}");
     assert_eq!(
         anon.deployments().get(&theirs).await.map(wire).unwrap()["owner"],
         json!({ "kind": "org", "name": "Acme" })
@@ -768,7 +829,7 @@ async fn accounts_and_organizations_own_deployments_their_managers_change() {
     .unwrap_err();
     assert!(e.contains("manage"), "a withdrawn capability: {e}");
     // Granted again, then removed from the organization: refused the same.
-    set_caps(&alice, &mut alice_pk, &acme, &carol_id, MANAGE_APPLICATION).await;
+    set_caps(&alice, &mut alice_pk, &acme, &carol_id, MANAGE_PACKAGE).await;
     let _ok = alice
         .orgs()
         .remove_member(&acme, &carol_id, Some(&mut alice_pk))
@@ -895,8 +956,13 @@ async fn deployments_of_one_release_are_independent() {
     assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
 
     // Each deployment lists its own customers only, for its managers only.
-    let listed = alice.deployments().orgs(&da).await.map(wire).unwrap();
-    let orgs = listed["orgs"].as_array().unwrap();
+    let listed = alice
+        .deployments()
+        .orgs(&da, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    let orgs = listed["items"].as_array().unwrap();
     assert_eq!(orgs.len(), 1, "{listed}");
     assert_eq!(orgs[0]["orgId"], json!(globex));
     assert_eq!(orgs[0]["name"], "Globex");
@@ -913,12 +979,17 @@ async fn deployments_of_one_release_are_independent() {
         !listed.to_string().contains(&account_of(&carol).await),
         "no member's account: {listed}"
     );
-    let listed = dave.deployments().orgs(&db).await.map(wire).unwrap();
-    let orgs = listed["orgs"].as_array().unwrap();
+    let listed = dave
+        .deployments()
+        .orgs(&db, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    let orgs = listed["items"].as_array().unwrap();
     assert_eq!(orgs.len(), 1, "{listed}");
     assert_eq!(orgs[0]["orgId"], json!(initech));
-    forbidden(&bob.deployments().orgs(&da).await.unwrap_err());
-    forbidden(&dave.deployments().orgs(&da).await.unwrap_err());
+    forbidden(&bob.deployments().orgs(&da, None, None).await.unwrap_err());
+    forbidden(&dave.deployments().orgs(&da, None, None).await.unwrap_err());
 
     // A withdraw waits for the deployment's own instances.
     let e = alice
@@ -1986,6 +2057,96 @@ async fn an_instances_usage_is_billed_to_its_deployments_developer() {
     }
 }
 
+/// The per-payer quotas follow the deployment's owner: on five nodes (more than a
+/// replica quorum), an instance's file bytes count against the developer, whose override
+/// refuses a charge though the customer's organization is far under its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_instances_quotas_count_against_its_deployments_developer() {
+    use calimero_node::system::cluster_version::Feature;
+    use calimero_node::system::SystemCmd;
+
+    let c = Cluster::start(5).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let alice_id = account_of(&alice).await;
+    let (carol, _carol_pk) = signed_up(&c, 1, "carol").await;
+    let _ok = alice
+        .packages()
+        .upload(release("com.test.notes", "1.0.0"), None)
+        .await
+        .unwrap();
+    let d = deploy(
+        &alice,
+        &mut alice_pk,
+        "alpha",
+        json!({ "account": alice_id }),
+    )
+    .await;
+    let _ok = offer(
+        &alice,
+        &mut alice_pk,
+        &d,
+        "notes",
+        "com.test.notes",
+        "1.0.0",
+    )
+    .await
+    .unwrap();
+    let globex = org(&carol, "Globex").await;
+    let inst = instance(&carol, &d, "com.test.notes", None, Some(&globex))
+        .await
+        .unwrap();
+    let developer = format!("account:{alice_id}");
+
+    let nodes: Vec<_> = c.nodes.iter().flatten().map(|r| &r.node).collect();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !nodes
+        .iter()
+        .all(|n| n.sys(|s| s.cluster_brings(Feature::DeploymentQuotaPayer)))
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the feature never came"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // The operator lowers the developer's pool once the crossing has seeded it.
+    let ops = c.client(1);
+    ops.use_api_key("ops-secret").await;
+    let _ok = ops
+        .ops()
+        .quotas_set(
+            typed(json!({ "org": developer, "maxFileBytes": 100 })),
+            Some(&harness::operator_sign),
+        )
+        .await
+        .unwrap();
+    // The customer's own limit caps its share of that pool.
+    let _ok = ops
+        .ops()
+        .quotas_set(
+            typed(json!({ "org": globex, "maxFileBytes": 60 })),
+            Some(&harness::operator_sign),
+        )
+        .await
+        .unwrap();
+
+    let charge = |app: &str, delta: i64| SystemCmd::ChargeFileBytes {
+        app_id: app.to_owned(),
+        delta,
+    };
+    let _ok = nodes[0].sys_write(&charge(&inst, 60)).await.unwrap();
+    let refused = nodes[0].sys_write(&charge(&inst, 1)).await.unwrap_err();
+    assert_eq!(refused.code, "QUOTA_EXCEEDED");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !nodes
+        .iter()
+        .all(|n| n.sys(|s| (s.file_bytes(&developer), s.file_bytes(&globex))) == (60, 0))
+    {
+        assert!(std::time::Instant::now() < deadline, "a replica disagrees");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// A unit from a deployment is the developer's whole: a customer creating an instance of a
 /// release that creates the apps it uses (`uses`, `mode: create`) gets each member with the
 /// instance's deployment, though the deployment offers only the instance's release (the
@@ -2225,7 +2386,7 @@ async fn a_unit_from_a_deployment_moves_only_to_its_offer() {
         .unwrap();
     let run_id = run["runId"].as_str().unwrap().to_owned();
     let status = finished(&carol, &globex, &run_id).await;
-    assert_eq!(status["failed"], json!({}), "{status}");
+    assert!(run_apps(&status, "failed").is_empty(), "{status}");
     for (app, version) in [(&notes, "1.1.0"), (&kv, "0.1.1")] {
         let record = carol.apps().get(app).await.map(wire).unwrap();
         assert_eq!(record["release"]["version"], json!(version), "{record}");
@@ -2247,7 +2408,7 @@ async fn finished(client: &Client, org: &str, run: &str) -> Value {
     crate::harness::poll::eventually(UNIT_RUN, "the upgrade run finished", || async {
         let status = client
             .orgs()
-            .upgrade_status(org, run)
+            .upgrade_status(org, run, None, None)
             .await
             .map(wire)
             .unwrap();
@@ -2472,7 +2633,7 @@ async fn an_instance_shows_its_update_and_who_may_approve_it() {
     .unwrap();
 
     // Carol's organization, with bob a member who may create apps and holds
-    // MANAGE_APPLICATION there; bob creates the instance.
+    // MANAGE_PACKAGE there; bob creates the instance.
     let globex = org(&carol, "Globex").await;
     join(&carol, &mut carol_pk, &globex, &bob).await;
     let bob_id = account_of(&bob).await;
@@ -2481,7 +2642,7 @@ async fn an_instance_shows_its_update_and_who_may_approve_it() {
         &mut carol_pk,
         &globex,
         &bob_id,
-        MANAGE_APPLICATION | CREATE_APP,
+        MANAGE_PACKAGE | CREATE_APP,
     )
     .await;
     let inst = instance(&bob, &d, "com.test.notes", None, Some(&globex))
@@ -2636,7 +2797,7 @@ async fn a_customer_creates_from_an_offered_private_release_and_reads_its_name()
         .await
         .map(wire)
         .unwrap();
-    let entry = report["apps"]
+    let entry = report["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -2648,7 +2809,11 @@ async fn a_customer_creates_from_an_offered_private_release_and_reads_its_name()
         json!({ "package": "com.test.notes", "version": "1.0.0", "service": null }),
         "{report}"
     );
-    let e = carol.packages().get("com.test.notes").await.unwrap_err();
+    let e = carol
+        .packages()
+        .get("com.test.notes", None, None)
+        .await
+        .unwrap_err();
     assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
     let e = carol
         .apps()

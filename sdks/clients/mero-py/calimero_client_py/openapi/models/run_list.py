@@ -22,21 +22,21 @@ class RunList:
     none).
 
         Attributes:
-            runs (list['Run']):
+            items (list['Run']):
             next_ (Union[None, str]):
     """
 
-    runs: list["Run"]
+    items: list["Run"]
     next_: Union[None, str]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.run import Run
 
-        runs = []
-        for runs_item_data in self.runs:
-            runs_item = runs_item_data.to_dict()
-            runs.append(runs_item)
+        items = []
+        for items_item_data in self.items:
+            items_item = items_item_data.to_dict()
+            items.append(items_item)
 
         next_: Union[None, str]
         next_ = self.next_
@@ -45,7 +45,7 @@ class RunList:
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
-                "runs": runs,
+                "items": items,
                 "next": next_,
             }
         )
@@ -57,12 +57,12 @@ class RunList:
         from ..models.run import Run
 
         d = dict(src_dict)
-        runs = []
-        _runs = d.pop("runs")
-        for runs_item_data in _runs:
-            runs_item = Run.from_dict(runs_item_data)
+        items = []
+        _items = d.pop("items")
+        for items_item_data in _items:
+            items_item = Run.from_dict(items_item_data)
 
-            runs.append(runs_item)
+            items.append(items_item)
 
         def _parse_next_(data: object) -> Union[None, str]:
             if data is None:
@@ -72,7 +72,7 @@ class RunList:
         next_ = _parse_next_(d.pop("next"))
 
         run_list = cls(
-            runs=runs,
+            items=items,
             next_=next_,
         )
 

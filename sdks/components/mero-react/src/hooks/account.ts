@@ -4,7 +4,7 @@
  */
 
 import { useCallback } from 'react';
-import type { PasskeyProvider } from '@calimero-network/mero-js';
+import { allPages, type PasskeyProvider } from '@calimero-network/mero-js';
 import { useMero } from '../context';
 import { confirmWith, useClientAction, useResource, useSignedInClient, type MutationOptions } from './internal';
 
@@ -76,7 +76,7 @@ export function useApiKeys(options?: MutationOptions) {
   const client = useSignedInClient();
   const { passkey, accountId } = useMero();
   const keys = useResource<Array<Record<string, unknown>>>(
-    client ? async () => (await client.auth.apikeyList()).keys : null,
+    client ? () => allPages((page) => client.auth.apikeyList(page)) : null,
     [],
     [client, accountId],
   );

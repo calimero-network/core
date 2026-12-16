@@ -68,14 +68,14 @@ async fn join(admin: &Client, pk: &mut SoftAuthenticator, org: &str, role: &str,
 )]
 async fn members(c: &Client, org: &str) -> Result<Value, calimero_client::Error> {
     c.orgs()
-        .members(org, Some(OrgMembersDetail::Security))
+        .members(org, Some(OrgMembersDetail::Security), None, None)
         .await
         .map(wire)
 }
 
 /// The listed row of `account`, if any.
 fn row(list: &Value, account: &str) -> Option<Value> {
-    list["members"]
+    list["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -118,7 +118,7 @@ async fn admins_see_their_members_lockout_risk_and_nothing_more() {
 
     for admin in [&alice, &carol] {
         let list = members(admin, &org).await.unwrap();
-        assert_eq!(list["members"].as_array().unwrap().len(), 3, "{list}");
+        assert_eq!(list["items"].as_array().unwrap().len(), 3, "{list}");
         let b = row(&list, &bob_id).unwrap();
         assert_eq!(b["name"], "Bob B.", "{b}");
         assert_eq!(b["role"], "member");
@@ -127,7 +127,7 @@ async fn admins_see_their_members_lockout_risk_and_nothing_more() {
         assert_eq!(b["sessions"], 1);
         let day = b["lastActiveDay"].as_str().expect("lastActiveDay");
         assert_eq!(day.len(), 10, "a UTC day, not a time: {day}");
-        for m in list["members"].as_array().unwrap() {
+        for m in list["items"].as_array().unwrap() {
             for k in m.as_object().unwrap().keys() {
                 assert!(KEYS.contains(&k.as_str()), "{k} in {m}");
             }
@@ -168,7 +168,11 @@ async fn admins_see_their_members_lockout_risk_and_nothing_more() {
     let e = members(&machine, &org).await.unwrap_err();
     assert!(status(&e).starts_with("403"), "{e}");
     // Without `detail=security` there is no listing.
-    let e = alice.orgs().members(&org, None).await.unwrap_err();
+    let e = alice
+        .orgs()
+        .members(&org, None, None, None)
+        .await
+        .unwrap_err();
     assert!(status(&e).starts_with("400"), "{e}");
 
     // Removed: gone from the listing, and no longer a reader of it.
@@ -180,7 +184,7 @@ async fn admins_see_their_members_lockout_risk_and_nothing_more() {
         .unwrap();
     let list = members(&carol, &org).await.unwrap();
     assert!(row(&list, &bob_id).is_none(), "{list}");
-    assert_eq!(list["members"].as_array().unwrap().len(), 2, "{list}");
+    assert_eq!(list["items"].as_array().unwrap().len(), 2, "{list}");
     let e = members(&bob, &org).await.unwrap_err();
     assert!(status(&e).starts_with("404"), "{e}");
 }

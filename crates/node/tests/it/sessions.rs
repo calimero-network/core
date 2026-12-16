@@ -25,7 +25,7 @@ fn passkey<'a>(me: &'a Value, id: &str) -> &'a Value {
 
 /// The listed sessions.
 fn sessions(list: &Value) -> &Vec<Value> {
-    list["sessions"].as_array().unwrap()
+    list["items"].as_array().unwrap()
 }
 
 /// The caller's own session, as the list marks it.
@@ -70,8 +70,15 @@ async fn sign_ins_move_a_passkeys_last_sign_in_and_refreshes_do_not() {
 
     // A refresh (the harness exchanges every one in the log) is no sign-in,
     // and keeps when its session opened.
-    let opened =
-        current(&laptop.auth().sessions_list().await.map(wire).unwrap())["openedAt"].clone();
+    let opened = current(
+        &laptop
+            .auth()
+            .sessions_list(None, None)
+            .await
+            .map(wire)
+            .unwrap(),
+    )["openedAt"]
+        .clone();
     assert_eq!(opened, json!(added), "a sign-up opens its session");
     tokio::time::sleep(Duration::from_millis(1100)).await;
     let _s = laptop.refresh().await.unwrap();
@@ -85,7 +92,14 @@ async fn sign_ins_move_a_passkeys_last_sign_in_and_refreshes_do_not() {
             "node {i}"
         );
     }
-    let after = current(&laptop.auth().sessions_list().await.map(wire).unwrap());
+    let after = current(
+        &laptop
+            .auth()
+            .sessions_list(None, None)
+            .await
+            .map(wire)
+            .unwrap(),
+    );
     assert_eq!(after["openedAt"], opened, "{after}");
     assert!(after["lastActiveAt"].as_u64().unwrap() > added, "{after}");
 
@@ -131,7 +145,12 @@ async fn a_second_session_is_listed_and_ended_on_its_own() {
     let phone = c.client(1);
     let _s = phone.sign_in(&mut pk).await.unwrap();
 
-    let list = laptop.auth().sessions_list().await.map(wire).unwrap();
+    let list = laptop
+        .auth()
+        .sessions_list(None, None)
+        .await
+        .map(wire)
+        .unwrap();
     assert_eq!(sessions(&list).len(), 2, "{list}");
     let mine = current(&list);
     for s in sessions(&list) {
@@ -141,7 +160,14 @@ async fn a_second_session_is_listed_and_ended_on_its_own() {
         assert!(s["openedAt"].as_u64().is_some(), "{s}");
         assert!(s["lastActiveAt"].as_u64().is_some(), "{s}");
     }
-    let phones = current(&phone.auth().sessions_list().await.map(wire).unwrap());
+    let phones = current(
+        &phone
+            .auth()
+            .sessions_list(None, None)
+            .await
+            .map(wire)
+            .unwrap(),
+    );
     assert_ne!(phones["session"], mine["session"]);
 
     // The laptop ends the phone's session, through another node.
@@ -156,7 +182,12 @@ async fn a_second_session_is_listed_and_ended_on_its_own() {
     assert!(e.starts_with("401"), "{e}");
     let e = phone.auth().me().await.unwrap_err().to_string();
     assert!(e.starts_with("401"), "{e}");
-    let list = laptop.auth().sessions_list().await.map(wire).unwrap();
+    let list = laptop
+        .auth()
+        .sessions_list(None, None)
+        .await
+        .map(wire)
+        .unwrap();
     assert_eq!(sessions(&list).len(), 1, "{list}");
     assert_eq!(current(&list)["session"], mine["session"]);
     assert!(
@@ -192,9 +223,20 @@ async fn another_accounts_session_is_neither_listed_nor_ended() {
     let c = Cluster::start(3).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
     let (bob, _bob_pk) = signed_up(&c, 1, "bob").await;
-    let bobs = current(&bob.auth().sessions_list().await.map(wire).unwrap());
+    let bobs = current(
+        &bob.auth()
+            .sessions_list(None, None)
+            .await
+            .map(wire)
+            .unwrap(),
+    );
 
-    let list = alice.auth().sessions_list().await.map(wire).unwrap();
+    let list = alice
+        .auth()
+        .sessions_list(None, None)
+        .await
+        .map(wire)
+        .unwrap();
     assert_eq!(sessions(&list).len(), 1, "{list}");
     assert_ne!(current(&list)["session"], bobs["session"]);
     let e = alice
@@ -218,7 +260,7 @@ async fn another_accounts_session_is_neither_listed_nor_ended() {
     machine.use_api_key(&key).await;
     let e = machine
         .auth()
-        .sessions_list()
+        .sessions_list(None, None)
         .await
         .unwrap_err()
         .to_string();
