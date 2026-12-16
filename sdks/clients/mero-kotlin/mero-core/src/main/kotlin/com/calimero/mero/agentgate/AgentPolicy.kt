@@ -12,7 +12,7 @@ import com.calimero.mero.tee.TCB_STATUSES
 import com.calimero.mero.tee.TeeTrustException
 import com.calimero.mero.tee.createQuoteVerifier
 import com.calimero.mero.tee.jsonString
-import com.calimero.mero.tee.requireTcbRecoveryAck
+import com.calimero.mero.tee.requireTcbList
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -46,8 +46,6 @@ data class AgentPolicy(
     /** The mero-kms release it belongs to. */
     val version: String? = null,
     val allowedTcbStatuses: List<String>,
-    /** A reason, set by an emergency TCB recovery release: [allowedTcbStatuses] may add `outofdate`. */
-    val tcbRecoveryAck: String? = null,
     val allowedMrtd: List<String>,
     val allowedRtmr0: List<String>,
     val allowedRtmr1: List<String>,
@@ -69,7 +67,6 @@ data class AgentPolicy(
                 profile = text("profile"),
                 version = text("version"),
                 allowedTcbStatuses = list("allowed_tcb_statuses"),
-                tcbRecoveryAck = text("tcb_recovery_ack"),
                 allowedMrtd = list("allowed_mrtd"),
                 allowedRtmr0 = list("allowed_rtmr0"),
                 allowedRtmr1 = list("allowed_rtmr1"),
@@ -165,7 +162,7 @@ fun agentQuoteVerifier(
     now: () -> Long = System::currentTimeMillis,
 ): QuoteVerifier {
     checkLists(policy)
-    requireTcbRecoveryAck(policy.allowedTcbStatuses, policy.tcbRecoveryAck, "The agent policy")
+    requireTcbList(policy.allowedTcbStatuses, "The agent policy")
     return createQuoteVerifier(
         QuoteVerifierOptions(
             dcapVerify = dcapVerify,

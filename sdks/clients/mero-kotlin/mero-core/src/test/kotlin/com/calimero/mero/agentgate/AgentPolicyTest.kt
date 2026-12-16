@@ -16,7 +16,6 @@ import com.calimero.mero.tee.assertRefuses
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -70,17 +69,10 @@ class AgentPolicyTest {
     }
 
     @Test
-    fun `refuses a wider TCB list without the acknowledgement, and accepts it with`() {
-        val wider = policy().copy(allowedTcbStatuses = listOf("uptodate", "outofdate"))
-        assertRefuses("tcb_recovery_ack") { verifier(wider) }
-        assertRefuses("tcb_recovery_ack") { verifier(wider.copy(tcbRecoveryAck = "   ")) }
-        verifier(wider.copy(tcbRecoveryAck = "tcb recovery"))
-    }
-
-    @Test
-    fun `never accepts another status or a list without uptodate, even acknowledged`() {
+    fun `accepts uptodate with or without outofdate, and refuses another status`() {
+        verifier(policy().copy(allowedTcbStatuses = listOf("uptodate", "outofdate")))
         for (list in listOf(listOf("uptodate", "outofdate", "revoked"), listOf("uptodate", "swhardeningneeded"), listOf("outofdate"))) {
-            assertRefuses("tcb_recovery_ack") { verifier(policy().copy(allowedTcbStatuses = list, tcbRecoveryAck = "tcb recovery")) }
+            assertRefuses("only [\"uptodate\"]") { verifier(policy().copy(allowedTcbStatuses = list)) }
         }
     }
 
@@ -91,22 +83,13 @@ class AgentPolicyTest {
     }
 
     @Test
-    fun `reads the acknowledgement from the policy's JSON`() {
-        val json = """{"allowed_tcb_statuses":["uptodate","outofdate"],"tcb_recovery_ack":"tcb recovery"}"""
-        val read = AgentPolicy.fromJson(Json.parseToJsonElement(json) as JsonObject)
-        assertEquals("tcb recovery", read.tcbRecoveryAck)
-    }
-
-    @Test
     fun `accepts nothing from an empty list, as the gate's own verifier`() {
         assertRefuses("allowed_rtmr0 is empty") { verifier(policy().copy(allowedRtmr0 = emptyList())) }
     }
 
     @Test
     fun `refuses a status no DCAP verifier reports`() {
-        assertRefuses("tcb_recovery_ack") {
-            verifier(policy().copy(allowedTcbStatuses = listOf("uptodate", "Fine"), tcbRecoveryAck = "tcb recovery"))
-        }
+        assertRefuses("only [\"uptodate\"]") { verifier(policy().copy(allowedTcbStatuses = listOf("uptodate", "Fine"))) }
     }
 
     private val kmsBody = TeeFixtures.text("sealed/mero-kms-v2.3.87.kms-attestation-policy.json")

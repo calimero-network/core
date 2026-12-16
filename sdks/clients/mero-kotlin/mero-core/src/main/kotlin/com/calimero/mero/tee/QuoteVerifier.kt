@@ -454,8 +454,6 @@ data class PublishedMrtds(
     val role: String? = null,
     val tag: String? = null,
     val profiles: Map<String, PublishedProfile>,
-    /** A reason, set by an emergency TCB recovery release: its lists may add `outofdate`. */
-    val tcbRecoveryAck: String? = null,
 ) {
     companion object {
         /** Read the file's JSON; a profile whose registers are not strings is left out. */
@@ -472,7 +470,7 @@ data class PublishedMrtds(
                     }
                 profiles[name] = PublishedProfile(registers[0]!!, registers[1]!!, registers[2]!!, registers[3]!!, registers[4]!!, statuses)
             }
-            return PublishedMrtds(o.string("role"), o.string("tag"), profiles, o.string("tcb_recovery_ack"))
+            return PublishedMrtds(o.string("role"), o.string("tag"), profiles)
         }
     }
 }
@@ -555,7 +553,7 @@ fun trustedMeasurementsFromReleases(
                 )
             }
             val listed = image.allowedTcbStatuses ?: listOf("uptodate")
-            requireTcbRecoveryAck(listed, release.tcbRecoveryAck, name)
+            requireTcbList(listed, name)
             val accepted = listed.map { tcbStatus(it, name) }
             statuses = statuses?.filter { it in accepted } ?: accepted
             TrustedMeasurements(image.mrtd, image.rtmr0, image.rtmr1, image.rtmr2, image.rtmr3)
