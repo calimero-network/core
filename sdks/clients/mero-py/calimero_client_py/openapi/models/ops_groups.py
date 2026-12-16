@@ -10,7 +10,7 @@ from typing import cast
 from typing import cast, Union
 
 if TYPE_CHECKING:
-    from ..models.ops_groups_groups_item import OpsGroupsGroupsItem
+    from ..models.ops_groups_items_item import OpsGroupsItemsItem
 
 
 T = TypeVar("T", bound="OpsGroups")
@@ -22,24 +22,24 @@ class OpsGroups:
 
     Attributes:
         node (int):
-        groups (list['OpsGroupsGroupsItem']):
+        items (list['OpsGroupsItemsItem']):
         next_ (Union[None, str]):
     """
 
     node: int
-    groups: list["OpsGroupsGroupsItem"]
+    items: list["OpsGroupsItemsItem"]
     next_: Union[None, str]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        from ..models.ops_groups_groups_item import OpsGroupsGroupsItem
+        from ..models.ops_groups_items_item import OpsGroupsItemsItem
 
         node = self.node
 
-        groups = []
-        for groups_item_data in self.groups:
-            groups_item = groups_item_data.to_dict()
-            groups.append(groups_item)
+        items = []
+        for items_item_data in self.items:
+            items_item = items_item_data.to_dict()
+            items.append(items_item)
 
         next_: Union[None, str]
         next_ = self.next_
@@ -49,7 +49,7 @@ class OpsGroups:
         field_dict.update(
             {
                 "node": node,
-                "groups": groups,
+                "items": items,
                 "next": next_,
             }
         )
@@ -58,17 +58,17 @@ class OpsGroups:
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
-        from ..models.ops_groups_groups_item import OpsGroupsGroupsItem
+        from ..models.ops_groups_items_item import OpsGroupsItemsItem
 
         d = dict(src_dict)
         node = d.pop("node")
 
-        groups = []
-        _groups = d.pop("groups")
-        for groups_item_data in _groups:
-            groups_item = OpsGroupsGroupsItem.from_dict(groups_item_data)
+        items = []
+        _items = d.pop("items")
+        for items_item_data in _items:
+            items_item = OpsGroupsItemsItem.from_dict(items_item_data)
 
-            groups.append(groups_item)
+            items.append(items_item)
 
         def _parse_next_(data: object) -> Union[None, str]:
             if data is None:
@@ -79,7 +79,7 @@ class OpsGroups:
 
         ops_groups = cls(
             node=node,
-            groups=groups,
+            items=items,
             next_=next_,
         )
 

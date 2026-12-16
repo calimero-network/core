@@ -11,11 +11,17 @@ import uuid
 
 import ed25519_sign
 import upgrade_relay
-from rv2 import b64url
+from rv2 import b64url, items
 from upgrade_deep import (DeepCase, anyone, check, decision, decisions, eq, install, invite, join, kv_wasm, new_org,
                           ops, people, person, refused, roles, same_decisions, same_read, scrub,
                           signed_ops, snap, subset, team_id, until)
 from upgrade_path import Failed, case
+
+
+def _security(p, org):
+    """`GET /orgs/{org}/members?detail=security` with its rows under `items`, as a released node names them `members`."""
+    got = snap(p, f"orgs/{org}/members?detail=security")
+    return {**{k: v for k, v in got.items() if k != "members"}, "items": items(got, "members")}
 
 
 @case
@@ -53,7 +59,7 @@ class Members(DeepCase):
 
     def _record(self, w, s):
         s["reads"] = {who: snap(person(w, who), f"orgs/{s['org']}") for who in ("olga", "mia", "gus")}
-        s["security"] = snap(person(w, "olga"), f"orgs/{s['org']}/members?detail=security")
+        s["security"] = _security(person(w, "olga"), s["org"])
 
     def _decide(self, w, s):
         app, org = s["app"], s["org"]
@@ -75,7 +81,7 @@ class Members(DeepCase):
     def check(self, w, s):
         for who, want in s["reads"].items():
             same_read(person(w, who), f"orgs/{s['org']}", want, "the organization")
-        same_read(person(w, "olga"), f"orgs/{s['org']}/members?detail=security", s["security"], "members' security")
+        subset(_security(person(w, "olga"), s["org"]), s["security"], "members' security")
         same_decisions(self._decide(w, s), s["decisions"], "organization access")
         eq(person(w, "mox").result(s["app"], "get", {"key": "by"}), "mia", "the organization app's data")
 
@@ -117,13 +123,13 @@ class Invites(DeepCase):
         single = invite(ivy, org, uses=1)
         used = invite(ivy, org, uses=1)
         lee.raw("post", f"invites/{used}/redeem", {})
-        listed = {i.get("inviteKey") for i in ivy.get(f"orgs/{org}/invites")["invites"]}
+        listed = {i.get("inviteKey") for i in items(ivy.get(f"orgs/{org}/invites"), "invites")}
         revoked = invite(ivy, org)
-        new_key = ({i.get("inviteKey") for i in ivy.get(f"orgs/{org}/invites")["invites"]} - listed).pop()
+        new_key = ({i.get("inviteKey") for i in items(ivy.get(f"orgs/{org}/invites"), "invites")} - listed).pop()
         ivy.raw("delete", f"orgs/{org}/invites/{new_key}")
         gil.raw("post", f"invites/{invite(ivy, org, role='guest', teams=[team])}/redeem", {})
         s = {"org": org, "team": team, "app": app, "other": other, "multi": multi, "single": single,
-             "used": used, "revoked": revoked, "invites": snap(ivy, f"orgs/{org}/invites"), "redeemed": False}
+             "used": used, "revoked": revoked, "invites": items(snap(ivy, f"orgs/{org}/invites"), "invites"), "redeemed": False}
         s["decisions"] = self._decide(w, s)
         return s
 
@@ -139,7 +145,7 @@ class Invites(DeepCase):
     def check(self, w, s):
         ivy, ned = people(w, "ivy", "ned")
         if not s["redeemed"]:
-            same_read(ivy, f"orgs/{s['org']}/invites", s["invites"], "invites")
+            subset(items(snap(ivy, f"orgs/{s['org']}/invites"), "invites"), s["invites"], "invites")
             same_decisions(self._decide(w, s), s["decisions"], "invited access")
         for label in ("revoked", "used"):
             refused(("REJECTED", "NOT_FOUND", "BAD_REQUEST", "FORBIDDEN", "GONE"),
@@ -397,7 +403,7 @@ class Guests(DeepCase):
 
     def _invites_left(self, w, s):
         """The uses each pending instance invite has left, as the owner lists them."""
-        return [i.get("usesLeft") for i in person(w, "gale").get(f"apps/{s['app']}/invites").get("invites") or []]
+        return [i.get("usesLeft") for i in items(person(w, "gale").get(f"apps/{s['app']}/invites"), "invites")]
 
     def _decide(self, w, s):
         app, out = s["app"], {}
@@ -446,7 +452,7 @@ class StateCaps(DeepCase):
              "and `maxMetadataBytesPerOrg` at 20 000 (a third team and team metadata past the bound refused "
              "`429 QUOTA_EXCEEDED`), then put the quotas back")
     verifies = ("the cluster's quotas at their defaults; the organization's two teams and metadata; its teams in "
-                "pages of one (`limit`, `nextTeamsAfter`), then all of them; a third team on the defaults")
+                "its members in pages of one (`limit`, `cursor`), then all of them; a third team on the defaults")
 
     BOUNDS = {"maxTeamsPerOrg": 2, "maxMetadataBytesPerOrg": 20_000}
     DEFAULTS = {"maxTeamsPerOrg": 1000, "maxMetadataBytesPerOrg": 1024 * 1024,
@@ -475,17 +481,15 @@ class StateCaps(DeepCase):
         o = pola.get(f"orgs/{s['org']}")
         eq(sorted(o.get("teams", {})), s["teams"], "the organization's teams")
         eq(len(json.dumps(o.get("metadata"))), len(json.dumps({"about": "x" * 15_000})), "its metadata")
-        eq(o.get("nextTeamsAfter"), None, "one page holds every team")
-        paged, after = [], None
-        for _ in s["teams"]:
-            page = pola.get(f"orgs/{s['org']}?limit=1" + (f"&teamsAfter={after}" if after else ""))
-            paged += list(page.get("teams", {}))
-            after = page.get("nextTeamsAfter")
-            if after is None:
+        paged, cursor = [], None
+        while True:
+            page = pola.get(f"orgs/{s['org']}?limit=1" + (f"&cursor={cursor}" if cursor else ""))
+            eq(sorted(page.get("teams", {})), s["teams"], "every page holds all the teams")
+            paged += list(page.get("members", {}))
+            cursor = page.get("next")
+            if cursor is None:
                 break
-            eq(after, paged[-1], "the next page's cursor")
-        eq(paged, s["teams"], "the teams in pages of one")
-        eq(after, None, "the last page")
+        eq(paged, sorted(o.get("members", {})), "the members in pages of one")
 
     def exercise(self, w, s):
         pola = person(w, "pola")

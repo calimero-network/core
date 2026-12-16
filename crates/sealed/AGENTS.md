@@ -26,6 +26,50 @@ The sealed transport (wire format v2) between clients and the node.
   to NK. Peers only: clients stay on NK, so mero-js is unaffected. Tests:
   `an_identified_session_names_its_caller`,
   `an_identified_handshake_with_another_nodes_key_is_refused`.
+- **Renewal inside the session** (`server::renew`, `session::Sessions::renew`,
+  `client::SealedTransport::renew_in`): a session near its end renews with a
+  fresh NK handshake sent as a sealed request to the inner route `/sealed/renew`
+  (`RENEW_PATH`), body the handshake request body, answered inside the old
+  session with the handshake reply. The new keys come from that handshake alone
+  (new client ephemeral, DH with the node's static key, ephemeral-ephemeral):
+  nothing of the old session's keys goes in.
+  - **Budget**: its own bucket, `RENEWAL_SHARE` (half) of the anonymous handshake
+    rate and burst, so `--sealed-handshakes-per-second` sets both; never the
+    anonymous bucket. The body's version, length and transport key, and the
+    session's eligibility, are checked before anything is spent (all cheap); then
+    one lock claims the session's renewal and charges the bucket, so racing
+    renewals of one session spend one token; only then does the one Diffie-Hellman
+    run (a low-order ephemeral key is refused there). A refusal for want of budget
+    gives the claim back; a handshake that then fails to open does not, so one
+    session cannot drain the bucket or repeat the Diffie-Hellman.
+    A stranger with no live session is refused in the clear before any work.
+  - **Once, and late**: each session renews once (`already_renewed`), only in its
+    last `RENEW_WINDOW` (`renewal_too_early`), and a peer's identified session never
+    (`not_renewable`). A renewal request is an ordinary sealed request: its id is
+    admitted once, so a replay is refused `replayed_request`.
+  - **The old session** is not shortened: it answers until its own end, at most
+    `RENEW_WINDOW` later, as after any handshake. Ending it when the new one is
+    first used would need the node to know which session followed which.
+    Resends that name it are judged as before (`Sessions::gone` keeps its
+    original end).
+  - **Fallback**: refusals travel sealed inside the session, counted in the
+    refusals metric (`SealedMetrics::renewals` counts renewals, not handshakes).
+    A client falls back to `/sealed/handshake` on any refusal, failure or
+    unreadable reply, and a node of an earlier release answers the unknown inner
+    route `404`, so the halves interoperate both ways. A reply lost on the way
+    costs the client a fallback handshake, and the node a session that is never
+    used. A client tries once per session, and not on `unknown_session` or after
+    the session's end.
+  - **Anonymity**: the promise is that the node never learns who you are. The
+    handshake stays NK, so the client proves no identity and has no static key.
+    Linking a renewal to the session it came from is accepted: the node can tell
+    that a renewed session continues the old one, because the renewal arrives
+    inside the old session. It records and logs no link between the two ids: the
+    only trace is the in-memory `renewed` flag on the old session, which dies
+    with it. To the operator outside the TD a renewal is an ordinary
+    `POST /sealed` (its size is the one thing an observer can see, as for any
+    request).
+  Tests: `renewal_tests::*`, `session::tests::a_renewed_session_lives_to_its_own_end`.
 - **Session on the request**: `intercept` puts the session an opened request
   came in on it as a `SealedSession` extension, set last like `PeerKey`, and on
   no plain request; the node keys per-client limits on it (anonymous passkey
@@ -53,6 +97,49 @@ The sealed transport (wire format v2) between clients and the node.
   `HANDSHAKES_PER_SECOND`, burst twice it), merod's
   `--sealed-handshakes-per-second`; the client tries a `busy` handshake again
   up to five times. Test: `a_rush_of_clients_past_the_handshake_rate_all_open_their_sessions`.
+- **Handshake cookie** (`cookie.rs`, `server::SealedTransport::admit_anonymous`,
+  `client::SealedTransport::send_handshake`): once the anonymous bucket is
+  below half its burst (`COOKIE_LOAD_SHARE`), an anonymous handshake with no
+  valid cookie is answered `503 busy` with the header
+  `x-calimero-handshake-cookie` (`HANDSHAKE_COOKIE_HEADER`) and costs the
+  node one HMAC: no token, no Diffie-Hellman. The cookie is `{window}.{hex
+  HMAC-SHA256(node key, label || window || handshake body)}`, a window is 10
+  seconds, and a cookie is good for its window and the next. The client sends
+  the same handshake bytes again at once with the cookie, once; a node below
+  the threshold never asks, so nothing changes there. Behind a load balancer the resend should reach the same node (a sticky route).
+  Else it is answered with a fresh cookie and the usual busy retry.
+  A cookie is bound to its handshake, and spent by a handshake the node admits (so the set holds at
+  most the tokens the bucket gave in the span a cookie lives, `seen_cookies_cap`),
+  not by one refused `busy`. The key is random per process, so a restart voids
+  cookies, and unproven identified handshakes go through the same gate (peers
+  with a proof never do). A header, so an older client reads the reply as the
+  `busy` it was and an older node ignores the cookie: a client that does not
+  answer cookies is refused earlier under load, from half the burst, not at
+  empty. mero-js, mero-swift and mero-kotlin answer it too (mero-py uses this
+  client); the node's CORS layer allows and exposes the header. Residual risk,
+  decided: the cookie proves a round trip, not an address. It is bound to
+  the handshake's bytes and not to a source, so one host can collect cookies
+  for many handshakes in parallel and use each, once, within 10 to 20 seconds.
+  A flooder that does this drains the anonymous bucket at its refill rate from
+  a single address, for about two cheap requests per token (the token and the
+  Diffie-Hellman it buys are the node's cost, not the flooder's), and other
+  clients' new sessions are then refused `busy`. The node sees no client
+  address and proof of work is not asked of clients, so this stays: per-address
+  limits belong at the operator's TLS front. What the cookie does is turn a
+  blind flood (bytes sent without reading answers, what a script does) from
+  draining the bucket into leaving it half full for clients that answer. Tests:
+  `a_flood_of_anonymous_handshakes_leaves_an_honest_client_its_session`,
+  `below_its_load_threshold_a_node_asks_for_no_cookie`,
+  `a_client_answers_a_cookie_at_once`,
+  `an_unproven_identified_handshake_is_asked_for_a_cookie_under_load`,
+  `server::tests::under_load_a_handshake_is_asked_for_a_cookie_and_costs_nothing`,
+  `server::tests::a_cookie_is_bound_to_its_handshake_spent_by_it_and_not_forged`,
+  `server::tests::a_cookie_refused_busy_is_not_remembered`,
+  `server::tests::a_cookie_reply_counts_apart_from_refusals`,
+  `server::tests::a_full_seen_set_refuses_a_new_cookie_until_one_expires`,
+  `server::tests::an_expired_cookie_is_not_admitted_and_a_live_one_is`,
+  `client::cookie_tests::a_handshake_refused_again_after_its_cookie_is_busy`.
+  A cookie reply counts in `SealedMetrics::cookie_replies`, not in `refusals`.
 - **Which session a full table drops** (`session::displaced`): one that never
   carried a request first; then, while sessions younger than
   `ESTABLISHED_AFTER` (5 minutes) fill a quarter of the table (`YOUNG_SHARE`),

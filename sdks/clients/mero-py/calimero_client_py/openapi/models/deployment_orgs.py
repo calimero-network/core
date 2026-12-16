@@ -7,6 +7,7 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from typing import cast
+from typing import cast, Union
 
 if TYPE_CHECKING:
     from ..models.deployment_customer import DeploymentCustomer
@@ -21,12 +22,14 @@ class DeploymentOrgs:
 
     Attributes:
         deployment (str):
-        orgs (list['DeploymentCustomer']):
+        items (list['DeploymentCustomer']):
+        next_ (Union[None, str]):
         outside_orgs (int):
     """
 
     deployment: str
-    orgs: list["DeploymentCustomer"]
+    items: list["DeploymentCustomer"]
+    next_: Union[None, str]
     outside_orgs: int
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -35,10 +38,13 @@ class DeploymentOrgs:
 
         deployment = self.deployment
 
-        orgs = []
-        for orgs_item_data in self.orgs:
-            orgs_item = orgs_item_data.to_dict()
-            orgs.append(orgs_item)
+        items = []
+        for items_item_data in self.items:
+            items_item = items_item_data.to_dict()
+            items.append(items_item)
+
+        next_: Union[None, str]
+        next_ = self.next_
 
         outside_orgs = self.outside_orgs
 
@@ -47,7 +53,8 @@ class DeploymentOrgs:
         field_dict.update(
             {
                 "deployment": deployment,
-                "orgs": orgs,
+                "items": items,
+                "next": next_,
                 "outsideOrgs": outside_orgs,
             }
         )
@@ -61,18 +68,26 @@ class DeploymentOrgs:
         d = dict(src_dict)
         deployment = d.pop("deployment")
 
-        orgs = []
-        _orgs = d.pop("orgs")
-        for orgs_item_data in _orgs:
-            orgs_item = DeploymentCustomer.from_dict(orgs_item_data)
+        items = []
+        _items = d.pop("items")
+        for items_item_data in _items:
+            items_item = DeploymentCustomer.from_dict(items_item_data)
 
-            orgs.append(orgs_item)
+            items.append(items_item)
+
+        def _parse_next_(data: object) -> Union[None, str]:
+            if data is None:
+                return data
+            return cast(Union[None, str], data)
+
+        next_ = _parse_next_(d.pop("next"))
 
         outside_orgs = d.pop("outsideOrgs")
 
         deployment_orgs = cls(
             deployment=deployment,
-            orgs=orgs,
+            items=items,
+            next_=next_,
             outside_orgs=outside_orgs,
         )
 

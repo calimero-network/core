@@ -288,7 +288,7 @@ async fn sign_in_approving(
 }
 
 /// One passkey prompt signs in and approves the host a release declares, in an existing
-/// organization or in one the sign-in makes; a member without MANAGE_APPLICATION gets the
+/// organization or in one the sign-in makes; a member without MANAGE_PACKAGE gets the
 /// session and a refused approval.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn one_sign_in_prompt_approves_the_outbound_host() {
@@ -342,7 +342,7 @@ async fn one_sign_in_prompt_approves_the_outbound_host() {
     assert!(
         s["then"][0]["error"]["message"]
             .as_str()
-            .is_some_and(|m| m.contains("MANAGE_APPLICATION")),
+            .is_some_and(|m| m.contains("MANAGE_PACKAGE")),
         "{s}"
     );
 }
@@ -614,7 +614,10 @@ async fn only_the_operator_enables_a_package_it_manages_in_every_organization() 
         .json(Request::new(Method::GET, "ops/managed-packages"))
         .await
         .unwrap();
-    assert_eq!(listed, managed);
+    assert_eq!(
+        listed,
+        json!({ "items": [{ "package": PACKAGE, "signer": signer }], "next": null })
+    );
 
     // The organization's approval no longer reaches its instance.
     not_approved(&enrich(&alice, &app, "b").await.unwrap_err());

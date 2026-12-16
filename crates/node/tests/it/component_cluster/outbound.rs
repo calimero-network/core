@@ -533,9 +533,24 @@ async fn an_instances_owner_reads_its_outbound_requests_without_values() {
         "{failures}"
     );
 
-    let log = alice.apps().outbound_log(&app).await.map(wire).unwrap();
+    let log = alice
+        .apps()
+        .outbound_log(&app, None, None)
+        .await
+        .map(wire)
+        .unwrap();
     assert_eq!(log["partial"], json!(false), "{log}");
-    let entries = log["entries"].as_array().unwrap();
+    let entries = log["items"].as_array().unwrap();
+    let paged = crate::common::paging::check(|cursor, limit| {
+        let (apps, app) = (alice.apps(), app.clone());
+        async move {
+            apps.outbound_log(&app, cursor.as_deref(), limit)
+                .await
+                .map(wire)
+        }
+    })
+    .await;
+    assert_eq!(&paged, entries, "newest first, page by page");
     assert_eq!(
         entries[0]["failure"],
         json!("notApproved"),
@@ -568,8 +583,13 @@ async fn an_instances_owner_reads_its_outbound_requests_without_values() {
     // An admin of its organization reads it, from another node; made a member, no
     // longer (judged fresh). A member who is no admin is refused; someone who doesn't
     // reach it learns nothing.
-    let theirs = dave.apps().outbound_log(&app).await.map(wire).unwrap();
-    assert_eq!(theirs["entries"], log["entries"], "{theirs}");
+    let theirs = dave
+        .apps()
+        .outbound_log(&app, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(theirs["items"], log["items"], "{theirs}");
     let dave_id = dave.auth().me().await.map(wire).unwrap()["accountId"]
         .as_str()
         .unwrap()
@@ -580,9 +600,9 @@ async fn an_instances_owner_reads_its_outbound_requests_without_values() {
         .await
         .unwrap();
     for who in [&dave, &carol] {
-        let err = who.apps().outbound_log(&app).await.unwrap_err();
+        let err = who.apps().outbound_log(&app, None, None).await.unwrap_err();
         assert_eq!(err.code(), Some("FORBIDDEN"), "{err}");
     }
-    let err = eve.apps().outbound_log(&app).await.unwrap_err();
+    let err = eve.apps().outbound_log(&app, None, None).await.unwrap_err();
     assert_eq!(err.code(), Some("NOT_FOUND"), "{err}");
 }

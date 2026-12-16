@@ -6,8 +6,6 @@ sidebar:
   order: 14
 ---
 
-import { Aside } from '@astrojs/starlight/components';
-
 A Calimero Cloud cluster upgrades by adding nodes on the new release and moving
 each app onto them ([Upgrade the cluster's release](/operate/runbooks/#upgrade-the-clusters-release)),
 so for a while two releases replicate the same apps, and the new nodes take
@@ -16,18 +14,22 @@ keep running, and clients released alongside an earlier node keep calling the
 newer one. This page says what holds across releases, how each surface says
 which version it is, and how a change that cannot keep it is declared.
 
-<Aside type="caution" title="The numbers are proposals">
-  The guarantees below are a proposal for the release owner to confirm. Until
-  then the CI checks enforce them as written; changing a number is a change to
-  this page and to `MIN_DEPRECATION_RELEASES` in `scripts/check-api-compat.py`.
-</Aside>
+## The promise
+
+- The API has no version prefix: there is no `/v1`.
+  It changes only additively between major releases.
+- A deprecated route or field stays for at least 3 releases and at least 90 days, whichever is longer.
+- A hard cutover, which breaks earlier clients, apps or nodes, ships only in a major release once 1.0.0 is promoted.
+- CI enforces each of these (see [What CI enforces](#what-ci-enforces)): a break that is not declared fails a change, and so does a deprecation removed early.
+
+Changing a number is a change to this page, to `MIN_DEPRECATION_RELEASES` and `MIN_DEPRECATION_DAYS` in `scripts/check-api-compat.py`, and to the SDK statements that link here.
 
 ## What has a version
 
 | Surface | Version now | Where it is declared | Who reads it |
 | --- | --- | --- | --- |
 | Node release (`merod`, `meroctl`, the SDK) | `1.0.0`, cut `1.0.0-rc.46` | the release `X.Y.Z` in `[workspace.metadata.workspaces] version` in `Cargo.toml`; each cut is named `X.Y.Z-rc.N` by `release.yml` ([RELEASING.md](https://github.com/calimero-network/core/blob/master/RELEASING.md#how-a-release-is-cut)); `--version` prints the cut as build metadata, `1.0.0+rc.46` | mdma (`release_compat`), the attestation (`--min-release`), a bundle's `minRuntimeVersion` |
-| App world (WIT) | `calimero:app@1.0.8` | `crates/app-wit/wit/calimero-app.wit` | The engine: a component importing `calimero:app/*@1.0.z` with `z` up to the world's links; anything else is refused at install |
+| App world (WIT) | `calimero:app@1.1.0` | `crates/app-wit/wit/calimero-app.wit` | The engine: a component importing `calimero:app/*@1.1.z` with `z` up to the world's links, or `calimero:app/*@1.0.z` up to `1.0.8` except `rebuild`; anything else is refused at install |
 | App ABI | `abiVersion` 1 | the SDK's `ABI_VERSION` (`crates/sdk-macros`), the host's `SUPPORTED_ABI_VERSIONS` (`crates/app-host`) | The host, when it loads a component's ABI |
 | App package (`.mpk`) | manifest `version` `1.0`, `minRuntimeVersion` | the bundle's `manifest.json` (`crates/bundle`) | The node at install: it refuses a package whose `minRuntimeVersion` is above its release |
 | Node API | none in the path | the routes of `crates/node/src/api.rs` and `api/`; deprecations in `crates/node/api-deprecations.toml` | mero-js, calimero-client-py, `meroctl`, app frontends |
@@ -40,38 +42,36 @@ which version it is, and how a change that cannot keep it is declared.
 ## Guarantees
 
 **Apps.** A component built with release `x`'s SDK (its WIT and ABI) installs
-and runs on every later node release with the same WIT minor (`1.0.*` today)
+and runs on every later node release with the same WIT minor (`1.1.*` today), or the earlier 1.0 minor when the changed interface (`rebuild`) is not imported
 and an ABI version the host still supports. A WIT minor bump or a dropped ABI
-version is a hard cutover, deprecated at least **3 releases** before it ships
-(proposal). CI runs the previous release's own app bundle on every PR.
+version is a hard cutover.
+CI runs the previous release's own app bundle on every PR.
 
 **Nodes and data.** A cluster rolls forward in place from the previous release
 (`N-1` to `N`, the two replicating together while apps move). A release reads
 everything every release since the last hard cutover stored: data
 directories, log entries and snapshots keep their readers until a declared
-cutover drops them (proposal; at the least, those of the previous release). A
+cutover drops them (at the least, those of the previous release). A
 node never rolls back across a stored-format change: a store, snapshot or log
 entry from a later release is refused by its version, not misread.
 
-**API.** Between cutovers the API changes additively. A route, or a field of a
-request or an answer, is deprecated for at least **3 releases** (proposal)
-before it is removed; while deprecated, a route answers with the
-[`Deprecation`](https://www.rfc-editor.org/rfc/rfc9745) header (the day it was
-deprecated) and a `Link` to this page (`rel="deprecation"`). A new required
-request field is a removal of the old request.
+**API.** Between major releases the API changes additively, and carries no version in its path.
+A route, or a field of a request or an answer, is deprecated for at least **3 releases and 90 days**, whichever is longer, before it is removed.
+While deprecated, a route answers with the [`Deprecation`](https://www.rfc-editor.org/rfc/rfc9745) header (the day it was deprecated) and a `Link` to this page (`rel="deprecation"`).
+A new required request field is a removal of the old request.
 
 **Peers.** Nodes of releases `N-1` and `N` serve each other through a rollout.
-A peer route (`/internal/*`, `/job/*`) is an API route: removing one takes the
-same 3 releases, or a cutover.
+A peer route (`/internal/*`, `/job/*`) is an API route: removing one takes the same 3 releases and 90 days, or a cutover.
 
 **Clients.** A client release works against the node release it was tested
 with and every later one until the next cutover, as far as the routes and
 fields it uses are concerned (the API guarantee above); a node release keeps
 every route the clients of the previous 3 releases call.
 
-**Hard cutovers** are the exception, never a side effect. A change that breaks
-any of the above is one only once it is declared (below); an undeclared break
-is a bug, and the CI checks below fail it.
+**Hard cutovers** are the exception, never a side effect.
+A change that breaks any of the above is one only once it is declared (below); an undeclared break is a bug, and the CI checks below fail it.
+At the freeze before 1.0.0 is promoted, `compat.yaml` names it as its `baseline`, and a hard cutover then ships only in a major release: a break after the `baseline` moves the major, and `Release records` fails a minor or patch version that carries one.
+Before the freeze there is no baseline, and the release candidates carry the cutovers listed below.
 
 ## What is deprecated or cut over now
 
@@ -92,6 +92,15 @@ These are gone:
   A key stored with that scope (a log entry, snapshot or backup of 1.0.0-rc.45 or earlier) keeps it as a restriction: it calls only the methods it names (none, if it names none) and is refused on every other route, as it was; `POST /auth/apikeys` refuses a body that asks for it (`400 BAD_REQUEST`).
 - Packages: the manifest's `pipelines` field and `pipelines/*.yaml` files (`PipelineRef`, module pinning, `MODULE_IN_USE`) and releases that ship only pipelines; `recipes` are unchanged.
 - Files and SDK: run-scoped files (`FileSeal.scope`), the step cache, step proofs and the node's pipeline receipts, `resultDays` retention, and `calimero_sdk::pipeline`.
+
+**List routes page by cursor.** Every list route takes `?cursor=<opaque>&limit=<1..100>` and answers `{ items, next }`, and the sealed channel refuses in the common error shape `{ status, error, message }` ([Pagination](/operate/api-reference/#pagination), [Errors](/operate/api-reference/#errors)).
+It is a client-visible break declared in `compat.yaml` `breaks` and as `[[cutover]]` entries, with no deprecation window.
+No stored format changes, so a cluster rolls onto it in place.
+A client of an earlier release must change:
+
+- Requests: `after`, `before`, a string `limit` and the `after` time of `GET /auth/activity` are gone.
+- Answers: the list field of each route (`apps`, `sessions`, `activity`, `keys`, `aliases`, `packages`, `deployments`, `invites`, `links`, `runs`, `updates`, `orgs`, `groups` and the others named in the `[[cutover]]` entries) is `items`, beside `next`.
+- Sealed refusals: `{ error: { code, message } }` is `{ status, error, message }`, with the same lowercase code.
 
 **1.0.0-rc.46: a hard cutover from 1.0.0-rc.45.** The jobs stack and the
 removal of the in-node pipeline engine ship together as one cutover
@@ -241,11 +250,12 @@ stored data: a cluster on an earlier release is recreated, not rolled
    `crates/node/api-deprecations.toml`: `route = "METHOD /path"` (as the router
    names it) or `field = "name"`, `since` (the release that first ships the
    deprecation), `date` (the day it merges), `remove_after` (at least 3
-   releases after `since`) and `replacement`. The node then answers the route
+   releases after `since`) and `replacement`.
+   The route or field is removed no sooner than 90 days after `date`, and no sooner than `remove_after`. The node then answers the route
    with `Deprecation: @<date>` and the `Link`.
 2. Say so in the PR (its title lands in the release notes) and in the clients
    that use it.
-3. In the release `remove_after` names or later, remove it; the entry may go
+3. In the release `remove_after` names or later, and at least 90 days after `date`, remove it; the entry may go
    in the same change.
 
 ## Declaring a hard cutover
@@ -260,6 +270,7 @@ A hard cutover is declared in the PR that ships it, before the release:
 3. An API, WIT or ABI removal gets a `[[cutover]]` entry in
    `crates/node/api-deprecations.toml` (`route`, `field`, `wit` or `abi`, with
    `pr` and `why`).
+   Once `compat.yaml` names a `baseline`, an entry also needs `since`, the release that ships it, and allows a removal only when `since` is after the baseline: the entries from before it allow nothing.
 4. A break of the peer protocol or of a stored format without a reader gets a
    line in mdma's `CUTOVERS` (`shared/mdma_common/release_compat.py`) naming the
    first release of the new epoch, so mdma refuses a rollout across it.
@@ -299,11 +310,12 @@ test>`. A shape with no reader is a hard cutover.
 | Check | Where | What fails it |
 | --- | --- | --- |
 | Format markers | the node, at start and at apply | A store, snapshot or app entry of a later format: refused by its version, never misread |
-| `Compatibility` | `ci-checks.yml` (part of the required `Rust` check), `scripts/check-api-compat.py` | A route or JSON field removed without a deprecation past its `remove_after` or a `[[cutover]]`; the WIT changed without a version bump, or a non-additive WIT change without a cutover (going back to the WIT of the release `Cargo.toml` names, which withdraws what no release shipped, passes); an ABI version dropped |
+| `Compatibility` | `ci-checks.yml` (part of the required `Rust` check), `scripts/check-api-compat.py` | A route or JSON field removed without a deprecation past its `remove_after` and 90 days after its `date` (the day of the change being checked), or a `[[cutover]]`; the WIT changed without a version bump, or a non-additive WIT change without a cutover (going back to the WIT of the release `Cargo.toml` names, which withdraws what no release shipped, passes); an ABI version dropped; a route or `.nest(...)` under a version prefix (`/v1/...`) added; a new or edited `[[deprecated]]` entry whose `date` is not within the 7 days up to the change; `compat.yaml`'s `baseline` changed outside a release cut, other than the first setting from `null` (to a final version of the version's major or above), or a release cut that clears it, lowers it or sets a version that is not final; a new `[[cutover]]` whose `since` is not the version it ships in; a `[[cutover]]` entry from before the `baseline` used to allow a removal; a new `[[cutover]]` entry once `compat.yaml` names a `baseline`, on a version that does not move the major |
 | `Rust tests (2/4)`: "Apps of the previous release, on this tree's node" | `ci-checks.yml` (part of `Rust`) | The last published release's `kv-store-test-fixture.mpk` failing to install, run or upgrade to this tree's build on this tree's node (`crates/node/tests/previous-release/kv-store.json`) |
+| `Release records` | `release-records.yml`, `scripts/release/compat.py check` | `compat.yaml` out of step with the tree; once it names a `baseline`, a hard-cutover or client-visible break after it without the major moving, or a major move with no such break |
 | `Release cut compatibility` | `release-cut-compat.yml`, `scripts/release-cut.py check-compat` | A release cut (`chore(release): cut X.Y.Z`) that the previous published release cannot roll onto (a `hard-cutover` in `compat.yaml` since it, or `upgrade_from` not listing it) without `Flag day accepted:` and `Data:` lines in its body; `Data: none carried` once `compat.yaml` names a `baseline` |
 | `Compatibility door` | `pr-description.yml`, `scripts/check-compat-door.py` | `Door: one-way` with neither `Reader:` nor `Hard cutover:` (and `!` in the title); a format version moved with no door stated |
-| `Upgrade path` | `ci-checks.yml` (required through `Rust`), `crates/node/tests/fault/upgrade_path.py` | A cluster started on the release in `.github/upgrade-from`, written to, rolled onto this tree's `merod` as mdma rolls a Cloud cluster, then read back: anything lost fails it; a `hard-cutover:` line there reports the cutover instead of running |
+| `Upgrade path` | `ci-checks.yml` (required through `Rust`), `crates/node/tests/fault/upgrade_path.py` | A final release 1.0.0 or later published with `baseline` still null or from an earlier major, or a failed lookup of the newest tag: a warning, and an error on the change that cuts a release; a cluster started on the release in `.github/upgrade-from`, written to, rolled onto this tree's `merod` as mdma rolls a Cloud cluster, then read back: anything lost fails it, on any PR; a pin behind the newest published tag warns on an ordinary PR and fails the change that cuts a release (pull request or merge-queue entry); a `hard-cutover:` line there reports the cutover instead of running before 1.0.0 is promoted, and fails once `compat.yaml` names a `baseline` unless the line moves the major, and, once the cut that carries the cutover is published, warns on an ordinary PR and fails the change that cuts a release until a version is put back |
 | `clients against merod` | `e2e.yml` | mero-js's or calimero-client-py's tests failing against this tree's `merod` |
 
 Scenarios and the process suite run one build on fresh state, so they test

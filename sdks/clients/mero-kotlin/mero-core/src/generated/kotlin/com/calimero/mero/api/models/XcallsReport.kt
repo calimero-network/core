@@ -30,10 +30,11 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /apps/{app}/xcalls`: messages waiting, and those never delivered.
+ * `GET /apps/{app}/xcalls`: messages waiting, and a page of those never delivered, oldest first.
  *
  * @param pending 
- * @param deadLetters 
+ * @param items 
+ * @param next 
  */
 @Serializable
 
@@ -42,8 +43,11 @@ data class XcallsReport (
     @SerialName(value = "pending")
     val pending: kotlin.Long,
 
-    @SerialName(value = "deadLetters")
-    val deadLetters: kotlin.collections.List<DeadLetter>
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<DeadLetter>,
+
+    @SerialName(value = "next")
+    val next: kotlin.String?
 
 ) {
 

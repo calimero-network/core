@@ -333,7 +333,7 @@ A developer's own site (their domain, a hosting preview) is not an origin the
 node serves, so on its own it could not run a passkey ceremony against the
 cluster. A package's **manager** registers it (`/package-origins/{package}`):
 where the package's signing key is bound to a publisher organization, that
-organization's org-wide `MANAGE_APPLICATION` holders; otherwise the account
+organization's org-wide `MANAGE_PACKAGE` holders; otherwise the account
 that installed the package's first release. Never the operator, an API key or
 a package-bound session.
 
@@ -419,7 +419,7 @@ package and 64 per cluster; adding one needs every node on this release
 at `GET /ops/served-origins`. A custom
 domain's sessions are only as safe as its DNS: whoever controls the name can
 serve their own page there and use its passkeys for that package
-([custom domains](/protocol/applications/#custom-domains)).
+([custom domains](/protocol/packages/#custom-domains)).
 
 Registering an origin proves nothing about controlling it: a manager who
 registers another developer's origin denies them its use on this cluster, but
@@ -667,12 +667,12 @@ Code: `origins.rs`, `api/origins.rs`.
 
 #### Served origins
 
-The design is [custom domains](/protocol/applications/#custom-domains).
+The design is [custom domains](/protocol/packages/#custom-domains).
 
 - `PackageOrigin::served` and `AddPackageOrigin::served` are left out when false; `origins::add_args` builds the consent for both the API and `authorize`.
 - `app_host::layer` serves the site when `served_origin_of` names a served origin (`Node::served_site`, after `app_host_site`); `app_origin_package` stays apps-domain only.
 - `served_fits` refuses a port, a node without `--apps-domain` (`NOT_SERVING`), a name under the apps domain or the cluster's rp-id, a node's API host, and a held origin with the other `served`.
 - Limits `MAX_SERVED_ORIGINS_PER_PACKAGE` and `MAX_SERVED_ORIGINS` (the certificate metadata budget).
 - `require_upgraded_nodes` runs before the consent, so no older node drops the flag.
-- `GET /ops/served-origins` lists `{ origin, host, label, addedAt }` without package names, for mdma's certificates and routes.
+- `GET /ops/served-origins` lists `{ origin, host, label, addedAt }` as `items` (with `next`), without package names, for mdma's certificates and routes.
 - merod terminates no TLS: Traefik in the TD does, with certificates mdma delivers.

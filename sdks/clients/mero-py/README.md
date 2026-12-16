@@ -31,6 +31,8 @@ name.
 
 > **Before committing, titling a pull request, or releasing**, read core's [RELEASING.md](../../../RELEASING.md) and [AGENTS.md](AGENTS.md): this SDK releases only with core.
 
+Works with the Calimero node release it ships with and every later one until the next major release; the single source for that promise is [Compatibility and versioning](https://calimero-network.github.io/core/operate/compatibility/).
+
 ## Documentation
 
 Full documentation is published at

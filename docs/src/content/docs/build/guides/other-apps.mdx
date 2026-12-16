@@ -35,7 +35,8 @@ calendar = { package = "com.example.calendar", range = "^2", mode = "attach", me
 - `mode = "create"`: each instance of your app gets its own, made with it.
 - `mode = "attach"`: the owner points the reference at an app they already run.
 - `methods`: what your app calls there **as the person** it serves, once they allow
-  it ([step 5](#5-act-as-the-person)). Leave it out to call only as your app.
+  it ([step 5](#5-act-as-the-person)); until they do, a run serving them is refused
+  the call (`DELEGATION_REQUIRED`). Leave a method out to call it as your app.
 
 <UnitModel />
 
@@ -164,7 +165,7 @@ other app keeps what the call did. Make the call last, or make the other app's m
 safe to have run. A view reads the other app's latest committed state.
 
 The member must admit your app, like any app called by another
-([Cross-app calls](/build/guides/cross-context/#1-admit-the-caller)).
+([Cross-app calls](/build/guides/cross-instance/#1-admit-the-caller)).
 
 ### Serve the instance that created you
 
@@ -256,8 +257,10 @@ pub fn create_event(&mut self, event: Event) -> app::Result<()> {
 ```
 
 A grant covers only the listed methods, and only while the person still reaches
-both apps. Anything else runs as your app: another method, a timer, an action, or a
-call your app received from another app. A method that needs the person's passkey
+both apps. Without it, a listed method is refused with `XcallFailed` carrying
+`error: "DELEGATION_REQUIRED"` and `details.target` and `details.method`; it never
+runs as your app instead. Anything not listed runs as your app: another method, a
+timer, an action, or a call your app received from another app. A method that needs the person's passkey
 confirmation is refused, so a plugin never confirms for them. The person takes the
 grant back with `DELETE /apps/{app}/delegations/{target}`, and
 `GET /apps/{app}/delegations` lists what they allowed. The protocol is in
@@ -274,7 +277,7 @@ A target your app only learns at run time (an id a caller passes, not a referenc
 no vendored ABI. Call it with the raw calls the client is built on, `env::xcall_call`
 and `env::xcall_view` (futures, as the client's) and `env::xcall`, with the method's
 name and its arguments as JSON
-([Cross-app calls](/build/guides/cross-context/)):
+([Cross-app calls](/build/guides/cross-instance/)):
 
 ```rust
 let version: String = env::xcall_call(&app_id, "set", &json!({ "key": key, "value": value })).await?;

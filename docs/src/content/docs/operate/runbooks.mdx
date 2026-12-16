@@ -44,7 +44,7 @@ learner of the system group once it is registered.
    group's learners and in `nodes`.
 
 4. New apps may now be placed on it (spread across zones, least-loaded first
-   within that; see [placement](/protocol/context-lifecycle/#create)), and you
+   within that; see [placement](/protocol/instance-lifecycle/#create)), and you
    can move existing ones onto it.
 
 </Steps>
@@ -332,7 +332,7 @@ meroctl --operator-key-file operator.key ops backup-key --public-key <publicKey>
 meroctl ops backup-key          # { holder: "operator", key: { publicKey, setAt, setBy }, apps }
 ```
 
-Where owners upgrade apps, each organization's org-wide `MANAGE_APPLICATION`
+Where owners upgrade apps, each organization's org-wide `MANAGE_PACKAGE`
 holders set their own with a passkey (`POST /orgs/{org}/backup-key`, `412`
 first). Until a holder's key is set, nothing is written for its apps, and
 every node logs `apps whose holder set no backup key are not on the recovery
@@ -635,7 +635,7 @@ app's data moves only to nodes on a release approved for it.
 Who upgrades depends on `--app-upgrades`.
 
 - **Owner (default).** The app's owner, or for an org app anyone holding
-  `MANAGE_APPLICATION` there (the org owner, an admin, a team lead, or a member
+  `MANAGE_PACKAGE` there (the org owner, an admin, a team lead, or a member
   granted it), approves each upgrade with their own passkey: `POST /apps/{app}/upgrade { version }`, or an
   organization-wide run `POST /orgs/{org}/upgrade { package, version, team?,
   cascade? }` approved once. Development clusters: `meroctl instance update`,

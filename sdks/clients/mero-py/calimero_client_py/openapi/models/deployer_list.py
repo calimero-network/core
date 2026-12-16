@@ -22,19 +22,21 @@ T = TypeVar("T", bound="DeployerList")
 
 @_attrs_define
 class DeployerList:
-    """`GET /deployers`: the cluster's deployment rules, its owner and every grant.
+    """`GET /deployers`: the cluster's deployment rules, its owner and a page of its grants.
 
     Attributes:
         deployments (DeployerListDeployments):
         deployers (DeployerListDeployers):
         owner (Union['DeployerType0', 'DeployerType1', None]):
-        grants (list['DeployerGrantView']):
+        items (list['DeployerGrantView']):
+        next_ (Union[None, str]):
     """
 
     deployments: DeployerListDeployments
     deployers: DeployerListDeployers
     owner: Union["DeployerType0", "DeployerType1", None]
-    grants: list["DeployerGrantView"]
+    items: list["DeployerGrantView"]
+    next_: Union[None, str]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -54,10 +56,13 @@ class DeployerList:
         else:
             owner = self.owner
 
-        grants = []
-        for grants_item_data in self.grants:
-            grants_item = grants_item_data.to_dict()
-            grants.append(grants_item)
+        items = []
+        for items_item_data in self.items:
+            items_item = items_item_data.to_dict()
+            items.append(items_item)
+
+        next_: Union[None, str]
+        next_ = self.next_
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -66,7 +71,8 @@ class DeployerList:
                 "deployments": deployments,
                 "deployers": deployers,
                 "owner": owner,
-                "grants": grants,
+                "items": items,
+                "next": next_,
             }
         )
 
@@ -106,18 +112,26 @@ class DeployerList:
 
         owner = _parse_owner(d.pop("owner"))
 
-        grants = []
-        _grants = d.pop("grants")
-        for grants_item_data in _grants:
-            grants_item = DeployerGrantView.from_dict(grants_item_data)
+        items = []
+        _items = d.pop("items")
+        for items_item_data in _items:
+            items_item = DeployerGrantView.from_dict(items_item_data)
 
-            grants.append(grants_item)
+            items.append(items_item)
+
+        def _parse_next_(data: object) -> Union[None, str]:
+            if data is None:
+                return data
+            return cast(Union[None, str], data)
+
+        next_ = _parse_next_(d.pop("next"))
 
         deployer_list = cls(
             deployments=deployments,
             deployers=deployers,
             owner=owner,
-            grants=grants,
+            items=items,
+            next_=next_,
         )
 
         deployer_list.additional_properties = d

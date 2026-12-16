@@ -35,7 +35,7 @@ data class DeadLetter(
 data class AppXcalls(
     /** Messages waiting in the outbox. */
     val pending: Long = 0,
-    val deadLetters: List<DeadLetter> = emptyList(),
+    val items: List<DeadLetter> = emptyList(),
 )
 
 /**
@@ -133,7 +133,7 @@ data class DeployersInfo(
     /** Who grants deployers: the operator (its key) or the cluster's owner (with a passkey). */
     val deployers: DeployersRule? = null,
     val owner: Deployer? = null,
-    val grants: List<DeployerGrant> = emptyList(),
+    val items: List<DeployerGrant> = emptyList(),
 )
 
 /** What `grantDeployer` answers. */
@@ -222,7 +222,7 @@ data class DeploymentOrg(
 @Serializable
 data class DeploymentOrgs(
     val deployment: String,
-    val orgs: List<DeploymentOrg> = emptyList(),
+    val items: List<DeploymentOrg> = emptyList(),
     /** Instances outside any organization, counted only. */
     val outsideOrgs: Long = 0,
 )

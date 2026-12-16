@@ -166,7 +166,7 @@ public final class FakeCloudNode: @unchecked Sendable {
     static func refusal(_ status: Int, _ code: String) -> MockURLProtocol.Stub {
         .init(
             status: status, headers: ["Content-Type": "application/json"],
-            body: Data(#"{"error":{"code":"\#(code)","message":"\#(code)"}}"#.utf8))
+            body: Data(#"{"status":\#(status),"error":"\#(code)","message":"\#(code)"}"#.utf8))
     }
 
     private func attest(_ request: URLRequest) -> MockURLProtocol.Stub {

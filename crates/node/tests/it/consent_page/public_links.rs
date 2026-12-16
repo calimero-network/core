@@ -149,10 +149,10 @@ async fn an_apps_frontend_makes_and_revokes_a_public_link_on_the_page() {
     let (code, again) = page.post("approve", json!({})).await;
     assert_eq!(code, 409, "{again}");
     let listed = get_until(&alice, &format!("apps/{app}/public-links"), |l| {
-        l["links"].as_array().is_some_and(|l| !l.is_empty())
+        l["items"].as_array().is_some_and(|l| !l.is_empty())
     })
     .await;
-    assert_eq!(listed["links"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1, "{listed}");
 
     // Revoked the same way; a key the instance does not hold gets no page.
     assert_eq!(
@@ -178,7 +178,7 @@ async fn an_apps_frontend_makes_and_revokes_a_public_link_on_the_page() {
     assert!(model["points"][0].to_string().contains("Survey"), "{model}");
     assert_eq!(result["outcome"]["link"], json!(link), "{result}");
     let _ = get_until(&alice, &format!("apps/{app}/public-links"), |l| {
-        l["links"].as_array().is_some_and(Vec::is_empty)
+        l["items"].as_array().is_some_and(Vec::is_empty)
     })
     .await;
 }
@@ -311,9 +311,14 @@ async fn members_who_may_not_make_links_get_no_page_and_no_link() {
     // Refused before any passkey is asked for.
     let (code, done) = page.post("approve", json!({})).await;
     assert_eq!(code, 403, "{done}");
-    let listed = alice.apps().public_link_list(&app).await.map(wire).unwrap();
+    let listed = alice
+        .apps()
+        .public_link_list(&app, None, None)
+        .await
+        .map(wire)
+        .unwrap();
     assert_eq!(
-        listed["links"].as_array().map(Vec::len),
+        listed["items"].as_array().map(Vec::len),
         Some(1),
         "only alice's link: {listed}"
     );

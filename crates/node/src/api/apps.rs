@@ -999,6 +999,7 @@ pub async fn app_ready(node: &Node, app_id: &str) -> Option<Result<(), Value>> {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct AppListQuery {
     /// Only instances of this package (any version).
     #[serde(default)]
@@ -1006,6 +1007,10 @@ pub(super) struct AppListQuery {
     /// Only instances running this bundle.
     #[serde(default)]
     bundle: Option<String>,
+    #[serde(default)]
+    cursor: Option<String>,
+    #[serde(default)]
+    limit: Option<String>,
 }
 
 async fn app_list(
@@ -1013,6 +1018,11 @@ async fn app_list(
     headers: HeaderMap,
     Query(q): Query<AppListQuery>,
 ) -> ApiResult<Json<AppList>> {
+    let page = PageQuery {
+        cursor: q.cursor.clone(),
+        limit: q.limit.clone(),
+    };
+    let (limit, after) = (page.limit()?, page.after()?);
     let p = principal(&node, &headers).await?;
     let account = p
         .as_ref()
@@ -1065,7 +1075,8 @@ async fn app_list(
             })
             .collect()
     });
-    Ok(Json(AppList { apps }))
+    let (items, next) = crate::report::page_of(apps, after.as_deref(), limit, |a| a.app_id.clone());
+    Ok(Json(AppList { items, next }))
 }
 
 /// Delete an app instance: its owner, or an admin of its organization. An instance whose
@@ -1316,7 +1327,9 @@ async fn app_invite_list(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(app_id): Path<String>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult {
+    let (limit, after) = (q.limit()?, q.after()?);
     let app_id = node.canonical_app_id(&app_id);
     let p = signed_in(&node, &headers).await?;
     let actor = p.account()?;
@@ -1347,7 +1360,9 @@ async fn app_invite_list(
                 scope: i.scope.clone(),
             })
             .collect();
-        Ok(Json(json!(AppInviteList { invites })))
+        let (items, next) =
+            crate::report::page_of(invites, after.as_deref(), limit, |i| i.invite_key.clone());
+        Ok(Json(json!(AppInviteList { items, next })))
     })
 }
 
@@ -1610,23 +1625,40 @@ async fn app_move(
     let (baked_app, source) = (Some(Box::new(app.clone())), source.map(Box::new));
     // Root's accounting the target judges the move's quotas by.
     let payer = Some(node.sys(|s| {
-        let payer_of = |id: &str| s.apps.records.get(id).map(crate::usage::payer);
-        let from = payer_of(&app_id);
+        // The scopes the move can enter: the target's payer pool, and its share of one.
+        let moved = crate::types::AppRecord {
+            org: body.to_org.clone(),
+            ..app.clone()
+        };
+        let to_payer = s.quota_payer(&moved);
+        let to_key = s
+            .customer_of(&moved)
+            .map(|c| calimero_control_plane::usage::share_key(&to_payer, &c));
+        let in_scope = |keys: &[String]| {
+            keys.iter()
+                .any(|k| *k == to_payer || Some(k) == to_key.as_ref())
+        };
+        let keys_of = |id: &str| {
+            s.apps
+                .records
+                .get(id)
+                .map(|a| s.share_keys(a))
+                .unwrap_or_default()
+        };
+        let from = s.quota_payer(&app);
         Box::new(crate::system::MovePayer {
             app_file_bytes: s
                 .apps
                 .app_file_bytes
                 .iter()
-                .filter(|(id, _)| {
-                    **id == app_id || payer_of(id).as_deref() == Some(body.to_org.as_str())
-                })
+                .filter(|(id, _)| **id == app_id || in_scope(&keys_of(id)))
                 .map(|(id, n)| (id.clone(), *n))
                 .collect(),
             payer_file_bytes: s
                 .apps
                 .payer_file_bytes
                 .iter()
-                .filter(|(p, _)| **p == body.to_org || from.as_deref() == Some(p.as_str()))
+                .filter(|(p, _)| **p == to_payer || Some(*p) == to_key.as_ref() || **p == from)
                 .map(|(p, n)| (p.clone(), *n))
                 .collect(),
             compute: s
@@ -1634,7 +1666,7 @@ async fn app_move(
                 .runs
                 .iter()
                 .filter(|(id, slots)| {
-                    **id == app_id || slots.values().any(|slot| slot.payer == body.to_org)
+                    **id == app_id || slots.values().any(|slot| slot.payer == to_payer)
                 })
                 .map(|(id, slots)| (id.clone(), slots.clone()))
                 .collect(),
@@ -1703,7 +1735,9 @@ async fn app_xcalls(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(app_id): Path<String>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult {
+    let (limit, after) = (q.limit()?, q.after()?);
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, "*", false).await?;
@@ -1715,7 +1749,10 @@ async fn app_xcalls(
     if app.executor != crate::types::Executor::Component {
         return Err(ApiError::unsupported_engine());
     }
-    Ok(Json(node.app_xcalls(&app).await?))
+    let replica: crate::component::ReplicaXcalls =
+        serde_json::from_value(node.app_xcalls(&app).await?)
+            .map_err(|_| ApiError::unavailable("no replica answered"))?;
+    Ok(Json(json!(replica.page(after.as_deref(), limit))))
 }
 
 /// What the app's storage holds: keys, bytes, the bytes of its files, and when it last
@@ -1842,7 +1879,9 @@ async fn app_outbound_log(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(app_id): Path<String>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult {
+    let (limit, after) = (q.limit()?, q.after()?);
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, "*", false).await?;
@@ -1853,14 +1892,15 @@ async fn app_outbound_log(
         ));
     }
     Ok(Json(
-        serde_json::to_value(node.outbound_log(&app).await).unwrap_or_default(),
+        serde_json::to_value(node.outbound_log(&app, after.as_deref(), limit).await)
+            .unwrap_or_default(),
     ))
 }
 
 /// This area's routes, merged into [`super::router`].
 /// The methods of `target` that the release `source` runs lists for its package in its
 /// signed `uses` (`BundleUse::methods`): what a person is asked to let it call as them.
-async fn delegable_methods(
+pub(crate) async fn delegable_methods(
     node: &Node,
     source: &crate::types::AppRecord,
     target: &crate::types::AppRecord,
@@ -1875,8 +1915,11 @@ async fn delegable_methods(
         from.at.service.as_deref(),
     )
     .await?;
-    let uses: BTreeMap<String, calimero_bundle::BundleUse> =
-        serde_json::from_value(card["uses"].clone()).unwrap_or_default();
+    let uses: BTreeMap<String, calimero_bundle::BundleUse> = match card.get("uses") {
+        None | Some(Value::Null) => BTreeMap::new(),
+        Some(uses) => serde_json::from_value(uses.clone())
+            .map_err(|_| ApiError::internal("the release's uses are not readable"))?,
+    };
     let mut methods: Vec<String> = uses
         .into_values()
         .filter(|u| u.package == to.at.package)
@@ -2024,12 +2067,14 @@ async fn app_undelegate(
     Ok(Json(json!({})))
 }
 
-/// What the caller lets `source` do as them: `{ source, delegations: { target: [method] } }`.
+/// What the caller lets `source` do as them: `{ source, items: [{ target, methods }], next }`.
 async fn app_delegations(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(source_id): Path<String>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult {
+    let (limit, after) = (q.limit()?, q.after()?);
     let source_id = node.canonical_app_id(&source_id);
     let p = signed_in(&node, &headers).await?;
     let account = p.account()?;
@@ -2046,9 +2091,15 @@ async fn app_delegations(
             .cloned()
             .unwrap_or_default()
     });
+    let (page, next) = crate::report::page_of(granted, after.as_deref(), limit, |(t, _)| t.clone());
+    let items = page
+        .into_iter()
+        .map(|(target, methods)| DelegationRow { target, methods })
+        .collect();
     Ok(Json(json!(Delegations {
         source: source_id,
-        delegations: granted,
+        items,
+        next,
     })))
 }
 
@@ -2360,7 +2411,9 @@ async fn app_links(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(app_id): Path<String>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult {
+    let (limit, after) = (q.limit()?, q.after()?);
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let _p = gate(&node, &headers, &app, "*", false).await?;
@@ -2380,9 +2433,12 @@ async fn app_links(
             rows.push(link_row(&node, name, None, linked(name)));
         }
     }
+    rows.sort_by(|a, b| a.name.cmp(&b.name));
+    let (items, next) = crate::report::page_of(rows, after.as_deref(), limit, |r| r.name.clone());
     Ok(Json(json!(AppLinkList {
         app: app_id,
-        links: rows,
+        items,
+        next,
     })))
 }
 
@@ -2559,23 +2615,29 @@ async fn app_origins(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(app): Path<String>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<AppOriginList>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     let app = node.canonical_app_id(&app);
     let account = holder(&node, &headers).await?.account()?;
     manages_instance(&node, &account, &app).await?;
-    let origins = node.sys(|s| {
+    let mut origins: Vec<crate::origins::OriginView> = node.sys(|s| {
         s.origins_of_app(&app)
             .map(|(origin, o)| crate::origins::origin_json(origin, o))
             .collect()
     });
-    Ok(Json(AppOriginList { app, origins }))
+    origins.sort_by(|a, b| a.origin.cmp(&b.origin));
+    let (items, next) =
+        crate::report::page_of(origins, after.as_deref(), limit, |o| o.origin.clone());
+    Ok(Json(AppOriginList { app, items, next }))
 }
 
 /// `GET /apps/{app}/origins`: the origins registered for an instance.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct AppOriginList {
     app: String,
-    origins: Vec<crate::origins::OriginView>,
+    items: Vec<crate::origins::OriginView>,
+    next: Option<String>,
 }
 
 /// Register an origin for app instance `app`, with a manager's passkey assertion over
@@ -2593,14 +2655,17 @@ async fn app_origin_add(
     let origin = body.origin;
     let rp_id = super::origins::registrable(&node, &origin, body.rp_id.as_deref())?;
     manages_instance(&node, &account, &app).await?;
-    node.sys(|s| {
+    let org = node
+        .sys(|s| s.apps.records.get(&app).map(|r| r.org.clone()))
+        .ok_or_else(|| ApiError::not_found("no such app"))?;
+    let new = node.sys(|s| {
         match s.packages.package_origins.get(&origin) {
             Some(o) if o.app.as_deref() != Some(app.as_str()) => {
                 return Err(super::origins::taken(
                     "another package or app registered that origin",
                 ))
             }
-            Some(_) => return Ok(()),
+            Some(_) => return Ok(false),
             None => {}
         }
         if s.origins_of_app(&app).count() >= crate::origins::MAX_ORIGINS_PER_APP {
@@ -2634,8 +2699,11 @@ async fn app_origin_add(
                 "this cluster holds as many origins as it takes",
             ));
         }
-        Ok(())
+        Ok(true)
     })?;
+    if new {
+        super::origins::proven(&node, &origin, &format!("org:{org}")).await?;
+    }
     // Before the passkey step-up: a node that could not apply it refuses it anyway.
     let consent = consent(
         &node,
@@ -2783,7 +2851,8 @@ pub(crate) struct AppCreated {
 /// `GET /apps`: the instances the caller reaches.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct AppList {
-    apps: Vec<AppEntry>,
+    items: Vec<AppEntry>,
+    next: Option<String>,
 }
 
 /// An instance as `GET /apps` lists it: the release it runs (`null` for none known) and the
@@ -2819,7 +2888,8 @@ pub(super) struct AppInviteMade {
 /// `GET /apps/{app}/invites`: the instance's invites.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct AppInviteList {
-    invites: Vec<AppInviteView>,
+    items: Vec<AppInviteView>,
+    next: Option<String>,
 }
 
 /// An instance invite: its key, uses left, expiry, maker and the grant scope it carries.
@@ -2892,7 +2962,15 @@ pub(super) struct DelegationMade {
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Delegations {
     source: String,
-    delegations: BTreeMap<String, Vec<String>>,
+    items: Vec<DelegationRow>,
+    next: Option<String>,
+}
+
+/// One target of [`Delegations`] and the methods the caller let the source call on it.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct DelegationRow {
+    target: String,
+    methods: Vec<String>,
 }
 
 /// `GET /apps/{app}/secrets`: each secret the release declares, by name.
@@ -2948,7 +3026,8 @@ pub(super) struct SecretCleared {
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct AppLinkList {
     app: String,
-    links: Vec<LinkRow>,
+    items: Vec<LinkRow>,
+    next: Option<String>,
 }
 
 /// One link of an instance: the reference (`null` fields for one its release no longer names),

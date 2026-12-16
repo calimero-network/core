@@ -9,18 +9,32 @@ from ... import errors
 
 from ...models.error import Error
 from ...models.operator_secret_usage import OperatorSecretUsage
+from ...types import UNSET, Unset
 from typing import cast
+from typing import Union
 
 
 def _get_kwargs(
     name: str,
+    *,
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> dict[str, Any]:
+
+    params: dict[str, Any] = {}
+
+    params["cursor"] = cursor
+
+    params["limit"] = limit
+
+    params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
     _kwargs: dict[str, Any] = {
         "method": "get",
         "url": "/ops/secrets/{name}/usage".format(
             name=name,
         ),
+        "params": params,
     }
 
     return _kwargs
@@ -75,6 +89,8 @@ def sync_detailed(
     name: str,
     *,
     client: AuthenticatedClient,
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> Response[Union[Error, OperatorSecretUsage]]:
     """What each grantee spent with an operator's secret this month
 
@@ -86,6 +102,8 @@ def sync_detailed(
 
     Args:
         name (str):
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -97,6 +115,8 @@ def sync_detailed(
 
     kwargs = _get_kwargs(
         name=name,
+        cursor=cursor,
+        limit=limit,
     )
 
     response = client.get_httpx_client().request(
@@ -110,6 +130,8 @@ def sync(
     name: str,
     *,
     client: AuthenticatedClient,
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> Optional[Union[Error, OperatorSecretUsage]]:
     """What each grantee spent with an operator's secret this month
 
@@ -121,6 +143,8 @@ def sync(
 
     Args:
         name (str):
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -133,6 +157,8 @@ def sync(
     return sync_detailed(
         name=name,
         client=client,
+        cursor=cursor,
+        limit=limit,
     ).parsed
 
 
@@ -140,6 +166,8 @@ async def asyncio_detailed(
     name: str,
     *,
     client: AuthenticatedClient,
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> Response[Union[Error, OperatorSecretUsage]]:
     """What each grantee spent with an operator's secret this month
 
@@ -151,6 +179,8 @@ async def asyncio_detailed(
 
     Args:
         name (str):
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -162,6 +192,8 @@ async def asyncio_detailed(
 
     kwargs = _get_kwargs(
         name=name,
+        cursor=cursor,
+        limit=limit,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -173,6 +205,8 @@ async def asyncio(
     name: str,
     *,
     client: AuthenticatedClient,
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> Optional[Union[Error, OperatorSecretUsage]]:
     """What each grantee spent with an operator's secret this month
 
@@ -184,6 +218,8 @@ async def asyncio(
 
     Args:
         name (str):
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -197,5 +233,7 @@ async def asyncio(
         await asyncio_detailed(
             name=name,
             client=client,
+            cursor=cursor,
+            limit=limit,
         )
     ).parsed

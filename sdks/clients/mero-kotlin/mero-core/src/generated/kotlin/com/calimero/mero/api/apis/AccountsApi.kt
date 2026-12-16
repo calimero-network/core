@@ -90,8 +90,8 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /auth/apps
      * The account&#39;s own apps
-     * The apps the account owns, in any organization (a package-bound session: its package&#39;s), with its only organization&#39;s &#x60;approvedReleases&#x60;: each app&#39;s release, the newer releases it may upgrade to, its last upgrade, its replicas&#39; releases and &#x60;lastWriteAt&#x60;.  **Who:** signed in (a session or an API key).
-     * @param after  (optional)
+     * The apps the account owns, in any organization (a package-bound session: its package&#39;s), with its only organization&#39;s &#x60;approvedReleases&#x60;: each app&#39;s release, the newer releases it may upgrade to, its last upgrade, its replicas&#39; releases and &#x60;lastWriteAt&#x60;. On a node without a copy of an organization the listing can trail a membership change by the mirror&#39;s lag, and an owner or admin of an organization is judged from root&#39;s mirror on every node.  **Who:** signed in (a session or an API key).
+     * @param cursor  (optional)
      * @param limit  (optional)
      * @return AppsReport
      * @throws IllegalStateException If the request is not correctly configured
@@ -102,8 +102,8 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun accountApps(after: kotlin.String? = null, limit: kotlin.Long? = null) : AppsReport = withContext(Dispatchers.IO) {
-        val localVarResponse = accountAppsWithHttpInfo(after = after, limit = limit)
+    suspend fun accountApps(cursor: kotlin.String? = null, limit: kotlin.Long? = null) : AppsReport = withContext(Dispatchers.IO) {
+        val localVarResponse = accountAppsWithHttpInfo(cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as AppsReport
@@ -123,8 +123,8 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /auth/apps
      * The account&#39;s own apps
-     * The apps the account owns, in any organization (a package-bound session: its package&#39;s), with its only organization&#39;s &#x60;approvedReleases&#x60;: each app&#39;s release, the newer releases it may upgrade to, its last upgrade, its replicas&#39; releases and &#x60;lastWriteAt&#x60;.  **Who:** signed in (a session or an API key).
-     * @param after  (optional)
+     * The apps the account owns, in any organization (a package-bound session: its package&#39;s), with its only organization&#39;s &#x60;approvedReleases&#x60;: each app&#39;s release, the newer releases it may upgrade to, its last upgrade, its replicas&#39; releases and &#x60;lastWriteAt&#x60;. On a node without a copy of an organization the listing can trail a membership change by the mirror&#39;s lag, and an owner or admin of an organization is judged from root&#39;s mirror on every node.  **Who:** signed in (a session or an API key).
+     * @param cursor  (optional)
      * @param limit  (optional)
      * @return ApiResponse<AppsReport?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -132,8 +132,8 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun accountAppsWithHttpInfo(after: kotlin.String?, limit: kotlin.Long?) : ApiResponse<AppsReport?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = accountAppsRequestConfig(after = after, limit = limit)
+    suspend fun accountAppsWithHttpInfo(cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<AppsReport?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = accountAppsRequestConfig(cursor = cursor, limit = limit)
 
         return@withContext request<Unit, AppsReport>(
             localVariableConfig
@@ -143,16 +143,16 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * To obtain the request config of the operation accountApps
      *
-     * @param after  (optional)
+     * @param cursor  (optional)
      * @param limit  (optional)
      * @return RequestConfig
      */
-    fun accountAppsRequestConfig(after: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
+    fun accountAppsRequestConfig(cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
         val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
             .apply {
-                if (after != null) {
-                    put("after", listOf(after.toString()))
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
                 }
                 if (limit != null) {
                     put("limit", listOf(limit.toString()))
@@ -544,8 +544,9 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /auth/activity
      * What the account&#39;s passkeys did
-     * Newest first, the last 100: sign-ins (&#x60;app&#x60;, &#x60;origin&#x60;) and approvals (&#x60;method&#x60;, &#x60;subject&#x60;); &#x60;after&#x60; keeps the entries after that Unix second.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
-     * @param after  (optional)
+     * Newest first, the last 100: sign-ins (&#x60;app&#x60;, &#x60;origin&#x60;) and approvals (&#x60;method&#x60;, &#x60;subject&#x60;); &#x60;next&#x60; is the &#x60;cursor&#x60; of the next page.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ActivityList
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -555,8 +556,8 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun activityList(after: kotlin.Long? = null) : ActivityList = withContext(Dispatchers.IO) {
-        val localVarResponse = activityListWithHttpInfo(after = after)
+    suspend fun activityList(cursor: kotlin.String? = null, limit: kotlin.Long? = null) : ActivityList = withContext(Dispatchers.IO) {
+        val localVarResponse = activityListWithHttpInfo(cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as ActivityList
@@ -576,16 +577,17 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /auth/activity
      * What the account&#39;s passkeys did
-     * Newest first, the last 100: sign-ins (&#x60;app&#x60;, &#x60;origin&#x60;) and approvals (&#x60;method&#x60;, &#x60;subject&#x60;); &#x60;after&#x60; keeps the entries after that Unix second.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
-     * @param after  (optional)
+     * Newest first, the last 100: sign-ins (&#x60;app&#x60;, &#x60;origin&#x60;) and approvals (&#x60;method&#x60;, &#x60;subject&#x60;); &#x60;next&#x60; is the &#x60;cursor&#x60; of the next page.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<ActivityList?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun activityListWithHttpInfo(after: kotlin.Long?) : ApiResponse<ActivityList?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = activityListRequestConfig(after = after)
+    suspend fun activityListWithHttpInfo(cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<ActivityList?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = activityListRequestConfig(cursor = cursor, limit = limit)
 
         return@withContext request<Unit, ActivityList>(
             localVariableConfig
@@ -595,15 +597,19 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * To obtain the request config of the operation activityList
      *
-     * @param after  (optional)
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun activityListRequestConfig(after: kotlin.Long?) : RequestConfig<Unit> {
+    fun activityListRequestConfig(cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
         val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
             .apply {
-                if (after != null) {
-                    put("after", listOf(after.toString()))
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
                 }
             }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
@@ -769,6 +775,8 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      * GET /auth/aliases
      * The account&#39;s aliases
      * **Who:** signed in (a session or an API key).
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return AliasList
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -778,8 +786,8 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun aliasList() : AliasList = withContext(Dispatchers.IO) {
-        val localVarResponse = aliasListWithHttpInfo()
+    suspend fun aliasList(cursor: kotlin.String? = null, limit: kotlin.Long? = null) : AliasList = withContext(Dispatchers.IO) {
+        val localVarResponse = aliasListWithHttpInfo(cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as AliasList
@@ -800,14 +808,16 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      * GET /auth/aliases
      * The account&#39;s aliases
      * **Who:** signed in (a session or an API key).
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<AliasList?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun aliasListWithHttpInfo() : ApiResponse<AliasList?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = aliasListRequestConfig()
+    suspend fun aliasListWithHttpInfo(cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<AliasList?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = aliasListRequestConfig(cursor = cursor, limit = limit)
 
         return@withContext request<Unit, AliasList>(
             localVariableConfig
@@ -817,11 +827,21 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * To obtain the request config of the operation aliasList
      *
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun aliasListRequestConfig() : RequestConfig<Unit> {
+    fun aliasListRequestConfig(cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 
@@ -990,6 +1010,8 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      * GET /auth/apikeys
      * The account&#39;s API keys
      * **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiKeyList
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -999,8 +1021,8 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun apikeyList() : ApiKeyList = withContext(Dispatchers.IO) {
-        val localVarResponse = apikeyListWithHttpInfo()
+    suspend fun apikeyList(cursor: kotlin.String? = null, limit: kotlin.Long? = null) : ApiKeyList = withContext(Dispatchers.IO) {
+        val localVarResponse = apikeyListWithHttpInfo(cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as ApiKeyList
@@ -1021,14 +1043,16 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      * GET /auth/apikeys
      * The account&#39;s API keys
      * **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<ApiKeyList?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun apikeyListWithHttpInfo() : ApiResponse<ApiKeyList?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = apikeyListRequestConfig()
+    suspend fun apikeyListWithHttpInfo(cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<ApiKeyList?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = apikeyListRequestConfig(cursor = cursor, limit = limit)
 
         return@withContext request<Unit, ApiKeyList>(
             localVariableConfig
@@ -1038,11 +1062,21 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * To obtain the request config of the operation apikeyList
      *
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun apikeyListRequestConfig() : RequestConfig<Unit> {
+    fun apikeyListRequestConfig(cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 
@@ -1424,7 +1458,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /auth/me
      * The caller&#39;s account
-     * The account, its passkeys (with &#x60;addedAt&#x60; and &#x60;lastSignInAt&#x60;), organizations (a sign-up makes none; &#x60;personal&#x60; is always false, kept for older clients), recovery state, and how the caller came (&#x60;via&#x60;). A session opened on an instance&#39;s own site reads the account&#39;s id and name and that instance&#39;s organization alone: &#x60;passkeys&#x60; empty, no recovery state.  **Who:** signed in (a session or an API key).
+     * The account, its passkeys (with &#x60;addedAt&#x60; and &#x60;lastSignInAt&#x60;), organizations (a sign-up makes none; &#x60;personal&#x60; is always false, kept for older clients), recovery state, and how the caller came (&#x60;via&#x60;). A session opened on an instance&#39;s own site reads the account&#39;s id and name and that instance&#39;s organization alone: &#x60;passkeys&#x60; empty, no recovery state. The listing is read from root&#39;s mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror&#39;s lag.  **Who:** signed in (a session or an API key).
      * @return AccountView
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -1455,7 +1489,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /auth/me
      * The caller&#39;s account
-     * The account, its passkeys (with &#x60;addedAt&#x60; and &#x60;lastSignInAt&#x60;), organizations (a sign-up makes none; &#x60;personal&#x60; is always false, kept for older clients), recovery state, and how the caller came (&#x60;via&#x60;). A session opened on an instance&#39;s own site reads the account&#39;s id and name and that instance&#39;s organization alone: &#x60;passkeys&#x60; empty, no recovery state.  **Who:** signed in (a session or an API key).
+     * The account, its passkeys (with &#x60;addedAt&#x60; and &#x60;lastSignInAt&#x60;), organizations (a sign-up makes none; &#x60;personal&#x60; is always false, kept for older clients), recovery state, and how the caller came (&#x60;via&#x60;). A session opened on an instance&#39;s own site reads the account&#39;s id and name and that instance&#39;s organization alone: &#x60;passkeys&#x60; empty, no recovery state. The listing is read from root&#39;s mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror&#39;s lag.  **Who:** signed in (a session or an API key).
      * @return ApiResponse<AccountView?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -2236,6 +2270,8 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      * GET /auth/sessions
      * The account&#39;s live sessions
      * Latest active first, at most 256. &#x60;openedAt&#x60; (Unix seconds) is &#x60;null&#x60; for a session opened before the node kept it.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return SessionList
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -2245,8 +2281,8 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun sessionsList() : SessionList = withContext(Dispatchers.IO) {
-        val localVarResponse = sessionsListWithHttpInfo()
+    suspend fun sessionsList(cursor: kotlin.String? = null, limit: kotlin.Long? = null) : SessionList = withContext(Dispatchers.IO) {
+        val localVarResponse = sessionsListWithHttpInfo(cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as SessionList
@@ -2267,14 +2303,16 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      * GET /auth/sessions
      * The account&#39;s live sessions
      * Latest active first, at most 256. &#x60;openedAt&#x60; (Unix seconds) is &#x60;null&#x60; for a session opened before the node kept it.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<SessionList?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun sessionsListWithHttpInfo() : ApiResponse<SessionList?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = sessionsListRequestConfig()
+    suspend fun sessionsListWithHttpInfo(cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<SessionList?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = sessionsListRequestConfig(cursor = cursor, limit = limit)
 
         return@withContext request<Unit, SessionList>(
             localVariableConfig
@@ -2284,11 +2322,21 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * To obtain the request config of the operation sessionsList
      *
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun sessionsListRequestConfig() : RequestConfig<Unit> {
+    fun sessionsListRequestConfig(cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 

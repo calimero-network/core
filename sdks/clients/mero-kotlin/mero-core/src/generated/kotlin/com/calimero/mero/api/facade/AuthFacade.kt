@@ -20,7 +20,7 @@ class AuthFacade internal constructor(
     /**
      * The account's own apps
      *
-     * The apps the account owns, in any organization (a package-bound session: its package's), with its only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to, its last upgrade, its replicas' releases and `lastWriteAt`.
+     * The apps the account owns, in any organization (a package-bound session: its package's), with its only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to, its last upgrade, its replicas' releases and `lastWriteAt`. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag, and an owner or admin of an organization is judged from root's mirror on every node.
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -29,10 +29,10 @@ class AuthFacade internal constructor(
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
     suspend fun accountApps(
-        after: kotlin.String? = null,
+        cursor: kotlin.String? = null,
         limit: kotlin.Long? = null,
     ): AppsReport =
-        api(null, null, emptySet()).accounts.accountApps(after = after, limit = limit)
+        api(null, null, emptySet()).accounts.accountApps(cursor = cursor, limit = limit)
 
     /**
      * Prove the account to another party
@@ -129,7 +129,7 @@ class AuthFacade internal constructor(
     /**
      * What the account's passkeys did
      *
-     * Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `after` keeps the entries after that Unix second.
+     * Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend).
      *
@@ -138,9 +138,10 @@ class AuthFacade internal constructor(
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
     suspend fun activityList(
-        after: kotlin.Long? = null,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): ActivityList =
-        api(null, null, emptySet()).accounts.activityList(after = after)
+        api(null, null, emptySet()).accounts.activityList(cursor = cursor, limit = limit)
 
     /**
      * Remove an alias
@@ -179,8 +180,11 @@ class AuthFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun aliasList(): AliasList =
-        api(null, null, emptySet()).accounts.aliasList()
+    suspend fun aliasList(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): AliasList =
+        api(null, null, emptySet()).accounts.aliasList(cursor = cursor, limit = limit)
 
     /**
      * Set an alias
@@ -232,8 +236,11 @@ class AuthFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun apikeyList(): ApiKeyList =
-        api(null, null, emptySet()).accounts.apikeyList()
+    suspend fun apikeyList(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): ApiKeyList =
+        api(null, null, emptySet()).accounts.apikeyList(cursor = cursor, limit = limit)
 
     /**
      * Revoke an API key
@@ -314,7 +321,7 @@ class AuthFacade internal constructor(
     /**
      * The caller's account
      *
-     * The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none; `personal` is always false, kept for older clients), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state.
+     * The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none; `personal` is always false, kept for older clients), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state. The listing is read from root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -511,8 +518,11 @@ class AuthFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun sessionsList(): SessionList =
-        api(null, null, emptySet()).accounts.sessionsList()
+    suspend fun sessionsList(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): SessionList =
+        api(null, null, emptySet()).accounts.sessionsList(cursor = cursor, limit = limit)
 
     /**
      * The account's usage against its quotas

@@ -64,7 +64,7 @@
 //! the package's host it is a registered origin, under its own rp-id, so
 //! ceremonies, CORS and session binding go as they do for any registered
 //! origin. merod holds no certificate for it: TLS ends in front of merod, as it
-//! does for the apps domain ([Custom domains](https://calimero-network.github.io/core/protocol/applications/#custom-domains)).
+//! does for the apps domain ([Custom domains](https://calimero-network.github.io/core/protocol/packages/#custom-domains)).
 
 use core::future::Future;
 use std::collections::{BTreeMap, HashMap};

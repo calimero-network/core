@@ -4,8 +4,8 @@ import Foundation
 ///
 /// ``JSONValue`` holds a number as a `Double`, so an integer beyond 2^53 (a
 /// `u64` nanosecond timestamp, `u64::MAX`) loses digits on the way through it.
-/// The relay's byte-level calls (``RelayClient/queryJSON(contextId:method:argsJSON:)``,
-/// ``RelayClient/executeJSON(contextId:method:argsJSON:)``) go through this
+/// The relay's byte-level calls (``RelayClient/queryJSON(instanceId:method:argsJSON:)``,
+/// ``RelayClient/executeJSON(instanceId:method:argsJSON:)``) go through this
 /// instead: arguments and results stay text from end to end.
 ///
 /// ``canonical(_:)`` spells a document as ``CanonicalJSON`` spells a

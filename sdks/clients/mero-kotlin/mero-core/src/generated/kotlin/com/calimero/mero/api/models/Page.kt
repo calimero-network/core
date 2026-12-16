@@ -29,7 +29,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * A page of a list: `next` is the `after` of the next page, `null` on the last.
+ * A page of a list: `next` is the `cursor` of the next page, `null` on the last.
  *
  * @param next 
  */

@@ -18,7 +18,7 @@ A passkey ceremony from that origin opens a session **bound to the package**:
 it reaches only instances of that package. What it may not do (approve an
 upgrade, create an organization, invite someone), the page asks the node's
 consent page for.
-The protocol is in [Packages & frontends](/protocol/applications/#frontends),
+The protocol is in [Packages & frontends](/protocol/packages/#frontends),
 [Package-bound sessions](/protocol/identities/#package-bound-sessions) and
 [The consent page](/protocol/consent-page/).
 
@@ -297,7 +297,7 @@ covers the client side.
 
 Two kinds of origin can sign people in to a package besides its `{label}.D`
 host, both registered by the package's manager (its publisher organization's
-org-wide `MANAGE_APPLICATION` holders, else the account that installed it
+org-wide `MANAGE_PACKAGE` holders, else the account that installed it
 first) with their passkey:
 
 - A **registered origin** (`https://notes.example.com`): your own hosting
@@ -331,6 +331,8 @@ await client.packages.originsAdd(
 | `403 ORIGIN_NOT_REGISTERED` | a sign-in or sign-up from an origin the package has not registered |
 | `400 NOT_SERVING` | `--served` on a cluster without `--apps-domain` |
 | `409 ORIGIN_TAKEN` | the origin is held with the other `served`; remove it first |
+| `422 ORIGIN_NOT_PROVEN` | the origin's domain has no TXT record `_calimero.<host>` = `calimero-origin=package:<package>` (`org:<org>` for an instance's origin); the error names it |
+| `503 ORIGIN_PROOF_UNAVAILABLE` | the DNS lookup failed or timed out; register again |
 | `409 CLUSTER_NOT_UPGRADED` | a served origin while a node runs an older release |
 | `http` origins | only `localhost` names, on a `--dev` node |
 

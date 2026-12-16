@@ -68,16 +68,16 @@ struct ChatContextInfo: Decodable {
 // MARK: - View models
 
 struct ChatSpace: Identifiable, Equatable {
-    let id: String  // namespaceId
+    let id: String  // orgId
     let name: String
-    /// The namespace's target application (what a new channel runs).
+    /// The organization's target application (what a new channel runs).
     var applicationId: String = ""
 }
 
 struct ChatChannel: Identifiable, Equatable {
-    let id: String  // contextId
+    let id: String  // instanceId
     let groupId: String
-    let contextId: String
+    let instanceId: String
     /// The member identity to execute as — node backend only; a relay writes
     /// as the account, through a warrant.
     let executorId: String
@@ -100,7 +100,7 @@ enum SpacesLoad {
 /// A native mero-chat frontend on Calimero 1.0: spaces (orgs), channels
 /// (teams, each with one mero-chat app instance), messages (views and
 /// intents), invite and join (org invite tokens). Everything goes through
-/// MeroKit's app layer (`MeroAppBackend`), the same calls the native apps make.
+/// MeroKit's app layer (`MeroInstanceBackend`), the same calls the native apps make.
 @MainActor
 final class ChatService: ObservableObject {
     /// mero-chat (`apps/mero-chat`), as the app registry publishes it.
@@ -122,13 +122,13 @@ final class ChatService: ObservableObject {
     @Published var busy = false
     @Published var username: String
 
-    let backend: any MeroAppBackend
+    let backend: any MeroInstanceBackend
     let account: String
     /// Bumped by every `loadSpaces()`: only the newest one's answer is applied.
     private var spacesGeneration = 0
     private var spacesError: String?
 
-    init(backend: any MeroAppBackend, username: String) {
+    init(backend: any MeroInstanceBackend, username: String) {
         self.backend = backend
         self.account = backend.account
         self.username = username.isEmpty ? "dev" : username
@@ -142,8 +142,8 @@ final class ChatService: ObservableObject {
     func detectInstalled() async {}
 
     /// Live events for a channel's app instance (sealed SSE).
-    func eventStream(_ channel: ChatChannel) -> AsyncThrowingStream<AppContextEvent, Error> {
-        backend.events(contextId: channel.contextId)
+    func eventStream(_ channel: ChatChannel) -> AsyncThrowingStream<AppInstanceEvent, Error> {
+        backend.events(instanceId: channel.instanceId)
     }
 
     // MARK: spaces
@@ -152,7 +152,7 @@ final class ChatService: ObservableObject {
         spacesGeneration += 1
         let generation = spacesGeneration
         do {
-            let all = try await backend.listNamespaces()
+            let all = try await backend.listOrganizations()
             guard generation == spacesGeneration else { return }
             spaces = all.map { ChatSpace(id: $0.id, name: $0.name ?? "Space", applicationId: $0.applicationId) }
             spacesLoad = .loaded
@@ -173,8 +173,8 @@ final class ChatService: ObservableObject {
 
     func createSpace(_ name: String) async {
         await run("Creating space \(name)…") {
-            let founded = try await self.backend.foundNamespace(name: name)
-            try? await self.backend.setMemberName(groupId: founded.namespaceId, name: self.username)
+            let founded = try await self.backend.foundOrganization(name: name)
+            try? await self.backend.setMemberName(groupId: founded.orgId, name: self.username)
             self.say("Space created: \(name)")
             await self.loadSpaces()
         }
@@ -186,9 +186,9 @@ final class ChatService: ObservableObject {
         channels = []
         do {
             var out: [ChatChannel] = []
-            for team in try await backend.listSubgroups(namespaceId: space.id) {
-                guard let app = team.contextIds.first else { continue }
-                out.append(await channel(contextId: app, groupId: team.groupId, fallback: team.name))
+            for team in try await backend.listTeams(orgId: space.id) {
+                guard let app = team.instanceIds.first else { continue }
+                out.append(await channel(instanceId: app, groupId: team.groupId, fallback: team.name))
             }
             channels = out.filter { $0.kind != "Dm" }
         } catch {
@@ -196,17 +196,17 @@ final class ChatService: ObservableObject {
         }
     }
 
-    private func channel(contextId: String, groupId: String, fallback: String?) async -> ChatChannel {
-        let info: ChatContextInfo? = try? await read(contextId, "get_info")
+    private func channel(instanceId: String, groupId: String, fallback: String?) async -> ChatChannel {
+        let info: ChatContextInfo? = try? await read(instanceId, "get_info")
         return ChatChannel(
-            id: contextId, groupId: groupId, contextId: contextId, executorId: account,
+            id: instanceId, groupId: groupId, instanceId: instanceId, executorId: account,
             name: info?.name ?? fallback ?? "channel", kind: info?.contextType ?? "Channel")
     }
 
     func createChannel(in space: ChatSpace, name: String, open: Bool) async {
         await run("Creating #\(name)…") {
-            let team = try await self.backend.createSubgroup(namespaceId: space.id, name: name, isPublic: open)
-            let app = try await self.backend.createContext(
+            let team = try await self.backend.createTeam(orgId: space.id, name: name, isPublic: open)
+            let app = try await self.backend.createInstance(
                 groupId: team, applicationId: Self.packageName, name: name, initArgs: self.initArgs(name: name))
             let _: JSONValue? = try? await self.write(
                 app, "set_profile", args: ["username": .string(self.username), "avatar": .null])
@@ -220,10 +220,10 @@ final class ChatService: ObservableObject {
     func loadMessages(_ channel: ChatChannel) async {
         do {
             let page: ChatMessagePage = try await read(
-                channel.contextId, "get_messages",
+                channel.instanceId, "get_messages",
                 args: ["parent_message": .null, "limit": .number(50), "offset": .number(0), "search_term": .null])
             // Names come from the channel's profiles, keyed by sender identity.
-            let profiles: [ChatProfile] = (try? await read(channel.contextId, "get_profiles")) ?? []
+            let profiles: [ChatProfile] = (try? await read(channel.instanceId, "get_profiles")) ?? []
             let names = Dictionary(profiles.map { ($0.identity, $0.username) }, uniquingKeysWith: { first, _ in first })
             messages = page.messages.filter { $0.deleted != true }.map { message in
                 var named = message
@@ -239,7 +239,7 @@ final class ChatService: ObservableObject {
         let ts = Int(Date().timeIntervalSince1970)
         do {
             let _: JSONValue? = try await write(
-                channel.contextId, "send_message",
+                channel.instanceId, "send_message",
                 args: [
                     "message": .string(text), "mentions": .array([]), "mentions_usernames": .array([]),
                     "parent_message": .null, "timestamp": .number(Double(ts)), "files": .null, "images": .null,
@@ -254,8 +254,8 @@ final class ChatService: ObservableObject {
 
     func makeInvite(_ space: ChatSpace) async -> String? {
         do {
-            let minted = try await backend.createInvitation(namespaceId: space.id)
-            let code = try OrgInvitation(namespaceId: space.id, token: minted.token, name: space.name).encoded()
+            let minted = try await backend.createInvitation(orgId: space.id)
+            let code = try OrgInvitation(orgId: space.id, token: minted.token, name: space.name).encoded()
             say("Invite ready. Copy or share it.")
             return code
         } catch {
@@ -277,14 +277,14 @@ final class ChatService: ObservableObject {
         do {
             let spaceName = invite.name ?? "the space"
             say("Joining \(spaceName)…")
-            let joined = try await backend.joinNamespace(namespaceId: invite.namespaceId, invitation: invite)
-            try? await backend.setMemberName(groupId: joined.namespaceId, name: username)
+            let joined = try await backend.joinOrganization(orgId: invite.orgId, invitation: invite)
+            try? await backend.setMemberName(groupId: joined.orgId, name: username)
             await loadSpaces()
-            if let space = spaces.first(where: { $0.id == joined.namespaceId }) {
+            if let space = spaces.first(where: { $0.id == joined.orgId }) {
                 await loadChannels(space)
                 for channel in channels {
                     let _: JSONValue? = try? await write(
-                        channel.contextId, "set_profile", args: ["username": .string(username), "avatar": .null])
+                        channel.instanceId, "set_profile", args: ["username": .string(username), "avatar": .null])
                 }
             }
             say("Joined \(spaceName)")
@@ -316,14 +316,14 @@ final class ChatService: ObservableObject {
     /// A read: `POST /apps/{app}/views`.
     private func read<T: Decodable>(_ app: String, _ method: String, args: [String: JSONValue] = [:]) async throws -> T
     {
-        let result = try await backend.contract.query(contextId: app, method: method, args: .object(args)) ?? .null
+        let result = try await backend.contract.query(instanceId: app, method: method, args: .object(args)) ?? .null
         return try JSONDecoder().decode(T.self, from: try JSONEncoder().encode(result))
     }
 
     /// A write: `POST /apps/{app}/intents`.
     private func write<T: Decodable>(_ app: String, _ method: String, args: [String: JSONValue] = [:]) async throws -> T
     {
-        let result = try await backend.contract.execute(contextId: app, method: method, args: .object(args)) ?? .null
+        let result = try await backend.contract.execute(instanceId: app, method: method, args: .object(args)) ?? .null
         return try JSONDecoder().decode(T.self, from: try JSONEncoder().encode(result))
     }
 

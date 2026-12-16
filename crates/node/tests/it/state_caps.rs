@@ -101,18 +101,13 @@ async fn teams_and_metadata_are_bounded_per_organization_and_account() {
     // Shrinking always passes.
     let _ok = alice.orgs().metadata(&org, metadata(10)).await.unwrap();
 
-    let o = alice
-        .orgs()
-        .get(&org, None, None, None)
-        .await
-        .map(wire)
-        .unwrap();
+    let o = alice.orgs().get(&org, None, None).await.map(wire).unwrap();
     assert_eq!(o["teams"].as_object().unwrap().len(), 2, "{o}");
     assert_eq!(o["metadata"], metadata(10));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn an_organization_answers_its_teams_and_members_in_pages() {
+async fn an_organization_answers_its_members_in_pages() {
     let c = Cluster::start(3).await;
     let (alice, mut a) = signed_up(&c, 0, "alice").await;
     let (bob, _b) = signed_up(&c, 1, "bob").await;
@@ -135,46 +130,33 @@ async fn an_organization_answers_its_teams_and_members_in_pages() {
     }
     teams.sort();
 
-    let all = alice
-        .orgs()
-        .get(&org, None, None, None)
-        .await
-        .map(wire)
-        .unwrap();
+    let all = alice.orgs().get(&org, None, None).await.map(wire).unwrap();
     assert_eq!(all["teams"].as_object().unwrap().len(), 3, "{all}");
     assert_eq!(all["members"].as_object().unwrap().len(), 2, "{all}");
-    assert_eq!(all["nextTeamsAfter"], Value::Null, "{all}");
-    assert_eq!(all["nextMembersAfter"], Value::Null, "{all}");
+    assert_eq!(all["next"], Value::Null, "{all}");
+    let caller = all["members"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(_, role)| **role == json!("owner"))
+        .map(|(k, _)| k.clone())
+        .unwrap();
 
-    // One team a page, then one member a page.
-    let (mut paged, mut after) = (Vec::new(), None::<String>);
-    loop {
-        let page = alice
-            .orgs()
-            .get(&org, Some(1), after.as_deref(), None)
-            .await
-            .map(wire)
-            .unwrap();
-        let ids = page["teams"].as_object().unwrap();
-        assert_eq!(ids.len(), 1, "{page}");
-        paged.extend(ids.keys().cloned());
-        after = page["nextTeamsAfter"].as_str().map(str::to_owned);
-        let Some(next) = &after else { break };
-        assert_eq!(Some(next), paged.last(), "{page}");
-    }
-    assert_eq!(paged, teams);
+    // One member a page, plus the caller's own row; every page holds all the teams.
     let (mut members, mut after) = (Vec::new(), None::<String>);
     loop {
         let page = alice
             .orgs()
-            .get(&org, Some(1), None, after.as_deref())
+            .get(&org, after.as_deref(), Some(1))
             .await
             .map(wire)
             .unwrap();
+        assert_eq!(page["teams"].as_object().unwrap().len(), 3, "{page}");
         let ids = page["members"].as_object().unwrap();
-        assert_eq!(ids.len(), 1, "{page}");
-        members.extend(ids.keys().cloned());
-        after = page["nextMembersAfter"].as_str().map(str::to_owned);
+        assert!((1..=2).contains(&ids.len()), "{page}");
+        assert!(ids.contains_key(&caller), "{page}");
+        members.extend(ids.keys().filter(|k| **k != caller).cloned());
+        after = page["next"].as_str().map(str::to_owned);
         if after.is_none() {
             break;
         }
@@ -185,12 +167,20 @@ async fn an_organization_answers_its_teams_and_members_in_pages() {
         .keys()
         .cloned()
         .collect();
+    members.push(caller.clone());
+    members.sort();
+    let mut want = want;
+    want.sort();
     assert_eq!(members, want);
+    let mut teams_seen: Vec<String> = all["teams"].as_object().unwrap().keys().cloned().collect();
+    teams_seen.sort();
+    assert_eq!(teams_seen, teams);
 
-    let err = alice
-        .orgs()
-        .get(&org, Some(1001), None, None)
-        .await
-        .unwrap_err();
-    assert_eq!(err.code(), Some("BAD_REQUEST"), "{err}");
+    for (cursor, limit, code) in [
+        (None, Some(101), "BAD_LIMIT"),
+        (Some("!!"), None, "BAD_CURSOR"),
+    ] {
+        let err = alice.orgs().get(&org, cursor, limit).await.unwrap_err();
+        assert_eq!(err.code(), Some(code), "{err}");
+    }
 }

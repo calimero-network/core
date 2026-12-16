@@ -22,6 +22,7 @@ CASES = [
     ("merod runs the upgrade path, not the standalone apps", ["crates/merod/src/main.rs", "crates/server/src/lib.rs"], RU),
     ("the upgrade path's test runs the upgrade path", ["crates/node/tests/fault/upgrade_path.py"], RU),
     ("the pinned release runs the upgrade path", [".github/upgrade-from"], RU),
+    ("the compatibility baseline runs the compatibility check and the upgrade path", ["compat.yaml"], RU),
     ("the release fetcher runs the upgrade path (ci-checks.yml runs it)", ["scripts/fetch-release.sh"], RU),
     ("a tool no node links skips the upgrade path", ["crates/client/gen/src/main.rs"], R),
     ("the component SDK runs the workspace jobs and the upgrade path (this tree's kv)", ["crates/sdk/src/lib.rs"], ALL),

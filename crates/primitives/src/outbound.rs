@@ -14,7 +14,7 @@
 //! - the app's signed release manifest declares a URL prefix that covers the
 //!   request's URL (`outbound`);
 //! - a prefix that covers it is approved for the app's publisher, by whoever
-//!   holds outbound approvals: the app's organization (`MANAGE_APPLICATION`
+//!   holds outbound approvals: the app's organization (`MANAGE_PACKAGE`
 //!   org-wide, `POST /orgs/{org}/outbound`) or the operator
 //!   (`--outbound-approvals operator`) ([`OutboundSelection`]);
 //! - egress is on for the app: neither its organization nor the instance

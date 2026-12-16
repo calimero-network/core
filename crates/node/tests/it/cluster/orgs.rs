@@ -44,12 +44,7 @@ async fn an_owner_opening_their_own_invite_leaves_it_for_the_invitee() {
         .as_str()
         .unwrap()
         .to_owned();
-    let listed = alice
-        .orgs()
-        .get(&org, None, None, None)
-        .await
-        .map(wire)
-        .unwrap();
+    let listed = alice.orgs().get(&org, None, None).await.map(wire).unwrap();
     assert_eq!(listed["members"][&bob_id], "member", "{listed}");
     assert_eq!(listed["members"][&alice_id], "owner", "{listed}");
     let e = carol.orgs().invite_redeem(&token).await.unwrap_err();
@@ -60,12 +55,12 @@ async fn an_owner_opening_their_own_invite_leaves_it_for_the_invitee() {
 /// Member capabilities: a member who is not an admin creates apps in the
 /// organization only with `CREATE_APP` and invites only with `INVITE_MEMBERS`.
 /// Upgrading an org app is the organization's owner's and admins' alone:
-/// `MANAGE_APPLICATION` does not give it, nor does creating the app; an admin upgrades with their own passkey.
+/// `MANAGE_PACKAGE` does not give it, nor does creating the app; an admin upgrades with their own passkey.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_member_needs_the_capability_to_create_apps_or_invite() {
     const CREATE_APP: u32 = 1 << 0;
     const INVITE_MEMBERS: u32 = 1 << 1;
-    const MANAGE_APPLICATION: u32 = 1 << 4;
+    const MANAGE_PACKAGE: u32 = 1 << 4;
     let c = Cluster::start(3).await;
     let (alice, mut a) = signed_up(&c, 0, "alice").await;
     let (bob, mut bob_pk) = signed_up(&c, 1, "bob").await;
@@ -125,7 +120,7 @@ async fn a_member_needs_the_capability_to_create_apps_or_invite() {
         .orgs()
         .capabilities(
             &org,
-            u64::from(CREATE_APP | INVITE_MEMBERS | MANAGE_APPLICATION),
+            u64::from(CREATE_APP | INVITE_MEMBERS | MANAGE_PACKAGE),
             Some(&bob_id),
             None,
             Some(&mut a),
@@ -146,7 +141,7 @@ async fn a_member_needs_the_capability_to_create_apps_or_invite() {
             .unwrap_err(),
         "above your own role",
     );
-    // Another's org app: only with MANAGE_APPLICATION.
+    // Another's org app: only with MANAGE_PACKAGE.
     let alices = alice
         .apps()
         .create(in_org("a"))
@@ -181,14 +176,14 @@ async fn a_member_needs_the_capability_to_create_apps_or_invite() {
         .orgs()
         .capabilities(
             &org,
-            u64::from(MANAGE_APPLICATION),
+            u64::from(MANAGE_PACKAGE),
             Some(&bob_id),
             None,
             Some(&mut a),
         )
         .await
         .unwrap();
-    // Neither MANAGE_APPLICATION nor having created the app lets a member upgrade.
+    // Neither MANAGE_PACKAGE nor having created the app lets a member upgrade.
     for app in [&alices, &bobs.app_id] {
         let e = bob
             .apps()
@@ -288,12 +283,7 @@ async fn org_metadata_labels_and_deletion_work_like_v1() {
         unknown.replace("no-such-org", "ID"),
         "a stranger's refusal reads as an unknown id's"
     );
-    let o = bob
-        .orgs()
-        .get(&org, None, None, None)
-        .await
-        .map(wire)
-        .unwrap();
+    let o = bob.orgs().get(&org, None, None).await.map(wire).unwrap();
     assert_eq!(o["metadata"]["logo"], json!("acme.svg"));
 
     // Member metadata: the member's own, or an admin's; not another member's.
@@ -313,12 +303,7 @@ async fn org_metadata_labels_and_deletion_work_like_v1() {
         .member_metadata(&org, &bob_id, json!({ "title": "Lead" }))
         .await
         .unwrap();
-    let o = alice
-        .orgs()
-        .get(&org, None, None, None)
-        .await
-        .map(wire)
-        .unwrap();
+    let o = alice.orgs().get(&org, None, None).await.map(wire).unwrap();
     assert_eq!(o["memberMetadata"][&bob_id]["title"], json!("Lead"));
     // Over 16 KiB is refused.
     let big = "x".repeat(17 * 1024);
@@ -397,7 +382,7 @@ async fn org_metadata_labels_and_deletion_work_like_v1() {
         .map(wire)
         .unwrap();
     assert_eq!(gone["apps"], json!([app]));
-    assert!(alice.orgs().get(&org, None, None, None).await.is_err());
+    assert!(alice.orgs().get(&org, None, None).await.is_err());
     assert!(alice.apps().get(&app).await.is_err());
     let (carol, _cpk) = signed_up(&c, 2, "carol").await;
     assert!(carol.orgs().invite_redeem(&invite).await.is_err());

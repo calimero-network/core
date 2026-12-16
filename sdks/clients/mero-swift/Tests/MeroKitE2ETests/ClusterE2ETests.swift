@@ -357,7 +357,7 @@ final class ClusterE2ETests: XCTestCase {
         _ = try await bob.call(app, "set", ["key": "from", "value": "bob"])
         // The org's app teams (one per package; a raw bundle has none) decode.
         let appTeams = try JSONValue(encoding: try await alice.orgs.appTeamList(org: org))
-        XCTAssertNotNil(appTeams["appTeams"]?.arrayValue, "\(appTeams)")
+        XCTAssertNotNil(appTeams["items"]?.arrayValue, "\(appTeams)")
 
         let asked = await refusal { _ = try await alice.orgs.removeMember(org: org, account: bobId) }
         XCTAssertTrue(asked is ConfirmRequired, "\(String(describing: asked))")
@@ -408,7 +408,7 @@ final class ClusterE2ETests: XCTestCase {
         let bobMe = try await me(bob)
         let bobId = try XCTUnwrap(bobMe["accountId"]?.stringValue)
         let members =
-            try JSONValue(encoding: try await alice.orgs.members(org: org, detail: .security))["members"]?.arrayValue
+            try JSONValue(encoding: try await alice.orgs.members(org: org, detail: .security))["items"]?.arrayValue
             ?? []
         XCTAssertEqual(members.count, 2)
         let b = try XCTUnwrap(members.first { $0["account"]?.stringValue == bobId })

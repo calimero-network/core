@@ -109,6 +109,8 @@ restart keeps its key, and a stopped node's sessions verify on the others
 (node `AGENTS.md`, "Sessions are node-signed"). Test:
 `a_removed_nodes_sessions_are_refused` (node `tests/it/cluster/sessions.rs`).
 
+A node under load answers a handshake `503 busy` with `x-calimero-handshake-cookie`: the client sends the same handshake again at once, once, with it
+(`calimero_sealed::client`, `send_handshake`; test `a_client_answers_a_cookie_at_once`), and a cookie of the wrong shape is not echoed; only a resend that is refused too goes on to the retries below.
 A sealed handshake the node refuses `busy` (its rate of new sessions,
 merod's `--sealed-handshakes-per-second`) is tried again up to five times, after
 the longer of the `Retry-After` it names and a backoff doubling from 1 s to 4 s, plus up

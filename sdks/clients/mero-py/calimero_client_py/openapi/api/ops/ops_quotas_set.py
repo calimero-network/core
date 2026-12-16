@@ -103,8 +103,10 @@ def sync_detailed(
     / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET
     /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent
     back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string) and
-    `maxFileBytes` (`null` clears one, back to the cluster's), and no other limit. A property that is no
-    limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.
+    `maxFileBytes` (`null` clears one, back to the cluster's), and no other limit. A deployment owner's
+    payer id holds one pool for its instances, and each customer organization's own limits cap its share
+    of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400
+    UNKNOWN_QUOTA`.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -147,8 +149,10 @@ def sync(
     / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET
     /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent
     back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string) and
-    `maxFileBytes` (`null` clears one, back to the cluster's), and no other limit. A property that is no
-    limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.
+    `maxFileBytes` (`null` clears one, back to the cluster's), and no other limit. A deployment owner's
+    payer id holds one pool for its instances, and each customer organization's own limits cap its share
+    of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400
+    UNKNOWN_QUOTA`.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -186,8 +190,10 @@ async def asyncio_detailed(
     / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET
     /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent
     back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string) and
-    `maxFileBytes` (`null` clears one, back to the cluster's), and no other limit. A property that is no
-    limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.
+    `maxFileBytes` (`null` clears one, back to the cluster's), and no other limit. A deployment owner's
+    payer id holds one pool for its instances, and each customer organization's own limits cap its share
+    of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400
+    UNKNOWN_QUOTA`.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -228,8 +234,10 @@ async def asyncio(
     / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET
     /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent
     back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string) and
-    `maxFileBytes` (`null` clears one, back to the cluster's), and no other limit. A property that is no
-    limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.
+    `maxFileBytes` (`null` clears one, back to the cluster's), and no other limit. A deployment owner's
+    payer id holds one pool for its instances, and each customer organization's own limits cap its share
+    of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400
+    UNKNOWN_QUOTA`.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its

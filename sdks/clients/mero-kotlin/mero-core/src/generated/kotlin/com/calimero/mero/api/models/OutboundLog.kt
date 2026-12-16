@@ -30,17 +30,21 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * An instance's outbound requests, newest first (`entries`), merged from every replica; `partial`: a replica did not answer, so its runs' requests may be missing.
+ * An instance's outbound requests, newest first (`items`), merged from every replica; `partial`: a replica did not answer, so its runs' requests may be missing.
  *
- * @param propertyEntries 
+ * @param items 
+ * @param next 
  * @param partial 
  */
 @Serializable
 
 data class OutboundLog (
 
-    @SerialName(value = "entries")
-    val propertyEntries: kotlin.collections.List<OutboundAuditEntry>,
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<OutboundAuditEntry>,
+
+    @SerialName(value = "next")
+    val next: kotlin.String?,
 
     @SerialName(value = "partial")
     val partial: kotlin.Boolean

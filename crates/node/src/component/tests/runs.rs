@@ -2812,6 +2812,7 @@ fn a_join_of_a_part_an_xcall_of_the_same_call_carries_is_refused() {
             method: "m".into(),
             args: serde_json::Value::Null,
             on_behalf_of: None,
+            declared: None,
             budget: None,
             refs: vec![fid(1)],
         }];

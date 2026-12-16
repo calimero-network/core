@@ -32,14 +32,18 @@ import kotlinx.serialization.Contextual
 /**
  * `GET /auth/activity`: what the account's passkeys did, newest first.
  *
- * @param activity 
+ * @param items 
+ * @param next 
  */
 @Serializable
 
 data class ActivityList (
 
-    @SerialName(value = "activity")
-    val activity: kotlin.collections.List<ActivityView>
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<ActivityView>,
+
+    @SerialName(value = "next")
+    val next: kotlin.String?
 
 ) {
 

@@ -43,6 +43,7 @@ error the guest's host call returns.
 | Actions | 100 started per call, timer or delivery; 1000 `ctx.view` and `ctx.call` per action run; 8 running on a node, at most 2 of one owner's apps and 4 long ones (over 10 s); an owner's long actions run 1800 s per rolling hour on a node, then fail with `QuotaExceeded` | `MAX_STARTED_ACTIONS`, `MAX_ACTION_SUBCALLS`, `MAX_ACTION_WORKERS`, `MAX_RUNNING_PER_OWNER`, `MAX_RUNNING_LONG`, `MAX_ACTION_SECS_PER_OWNER_HOUR` |
 | Outbound HTTP | 8 requests per run (an action, call, timer or delivery); bodies 1 MiB; 64 KiB of each body recorded in a logged run's entry; 100 headers; 1.5 s wait for a logged run's response (`CALL_FETCH_TIMEOUT`) | `MAX_HTTP_REQUESTS`, `MAX_HTTP_BODY_BYTES`, `MAX_RECORDED_BODY_BYTES`, `MAX_HEADERS` |
 | Outbound secrets and their redaction | 32 distinct secret values per request (more is refused); each redacted from the response as sent and in 19 common encodings (hex, base64, percent, JSON), 20 patterns a secret, 640 a request; encodings only for a secret of 8 to 4096 bytes, as sent otherwise | `MAX_SECRETS_PER_REQUEST`, `PATTERNS_PER_SECRET`, `MAX_REDACTION_PATTERNS`, `MIN_ENCODED_SECRET_BYTES`, `MAX_ENCODED_SECRET_BYTES` |
+| Package name | 255 bytes | `MAX_PACKAGE_NAME_BYTES` |
 | Declared secrets (credential bindings) | 16 per release; name 64 bytes; description 256 bytes; one host, 1 to 8 path prefixes of 256 bytes each, and one place each (a header, or a body field); header name or body field 64 bytes; header `format` 64 bytes with `{}` once; no two on one host's same place on a shared path | `MAX_SECRETS`, `MAX_SECRET_NAME_BYTES`, `MAX_SECRET_DESCRIPTION_BYTES`, `MAX_SECRET_PATHS`, `MAX_SECRET_PATH_BYTES`, `MAX_SECRET_FIELD_BYTES`, `MAX_SECRET_FORMAT_BYTES` |
 | Read set of a watched view | 4,096 keys, 64 ranges (merged), 256 KiB of keys and bounds; past any of them, or after another app's view, the view cannot be watched (`422 READ_SET_UNBOUNDED`); 64 system facts, past which it stands for any system change | `MAX_READ_SET_KEYS`, `MAX_READ_SET_RANGES`, `MAX_READ_SET_BYTES`, `MAX_SYSTEM_READS` |
 | Watch interval (`watchIntervalMs`) | 250 ms to 10 s, 1 s when unset; a client's `intervalMs` only lengthens it, up to 10 s | `MIN_WATCH_INTERVAL`, `MAX_WATCH_INTERVAL`, `DEFAULT_WATCH_INTERVAL` |
@@ -124,6 +125,7 @@ the same way. Compute runs on job nodes have their own caps
 | Live views | 64 watches a stream, 512 a caller, 2,048 a node (`429 TOO_MANY_WATCHES`); 64 watch streams a caller (`429 RATE_LIMITED`); a watch's arguments 4 KiB (`413 ARGS_TOO_LARGE`); an answer over 64 KiB is sent as `view-changed`; a stream outlives its connection 30 s; 16 view runs at once (at most the machine's cores) and 2,000 a second over every stream | `MAX_WATCHES_PER_STREAM`, `MAX_WATCHES_PER_CALLER`, `MAX_WATCHES_PER_NODE`, `MAX_WATCH_STREAMS_PER_CALLER`, `MAX_WATCH_ARGS_BYTES`, `MAX_PUSHED_ANSWER_BYTES`, `RESUME_GRACE`, `MAX_CONCURRENT_RERUNS`, `MAX_RERUNS_PER_SEC` |
 | Open passkey ceremonies per node | 10 000 sign-ins and sign-ups; apart from those, 8 per account and 10 000 across accounts, a new one displacing the oldest of the biggest holder; each 5 minutes | `MAX_PENDING_CHALLENGES`, `MAX_CHALLENGES_PER_ACCOUNT`, `MAX_ACCOUNT_CHALLENGES` |
 | New client sessions (anonymous sealed handshakes) per node | 100 a second, 200 at once by default (merod's `--sealed-handshakes-per-second`; the burst is twice the rate); past it `503 busy` with `Retry-After`, which `calimero-client` waits out up to five times (each pause the longer of `Retry-After` and a backoff doubling from 1 s to 4 s, plus up to half again at random). Peers' identified handshakes draw on a bucket of their own | `HANDSHAKES_PER_SECOND`, `HANDSHAKE_BURST` |
+| In-session renewals per node | half the anonymous handshake rate and burst (50 a second, 100 at once by default), in a bucket of their own; one per session, in its last 5 minutes; past the bucket a renewal is refused `503 busy` inside the session and the client opens a session by handshake | `RENEWAL_SHARE`, `RENEW_WINDOW` |
 | Client requests a node serves at once | 512 by default (merod's `--max-inflight-requests`, 0 for no bound); past it `503 UNAVAILABLE` at once, which clients retry with jittered backoff, rather than a queue whose latency grows without end. `internal/*`, `/ops`, `/health` and `/attestation` are never refused; `calimero_http_requests_shed_total` counts what was | `MAX_INFLIGHT_REQUESTS`, `api::admit` |
 | Sign-ups (accounts created) per node | 30 a minute by default (merod's `--sign-ups-per-minute`), a minute's worth at once, invited or not; an empty bucket refuses `register/begin` and `register/finish` `429 RATE_LIMITED` with `Retry-After` (the seconds until the next) before a challenge is made or spent, and the confirming retry spends one before the log is asked to create the account. Node-local, nothing logged: account creation is a replicated system write that grows every node's state | `SIGN_UPS_PER_MINUTE` |
 | A sign-up's account name | 64 characters, `400 NAME_TOO_LONG` at `register/begin` and at the finish | `MAX_ACCOUNT_NAME_CHARS` |
@@ -144,10 +146,11 @@ the same way. Compute runs on job nodes have their own caps
 | Sealed-file exports | 30 a minute per account per node | `MAX_EXPORTS_PER_MINUTE` |
 | Whole-app exports ([Exports](/protocol/blobs/#exports)) | one at a time per app per node (`503 BUSY`), each taking one of the account's 30 exports a minute once it has one of the account's 4 export slots | `AppExports` |
 | Sessions listed (`GET /auth/sessions`) | 256 | `MAX_SESSIONS_LISTED` |
+| Lists answered whole, never paged | `GET /ops/quotas` `orgs`: 10 000 payers; `GET /deployments/{id}` `apps`: 64; `GET /deployments/{id}/secrets`: the secrets of at most 64 apps' releases, at most 16 each; `GET /apps/{app}/secrets`: 16; `GET /apps/{app}/undo` `apps`: the app and at most 16 members; `GET /auth/me` `passkeys`: 10 | `MAX_ORG_QUOTAS`, `MAX_APPS_PER_DEPLOYMENT`, `MAX_SECRETS`, `MAX_USES`, `MAX_PASSKEYS` |
 | Deployments | 16 per owner, 10 000 per cluster, 64 apps each | `MAX_DEPLOYMENTS_PER_OWNER`, `MAX_DEPLOYMENTS`, `MAX_APPS_PER_DEPLOYMENT` |
 | Organization and app-team names | 64 characters | `MAX_ORG_NAME_CHARS`, `MAX_APP_TEAM_NAME_CHARS` |
 | Team rows changed at once | 64 teams | `MAX_TEAM_BATCH` |
-| Teams and members one `GET /orgs/{org}` answers | 1000 of each (`limit`, 1 to 1000; `teamsAfter`, `membersAfter` and the answer's `nextTeamsAfter`, `nextMembersAfter` page through the rest) | `ORG_PAGE_LIMIT` |
+| Teams one `GET /orgs/{org}` answers | all of them in every page, at most `MAX_TEAMS_PER_ORG` (1000); its members come `limit` at a time (1 to 100, `cursor`, `next`) | `MAX_TEAMS_PER_ORG` |
 | Sign-up invites | 10 000, each at most 10 000 uses | `MAX_SIGN_UP_INVITES`, `MAX_SIGN_UP_INVITE_USES` |
 | Compute pools | 32, names 1–64 bytes; 10 000 payer overrides | `MAX_POOLS`, `MAX_POOL_NAME_BYTES`, `MAX_ORG_QUOTAS` |
 | Recovery disk | written every 5 min; the newest 3 files per subject; unlisted segments kept 7 days | `RECOVERY_EVERY`, `KEEP`, `SEGMENT_KEEP` |
@@ -158,7 +161,7 @@ the same way. Compute runs on job nodes have their own caps
 A body past a limit is answered `413`, error code `TOO_LARGE`, with the limit
 in the message. Under 64 MiB the node's own check answers, sealed like any
 answer. Past 64 MiB the sealed envelope is refused before it can be opened, so
-its `413` (`{"error":{"code":"too_large",...}}`, which `calimero-client`
+its `413` (`{"status":413,"error":"too_large","message":...}`, which `calimero-client`
 reports as `TOO_LARGE`) comes back in the clear: sealing it would mean spending
 the request id on bytes nobody has authenticated, letting a relay make the node
 vouch for a refusal of a request the client never sent. The node reads and drops
@@ -192,6 +195,25 @@ Per account or per organization (the payer), set by the operator
 checked at apply ([The system group](/protocol/system-group/#quotas)); a
 refusal is `429 QUOTA_EXCEEDED`.
 
+Stored file bytes, concurrent compute runs and reserved compute fuel count against the payer of each app.
+The payer of an instance created from a deployment's offer is the deployment's owner: its organization's id, or `account:{id}` for an account.
+The customer organization that created the instance is not charged, and its own quota and override do not limit the instance.
+The payer of an app made from a release directly is its own organization.
+A developer's customers share one pool per quota, the developer's limit.
+Inside the pool each customer organization is also capped at its own limit (the cluster default, or its `POST /ops/quotas` override), counted apart from the customer's own apps.
+So one customer cannot use the whole pool: a customer at its cap is refused `429 QUOTA_EXCEEDED` for new uploads and runs, or its runs wait, while the other customers of that developer go on.
+A move of an instance to another organization is judged by that organization's cap.
+When the cluster reaches 1.0.2, each developer's limits are set to the sum of its customers' current limits (an override counted, each customer organization once however many instances it has), plus its own limit if it keeps apps of its own.
+So no developer's pool shrinks at the crossing, and no customer's cap changes.
+The operator lowers or raises a developer's pool afterwards with one `POST /ops/quotas` override with `org` naming its payer in that form, and a customer's cap with one naming the customer.
+A deployment that changes owner seeds nothing: its new owner's limits apply, the cluster default unless set.
+Calimero Cloud bills an instance's usage to the same owner, so the quotas follow who is billed.
+The `org` label of the `calimero_app_*` metrics still names the customer organization.
+A cluster counts instances this way once its cluster version is 1.0.2 or newer (`deploymentQuotaPayer`); before that, every app counts against its own organization.
+When the cluster reaches 1.0.2, or a deployment changes owner, the bytes and runs of its instances are counted against the new payer.
+A payer already over its quota after such a change is not evicted: nothing is removed or stopped, and only new uploads and runs are refused.
+A customer's `GET /auth/usage` file bytes no longer include its deployment instances' files, and the developer's include those of all its customers.
+
 | Quota | Default |
 | --- | --- |
 | Apps owned | 100 |
@@ -199,9 +221,9 @@ refusal is `429 QUOTA_EXCEEDED`.
 | API keys | 50 |
 | Organizations owned | 20 |
 | Accounts on the cluster | 100 000 |
-| Stored file bytes per organization (`maxFileBytesPerOrg`) | 50 GB |
-| Concurrent compute runs per organization (`maxConcurrentRunsPerOrg`) | 4 |
-| Reserved compute fuel per organization (`computeFuelPerOrg`) | 10 times `MAX_COMPUTE_FUEL` |
+| Stored file bytes per payer (`maxFileBytesPerOrg`; a deployment's instances count against its owner) | 50 GB |
+| Concurrent compute runs per payer (`maxConcurrentRunsPerOrg`; a deployment's instances count against its owner) | 4 |
+| Reserved compute fuel per payer (`computeFuelPerOrg`; a deployment's instances count against its owner) | 10 times `MAX_COMPUTE_FUEL` |
 | Teams per organization, app teams included (`maxTeamsPerOrg`) | 1000 (`MAX_TEAMS_PER_ORG`) |
 | Metadata bytes per organization: its own, its members' and its teams', as JSON (`maxMetadataBytesPerOrg`) | 1 MiB (`MAX_METADATA_BYTES_PER_ORG`) |
 | Metadata bytes of the organizations one account owns, summed (`maxMetadataBytesPerAccount`) | 2 MiB (`MAX_METADATA_BYTES_PER_ACCOUNT`) |
@@ -263,7 +285,7 @@ Live in the system state and are checked at apply, so every node enforces the sa
 are `429 QUOTA_EXCEEDED`.
 `maxFileBytesPerOrg` counts the plaintext bytes of a component's files.
 `Apps::app_file_bytes` holds them per app, and `payer_file_bytes` is its sum per payer
-(`usage::payer`), kept in step by `set_app_file_bytes`.
+(`SystemState::quota_payer`), kept in step by `set_app_file_bytes`.
 `SystemCmd::ChargeFileBytes { app_id, delta }` refuses a charge past the quota and floors a release
 at 0.
 `DeleteApp`, `DeleteOrg` and `DeleteTeam` free an app's files through `remove_app`.
@@ -272,6 +294,8 @@ decimal string in JSON, a number refused, `system::decimal_u64`).
 It is charged to the app's developer, `usage::developer` (#4839), the same identity usage is billed
 to: the owner of the deployment an app was created from, else the app's organization or owner.
 So two payers' instances of one developer's deployment share one cap.
+Since `Feature::DeploymentQuotaPayer`, `SystemState::quota_payer` gives the file, run and fuel quotas the same identity.
+`SetClusterVersion` and `AcceptDeployment` call `requota` to count the held bytes and runs again.
 The fuel lives in the app groups' usage books, so it is checked where a client's call, a delivered
 xcall or a synchronous xcall runs (`Node::fuel_quota_refusal`, from `call_local_component`, after
 the idempotent replay and the delivered-xcall check, before the run); an action's own calls are not

@@ -25,7 +25,9 @@ Both paths are served by nodes from core 1.0.0-rc.25 on. An older node
 answers the handshake with a refusal (`404`, say), which is reported as a
 `SealedTransportError`; no other path is tried.
 
-A session is renewed a minute before it lapses, reopened when the node forgot
+A session is renewed a minute before it lapses, first from inside itself (a sealed
+`/sealed/renew` request on the node's own renewal budget; a refusal, or an older node, falls
+back to a handshake), reopened when the node forgot
 it (`unknown_session`), and the node is attested again when it restarted
 (`stale_transport_key`). A request the node answered `unknown_session` is sent
 again once, marked `x-calimero-sealed-resend-of`, so the node runs it only if
@@ -34,6 +36,10 @@ forged); one whose session may have lapsed is not sent again
 ([The sealed channel](/protocol/networking/#the-sealed-channel)). `SealedTransport.urlSession()` seals any
 `URLSession` request to the node; a request outside its base URL is refused,
 never sent in the clear.
+
+A node under load answers a handshake `503 busy` with a cookie in `x-calimero-handshake-cookie`.
+The client sends the same handshake again once, carrying the cookie, before the usual busy retry.
+A cookie that is not `<digits>.<64 lowercase hex>`, or is longer than 96 characters, is not echoed.
 
 A request about an organization or app (a route under `orgs/{org}` or
 `apps/{app}`, or a `POST apps` naming its `org`) goes to the node that holds it

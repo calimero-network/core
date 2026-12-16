@@ -125,20 +125,12 @@ jobs:
           grep -qE '^(\.github/workflows/e2e\.yml|\.github/actions/)' <<<"$files" && all=true
           wanted=true
           # A PR that cuts a release runs everything: release.yml publishes on its merge,
-          # before the push run could fail. A cut is what release.yml calls one: a PR
-          # titled `chore(release): cut X.Y.Z` (scripts/release-cut.py), or, as before,
-          # one whose workspace version has no GitHub Release yet.
+          # before the push run could fail (scripts/is-release-cut.sh says what a cut is).
           release_cut=false
-          if [ "$EVENT" = pull_request ] && [[ "$PR_TITLE" == "chore(release): cut "* ]]; then
+          # A crash of the script counts as a cut: the stricter reading.
+          if [ "$EVENT" = pull_request ] && [ "$(printf '%s\n' "$files" | SUBJECT="$PR_TITLE" scripts/is-release-cut.sh || echo true)" = true ]; then
             release_cut=true
             all=true
-          elif [ "$EVENT" = pull_request ] && grep -qx 'Cargo.toml' <<<"$files"; then
-            version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["metadata"]["workspaces"]["version"])') \
-              || version=""
-            if [ -z "$version" ] || ! gh api "repos/$REPO/releases/tags/$version" --silent 2>/dev/null; then
-              release_cut=true
-              all=true
-            fi
           fi
           if [ "$EVENT" = pull_request ] && [ "$LABELLED" != true ] && [ "$release_cut" != true ]; then wanted=false; fi
           # The queue gates on the fast checks; this runs on master after the merge.
@@ -161,11 +153,11 @@ jobs:
           # them; the nightly, a release cut and a `ci:e2e` PR run them whatever changed.
           if [ "$EVENT" = push ]; then clients=false; fi
           if [ "$e2e" = true ] && [ "$sdk_clients" = true ]; then clients=true; fi
-          # The consent page's browser tests run on every PR that reaches the page (its code, its
-          # tests, this workflow), labelled or not: nothing else in the suite exercises the page.
+          # The consent page's browser tests run on every PR that reaches the page or the node behind
+          # it (its code, its tests, this workflow), labelled or not: nothing else drives the page.
           consent_page=false
           if [ "$EVENT" = merge_group ]; then :
-          elif [ "$all" = true ] || grep -qE '^(crates/node/src/consent_page(/|\.rs$)|crates/node/tests/consent-page/)' <<<"$files"; then
+          elif [ "$all" = true ] || [ "$node_closure" = true ] || grep -qE '^(crates/node/src/consent_page(/|\.rs$)|crates/node/tests/consent-page/)' <<<"$files"; then
             consent_page=true
           fi
           echo "e2e=$e2e" >> "$GITHUB_OUTPUT"
@@ -1031,7 +1023,7 @@ jobs:
 
       - name: Validate the Gradle wrapper
         if: matrix.client == 'mero-kotlin'
-        uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       # cluster-test.sh starts `merod local` (three nodes) and deploys the kv
       # package build-release packed; the cluster tests fail, not skip, with it set.

@@ -9,10 +9,11 @@
 //! replaces (`app/check.rs`): offline against a `.mpk`, with a node against an
 //! installed version.
 
+use calimero_client::pages::all_pages;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use calimero_client::types::AppUpgradeRequest;
+use calimero_client::types::{AppUpgradeRequest, Package};
 use clap::Subcommand;
 use serde_json::{json, Value};
 
@@ -393,13 +394,19 @@ pub async fn run_package(cmd: PackageCmd, env: &Env) -> eyre::Result<Value> {
             }
             (None, None) => unreachable!("clap requires one"),
         },
-        PackageCmd::List => json!({ "packages": packages.list().await?.packages }),
-        PackageCmd::Get { package } => to_json(&packages.get(&package).await?)?,
+        PackageCmd::List => json!({
+            "items": all_pages(|c| async move {
+                let p = packages.list(c.as_deref(), None).await?;
+                Ok((p.items, p.next))
+            })
+            .await?
+        }),
+        PackageCmd::Get { package } => to_json(&all_releases(env, &package).await?)?,
         PackageCmd::Versions { package } => {
-            json!({ "package": package, "versions": packages.get(&package).await?.versions })
+            json!({ "package": package, "versions": all_releases(env, &package).await?.items })
         }
         PackageCmd::GetLatestVersion { package } => {
-            json!({ "package": package, "latest": packages.get(&package).await?.latest })
+            json!({ "package": package, "latest": all_releases(env, &package).await?.latest })
         }
         PackageCmd::Uninstall { package, version } => match version {
             Some(v) => to_json(&packages.version_uninstall(&package, &v).await?)?,
@@ -454,8 +461,8 @@ pub async fn release(a: &crate::make::ReleaseArgs, env: &Env) -> eyre::Result<Va
             );
         }
     }
-    let releases: Vec<String> = match env.client.packages().get(&package).await {
-        Ok(p) => p.versions.into_iter().map(|v| v.version).collect(),
+    let releases: Vec<String> = match all_releases(env, &package).await {
+        Ok(p) => p.items.into_iter().map(|v| v.version).collect(),
         Err(calimero_client::Error::Api { status: 404, .. }) => Vec::new(),
         Err(e) => return Err(e.into()),
     };
@@ -503,7 +510,15 @@ pub async fn release(a: &crate::make::ReleaseArgs, env: &Env) -> eyre::Result<Va
 async fn origins(cmd: OriginsCmd, env: &Env) -> eyre::Result<Value> {
     let packages = env.client.packages();
     Ok(match cmd {
-        OriginsCmd::List { package } => to_json(&packages.origins_list(&package).await?)?,
+        OriginsCmd::List { package } => {
+            let mut whole = packages.origins_list(&package, None, None).await?;
+            while let Some(next) = whole.next.take() {
+                let page = packages.origins_list(&package, Some(&next), None).await?;
+                whole.items.extend(page.items);
+                whole.next = page.next;
+            }
+            to_json(&whole)?
+        }
         OriginsCmd::Add {
             package,
             origin,
@@ -577,17 +592,21 @@ async fn push(env: &Env, a: &WatchArgs) -> eyre::Result<Value> {
     let bytes = read_file(path)?;
     let (body, targets) = if path.extension().is_some_and(|e| e == "mpk") {
         let installed = client.packages().upload(bytes, a.org.as_deref()).await?;
-        let targets = if contexts.is_empty() {
+        let targets: Vec<String> = if contexts.is_empty() {
             let me = client.auth().me().await?.account_id;
-            client
-                .apps()
-                .list(Some(&installed.package), None)
-                .await?
-                .apps
-                .into_iter()
-                .filter(|a| a.owner == me)
-                .map(|a| a.app_id)
-                .collect()
+            let package = &installed.package;
+            all_pages(|c| async move {
+                let p = client
+                    .apps()
+                    .list(Some(package), None, c.as_deref(), None)
+                    .await?;
+                Ok((p.items, p.next))
+            })
+            .await?
+            .into_iter()
+            .filter(|a| a.owner == me)
+            .map(|a| a.app_id)
+            .collect()
         } else {
             resolve_all(env, contexts).await?
         };
@@ -632,4 +651,20 @@ async fn resolve_all(env: &Env, names: &[String]) -> eyre::Result<Vec<String>> {
         out.push(env.app(n).await?);
     }
     Ok(out)
+}
+
+/// `package` with every release the caller sees, read a page at a time.
+#[allow(
+    clippy::result_large_err,
+    reason = "the client's own error type, which callers match on"
+)]
+pub(crate) async fn all_releases(env: &Env, package: &str) -> calimero_client::Result<Package> {
+    let packages = env.client.packages();
+    let mut whole = packages.get(package, None, None).await?;
+    while let Some(next) = whole.next.take() {
+        let more = packages.get(package, Some(&next), None).await?;
+        whole.items.extend(more.items);
+        whole.next = more.next;
+    }
+    Ok(whole)
 }

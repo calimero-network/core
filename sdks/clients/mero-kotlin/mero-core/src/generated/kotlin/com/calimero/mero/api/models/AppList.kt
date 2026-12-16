@@ -32,14 +32,18 @@ import kotlinx.serialization.Contextual
 /**
  * `GET /apps`: the instances the caller reaches.
  *
- * @param apps 
+ * @param items 
+ * @param next 
  */
 @Serializable
 
 data class AppList (
 
-    @SerialName(value = "apps")
-    val apps: kotlin.collections.List<AppEntry>
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<AppEntry>,
+
+    @SerialName(value = "next")
+    val next: kotlin.String?
 
 ) {
 

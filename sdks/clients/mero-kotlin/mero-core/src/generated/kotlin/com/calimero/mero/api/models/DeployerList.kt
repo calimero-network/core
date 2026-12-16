@@ -30,12 +30,13 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /deployers`: the cluster's deployment rules, its owner and every grant.
+ * `GET /deployers`: the cluster's deployment rules, its owner and a page of its grants.
  *
  * @param deployments 
  * @param deployers 
  * @param owner 
- * @param grants 
+ * @param items 
+ * @param next 
  */
 @Serializable
 
@@ -50,8 +51,11 @@ data class DeployerList (
     @SerialName(value = "owner")
     val owner: com.calimero.mero.Deployer?,
 
-    @SerialName(value = "grants")
-    val grants: kotlin.collections.List<DeployerGrantView>
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<DeployerGrantView>,
+
+    @SerialName(value = "next")
+    val next: kotlin.String?
 
 ) {
 

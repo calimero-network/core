@@ -7,9 +7,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::error::ApiError;
 use crate::runtime::NodeRuntime;
 use crate::system::{
     compare_versions, Authority, PackageRef, PackageVersion, SystemState, OPERATOR,
@@ -18,6 +21,9 @@ use crate::types::{AppRecord, OrgRole, UpgradeRecord};
 
 /// The most apps (or organizations) one page of a report answers.
 pub const MAX_REPORT_PAGE: usize = 100;
+
+/// The longest cursor a list accepts, in characters.
+pub const MAX_CURSOR_CHARS: usize = 512;
 
 /// The most newer releases a member's report lists per app (the newest).
 pub const MAX_AVAILABLE_VERSIONS: usize = 16;
@@ -49,7 +55,7 @@ impl Reader<'_> {
 pub enum ActorKind {
     /// The app's owner, or, for an organization's app, the organization's owner.
     Owner,
-    /// Another account (an organization's member holding `MANAGE_APPLICATION`).
+    /// Another account (an organization's member holding `MANAGE_PACKAGE`).
     Member,
     /// The operator, through the Ops API.
     Operator,
@@ -420,8 +426,93 @@ pub fn app_json(
     v
 }
 
-/// One page of `s.apps` after `after`: those `keep` admits, at most `limit`,
-/// and the id to continue after when more remain.
+/// The cursor that resumes a list after the item keyed `key`: opaque to clients. A key that may
+/// exceed 384 bytes pages by position ([`position_page`]) instead.
+#[must_use]
+pub fn cursor_of(key: &str) -> String {
+    let cursor = URL_SAFE_NO_PAD.encode(key);
+    debug_assert!(cursor.len() <= MAX_CURSOR_CHARS, "a key too long to resume");
+    cursor
+}
+
+/// The key a cursor resumes after; `400 BAD_CURSOR` for one this node did not make.
+pub fn key_of(cursor: &str) -> Result<String, ApiError> {
+    let bad = || ApiError::bad_request("BAD_CURSOR", "not a cursor of this list");
+    if cursor.is_empty() || cursor.len() > MAX_CURSOR_CHARS {
+        return Err(bad());
+    }
+    let bytes = URL_SAFE_NO_PAD.decode(cursor).map_err(|_| bad())?;
+    String::from_utf8(bytes).map_err(|_| bad())
+}
+
+/// One page of `items`, which are in ascending `key` order: those after the key `after`, at
+/// most `limit`, and the cursor of the next page when more remain. A newest-first list keys
+/// its items so that newer ones sort first.
+pub fn page_of<T>(
+    items: impl IntoIterator<Item = T>,
+    after: Option<&str>,
+    limit: usize,
+    key: impl Fn(&T) -> String,
+) -> (Vec<T>, Option<String>) {
+    let mut page: Vec<T> = items
+        .into_iter()
+        .filter(|i| after.is_none_or(|a| key(i).as_str() > a))
+        .take(limit.saturating_add(1))
+        .collect();
+    let next = (page.len() > limit)
+        .then(|| {
+            page.truncate(limit);
+            page.last().map(|i| cursor_of(&key(i)))
+        })
+        .flatten();
+    (page, next)
+}
+
+/// One page of `items` by position: the cursor names the last item's place, not its key, so a
+/// key of any length pages (an immutable list; one that changes between pages shifts places).
+pub fn position_page<T>(
+    items: impl IntoIterator<Item = T>,
+    after: Option<&str>,
+    limit: usize,
+) -> (Vec<T>, Option<String>) {
+    let (page, next) = page_of(items.into_iter().enumerate(), after, limit, |(i, _)| {
+        format!("{i:020}")
+    });
+    (page.into_iter().map(|(_, t)| t).collect(), next)
+}
+
+/// One page of `items` (oldest first), newest first by `at`. A key is the time, a digest of the
+/// item and how many equal items are newer, so an item added or the oldest dropped between two
+/// pages moves no other's key (a list with no stored sequence number).
+pub fn newest_first_page<T: Serialize>(
+    items: impl IntoIterator<Item = T>,
+    at: impl Fn(&T) -> u64,
+    after: Option<&str>,
+    limit: usize,
+) -> (Vec<T>, Option<String>) {
+    let mut newer = BTreeMap::<String, u64>::new();
+    let mut keyed: Vec<(String, T)> = items
+        .into_iter()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .map(|i| {
+            let digest = calimero_identity::b64url(&calimero_identity::sha256(
+                &serde_json::to_vec(&i).unwrap_or_default(),
+            ));
+            let base = format!("{:020}:{digest}", u64::MAX - at(&i));
+            let n = newer.entry(base.clone()).or_default();
+            *n += 1;
+            (format!("{base}:{:020}", *n - 1), i)
+        })
+        .collect();
+    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    let (page, next) = page_of(keyed, after, limit, |(k, _)| k.clone());
+    (page.into_iter().map(|(_, i)| i).collect(), next)
+}
+
+/// One page of `s.apps` after the id `after`: those `keep` admits, at most `limit`,
+/// and the cursor of the next page when more remain.
 pub fn page<'a>(
     s: &'a SystemState,
     after: Option<&str>,
@@ -439,7 +530,7 @@ pub fn page<'a>(
         .collect();
     let next = (apps.len() > limit).then(|| {
         apps.truncate(limit);
-        apps.last().map(|a| a.app_id.clone())
+        apps.last().map(|a| cursor_of(&a.app_id))
     });
     (apps, next.flatten())
 }
@@ -484,6 +575,86 @@ pub fn approved_releases(set: Option<&BTreeSet<String>>) -> Option<Vec<String>> 
 mod tests {
     use super::*;
     use crate::types::Org;
+
+    #[test]
+    fn a_list_pages_by_cursor_to_its_end() {
+        let items: Vec<String> = ["a", "b", "c", "d", "e"].map(str::to_owned).to_vec();
+        let key = |i: &String| i.clone();
+        let (first, next) = page_of(items.clone(), None, 2, key);
+        assert_eq!(first, ["a", "b"]);
+        let after = key_of(&next.unwrap()).unwrap();
+        let (second, next) = page_of(items.clone(), Some(&after), 2, key);
+        assert_eq!(second, ["c", "d"]);
+        let after = key_of(&next.unwrap()).unwrap();
+        let (last, next) = page_of(items, Some(&after), 2, key);
+        assert_eq!(last, ["e"]);
+        assert_eq!(next, None);
+    }
+
+    #[test]
+    fn an_exact_last_page_has_no_next() {
+        let (page, next) = page_of(vec!["a".to_owned(), "b".to_owned()], None, 2, Clone::clone);
+        assert_eq!((page.len(), next), (2, None));
+    }
+
+    #[test]
+    fn a_cursor_this_node_did_not_make_is_refused() {
+        for bad in ["!!", "a b", "", &"A".repeat(MAX_CURSOR_CHARS + 1)] {
+            assert_eq!(key_of(bad).unwrap_err().code, "BAD_CURSOR", "{bad}");
+        }
+        assert_eq!(key_of(&cursor_of("k:1")).unwrap(), "k:1");
+        assert!(
+            key_of(&URL_SAFE_NO_PAD.encode([0xff, 0xfe])).is_err(),
+            "not UTF-8"
+        );
+    }
+
+    #[test]
+    fn evicting_the_oldest_of_identical_entries_repeats_none() {
+        let entry = |at: u64| (at, "same");
+        let at = |e: &(u64, &str)| e.0;
+        let all = vec![entry(5), entry(5), entry(5)];
+        let (first, next) = newest_first_page(all.clone(), at, None, 1);
+        assert_eq!(first.len(), 1);
+        let after = key_of(&next.unwrap()).unwrap();
+        let (rest, _) = newest_first_page(all[1..].to_vec(), at, Some(&after), 10);
+        assert_eq!(
+            first.len() + rest.len(),
+            2,
+            "the oldest was evicted, not read"
+        );
+    }
+
+    #[test]
+    fn a_new_entry_between_pages_repeats_none() {
+        let at = |e: &(u64, &str)| e.0;
+        let mut all = vec![(1, "a"), (2, "b")];
+        let (first, next) = newest_first_page(all.clone(), at, None, 1);
+        all.push((3, "c"));
+        let after = key_of(&next.unwrap()).unwrap();
+        let (rest, _) = newest_first_page(all, at, Some(&after), 10);
+        assert_eq!(
+            (first[0].1, rest.iter().map(|e| e.1).collect::<Vec<_>>()),
+            ("b", vec!["a"])
+        );
+    }
+
+    #[test]
+    fn a_position_page_reaches_every_item_whatever_its_length() {
+        for len in [300, 384, 385, 600] {
+            let items: Vec<String> = (0..5).map(|i| format!("{i}{}", "p".repeat(len))).collect();
+            let (mut seen, mut after) = (Vec::new(), None);
+            loop {
+                let (page, next) = position_page(items.clone(), after.as_deref(), 2);
+                seen.extend(page);
+                match next {
+                    Some(c) => after = Some(key_of(&c).expect("a cursor it issued")),
+                    None => break,
+                }
+            }
+            assert_eq!(seen, items, "len {len}");
+        }
+    }
 
     fn app(owner: &str, org: Option<&str>) -> AppRecord {
         serde_json::from_value(json!({
@@ -799,8 +970,9 @@ mod tests {
         }
         let (apps, next) = page(&s, None, 2, |_| true);
         assert_eq!(apps.len(), 2);
-        assert_eq!(next.as_deref(), Some("b"));
-        let (apps, next) = page(&s, next.as_deref(), 2, |_| true);
+        assert_eq!(next, Some(cursor_of("b")));
+        let after = key_of(&next.unwrap()).unwrap();
+        let (apps, next) = page(&s, Some(&after), 2, |_| true);
         assert_eq!(
             apps.iter().map(|a| a.app_id.as_str()).collect::<Vec<_>>(),
             ["c"]

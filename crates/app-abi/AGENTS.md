@@ -205,11 +205,11 @@ Each generator follows the same steps:
 | --- | --- | --- |
 | TypeScript | `client.apps.call` / `.view` / `.events` (mero-js) | `KvStoreClient<T extends AppCallTransport = AppTransport>` implementing `KvStoreApi`; `raw` methods (`KvStoreRawApi`, or `rawAnswers` when the app has a method `raw`) answer `CallAnswer<T>` / `ViewAnswer<T>`; an `after` hook runs after every request; `InitArgs` when `init` takes parameters |
 | Python | `client.json.apps.call` / `.view` (calimero-client-py) | a class with snake_case keyword arguments; `TypedDict`s, with fields the JSON may leave out in a `total=False` part |
-| Swift | `CalimeroClient` (`callJSON`, `callConfirmed`, `viewJSON`) or a `ContextContractCalling` | one `struct` with events, errors and types nested; `UInt64` / `Int64` / `Data` written by `DecimalString` / `Base64URL`; hand-written `init(from:)` / `encode(to:)` per serde tagging, `indirect` or `@Indirect` where a type holds itself |
-| Kotlin | `CalimeroClient.apps.method` or a `ContextContractCalling` | one class with events, errors and types nested; `U64AsString` / `I64AsString` / `Base64Url` serializers; data classes and sealed interfaces with a hand-written serializer in the companion, annotated `@Serializable(with = ..)` so `serializer<T>()` finds it |
+| Swift | `CalimeroClient` (`callJSON`, `callConfirmed`, `viewJSON`) or a `InstanceContractCalling` | one `struct` with events, errors and types nested; `UInt64` / `Int64` / `Data` written by `DecimalString` / `Base64URL`; hand-written `init(from:)` / `encode(to:)` per serde tagging, `indirect` or `@Indirect` where a type holds itself |
+| Kotlin | `CalimeroClient.apps.method` or a `InstanceContractCalling` | one class with events, errors and types nested; `U64AsString` / `I64AsString` / `Base64Url` serializers; data classes and sealed interfaces with a hand-written serializer in the companion, annotated `@Serializable(with = ..)` so `serializer<T>()` finds it |
 
 - **Swift and Kotlin transports**: over a signed-in `CalimeroClient`, every method runs. Over a
-  `ContextContractCalling` (`MeroAppBackend.contract`, or a test double), calls and views run, and
+  `InstanceContractCalling` (`MeroInstanceBackend.contract`, or a test double), calls and views run, and
   `confirm` methods, the event stream and an explicit idempotency key throw.
 - **Undescribed types**: an app type without a shape is `JSONValue` in Swift (a nested alias) and
   `JsonElement` in Kotlin (no alias: a top-level one would clash with app types in the package).

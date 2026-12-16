@@ -979,16 +979,12 @@ fn a_packages_instances_are_upgraded_by_their_organization_whatever_it_declares(
 /// WASM does not take it over.
 #[test]
 fn a_wasm_of_one_package_gives_another_no_authority() {
-    use crate::types::caps::MANAGE_APPLICATION;
+    use crate::types::caps::MANAGE_PACKAGE;
     let (key, signer) = publisher_key(11);
     let (evil_key, evil_signer) = publisher_key(12);
     let mut m = publishing(&signer, "owner");
     let _ok = m.run_unproven(account("eve")).unwrap();
-    let mut o = org(
-        &[("eve", "owner")],
-        &[("eve", MANAGE_APPLICATION)],
-        &["0.1.0"],
-    );
+    let mut o = org(&[("eve", "owner")], &[("eve", MANAGE_PACKAGE)], &["0.1.0"]);
     o.org_id = "evil".into();
     let _prev = m.state.orgs.records.insert("evil".into(), o);
     let _ok = m
@@ -1853,4 +1849,39 @@ fn a_site_grant_is_listed_once() {
         .check_grants(&org, None, &[Grant::Site, Grant::Site])
         .unwrap_err();
     assert!(refused.message().contains("twice"), "{refused}");
+}
+
+/// A release recorded without the methods it calls as the person (`uses.<ref>.methods`) takes
+/// them when it is installed again, and a record that has them keeps them.
+#[test]
+fn installing_a_release_again_fills_the_methods_its_record_did_not_keep() {
+    let with = |methods: Value| -> super::PackageVersion {
+        serde_json::from_value(json!({
+            "version": "1.0.0", "mpk": "ab", "mpkSize": 3, "source": "upload",
+            "services": { "": "cd" }, "installedBy": "alice", "installedAt": 7,
+            "uses": { "cal": { "package": "q", "range": "^1", "methods": methods } },
+        }))
+        .unwrap()
+    };
+    let mut bare = with(json!(["m"]));
+    bare.uses.get_mut("cal").unwrap().methods = None;
+    let mut m = SystemMachine::default();
+    let _ok = m.run_authorized(genesis(all(Authority::Owner))).unwrap();
+    let _ok = m.run_authorized(account("alice")).unwrap();
+    let install = |release: super::PackageVersion| SystemCmd::InstallPackage {
+        package: "p".into(),
+        signer_id: "did:key:z".into(),
+        release,
+    };
+    let methods = |m: &SystemMachine| {
+        m.state.packages.records["p"].versions["1.0.0"].uses["cal"]
+            .methods
+            .clone()
+    };
+    let _ok = m.run_authorized(install(bare)).unwrap();
+    assert_eq!(methods(&m), None);
+    let _ok = m.run_authorized(install(with(json!(["m"])))).unwrap();
+    assert_eq!(methods(&m), Some(vec!["m".to_owned()]));
+    let _ok = m.run_authorized(install(with(json!(["other"])))).unwrap();
+    assert_eq!(methods(&m), Some(vec!["m".to_owned()]));
 }

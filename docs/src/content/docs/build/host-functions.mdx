@@ -87,7 +87,7 @@ Events are delivered once the entry commits. See [Events](/build/guides/events/)
 | `app::join!(a, b, ..)`, `app::join_all(v)` | Awaits futures together: their xcalls go to the node in one batch, which it runs at once. `app::block_on(fut)` runs a future from a plain `fn`; an `async fn` app method needs none. |
 
 A failed `xcall_call`/`xcall_view` is `AppError` `XcallFailed` carrying the
-target's error. See [Cross-app calls](/build/guides/cross-context/).
+target's error. See [Cross-app calls](/build/guides/cross-instance/).
 
 ## Outbound HTTP and actions
 
@@ -131,7 +131,7 @@ To diagnose a production app, reproduce the call on a development node.
 
 ## The world underneath
 
-An app is a component of the world `calimero:app@1.0.8`
+An app is a component of the world `calimero:app@1.1.0`
 (`crates/app-wit/wit/calimero-app.wit`). It exports one function,
 `handle(kind, method, args) -> result<list<u8>, app-error>`, which
 `#[app::logic]` generates, and imports the interfaces below. The node refuses at

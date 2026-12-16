@@ -3,11 +3,11 @@ package com.calimero.mero.invite
 /**
  * Shareable invitation links, matching `@calimero-network/mero-platform`.
  *
- * A link carries an [com.calimero.mero.app.OrgInvitation] (`base58(deflate({invitation, namespaceId, …}))`).
+ * A link carries an [com.calimero.mero.app.OrgInvitation] (`base58(deflate({invitation, orgId, …}))`).
  * Historically a native app was a client of a node on a computer, so the *link* is
  * not something the phone opens — it is something the phone hands to a person,
  * who opens it on the machine with the desktop app. There the launcher resolves
- * the slug, installs the app if it is missing, and joins the namespace. What the
+ * the slug, installs the app if it is missing, and joins the organization. What the
  * phone needs is only two things: build the link, and accept one somebody pastes
  * back in.
  *
@@ -74,7 +74,7 @@ object InviteLink {
      *
      * [expectedSlug], when given, makes a link carrying a *different* app's slug return null
      * instead of its token. Pass your own package id: another app's invitation decodes perfectly
-     * well, since the payload shape is shared, and redeeming it would join a namespace belonging to
+     * well, since the payload shape is shared, and redeeming it would join an organization belonging to
      * that app. This mirrors the JS `invitationFromRaw`, which rejects a foreign slug for the same
      * reason. Null (the default) accepts any slug. A *bare token* carries no slug and is always
      * accepted, the same latitude the web apps give a pasted code. (Swift

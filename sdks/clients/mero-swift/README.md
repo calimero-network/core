@@ -24,6 +24,7 @@ the same methods, the same typed errors, the same retry and failover rules.
 - A Calimero 1.0 cluster (core `1.0.0-rc.25` or later; developed against
   `1.0.0-rc.30`, [`ci/core-version`](ci/core-version)),
   or `merod local` for development.
+- Compatibility: Works with the Calimero node release it ships with and every later one until the next major release; the single source for that promise is [Compatibility and versioning](https://calimero-network.github.io/core/operate/compatibility/).
 - Docs: <https://calimero-network.github.io/core/clients/mero-swift/>
 
 ```swift
@@ -44,10 +45,10 @@ calimero-network/swift-sdk.
 
 | Product | What it is |
 | --- | --- |
-| `MeroKit` | `CalimeroClient` and its generated API facade, the sealed channel, TEE trust, passkeys (`SoftPasskey`), the app layer protocols (`MeroAppBackend`, `ContextContract`). |
+| `MeroKit` | `CalimeroClient` and its generated API facade, the sealed channel, TEE trust, passkeys (`SoftPasskey`), the app layer protocols (`MeroInstanceBackend`, `InstanceContract`). |
 | `MeroAPI` | The client generated from core's OpenAPI document: `Components.Schemas.*`, `Operations.*`, the types the facade answers. |
 | `MeroKitUI` | `MeroAppSession`, `MeroClient`, `CalimeroAppBackend`, `PlatformPasskey`, the consent page in the system browser. |
-| `MeroKitTestSupport` | `InMemoryAppBackend`, `RecordingContextContract`, `FakeCloudNode` + `FakeCloud` (a node that runs the real sealed channel, and a cluster in memory), `MockURLProtocol`. |
+| `MeroKitTestSupport` | `InMemoryAppBackend`, `RecordingInstanceContract`, `FakeCloudNode` + `FakeCloud` (a node that runs the real sealed channel, and a cluster in memory), `MockURLProtocol`. |
 
 > mero-swift is developed in [calimero-network/core](https://github.com/calimero-network/core) under `sdks/clients/mero-swift` and released with core, on core's version: read [AGENTS.md](AGENTS.md) before changing it.
 
@@ -166,10 +167,9 @@ import MeroKitUI
 .onOpenURL { url in Task { await session.handle(url) } }
 ```
 
-`session.backend` is a `MeroAppBackend`. Its names predate 1.0 and map one to
-one: namespace → organization, subgroup → team (`"{orgId}/{teamId}"`),
-context → app instance, application → package, invitation → invite token
-(`OrgInvitation`). See
+`session.backend` is a `MeroInstanceBackend`: organizations, teams
+(`"{orgId}/{teamId}"`), app instances, and an `OrgInvitation` for an invite
+token. See
 [the app layer guide](https://calimero-network.github.io/core/clients/mero-swift/guides/app-session/).
 
 ## The sample app

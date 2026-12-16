@@ -38,7 +38,7 @@ import kotlinx.serialization.Contextual
  * @param governance 
  * @param approvedReleases 
  * @param clusterReleases 
- * @param apps 
+ * @param items 
  * @param next 
  */
 @Serializable
@@ -58,8 +58,8 @@ data class AppsReport (
     @SerialName(value = "clusterReleases")
     val clusterReleases: kotlin.collections.List<ClusterRelease>,
 
-    @SerialName(value = "apps")
-    val apps: kotlin.collections.List<ReportApp>,
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<ReportApp>,
 
     @SerialName(value = "next")
     val next: kotlin.String?

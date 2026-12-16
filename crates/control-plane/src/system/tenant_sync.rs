@@ -624,12 +624,7 @@ pub fn apply_mirror(
                     a.org.clone_from(&to);
                 }
                 s.set_app_file_bytes(&id, held);
-                if let Some(slots) = s.compute.runs.get_mut(&id) {
-                    for slot in slots.values_mut() {
-                        slot.payer.clone_from(&to);
-                    }
-                    s.grant_runs();
-                }
+                s.repay_slots(&id);
                 s.forget_app_origins(&id);
                 s.forget_operator_grants(&Grantee::App(id.clone()));
             }

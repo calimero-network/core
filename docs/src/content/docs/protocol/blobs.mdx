@@ -224,6 +224,7 @@ A visitor of a public link is one caller per key, so one that mints a new key fo
 `totals` still count every one of those streams.
 The log keeps the last 1,000 rows, and `totals` (`rows` and `bytes`) count every stream ever logged, so trimming drops no evidence of how much left.
 `GET /apps/{app}/egress/bytes/log` reads it, for the owner and organization admins only.
+Its rows, and the export log's, come a page at a time, oldest first, by `seq` ([Pagination](/operate/api-reference/#pagination)).
 `GET /apps/{app}/egress` is unrelated: it names where the app's unit may send data over the network.
 
 ### Byte bodies of calls

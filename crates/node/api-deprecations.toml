@@ -3,8 +3,8 @@
 #
 # `scripts/check-api-compat.py` (ci-checks' `Compatibility` job) compares the routes and JSON
 # field names of a change with the base it merges into, and fails one that removes either
-# unless an entry here allows it. Entries are read from both sides, so the change that removes
-# a route may drop its entry.
+# unless an entry here allows it. A [[deprecated]] entry counts only as the base has it, so one
+# written or edited in the same change allows nothing; [[cutover]] entries are read from both sides.
 #
 # [[deprecated]]: a route or field still served, with the RFC 9745 `Deprecation` header on a
 # route's answers (`build.rs` reads the routes for `api::deprecation`).
@@ -12,7 +12,8 @@
 #   since        = "1.0.0-rc.16"          # the first release that deprecates it
 #   date         = 2026-11-12             # the day the deprecation merged (the header's date)
 #   remove_after = "1.0.0-rc.19"          # the first release that may ship without it,
-#                                         # at least 3 releases after `since`
+#                                         # at least 3 releases after `since`, and not
+#                                         # removed before `date` + 90 days
 #   replacement  = "POST /auth/new"       # what to use instead, or "nothing"
 #
 # [[cutover]]: removed at once, which breaks earlier clients, apps or nodes; also marked
@@ -21,6 +22,8 @@
 #   route = "...", field = "...", wit = "0.6.0" or abi = 2   # what it removes
 #   pr    = 4999                                              # the PR that removes it
 #   why   = "..."                                             # what breaks, and for whom
+#   since = "2.0.0-rc.1"   # the release that ships it; once compat.yaml has a baseline an entry
+#                          # allows a removal only when this is after the baseline
 
 # 1.0.0 is a hard cutover from the release candidates: every route and field they deprecated is
 # removed, and the WIT starts again at 1.0.0. The entries for what the candidates removed are
@@ -45,6 +48,11 @@ why = "a job node keeps no run log; deprecated since 1.0.0-rc.36, past its remov
 wit = "1.0.0"
 pr = 5896
 why = "the calimero:app WIT starts again at 1.0.0 with core 1.0.0: a component built on any 0.y.z world is refused at install and rebuilt with the 1.0 SDK"
+
+[[cutover]]
+wit = "1.1.0"
+pr = 6095
+why = "rebuild.put, delete and add answer result<_, limit-exceeded>; components built on calimero:app 1.0.z still install, except one importing rebuild"
 
 [[cutover]]
 route = "GET /auth/backup-key"
@@ -355,3 +363,108 @@ why = "the in-node pipeline engine is removed; its runs, steps and settings are 
 field = "worstCaseFuel"
 pr = 6009
 why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "activity"
+pr = 6093
+why = "GET /auth/activity answers { items, next } like every list; it paged by a Unix time (`after`) and now pages by `cursor`"
+
+[[cutover]]
+field = "aliases"
+pr = 6093
+why = "GET /auth/aliases answers { items, next }, each item { alias, appId }, instead of a map of names"
+
+[[cutover]]
+field = "before"
+pr = 6093
+why = "GET /apps/{app}/runs pages by `cursor` and a numeric `limit`; the `before` cursor and the string `limit` are gone"
+
+[[cutover]]
+field = "updates"
+pr = 6093
+why = "GET /orgs/{org}/updates answers { org, policy, items, next }; its list was `updates`"
+
+[[cutover]]
+field = "invites"
+pr = 6093
+why = "GET /orgs/{org}/invites and GET /apps/{app}/invites answer { items, next }; their list was `invites`"
+
+[[cutover]]
+field = "grantees"
+pr = 6093
+why = "GET /ops/secrets/{name}/usage answers { month, limits, total, items, next }; its per-grantee map was `grantees`"
+
+[[cutover]]
+field = "origins"
+pr = 6093
+why = "GET /ops/served-origins answers { fresh, items, next }; its list was `origins`"
+
+[[cutover]]
+field = "appTeams"
+pr = 6093
+why = "GET /orgs/{org}/app-teams answers { mode, items, next }; its list was `appTeams`"
+
+[[cutover]]
+field = "deadLetters"
+pr = 6093
+why = "GET /apps/{app}/xcalls answers { pending, items, next }; its list was `deadLetters`"
+
+[[cutover]]
+field = "teamsAfter"
+pr = 6093
+why = "GET /orgs/{org} pages its members by `cursor` and `limit`; the `teamsAfter` parameter is gone, as every page holds all the teams"
+
+[[cutover]]
+field = "membersAfter"
+pr = 6093
+why = "GET /orgs/{org} pages its members by `cursor` and `limit`; the `membersAfter` parameter is gone"
+
+[[cutover]]
+field = "nextTeamsAfter"
+pr = 6093
+why = "GET /orgs/{org} names the next page of its members as `next`; `nextTeamsAfter` is gone, as every page holds all the teams"
+
+[[cutover]]
+field = "nextMembersAfter"
+pr = 6093
+why = "GET /orgs/{org} names the next page of its members as `next`; its `nextMembersAfter` is gone"
+
+[[cutover]]
+field = "delegations"
+pr = 6093
+why = "GET /apps/{app}/delegations answers { source, items, next }, each item { target, methods }; its map was `delegations`"
+
+[[cutover]]
+field = "versions"
+pr = 6093
+why = "GET /packages items carry `latestRelease` and `versionCount` instead of every release, and GET /packages/{package} answers { package, signerId, owner, latest, items, next }, its releases a page at a time in version order"
+
+[[cutover]]
+field = "files"
+pr = 6093
+why = "GET /packages/{package}/{version}/frontend answers its files as { items, next } by path, a page at a time; its `files` array is gone"
+
+[[cutover]]
+field = "groups"
+pr = 6093
+why = "GET /ops/status answers the app groups the node hosts as { items, next } by app id, a page at a time; its `groups` array is gone"
+
+[[cutover]]
+field = "apps"
+pr = 6093
+why = "an upgrade run (GET /orgs/{org}/upgrades/{run} and the routes that start or retry one) answers its apps as { items, next }, each item { app, status, error?, target? }, a page at a time; its `apps` array is gone"
+
+[[cutover]]
+field = "done"
+pr = 6093
+why = "an upgrade run's `done` list is each item's `status: done` in its paged `items`"
+
+[[cutover]]
+field = "failed"
+pr = 6093
+why = "an upgrade run's `failed` map is each item's `status: failed` and `error` in its paged `items`"
+
+[[cutover]]
+field = "targets"
+pr = 6093
+why = "an upgrade run's `targets` map is each item's `target` in its paged `items`"

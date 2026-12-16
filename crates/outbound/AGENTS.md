@@ -13,7 +13,7 @@ A request is made only when every gate holds:
    (`hosts`, or `"*"` for any host an app declares).
 2. The app's signed `.mpk` manifest declares a URL prefix covering it (`outbound`).
 3. That prefix is approved for the app's publisher (`Approval`). In merod it
-   is the app's organization (whoever holds `MANAGE_APPLICATION` org-wide, with
+   is the app's organization (whoever holds `MANAGE_PACKAGE` org-wide, with
    a passkey assertion), or the operator where `--outbound-approvals operator`
    gives it the decision; every app is in an organization since 1.0.0-rc.20.
 4. Egress is on for the app: neither its organization (`Org::egress_off`) nor the

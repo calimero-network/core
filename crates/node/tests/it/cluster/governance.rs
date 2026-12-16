@@ -195,7 +195,7 @@ async fn the_operator_installs_the_releases_it_upgrades_to() {
         ))
         .await
         .unwrap();
-    let listed = ops.ops().package_list().await.map(wire).unwrap();
+    let listed = ops.ops().package_list(None, None).await.map(wire).unwrap();
     assert!(listed.to_string().contains("1.1.0"), "{listed}");
     let _ = harness::ops_signed(
         &ops,
@@ -206,11 +206,11 @@ async fn the_operator_installs_the_releases_it_upgrades_to() {
     .unwrap_or_else(|e| panic!("the operator upgrades to its release: {e}"));
     let a = alice
         .apps()
-        .list(Some("com.test.ops"), None)
+        .list(Some("com.test.ops"), None, None, None)
         .await
         .map(wire)
         .unwrap();
-    assert_eq!(a["apps"][0]["version"], "1.1.0", "{a}");
+    assert_eq!(a["items"][0]["version"], "1.1.0", "{a}");
 
     // A release an account installed stays that account's.
     let _ = alice
@@ -364,7 +364,7 @@ async fn the_deployment_decides_who_upgrades_and_users_can_prove_it(
 
     let ops = c.client(1);
     ops.use_api_key("ops-secret").await;
-    let status = ops.ops().status().await.map(wire).unwrap();
+    let status = ops.ops().status(None, None).await.map(wire).unwrap();
     assert_eq!(status["governance"], json!(g), "{g:?}");
 
     // App upgrades: exactly one of the two may.
@@ -566,12 +566,7 @@ async fn credentials_memberships_and_the_fleet_are_approved_where_they_are_made(
         .set_member(&org, &bob_id, OrgRole::Admin, Some(&mut apk))
         .await
         .unwrap();
-    let o = alice
-        .orgs()
-        .get(&org, None, None, None)
-        .await
-        .map(wire)
-        .unwrap();
+    let o = alice.orgs().get(&org, None, None).await.map(wire).unwrap();
     assert_eq!(o["members"][&bob_id], json!("admin"), "{o}");
 
     // The operator: 428 first, then signed.

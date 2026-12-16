@@ -63,8 +63,7 @@ import kotlinx.serialization.Contextual
  * @param releaseApprovers 
  * @param publishes 
  * @param newWorkStopped 
- * @param nextTeamsAfter 
- * @param nextMembersAfter 
+ * @param next 
  */
 @Serializable
 
@@ -143,11 +142,8 @@ data class Org (
     @SerialName(value = "newWorkStopped")
     val newWorkStopped: OrgNewWorkStopped? = null,
 
-    @SerialName(value = "nextTeamsAfter")
-    val nextTeamsAfter: kotlin.String? = null,
-
-    @SerialName(value = "nextMembersAfter")
-    val nextMembersAfter: kotlin.String? = null
+    @SerialName(value = "next")
+    val next: kotlin.String? = null
 
 ) {
 

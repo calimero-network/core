@@ -59,7 +59,7 @@ private val identityOps =
         op("listApiKeys", "Account", "auth.apikeyList", "The account's API keys") { e, _ ->
             e.client.auth
                 .apikeyList()
-                .propertyKeys
+                .items
                 .joinToString("\n")
         },
         op("createApiKey", "Account", "auth.apikeyCreate", "Create an API key (shown once)", OpField.line("label", "Label"), OpField.line("ttl", "TTL (seconds)", "3600")) { e, v ->
@@ -76,7 +76,7 @@ private val appOps =
         op("listApps", "Apps", "apps.list", "Apps this account reaches", OpField.line("package", "Package (optional)")) { e, v ->
             e.client.apps
                 .list(`package` = v.opt("package"))
-                .apps
+                .items
                 .joinToString("\n")
         },
         op("getApp", "Apps", "apps.get", "One app instance's record", app) { e, v -> e.client.apps.get(app = v.v("app")) },
@@ -123,7 +123,7 @@ private val appOps =
         op("aliases", "Apps", "auth.aliasList", "This account's aliases") { e, _ ->
             e.client.auth
                 .aliasList()
-                .aliases
+                .items
         },
         op("setAlias", "Apps", "auth.aliasSet", "Name an app", OpField.line("alias", "Alias"), app) { e, v -> e.client.auth.aliasSet(alias = v.v("alias"), app = v.v("app")) },
         op("alias", "Apps", "auth.aliasGet", "The app an alias names", OpField.line("alias", "Alias")) { e, v ->
@@ -139,7 +139,7 @@ private val packageOps =
         op("packages", "Packages", "packages.list", "Installed packages") { e, _ ->
             e.client.packages
                 .list()
-                .packages
+                .items
                 .joinToString("\n")
         },
         op("package", "Packages", "packages.get", "One installed package", OpField.line("package", "Package")) { e, v -> e.client.packages.get(`package` = v.v("package")) },

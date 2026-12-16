@@ -7,9 +7,10 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from typing import cast
+from typing import cast, Union
 
 if TYPE_CHECKING:
-    from ..models.delegations_delegations import DelegationsDelegations
+    from ..models.delegations_items_item import DelegationsItemsItem
 
 
 T = TypeVar("T", bound="Delegations")
@@ -21,26 +22,35 @@ class Delegations:
 
     Attributes:
         source (str):
-        delegations (DelegationsDelegations):
+        items (list['DelegationsItemsItem']):
+        next_ (Union[None, str]):
     """
 
     source: str
-    delegations: "DelegationsDelegations"
+    items: list["DelegationsItemsItem"]
+    next_: Union[None, str]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        from ..models.delegations_delegations import DelegationsDelegations
+        from ..models.delegations_items_item import DelegationsItemsItem
 
         source = self.source
 
-        delegations = self.delegations.to_dict()
+        items = []
+        for items_item_data in self.items:
+            items_item = items_item_data.to_dict()
+            items.append(items_item)
+
+        next_: Union[None, str]
+        next_ = self.next_
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
                 "source": source,
-                "delegations": delegations,
+                "items": items,
+                "next": next_,
             }
         )
 
@@ -48,16 +58,29 @@ class Delegations:
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
-        from ..models.delegations_delegations import DelegationsDelegations
+        from ..models.delegations_items_item import DelegationsItemsItem
 
         d = dict(src_dict)
         source = d.pop("source")
 
-        delegations = DelegationsDelegations.from_dict(d.pop("delegations"))
+        items = []
+        _items = d.pop("items")
+        for items_item_data in _items:
+            items_item = DelegationsItemsItem.from_dict(items_item_data)
+
+            items.append(items_item)
+
+        def _parse_next_(data: object) -> Union[None, str]:
+            if data is None:
+                return data
+            return cast(Union[None, str], data)
+
+        next_ = _parse_next_(d.pop("next"))
 
         delegations = cls(
             source=source,
-            delegations=delegations,
+            items=items,
+            next_=next_,
         )
 
         delegations.additional_properties = d

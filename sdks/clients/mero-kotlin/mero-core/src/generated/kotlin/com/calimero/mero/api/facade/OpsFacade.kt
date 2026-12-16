@@ -29,10 +29,10 @@ class OpsFacade internal constructor(
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
     suspend fun apps(
-        after: kotlin.String? = null,
+        cursor: kotlin.String? = null,
         limit: kotlin.Long? = null,
     ): OpsApps =
-        api(null, null, emptySet()).ops.opsApps(after = after, limit = limit)
+        api(null, null, emptySet()).ops.opsApps(cursor = cursor, limit = limit)
 
     /**
      * Snapshot the apps this node leads
@@ -199,10 +199,10 @@ class OpsFacade internal constructor(
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
     suspend fun groups(
-        after: kotlin.String? = null,
+        cursor: kotlin.String? = null,
         limit: kotlin.Long? = null,
     ): OpsGroups =
-        api(null, null, emptySet()).ops.opsGroups(after = after, limit = limit)
+        api(null, null, emptySet()).ops.opsGroups(cursor = cursor, limit = limit)
 
     /**
      * Whether the cluster accepts a job node
@@ -252,8 +252,11 @@ class OpsFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun managedPackages(): ManagedPackages =
-        api(null, null, emptySet()).ops.opsManagedPackages()
+    suspend fun managedPackages(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): ManagedPackageList =
+        api(null, null, emptySet()).ops.opsManagedPackages(cursor = cursor, limit = limit)
 
     /**
      * Prometheus metrics
@@ -272,6 +275,8 @@ class OpsFacade internal constructor(
     /**
      * An operator's upgrade run
      *
+     * The run's first apps come with the answer; `GET /ops/orgs/{org}/upgrades/{run}` follows it page by page.
+     *
      * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
      *
      * `POST /ops/orgs/{org}/upgrade` (`ops_org_upgrade`).
@@ -288,8 +293,27 @@ class OpsFacade internal constructor(
         cascade: kotlin.Boolean? = null,
         migrate: kotlin.String? = null,
         operator: DeviceSigner? = null,
-    ): UpgradeRun =
+    ): UpgradeRunPage =
         api(null, operator, emptySet()).ops.opsOrgUpgrade(org = org, orgUpgradeBody = OrgUpgradeBody(`package` = `package`, version = version, team = team, cascade = cascade, migrate = migrate))
+
+    /**
+     * An operator's upgrade run's progress
+     *
+     * The run's apps come `limit` at a time, by app id, each with its status, as `GET /orgs/{org}/upgrades/{run}` answers a member.
+     *
+     * **Who:** the ops token.
+     *
+     * `GET /ops/orgs/{org}/upgrades/{run}` (`ops_org_upgrade_status`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun orgUpgradeStatus(
+        org: kotlin.String,
+        run: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): UpgradeRunPage =
+        api(null, null, emptySet()).ops.opsOrgUpgradeStatus(org = org, run = run, cursor = cursor, limit = limit)
 
     /**
      * Each organization's approved releases
@@ -301,10 +325,10 @@ class OpsFacade internal constructor(
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
     suspend fun orgs(
-        after: kotlin.String? = null,
+        cursor: kotlin.String? = null,
         limit: kotlin.Long? = null,
     ): OpsOrgs =
-        api(null, null, emptySet()).ops.opsOrgs(after = after, limit = limit)
+        api(null, null, emptySet()).ops.opsOrgs(cursor = cursor, limit = limit)
 
     /**
      * Approve outbound prefixes
@@ -351,8 +375,11 @@ class OpsFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun packageList(): PackageList =
-        api(null, null, emptySet()).ops.opsPackageList()
+    suspend fun packageList(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): PackageList =
+        api(null, null, emptySet()).ops.opsPackageList(cursor = cursor, limit = limit)
 
     /**
      * Uninstall what the operator installed
@@ -480,7 +507,7 @@ class OpsFacade internal constructor(
     /**
      * The quotas
      *
-     * The per-account quotas, and the per-payer overrides under `orgs`.
+     * The per-account quotas, and the per-payer overrides under `orgs`, at most `MAX_ORG_QUOTAS` (10 000), so the answer is not paged.
      *
      * **Who:** the ops token.
      *
@@ -494,7 +521,7 @@ class OpsFacade internal constructor(
     /**
      * Change quotas
      *
-     * Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string) and `maxFileBytes` (`null` clears one, back to the cluster's), and no other limit. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.
+     * Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string) and `maxFileBytes` (`null` clears one, back to the cluster's), and no other limit. A deployment owner's payer id holds one pool for its instances, and each customer organization's own limits cap its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.
      *
      * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
      *
@@ -772,8 +799,10 @@ class OpsFacade internal constructor(
      */
     suspend fun secretGrants(
         name: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): OperatorSecretGrants =
-        api(null, null, emptySet()).ops.opsSecretGrants(name = name)
+        api(null, null, emptySet()).ops.opsSecretGrants(name = name, cursor = cursor, limit = limit)
 
     /**
      * Revoke a grant of an operator's secret
@@ -834,8 +863,10 @@ class OpsFacade internal constructor(
      */
     suspend fun secretUsage(
         name: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): OperatorSecretUsage =
-        api(null, null, emptySet()).ops.opsSecretUsage(name = name)
+        api(null, null, emptySet()).ops.opsSecretUsage(name = name, cursor = cursor, limit = limit)
 
     /**
      * The operator's secrets
@@ -848,8 +879,11 @@ class OpsFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun secrets(): OperatorSecretList =
-        api(null, null, emptySet()).ops.opsSecrets()
+    suspend fun secrets(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): OperatorSecretList =
+        api(null, null, emptySet()).ops.opsSecrets(cursor = cursor, limit = limit)
 
     /**
      * Custom domains to serve
@@ -862,8 +896,11 @@ class OpsFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun served(): ServedOrigins =
-        api(null, null, emptySet()).ops.opsServed()
+    suspend fun served(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): ServedOrigins =
+        api(null, null, emptySet()).ops.opsServed(cursor = cursor, limit = limit)
 
     /**
      * Set the operator's backup key
@@ -932,8 +969,11 @@ class OpsFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun signUpInviteList(): SignUpInviteList =
-        api(null, null, emptySet()).ops.opsSignUpInviteList()
+    suspend fun signUpInviteList(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): SignUpInviteList =
+        api(null, null, emptySet()).ops.opsSignUpInviteList(cursor = cursor, limit = limit)
 
     /**
      * Withdraw a cluster sign-up invite
@@ -993,7 +1033,7 @@ class OpsFacade internal constructor(
     /**
      * The node and the cluster
      *
-     * Counts, Raft status and governance; never app state, names or credentials. `groups`: the app groups this node hosts; `apps` and `accounts` are counts; `rollback` is this node's rollback counter, `null` on a node without one.
+     * Counts, Raft status and governance; never app state, names or credentials. `items`: the app groups this node hosts, by app id and `limit` at a time; `apps` and `accounts` are counts; `rollback` is this node's rollback counter, `null` on a node without one.
      *
      * **Who:** the ops token.
      *
@@ -1001,8 +1041,11 @@ class OpsFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun status(): OpsStatus =
-        api(null, null, emptySet()).ops.opsStatus()
+    suspend fun status(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): OpsStatus =
+        api(null, null, emptySet()).ops.opsStatus(cursor = cursor, limit = limit)
 
     /**
      * Upgrade an app as the operator

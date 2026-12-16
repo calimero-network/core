@@ -23,7 +23,7 @@
 
 package com.calimero.mero.api.models
 
-import com.calimero.mero.api.models.OpsGroupsGroupsInner
+import com.calimero.mero.api.models.OpsGroupsItemsInner
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -33,7 +33,7 @@ import kotlinx.serialization.Contextual
  * `GET /ops/groups`: a page of the control-plane groups node `node` hosts, by group id.
  *
  * @param node 
- * @param groups 
+ * @param items 
  * @param next 
  */
 @Serializable
@@ -43,8 +43,8 @@ data class OpsGroups (
     @SerialName(value = "node")
     val node: kotlin.Long,
 
-    @SerialName(value = "groups")
-    val groups: kotlin.collections.List<OpsGroupsGroupsInner>,
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<OpsGroupsItemsInner>,
 
     @SerialName(value = "next")
     val next: kotlin.String?

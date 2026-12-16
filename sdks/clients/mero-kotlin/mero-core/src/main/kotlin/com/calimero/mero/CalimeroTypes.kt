@@ -145,10 +145,6 @@ data class UpgradeRun(
     /** The account that started it, or `operator`. */
     val by: String = "",
     val startedAt: Long = 0,
-    val apps: List<String> = emptyList(),
-    val done: List<String> = emptyList(),
-    /** App id -> why its upgrade failed. */
-    val failed: Map<String, JsonElement> = emptyMap(),
     val finished: Boolean = false,
 )
 

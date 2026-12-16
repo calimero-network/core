@@ -13,6 +13,7 @@
 //! rule. An uploaded release has no registry to come from, so a majority of
 //! nodes hold it and the rest fetch it from them.
 
+use crate::system::cluster_version::Feature;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -674,11 +675,16 @@ impl Node {
         );
         let services = v.release.services.clone();
         let version = v.release.version.clone();
+        let mut release = v.release;
+        if !self.feature_logged(Feature::DeclaredXcalls) {
+            // An older node drops the methods, so the records would differ between replicas.
+            release.uses.values_mut().for_each(|u| u.methods = None);
+        }
         let _ok = self
             .sys_write(&SystemCmd::InstallPackage {
                 package: v.package.clone(),
                 signer_id: v.signer_id.clone(),
-                release: v.release,
+                release,
             })
             .await?;
         Ok(PackageInstalled {
@@ -897,7 +903,7 @@ impl Node {
 /// (`details.reason` `notVisible`).
 /// Otherwise `notInstalled`, the same words whether no one installed it or a private release
 /// the caller may not see is installed, so the answer shows nothing of such a release
-/// (<https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/applications.mdx>).
+/// (<https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/packages.mdx>).
 pub(crate) fn version_required(package: &str, frontend_sees: bool) -> ApiError {
     let (reason, message) = if frontend_sees {
         (

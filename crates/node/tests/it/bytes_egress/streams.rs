@@ -64,7 +64,7 @@ async fn a_declared_egress_streams_only_while_the_owner_has_it_on_and_is_logged(
     let totals = w
         .alice
         .apps()
-        .bytes_egress_log(&w.app)
+        .bytes_egress_log(&w.app, None, None)
         .await
         .unwrap()
         .totals;
@@ -344,7 +344,7 @@ async fn a_loop_of_identical_streams_keeps_an_earlier_row_in_the_log() {
     let totals = w
         .alice
         .apps()
-        .bytes_egress_log(&w.app)
+        .bytes_egress_log(&w.app, None, None)
         .await
         .unwrap()
         .totals;

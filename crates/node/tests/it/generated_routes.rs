@@ -25,13 +25,13 @@ async fn a_step_up_route_is_answered_with_the_passkey_given() {
     let refused = alice.orgs().delete(&org, None).await.unwrap_err();
     assert_eq!(refused.code(), Some("CONFIRM_REQUIRED"), "{refused:?}");
     assert_eq!(
-        alice.orgs().get(&org, None, None, None).await.unwrap().name,
+        alice.orgs().get(&org, None, None).await.unwrap().name,
         "acme"
     );
 
     let _deleted = alice.orgs().delete(&org, Some(&mut pk)).await.unwrap();
     assert!(
-        alice.orgs().get(&org, None, None, None).await.is_err(),
+        alice.orgs().get(&org, None, None).await.is_err(),
         "the org is gone"
     );
 }

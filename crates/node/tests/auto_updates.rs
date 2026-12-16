@@ -1084,7 +1084,17 @@ async fn a_green_update_that_drops_a_method_waits_for_a_person() {
             None,
         )
     };
-    assert_eq!(ask().await.unwrap().result, json!(format!("app:{plugin}")));
+    let _granted = alice
+        .apps()
+        .delegate(&plugin, &calendar, Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let alice_id = alice.auth().me().await.map(wire).unwrap()["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let person = json!(format!("account:{alice_id} via:{plugin}"));
+    assert_eq!(ask().await.unwrap().result, person);
 
     let _set = alice
         .transport()
@@ -1129,7 +1139,7 @@ async fn a_green_update_that_drops_a_method_waits_for_a_person() {
         );
     }
     assert_eq!(running(&alice, &calendar).await, "1.0.1");
-    assert_eq!(ask().await.unwrap().result, json!(format!("app:{plugin}")));
+    assert_eq!(ask().await.unwrap().result, person);
     let waiting = get(&alice, &format!("apps/{calendar}/update"))
         .await
         .unwrap();

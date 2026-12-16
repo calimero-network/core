@@ -64,7 +64,7 @@ async fn key_ids(client: &Client) -> Vec<Value> {
         .json(Request::new(Method::GET, "auth/apikeys"))
         .await
         .unwrap();
-    keys["keys"]
+    keys["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -138,7 +138,7 @@ async fn a_key_and_its_grant_take_one_passkey() {
         .await
         .unwrap();
     assert!(
-        activity["activity"]
+        activity["items"]
             .as_array()
             .unwrap()
             .iter()

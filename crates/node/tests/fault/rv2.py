@@ -103,6 +103,32 @@ def b64url(b: bytes) -> str:
     return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
 
 
+def items(resp, old_key):
+    """A list route's rows: `items` on this tree, `old_key` on a released node."""
+    return resp["items"] if "items" in resp else resp[old_key]
+
+
+def run_apps(run, state):
+    """The apps of an upgrade run that are `done`, `failed` or `pending`: its `items` here, its lists on a released node."""
+    if "items" in run:
+        return [i["app"] for i in run["items"] if i["status"] == state]
+    done, failed = run.get("done") or [], list(run.get("failed") or {})
+    return {"done": done, "failed": failed}.get(state) or [a for a in run["apps"] if a not in done + failed]
+
+
+def run_targets(run):
+    """An upgrade run's unit targets by app: its items' `target` here, its `targets` map on a released node."""
+    if "items" in run:
+        return {i["app"]: i["target"] for i in run["items"] if "target" in i}
+    return run.get("targets") or {}
+
+
+def next_page(page, old_param):
+    """The query part that fetches the page after `page` (`cursor=` here, `old_param=` on a released node), or None."""
+    nxt = page.get("next")
+    return None if nxt is None else f"{'cursor' if 'items' in page else old_param}={nxt}"
+
+
 def dev_storage_key(cluster: str) -> bytes:
     # crates/node/src/main.rs: sha256("calimero-dev-storage-key|{cluster}")
     return hashlib.sha256(f"calimero-dev-storage-key|{cluster}".encode()).digest()
@@ -333,18 +359,23 @@ class Cluster:
             time.sleep(0.2)
         raise TimeoutError(f"node {i} not healthy")
 
-    def ops_status(self, i, timeout=2):
-        return http("GET", self.url(i) + "ops/status", headers={"authorization": f"Bearer {self.ops_token}"}, timeout=timeout)
+    def ops_status(self, i, timeout=2, cursor=None):
+        query = f"?cursor={cursor}" if cursor else ""
+        return http("GET", self.url(i) + "ops/status" + query, headers={"authorization": f"Bearer {self.ops_token}"}, timeout=timeout)
 
     def app_status(self, i, app):
-        try:
-            s = self.ops_status(i)
-        except Exception:
-            return None
-        for g in s.get("groups", []):
-            if g["app"] == app:
-                return g["status"]
-        return None
+        cursor = None
+        while True:
+            try:
+                s = self.ops_status(i, cursor=cursor)
+            except Exception:
+                return None
+            for g in items(s, "groups"):
+                if g["app"] == app:
+                    return g["status"]
+            cursor = s.get("next")
+            if cursor is None:
+                return None
 
     def app_leader(self, app):
         """The node that claims leadership of the app group (highest term wins)."""

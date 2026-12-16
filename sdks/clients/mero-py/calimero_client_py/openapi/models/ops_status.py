@@ -14,9 +14,9 @@ if TYPE_CHECKING:
     from ..models.group_status import GroupStatus
     from ..models.governance import Governance
     from ..models.rollback_status import RollbackStatus
-    from ..models.ops_status_groups_item import OpsStatusGroupsItem
     from ..models.ops_status_outbound import OpsStatusOutbound
     from ..models.node_record import NodeRecord
+    from ..models.ops_status_items_item import OpsStatusItemsItem
 
 
 T = TypeVar("T", bound="OpsStatus")
@@ -24,10 +24,10 @@ T = TypeVar("T", bound="OpsStatus")
 
 @_attrs_define
 class OpsStatus:
-    """`GET /ops/status`: this node's view of the cluster: its system group, governance, the app groups it hosts, the
-    registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`):
-    on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any
-    secret.
+    """`GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts
+    (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter
+    (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app
+    declares (`*`), and how many hosts it names; never which hosts or any secret.
 
         Attributes:
             node (int):
@@ -36,7 +36,8 @@ class OpsStatus:
             governance (Governance): Who decides what on this cluster: release approvals, app upgrades and outbound
                 approvals (`owner`: each app's owner; `operator`: the operator), and, left out at their defaults, `deployments`
                 (`open`), `deployers` (`operator`) and `signUp` (`open`).
-            groups (list['OpsStatusGroupsItem']):
+            items (list['OpsStatusItemsItem']):
+            next_ (Union[None, str]):
             nodes (list['NodeRecord']):
             apps (int):
             accounts (int):
@@ -47,7 +48,8 @@ class OpsStatus:
     node: int
     system: "GroupStatus"
     governance: "Governance"
-    groups: list["OpsStatusGroupsItem"]
+    items: list["OpsStatusItemsItem"]
+    next_: Union[None, str]
     nodes: list["NodeRecord"]
     apps: int
     accounts: int
@@ -59,9 +61,9 @@ class OpsStatus:
         from ..models.group_status import GroupStatus
         from ..models.governance import Governance
         from ..models.rollback_status import RollbackStatus
-        from ..models.ops_status_groups_item import OpsStatusGroupsItem
         from ..models.ops_status_outbound import OpsStatusOutbound
         from ..models.node_record import NodeRecord
+        from ..models.ops_status_items_item import OpsStatusItemsItem
 
         node = self.node
 
@@ -69,10 +71,13 @@ class OpsStatus:
 
         governance = self.governance.to_dict()
 
-        groups = []
-        for groups_item_data in self.groups:
-            groups_item = groups_item_data.to_dict()
-            groups.append(groups_item)
+        items = []
+        for items_item_data in self.items:
+            items_item = items_item_data.to_dict()
+            items.append(items_item)
+
+        next_: Union[None, str]
+        next_ = self.next_
 
         nodes = []
         for nodes_item_data in self.nodes:
@@ -100,7 +105,8 @@ class OpsStatus:
                 "node": node,
                 "system": system,
                 "governance": governance,
-                "groups": groups,
+                "items": items,
+                "next": next_,
                 "nodes": nodes,
                 "apps": apps,
                 "accounts": accounts,
@@ -117,9 +123,9 @@ class OpsStatus:
         from ..models.group_status import GroupStatus
         from ..models.governance import Governance
         from ..models.rollback_status import RollbackStatus
-        from ..models.ops_status_groups_item import OpsStatusGroupsItem
         from ..models.ops_status_outbound import OpsStatusOutbound
         from ..models.node_record import NodeRecord
+        from ..models.ops_status_items_item import OpsStatusItemsItem
 
         d = dict(src_dict)
         node = d.pop("node")
@@ -128,12 +134,19 @@ class OpsStatus:
 
         governance = Governance.from_dict(d.pop("governance"))
 
-        groups = []
-        _groups = d.pop("groups")
-        for groups_item_data in _groups:
-            groups_item = OpsStatusGroupsItem.from_dict(groups_item_data)
+        items = []
+        _items = d.pop("items")
+        for items_item_data in _items:
+            items_item = OpsStatusItemsItem.from_dict(items_item_data)
 
-            groups.append(groups_item)
+            items.append(items_item)
+
+        def _parse_next_(data: object) -> Union[None, str]:
+            if data is None:
+                return data
+            return cast(Union[None, str], data)
+
+        next_ = _parse_next_(d.pop("next"))
 
         nodes = []
         _nodes = d.pop("nodes")
@@ -172,7 +185,8 @@ class OpsStatus:
             node=node,
             system=system,
             governance=governance,
-            groups=groups,
+            items=items,
+            next_=next_,
             nodes=nodes,
             apps=apps,
             accounts=accounts,

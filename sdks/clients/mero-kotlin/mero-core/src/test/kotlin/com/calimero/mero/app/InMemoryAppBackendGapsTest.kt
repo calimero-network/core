@@ -1,7 +1,7 @@
 package com.calimero.mero.app
 
 import com.calimero.mero.testkit.InMemoryAppBackend
-import com.calimero.mero.testkit.RecordingContextContract
+import com.calimero.mero.testkit.RecordingInstanceContract
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
@@ -18,17 +18,17 @@ import org.junit.Test
 class InMemoryAppBackendGapsTest {
     private class Seeded(
         val backend: InMemoryAppBackend,
-        val namespace: String,
+        val organization: String,
         val group: String,
-        val context: String,
+        val instance: String,
     )
 
     private suspend fun seeded(): Seeded {
         val backend = InMemoryAppBackend()
-        val namespace = backend.foundNamespace("Team").namespaceId
-        val group = backend.createSubgroup(namespace, "boards", isPublic = true)
-        val context = backend.createContext(group, backend.applicationId, "Roadmap", JsonObject(emptyMap()))
-        return Seeded(backend, namespace, group, context)
+        val organization = backend.foundOrganization("Team").orgId
+        val group = backend.createTeam(organization, "boards", isPublic = true)
+        val instance = backend.createInstance(group, backend.applicationId, "Roadmap", JsonObject(emptyMap()))
+        return Seeded(backend, organization, group, instance)
     }
 
     private inline fun <reified T : Throwable> assertThrows(block: () -> Unit) {
@@ -41,21 +41,21 @@ class InMemoryAppBackendGapsTest {
     }
 
     @Test
-    fun `contexts and groups carry their names`() =
+    fun `instances and groups carry their names`() =
         runBlocking {
             val s = seeded()
             val backend = s.backend
-            assertEquals(listOf(AppContextEntry(s.context, "Roadmap")), backend.listContextEntries(s.group))
-            assertEquals(AppMetadata("Roadmap"), backend.contextMetadata(s.group, s.context))
+            assertEquals(listOf(AppInstanceEntry(s.instance, "Roadmap")), backend.listInstanceEntries(s.group))
+            assertEquals(AppMetadata("Roadmap"), backend.instanceMetadata(s.group, s.instance))
             assertEquals("boards", backend.groupMetadata(s.group)?.name)
             assertNull(backend.groupMetadata("nope"))
 
-            backend.setContextName(s.group, s.context, "Q3")
+            backend.setInstanceName(s.group, s.instance, "Q3")
             backend.setGroupName(s.group, "planning")
-            backend.setGroupName(s.namespace, "Crew")
-            assertEquals("Q3", backend.listContextEntries(s.group).first().name)
-            assertEquals("planning", backend.listSubgroups(s.namespace).first().name)
-            assertEquals("Crew", backend.listNamespaces().first().name)
+            backend.setGroupName(s.organization, "Crew")
+            assertEquals("Q3", backend.listInstanceEntries(s.group).first().name)
+            assertEquals("planning", backend.listTeams(s.organization).first().name)
+            assertEquals("Crew", backend.listOrganizations().first().name)
             assertThrows<IllegalArgumentException> { runBlocking { backend.setGroupName("nope", "x") } }
         }
 
@@ -65,22 +65,22 @@ class InMemoryAppBackendGapsTest {
             val s = seeded()
             val backend = s.backend
             val bob = "b0".repeat(32)
-            val founder = backend.listMembers(s.namespace)
+            val founder = backend.listMembers(s.organization)
             assertEquals(listOf(AppMember(backend.account, "Admin")), founder)
             assertTrue(founder[0].isAdmin)
 
-            backend.groupMembers = backend.groupMembers + (s.namespace to founder + AppMember(bob, "Member", "Bob"))
-            backend.setMemberName(s.namespace, "Ana")
-            backend.setMemberRole(s.namespace, bob, GovernanceMemberRole.ReadOnly)
+            backend.groupMembers = backend.groupMembers + (s.organization to founder + AppMember(bob, "Member", "Bob"))
+            backend.setMemberName(s.organization, "Ana")
+            backend.setMemberRole(s.organization, bob, GovernanceMemberRole.ReadOnly)
             assertEquals(
                 listOf(AppMember(backend.account, "Admin", "Ana"), AppMember(bob, "ReadOnly", "Bob")),
-                backend.listMembers(s.namespace),
+                backend.listMembers(s.organization),
             )
 
-            backend.removeMember(s.namespace, bob)
-            assertEquals(listOf(backend.account), backend.listMembers(s.namespace).map { it.identity })
+            backend.removeMember(s.organization, bob)
+            assertEquals(listOf(backend.account), backend.listMembers(s.organization).map { it.identity })
             assertThrows<IllegalArgumentException> {
-                runBlocking { backend.setMemberRole(s.namespace, bob, GovernanceMemberRole.Admin) }
+                runBlocking { backend.setMemberRole(s.organization, bob, GovernanceMemberRole.Admin) }
             }
         }
 
@@ -88,9 +88,9 @@ class InMemoryAppBackendGapsTest {
     fun `joining makes the account a member`() =
         runBlocking {
             val backend = InMemoryAppBackend()
-            val namespace = "7d".repeat(32)
-            backend.joinNamespace(namespace, InMemoryAppBackend.invitation(namespace))
-            assertEquals(listOf(AppMember(backend.account, "Member")), backend.listMembers(namespace))
+            val organization = "7d".repeat(32)
+            backend.joinOrganization(organization, InMemoryAppBackend.invitation(organization))
+            assertEquals(listOf(AppMember(backend.account, "Member")), backend.listMembers(organization))
         }
 
     @Test
@@ -98,22 +98,22 @@ class InMemoryAppBackendGapsTest {
         runBlocking {
             val s = seeded()
             val backend = s.backend
-            backend.leaveSubgroup(s.group)
-            assertFalse("leaving a subgroup leaves its contexts", backend.isMember(s.context))
-            assertEquals("an open subgroup stays listed", listOf(s.group), backend.listSubgroups(s.namespace).map { it.groupId })
+            backend.leaveTeam(s.group)
+            assertFalse("leaving a team leaves its instances", backend.isMember(s.instance))
+            assertEquals("an open team stays listed", listOf(s.group), backend.listTeams(s.organization).map { it.groupId })
 
-            backend.joinContext(s.context)
-            backend.removeContext(s.group, s.context)
-            assertEquals(emptyList<String>(), backend.listContexts(s.group))
-            assertFalse(backend.isMember(s.context))
+            backend.joinInstance(s.instance)
+            backend.removeInstance(s.group, s.instance)
+            assertEquals(emptyList<String>(), backend.listInstances(s.group))
+            assertFalse(backend.isMember(s.instance))
 
-            backend.deleteSubgroup(s.group)
-            assertEquals(emptyList<AppSubgroup>(), backend.listSubgroups(s.namespace))
+            backend.deleteTeam(s.group)
+            assertEquals(emptyList<Team>(), backend.listTeams(s.organization))
 
-            backend.leaveNamespace(s.namespace)
-            assertEquals(emptyList<AppNamespace>(), backend.listNamespaces())
-            assertEquals(emptyList<AppMember>(), backend.groupMembers[s.namespace])
-            assertTrue(backend.log.contains("leaveNamespace ${s.namespace}"))
+            backend.leaveOrganization(s.organization)
+            assertEquals(emptyList<Organization>(), backend.listOrganizations())
+            assertEquals(emptyList<AppMember>(), backend.groupMembers[s.organization])
+            assertTrue(backend.log.contains("leaveOrganization ${s.organization}"))
         }
 
     @Test
@@ -129,49 +129,49 @@ class InMemoryAppBackendGapsTest {
 
     @Test
     fun `a bound contract is what a generated client calls`() {
-        val calling: ContextContractCalling = RecordingContextContract().bound("ctx")
-        assertEquals("ctx", (calling as BoundContextContract).contextId)
+        val calling: InstanceContractCalling = RecordingInstanceContract().bound("ctx")
+        assertEquals("ctx", (calling as BoundInstanceContract).instanceId)
     }
 }
 
 /** A backend written before the names and members calls: the defaults keep it compiling. */
-private class MinimalBackend : MeroAppBackend {
+private class MinimalBackend : MeroInstanceBackend {
     override val account = ""
-    override val contract: ContextContract = SignedOutContextContract
+    override val contract: InstanceContract = SignedOutInstanceContract
     override val hasRelay = false
     override val canSubscribe = false
 
-    override suspend fun listNamespaces(): List<AppNamespace> = emptyList()
+    override suspend fun listOrganizations(): List<Organization> = emptyList()
 
-    override suspend fun listSubgroups(namespaceId: String): List<AppSubgroup> = emptyList()
+    override suspend fun listTeams(orgId: String): List<Team> = emptyList()
 
-    override suspend fun listContexts(groupId: String): List<String> = emptyList()
+    override suspend fun listInstances(groupId: String): List<String> = emptyList()
 
-    override suspend fun isMember(contextId: String): Boolean = false
+    override suspend fun isMember(instanceId: String): Boolean = false
 
-    override suspend fun joinContext(contextId: String) = Unit
+    override suspend fun joinInstance(instanceId: String) = Unit
 
-    override suspend fun foundNamespace(name: String): AppFoundedNamespace = AppFoundedNamespace("", false)
+    override suspend fun foundOrganization(name: String): AppFoundedOrganization = AppFoundedOrganization("", false)
 
-    override suspend fun createSubgroup(
-        namespaceId: String,
+    override suspend fun createTeam(
+        orgId: String,
         name: String,
         isPublic: Boolean,
     ): String = ""
 
-    override suspend fun createContext(
+    override suspend fun createInstance(
         groupId: String,
         applicationId: String,
         name: String,
         initArgs: JsonElement,
     ): String = ""
 
-    override suspend fun createInvitation(namespaceId: String): OrgInvitation = InMemoryAppBackend.invitation(namespaceId)
+    override suspend fun createInvitation(orgId: String): OrgInvitation = InMemoryAppBackend.invitation(orgId)
 
-    override suspend fun joinNamespace(
-        namespaceId: String,
+    override suspend fun joinOrganization(
+        orgId: String,
         invitation: OrgInvitation,
-    ): AppJoinedNamespace = AppJoinedNamespace(namespaceId, false, "")
+    ): AppJoinedOrganization = AppJoinedOrganization(orgId, false, "")
 
-    override fun events(contextId: String): Flow<AppContextEvent> = emptyFlow()
+    override fun events(instanceId: String): Flow<AppInstanceEvent> = emptyFlow()
 }

@@ -1,4 +1,4 @@
-package calimero:app@1.0.8;
+package calimero:app@1.1.0;
 
 interface types {
   type account-id = string;
@@ -49,15 +49,17 @@ interface storage {
   add-checked: func(key: list<u8>, delta: s64) -> result<_, limit-exceeded>;
 }
 
-// For a migration run: `storage` reads the old state (writes to it trap HostDenied) and
-// `rebuild` reads and writes the new version's keyspace. Migrations are refused
-// (`MigrationsNotSupported`), so no run is given this interface.
+// For a migration run: `storage` reads the old state (writes to it trap HostDenied) and `rebuild`
+// writes the new keyspace, which the node commits in batches and switches to in one entry, or
+// abandons. A write past the run's limits is `limit-exceeded`, as in `put-checked`; every other
+// refusal traps.
+// Migrations are refused today, so no run is given this interface.
 interface rebuild {
-  use storage.{cursor};
+  use storage.{cursor, limit-exceeded};
   get: func(key: list<u8>) -> option<list<u8>>;
-  put: func(key: list<u8>, value: list<u8>);
-  delete: func(key: list<u8>);
-  add: func(key: list<u8>, delta: s64);
+  put: func(key: list<u8>, value: list<u8>) -> result<_, limit-exceeded>;
+  delete: func(key: list<u8>) -> result<_, limit-exceeded>;
+  add: func(key: list<u8>, delta: s64) -> result<_, limit-exceeded>;
   range: func(start: list<u8>, end: list<u8>, reverse: bool) -> cursor;
 }
 
@@ -145,7 +147,7 @@ interface search {
 
 // Files kept by the node. `finish` returns the id to store as a BlobRef; a file no state refers
 // to is collected. Writes are logged-write kinds only; `open` works only inside a compute run,
-// `info` in every kind.
+// `info` in every kind but a migration.
 interface files {
   use types.{blob-id, blob-info};
   resource writer {

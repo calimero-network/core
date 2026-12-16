@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import time
 
+from rv2 import items
 from upgrade_deep import (DeepCase, anyone, check, decisions, eq, fixture, install, kv_wasm, people, person,
                           refused, same_decisions)
 from upgrade_deep import not_covered
@@ -76,7 +77,7 @@ class Sessions(DeepCase):
         other = sam.home / "other"
         w.fleet.cli(n[1 % len(n)], "login", "--dev-passkey", str(sam.passkey), home=other)
         gone = json.loads((other / "meroctl" / "sessions.json").read_text())[w.fleet.url(n[1 % len(n)])]
-        listed = sam.http("GET", "auth/sessions", token=_tok(gone, "session_token"))["sessions"]
+        listed = items(sam.http("GET", "auth/sessions", token=_tok(gone, "session_token")), "sessions")
         revoked = next(x["session"] for x in listed if x.get("current"))
         sam.raw("delete", f"auth/sessions/{revoked}")
         lou_session = lou.session(n[0])
@@ -103,7 +104,7 @@ class Sessions(DeepCase):
             refused("UNAUTHENTICATED", lambda n=n: sam.http(
                 "POST", "auth/refresh", {"refreshToken": _tok(s["lou"], "refresh_token")}, node=n),
                 f"a refresh token from before logout --all on node {n}")
-        live = {x["session"] for x in sam.get("auth/sessions")["sessions"]}
+        live = {x["session"] for x in items(sam.get("auth/sessions"), "sessions")}
         check(s["revoked"] not in live, "the revoked session is listed again")
 
     def exercise(self, w, s):
@@ -112,8 +113,8 @@ class Sessions(DeepCase):
         home = sam.home / "on-new"
         w.fleet.cli(n, "login", "--dev-passkey", str(sam.passkey), home=home)
         mine = json.loads((home / "meroctl" / "sessions.json").read_text())[w.fleet.url(n)]
-        sid = next(x["session"] for x in sam.http("GET", "auth/sessions", token=_tok(mine, "session_token"),
-                                                  node=n)["sessions"] if x.get("current"))
+        sid = next(x["session"] for x in items(sam.http("GET", "auth/sessions", token=_tok(mine, "session_token"),
+                                                            node=n), "sessions") if x.get("current"))
         sam.raw("delete", f"auth/sessions/{sid}", node=w.members()[0])
         refused("UNAUTHENTICATED", lambda: sam.http("GET", "auth/me", token=_tok(mine, "session_token"), node=n),
                 "a session revoked on the new release", retry_for=5)
@@ -132,13 +133,13 @@ class Activity(DeepCase):
         ann.cli("account", "api-key", "create", "--label", "ci", "--dev-passkey", str(ann.passkey))
         app = ann.deploy(kv_wasm(w), "activity")
         ann.cli("call", "--instance", app, "clear", "--dev-passkey", str(ann.passkey))
-        log = ann.get("auth/activity")["activity"]
+        log = items(ann.get("auth/activity"), "activity")
         kinds = {e["kind"] for e in log}
         check({"approval", "signIn"} <= kinds, f"activity kinds {kinds}: {log}")
         return {"log": log}
 
     def check(self, w, s):
-        log = person(w, "ann").get("auth/activity")["activity"]
+        log = items(person(w, "ann").get("auth/activity"), "activity")
         have = {json.dumps(e, sort_keys=True) for e in log}
         lost = [e for e in s["log"] if json.dumps(e, sort_keys=True) not in have]
         # A sign-in with the passkey of the newest entry, itself a sign-in, moves that entry's time instead of
@@ -152,12 +153,12 @@ class Activity(DeepCase):
 
     def exercise(self, w, s):
         ann = person(w, "ann")
-        before = ann.get("auth/activity")["activity"]
+        before = items(ann.get("auth/activity"), "activity")
         # An approval, then a sign-in (a sign-in right after another of the same passkey
         # only moves that entry's time).
         ann.cli("account", "api-key", "create", "--label", "on-new", "--dev-passkey", str(ann.passkey))
         ann.sign_in(w.members()[0])
-        after = ann.get("auth/activity")["activity"]
+        after = items(ann.get("auth/activity"), "activity")
         eq([e["kind"] for e in after[:2]], ["signIn", "approval"], "the newest activity on the new release")
         eq(len(after), len(before) + 2, "activity entries after an approval and a sign-in on the new release")
 
@@ -224,7 +225,7 @@ class ApiKeys(DeepCase):
         kim.raw("delete", f"auth/apikeys/{keys['revoked']['keyId']}")
         kim.raw("put", "auth/aliases/main", {"app": a})
         s = {"a": a, "b": b, "keys": {k: v["key"] for k, v in keys.items()},
-             "ids": sorted(x["keyId"] for x in kim.get("auth/apikeys")["keys"])}
+             "ids": sorted(x["keyId"] for x in items(kim.get("auth/apikeys"), "keys"))}
         s["decisions"] = self._decide(w, s)
         return s
 
@@ -250,7 +251,7 @@ class ApiKeys(DeepCase):
     def check(self, w, s):
         kim = person(w, "kim")
         same_decisions(self._decide(w, s), s["decisions"], "API keys")
-        eq(sorted(x["keyId"] for x in kim.get("auth/apikeys")["keys"]), s["ids"], "key ids")
+        eq(sorted(x["keyId"] for x in items(kim.get("auth/apikeys"), "keys")), s["ids"], "key ids")
         eq(kim.get("auth/aliases/main").get("appId"), s["a"], "the alias")
 
     def exercise(self, w, s):
@@ -260,7 +261,7 @@ class ApiKeys(DeepCase):
         eq(kim.result(s["b"], "get", {"key": "k"}, key=made["key"]), "v", "a key made on the new release")
         refused("FORBIDDEN", lambda: kim.call(s["b"], "set", {"key": "k", "value": "x"}, key=made["key"]),
                 "a read-only key made on the new release writes")
-        ttl = next(x["keyId"] for x in kim.get("auth/apikeys")["keys"] if x["label"] == "ttl")
+        ttl = next(x["keyId"] for x in items(kim.get("auth/apikeys"), "keys") if x["label"] == "ttl")
         kim.raw("delete", f"auth/apikeys/{ttl}")
         refused("UNAUTHENTICATED", lambda: kim.view(s["b"], "get", {"key": "k"}, key=s["keys"]["ttl"]),
                 "a key revoked on the new release", retry_for=5)

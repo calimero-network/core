@@ -594,7 +594,7 @@ describe('a dropped channel never writes the node state', () => {
     const fetched = (async (input: RequestInfo | URL) => {
       const path = new URL(String(input)).pathname;
       if (path.endsWith('/sealed/handshake')) {
-        return new Response(JSON.stringify({ error: { code: 'stale_transport_key' } }), { status: 409 });
+        return new Response(JSON.stringify({ status: 409, error: 'stale_transport_key', message: 'stale' }), { status: 409 });
       }
       const call = ++calls;
       if (call === held && (await gate) === 'unreachable') throw new TypeError('fetch failed');

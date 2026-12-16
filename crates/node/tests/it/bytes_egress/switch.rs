@@ -31,7 +31,10 @@ async fn only_the_owner_or_an_admin_with_a_passkey_flips_the_switch_and_reads_th
                 set,
                 apps.bytes_egress_set(&w.app, true, None).await.unwrap_err(),
             ),
-            (log, apps.bytes_egress_log(&w.app).await.unwrap_err()),
+            (
+                log,
+                apps.bytes_egress_log(&w.app, None, None).await.unwrap_err(),
+            ),
         ];
         if let Some(get) = get {
             got.push((get, apps.bytes_egress_read(&w.app).await.unwrap_err()));
@@ -64,10 +67,10 @@ async fn only_the_owner_or_an_admin_with_a_passkey_flips_the_switch_and_reads_th
     );
     assert!(dave
         .apps()
-        .bytes_egress_log(&w.app)
+        .bytes_egress_log(&w.app, None, None)
         .await
         .unwrap()
-        .rows
+        .items
         .is_empty());
     let e = w
         .alice
@@ -362,14 +365,19 @@ async fn the_switch_and_the_log_are_the_same_on_every_replica_after_a_leader_cha
     let other = (leader + 1) % 3;
     let survivor = w.c.client(other);
     let _s = survivor.sign_in(&mut w.alice_pk).await;
-    let seen = survivor.apps().bytes_egress_log(&w.app).await.unwrap().rows;
+    let seen = survivor
+        .apps()
+        .bytes_egress_log(&w.app, None, None)
+        .await
+        .unwrap()
+        .items;
     assert_eq!(seen, before, "a follower's answer");
 
     w.c.stop(leader).await;
     let mut now = None;
     for _ in 0..100 {
-        if let Ok(rows) = survivor.apps().bytes_egress_log(&w.app).await {
-            now = Some(rows.rows);
+        if let Ok(rows) = survivor.apps().bytes_egress_log(&w.app, None, None).await {
+            now = Some(rows.items);
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
@@ -395,7 +403,12 @@ async fn the_switch_and_the_log_are_the_same_on_every_replica_after_a_leader_cha
         file_bytes(),
         "still on"
     );
-    let rows = survivor.apps().bytes_egress_log(&w.app).await.unwrap().rows;
+    let rows = survivor
+        .apps()
+        .bytes_egress_log(&w.app, None, None)
+        .await
+        .unwrap()
+        .items;
     assert_eq!(
         rows.iter().map(|r| (r.seq, r.count)).collect::<Vec<_>>(),
         [(1, 2)]
@@ -503,8 +516,22 @@ async fn the_log_route_trims_its_rows_and_keeps_counting_in_its_totals() {
         }
     });
     let _logged = futures_util::future::join_all(rows).await;
-    let log = w.alice.apps().bytes_egress_log(&w.app).await.unwrap();
-    assert_eq!(log.rows.len(), 1_000, "the rows are trimmed");
+    let log = w
+        .alice
+        .apps()
+        .bytes_egress_log(&w.app, None, None)
+        .await
+        .unwrap();
+    let kept = calimero_client::pages::all_pages(|c| {
+        let (apps, app) = (w.alice.apps(), w.app.clone());
+        async move {
+            let p = apps.bytes_egress_log(&app, c.as_deref(), None).await?;
+            Ok((p.items, p.next))
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(kept.len(), 1_000, "the rows are trimmed");
     assert_eq!(log.totals.rows, LOGGED, "the totals count what was trimmed");
     assert_eq!(log.totals.bytes, LOGGED * ROW_BYTES);
 }

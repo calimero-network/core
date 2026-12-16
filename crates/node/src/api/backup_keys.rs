@@ -2,7 +2,7 @@
 //! seals each app's backups to (`crate::recovery_disk`). Whoever upgrades an
 //! app holds the key ([`crate::system::SystemState::backup_holder`]): the
 //! operator, with its signature (`/ops/backup-key`), where it upgrades apps;
-//! else an organization's org-wide `MANAGE_APPLICATION` holders
+//! else an organization's org-wide `MANAGE_PACKAGE` holders
 //! (`/orgs/{org}/backup-key`), with a passkey. Every app is in an organization, so no
 //! account holds a key of its own. The private half never reaches
 //! a node: a node only seals to it.
@@ -154,7 +154,7 @@ async fn org_backup_key(
 }
 
 /// Set an organization's backup key: those who upgrade all its apps (its
-/// org-wide `MANAGE_APPLICATION` holders), with a passkey over `org:<org> /
+/// org-wide `MANAGE_PACKAGE` holders), with a passkey over `org:<org> /
 /// __set_backup_key / { publicKey }` (`412` first).
 async fn org_set_backup_key(
     State(node): State<Arc<Node>>,
