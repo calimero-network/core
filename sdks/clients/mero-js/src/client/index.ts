@@ -22,6 +22,8 @@ export type {
   UpdateView,
   UpdatesHost,
 } from './updates.js';
+export { withWorkspace, workspaceFromPath, workspaceSwitchUrl } from './open-app.js';
+export type { OpenAppOptions, OpenAppStep, Workspace } from './open-app.js';
 export { newVisitorSeed, publicLinkKey, Visitor } from './visitor.js';
 export { ViewWatches } from './watches.js';
 export type { BodyData, CallBodyOptions, MethodResult } from './call-body.js';
@@ -51,6 +53,9 @@ export {
   OriginNotRegistered,
   OriginTaken,
   PasskeyUnknownHere,
+  PasskeySiteRefused,
+  AdmissionRequired,
+  InstancesFull,
   QuotaExceeded,
   RecoveryNotReady,
   ReleaseDeadlineError,

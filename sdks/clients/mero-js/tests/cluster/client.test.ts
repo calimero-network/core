@@ -595,6 +595,46 @@ describe('Calimero 1.0 cluster', () => {
     expect(await (await alice.packages.originsList({ package: pkg })).items).toEqual([]);
   });
 
+  // `openApp` on a deployment's page: the passkey is the app's site's, so the
+  // session is bound to the package and creates the instance itself, in a new
+  // organization the person owns; the consent page is never asked.
+  it('opens an app from a deployment: a passkey made on the app\'s site signs up and gets an instance in an organization of its own', async () => {
+    const [alice, alicePk] = await person(0, 'alice-open-app');
+    const aliceId = (await alice.auth.me()).accountId as string;
+    const pkg = 'com.mero-js.open-app';
+    const kv = new Uint8Array(readFileSync(KV_STORE_WASM));
+    await alice.packages.upload({ body: signedMpk(pkg, '1.0.0', variant(kv, 'open-app'), publisher()), contentType: 'application/octet-stream' });
+    const site = 'https://notes.mero-js.test';
+    await alice.packages.originsAdd({ package: pkg, origin: site }, { confirm: passkeyConfirm(alicePk) });
+    const deployment = (await alice.deployments.create({ name: 'notes', owner: { account: aliceId } }, { confirm: passkeyConfirm(alicePk) })).id;
+    await alice.deployments.offer({ id: deployment, app: 'notes', package: pkg, version: '1.0.0' }, { confirm: passkeyConfirm(alicePk) });
+
+    const carol = client(1);
+    const step = await carol.openApp({
+      passkey: new SoftPasskey('notes.mero-js.test', site),
+      package: pkg,
+      deployment,
+      origin: site,
+      href: `${site}/1.0.0/`,
+      start: 'signUp',
+      name: 'carol',
+      install: { name: 'Notes', newOrg: { name: 'Notes · carol' } },
+    });
+    if (step.state !== 'open') throw new Error(`expected open, got ${step.state}`);
+    expect(step.signedUp).toBe(true);
+    const me = await carol.auth.me();
+    expect(me.origin).toBe(site);
+    expect(me.app).toBeTruthy();
+    expect(step.app).toMatchObject({ appId: step.appId, deployment, name: 'Notes' });
+    const org = await carol.orgs.get({ org: step.app!.org });
+    expect(org.name).toBe('Notes · carol');
+    expect(org.members[me.accountId as string]).toBe('owner');
+
+    // Opened again, it lands in the same instance without creating another.
+    const again = await carol.openApp({ passkey: new SoftPasskey('notes.mero-js.test', site), package: pkg, deployment, origin: site, href: `${site}/1.0.0/` });
+    expect(again).toMatchObject({ state: 'open', appId: step.appId, signedUp: false });
+  });
+
   it('keeps serving after a node dies', async () => {
     const [alice, pk] = await person(1, 'alice-failover');
     const bundle = await (await alice.packages.bundlePut({ body: new Uint8Array(readFileSync(KV_STORE_WASM)), contentType: 'application/wasm' })).hash;

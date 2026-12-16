@@ -128,6 +128,49 @@ try {
 Removing the origin ends the sessions opened there: their next request is
 refused `401` (`LoginRequired`).
 
+## Open an app from a deployment
+
+On a deployment's host, `openApp` takes a person from the first visit to an
+instance of their own: it signs them in (or up, when the cluster does not know
+their passkey, or at once with `start: 'signUp'`), lists their instances of the
+package (`GET /apps?package=`, every page), and opens the one the page's path
+keeps, their only one, or creates one from the deployment
+(`POST /apps { package, deployment, name, newOrg }`), by default in a new
+organization the person owns. A session opened on the package's frontend
+creates instances of that package itself, so the person never leaves the page.
+It renders nothing: each call answers the step the page shows next.
+
+```ts
+const client = await CalimeroClient.connectHere({ policy });
+const step = await client.openApp({ passkey: browserPasskey(), name, install: { name: 'Notes', newOrg: { name: `Notes · ${name}` } } });
+switch (step.state) {
+  case 'open': showWorkspace(step.appId); break;                   // the path already ends in /w/{appId}
+  case 'pick': showPicker(step.apps, (id) => showWorkspace(step.choose(id).appId)); break;
+  case 'needsAdmission': showGate(step.registration, (admission) => step.retry(admission)); break;
+  case 'full': showMessage('Full, try again later'); break;
+  case 'cancelled': case 'noDeployment': showStart(); break;
+}
+```
+
+Every step stays on the page's host, where the passkey was made: a passkey made
+on an app's page opens that site alone, and anywhere else the node refuses it
+"this passkey was registered for another site", which the client throws as
+`PasskeySiteRefused` and never retries. The sign-up names the deployment
+(`deployment` on `register/begin` and `register/finish`, sent only when there is
+one); a gated deployment's `403 ADMISSION_REQUIRED` is the `needsAdmission`
+step and a full one's `409 INSTANCES_FULL` the `full` step. `install.newOrg: null`
+asks for no new organization and `install.org` names one the person is in; a
+release that takes no new organization (`400 ORG_INSTANCE`) gets the person's only
+one, one that makes its own (`400 STANDALONE_INSTANCE`) is named none, and a person
+in several organizations naming none (`400 ORG_REQUIRED`) gets a new one.
+
+The chosen workspace stays in the path, `/w/{appId}` (`workspaceFromPath`,
+`withWorkspace`), so a reload or a shared link opens it again. To switch, send
+the person to `workspaceSwitchUrl(appId)`, `/app/{appId}/w/{appId}`: the node
+serves the frontend of the release that instance runs, on the same host.
+`client.workspaces()` lists the instances with their names and organizations
+for a switcher; mero-react's `WorkspaceSwitcher` is that menu.
+
 ## Sessions
 
 `signUp` and `signIn` answer a `CalimeroSession`

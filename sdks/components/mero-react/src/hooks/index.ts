@@ -9,7 +9,7 @@ export { useSubscription, followEvents } from './events';
 // eslint-disable-next-line @typescript-eslint/no-deprecated -- mero-react's own 0.x alias, kept for compatibility
 export type { AppEvent, SubscriptionEventData, SubscriptionOptions } from './events';
 
-export { useApps, useCreateApp, useDeleteApp, useSetAppMetadata, useUpgradeApp, usePackages } from './apps';
+export { useApps, useWorkspaces, useCreateApp, useDeleteApp, useSetAppMetadata, useUpgradeApp, usePackages } from './apps';
 export type { CreateAppInput, UpgradeTarget } from './apps';
 
 export {

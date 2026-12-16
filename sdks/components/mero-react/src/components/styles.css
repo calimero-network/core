@@ -452,3 +452,116 @@
 }
 .mero-update-review:hover:not(:disabled) { background: var(--mero-accent-hover); }
 .mero-update-review:disabled { opacity: 0.6; cursor: progress; }
+
+/* Workspace switcher */
+.mero-workspace-switcher {
+  position: relative;
+  display: inline-block;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
+    Oxygen, Ubuntu, sans-serif;
+}
+
+.mero-workspace-trigger,
+.mero-workspace-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 12px;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--mero-radius);
+  color: var(--mero-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.mero-workspace-trigger {
+  border-color: var(--mero-border);
+  background-color: var(--mero-bg-secondary);
+  min-width: 180px;
+  max-width: 280px;
+}
+
+.mero-workspace-trigger:hover,
+.mero-workspace-item:hover {
+  background-color: var(--mero-bg-tertiary);
+}
+
+.mero-workspace-trigger:focus-visible,
+.mero-workspace-item:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(165, 255, 17, 0.45);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mero-accent) 45%, transparent);
+}
+
+.mero-workspace-text {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+}
+
+.mero-workspace-name,
+.mero-workspace-org {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mero-workspace-name {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.mero-workspace-org {
+  font-size: 12px;
+  color: var(--mero-text-secondary);
+  line-height: 1.2;
+}
+
+.mero-workspace-chevron,
+.mero-workspace-check {
+  flex: none;
+  color: var(--mero-text-secondary);
+}
+
+.mero-workspace-item-active .mero-workspace-check {
+  color: var(--mero-accent);
+}
+
+.mero-workspace-menu {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 1001;
+  margin-top: 6px;
+  padding: 6px;
+  min-width: 240px;
+  max-width: 320px;
+  max-height: 360px;
+  overflow-y: auto;
+  background-color: var(--mero-bg-secondary);
+  border: 1px solid var(--mero-border);
+  border-radius: var(--mero-radius);
+  box-shadow: 0 8px 24px var(--mero-shadow);
+  box-sizing: border-box;
+}
+
+.mero-workspace-heading,
+.mero-workspace-note {
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--mero-text-secondary);
+}
+
+.mero-workspace-heading {
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}

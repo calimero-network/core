@@ -74,6 +74,52 @@ export class PasskeyUnknownHere extends CalimeroError {
 }
 
 /**
+ * A passkey held to another site ([Registered origins](https://calimero-network.github.io/core/protocol/identities/#registered-origins)):
+ * a passkey made on an app's page (a deployment's host, a package's host or a
+ * registered domain) opens that site alone, so the cluster refuses it
+ * anywhere else. The node answers it `401 UNAUTHENTICATED` "this passkey was
+ * registered for another site" at a sign-in, and `403 ASSERTION_REFUSED` at a
+ * confirmation; `status` and `code` keep which.
+ *
+ * Neither a refresh nor the same passkey again helps, so the client never
+ * retries it. Keep every step of a flow on the site the passkey was made on
+ * (a deployment's host: never send the person on to the package's host or
+ * the console); a page that needs another site needs a passkey made there.
+ */
+export class PasskeySiteRefused extends CalimeroError {
+  constructor(status: number, code: string, message: string, details: Record<string, unknown> = {}) {
+    super(status, code, message || 'this passkey was registered for another site', details);
+    this.name = 'PasskeySiteRefused';
+  }
+}
+
+/**
+ * `403 ADMISSION_REQUIRED`: the deployment the sign-up came through takes new
+ * accounts only with an admission from a gate it trusts (a captcha, an email
+ * code), bound to the new passkey; no account was made. Run the gate's step,
+ * then finish the sign-up again with its `admission`. `details` is the
+ * node's, as it sent them (which gate, say).
+ */
+export class AdmissionRequired extends CalimeroError {
+  constructor(message: string, details: Record<string, unknown> = {}) {
+    super(403, 'ADMISSION_REQUIRED', message || 'this sign-up needs an admission from the deployment\'s gate', details);
+    this.name = 'AdmissionRequired';
+  }
+}
+
+/**
+ * `409 INSTANCES_FULL`: the deployment holds as many instances as it may (its
+ * cap, or its rate per minute); nothing was created, no organization either.
+ * Tell the person to try again later.
+ */
+export class InstancesFull extends CalimeroError {
+  constructor(message: string, details: Record<string, unknown> = {}) {
+    super(409, 'INSTANCES_FULL', message || 'this deployment takes no more instances now', details);
+    this.name = 'InstancesFull';
+  }
+}
+
+/**
  * `421 WRONG_NODE`: this node runs a mero-tee release the account's owners have
  * not approved, so it neither issues nor takes the account's sessions. Use
  * another node of the cluster; refreshing here would not help.
@@ -479,6 +525,9 @@ function retryAfterOf(details: Record<string, unknown>, header?: string | null):
   return undefined;
 }
 
+/** What the node says when a passkey is held to another site (core `api.rs`, `check_assertion_for`). */
+const ANOTHER_SITE = /registered for another site/;
+
 /**
  * The error for a refusal the node answered with `status` and `body` (its JSON
  * `{ error, message, details }`, or whatever it sent). The one place statuses
@@ -492,7 +541,17 @@ export function errorFrom(status: number, body: unknown, retryAfterHeader?: stri
   if (status === 503) return new UnavailableError(code, message, details, retryAfterOf(details, retryAfterHeader));
   switch (`${status} ${code}`) {
     case '401 UNAUTHENTICATED':
+      // A passkey held to another site: no refresh answers it.
+      if (ANOTHER_SITE.test(message)) return new PasskeySiteRefused(status, code, message, details);
       return new LoginRequired(message, details);
+    case '403 ASSERTION_REFUSED':
+      // A confirmation's passkey refused; only the site's refusal is typed.
+      if (ANOTHER_SITE.test(message)) return new PasskeySiteRefused(status, code, message, details);
+      return new CalimeroError(status, code, message, details);
+    case '403 ADMISSION_REQUIRED':
+      return new AdmissionRequired(message, details);
+    case '409 INSTANCES_FULL':
+      return new InstancesFull(message, details);
     case '401 PASSKEY_UNKNOWN_HERE':
       return new PasskeyUnknownHere(message, details);
     case '421 WRONG_NODE':

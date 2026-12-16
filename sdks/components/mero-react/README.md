@@ -167,6 +167,7 @@ How `useSubscription` behaves:
 | Hook | Was (10.x) |
 | --- | --- |
 | `useApps({ package?, bundle? })` | `useContexts` |
+| `useWorkspaces(package?, { orgNames? })`: the person's instances of the package, with names and organizations | (new) |
 | `useCreateApp().create({ name, bundle, org?, grants?, confirmMethods?, initArgs? })` | `useCreateContext` |
 | `useDeleteApp().deleteApp(appId)` | `useDeleteContext` |
 | `useSetAppMetadata().setMetadata(appId, metadata)` | `useSetContextMetadata` |
@@ -273,6 +274,7 @@ type Failure = {
 ## Components
 
 - `<ConnectButton appName? allowSignUp? initialTab? theme? logoOnly? label? />`. Signed out, it shows "Sign in" and opens `LoginModal`. Signed in, it shows the account, with a menu for Sign out and Sign out everywhere.
+- `<WorkspaceSwitcher package? current? onSwitch? orgNames? labels? theme? />`. A header menu of the person's instances of the app (`GET /apps?package=`), each with its name and organization, the open one (the page's `/w/{appId}`) checked. Picking one goes to `/app/{appId}/w/{appId}` on the same host, unless `onSwitch` is given.
 - `<UpdateBanner app? labels? className? onReviewed? />`: an instance's waiting update, its class and one line, and "Review" on the node's page (see [Updates](#updates)).
 - `<LoginModal isOpen onClose onSignedIn? initialTab? allowSignUp? appName? theme? />`. Sign in with a passkey, or create an account, which asks for a name. Off a node-served page it asks first for the node URL or a cluster name.
 

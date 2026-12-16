@@ -100,8 +100,10 @@ The hand-written methods: each is more than one route, or a stream.
 
 | Method | Routes |
 | --- | --- |
-| `signUp(passkey, name, { origin?, invite?, signal? })` → `CalimeroSession` (the new passkey is asked twice: to register, then to sign the account it creates; `SignUpRefused` when the policy or the invite refuses) | `POST auth/passkey/register/begin`, `…/finish` |
+| `signUp(passkey, name, { origin?, invite?, deployment?, admission?, signal? })` → `CalimeroSession` (the new passkey is asked twice: to register, then to sign the account it creates; `SignUpRefused` when the policy or the invite refuses) | `POST auth/passkey/register/begin`, `…/finish` |
 | `signIn(passkey, { origin?, signal? })` → `CalimeroSession` (`PasskeyUnknownHere` for a passkey this cluster does not know) | `POST auth/passkey/login/begin`, `…/finish` |
+| `openApp({ passkey, package?, deployment?, start?, name?, install?, ... })` → the next step: `open`, `pick`, `needsAdmission`, `full`, `cancelled` or `noDeployment` ([Open an app from a deployment](/clients/mero-js/get-started/authentication/#open-an-app-from-a-deployment)) | `POST auth/passkey/login/*` or `register/*`, `GET apps?package=` (every page), `POST apps` |
+| `workspaces(package?, { orgNames? })` → `Workspace[]` (each instance's `appId`, `name`, `org`, `orgName` where readable, `deployment`) | `GET apps?package=` (every page), `GET orgs/{org}` |
 | `refresh()`, `signOut()`, `signOutEverywhere()`, `useSession(session)`, `useApiKey(key)` | `POST auth/refresh`, `auth/logout`, `auth/logout-all` |
 | `addPasskey(newPasskey, approver)` → credential id | `POST auth/passkeys/add/begin`, `…/finish` |
 | `startAccountRecovery(code, passkey)`, `finishAccountRecovery(passkey, accountId?)` | `POST auth/recovery/begin`, `…/start`, `…/finish` |

@@ -28,7 +28,7 @@ import { type NodePolicy, type NodeVerification } from '../runtime/attestation.j
 import { CLOUD_ENVIRONMENTS, cloudEnvironment, defaultCloudEnvironment, type CloudEnvironment } from '../runtime/directory.js';
 import { CalimeroError, FeatureNotActive, LoginRequired, NotFound, OriginNotRegistered, WrongRecoveryCode } from '../runtime/errors.js';
 import type { SessionHolder } from '../runtime/holder.js';
-import { b64url, fromB64url, type PasskeyProvider } from '../runtime/passkey.js';
+import { b64url, fromB64url, type PasskeyProvider, type RegistrationJSON } from '../runtime/passkey.js';
 import { createRouteClient, type RouteClientOptions } from '../routes/route-client.js';
 import type { MethodOptions } from '../routes/method.js';
 import type { PackageCapabilities } from './package-capabilities.js';
@@ -39,6 +39,7 @@ import { callWithBody, type BodyData, type CallBodyOptions, type MethodResult } 
 import { viewStream, type StreamedView, type ViewStreamOptions } from './view-stream.js';
 import { signRecovery } from './recovery-key.js';
 import { Updates } from './updates.js';
+import { openApp, type OpenAppOptions, type OpenAppStep, type Workspace } from './open-app.js';
 import { ViewWatches, type WatchHandle, type WatchHost, type WatchViewOptions } from './watches.js';
 import { allPages, pageParams, type PageOptions } from './paging.js';
 import { verifyAppCluster, type AttestedCluster } from './receipts.js';
@@ -73,6 +74,9 @@ export {
   OriginNotRegistered,
   OriginTaken,
   PasskeyUnknownHere,
+  PasskeySiteRefused,
+  AdmissionRequired,
+  InstancesFull,
   QuotaExceeded,
   RecoveryNotReady,
   ReleaseDeadlineError,
@@ -258,6 +262,17 @@ export interface SignInOptions {
  */
 export interface SignUpOptions extends SignInOptions {
   invite?: string;
+  /**
+   * The deployment the sign-up comes through (the page is on its host), sent
+   * on `register/begin` and `register/finish` only when given, so a sign-up
+   * without one sends what it always did.
+   */
+  deployment?: string;
+  /**
+   * An admission from a gate the deployment trusts, bound to the new passkey
+   * ({@link AdmissionRequired}), sent on `register/finish` only when given.
+   */
+  admission?: string;
 }
 
 /**
@@ -494,7 +509,7 @@ export class CalimeroClient {
     if (manifest) {
       const [baseUrl, ...nodes] = manifest.api;
       const client = new CalimeroClient({ baseUrl, nodes, policy: options.policy, fetch: options.fetch, retry, holder: options.holder, followLeaders: options.followLeaders }, challenges);
-      client.placement = { cluster: manifest.cluster, deployment: fromPage ?? manifest.deployment ?? null };
+      client.placement = { cluster: manifest.cluster, deployment: fromPage ?? manifest.deployment ?? null, package: manifest.package };
       return client;
     }
     const host = origin ? safeHostname(origin) : null;
@@ -521,7 +536,7 @@ export class CalimeroClient {
   }
 
   /** Where {@link connect} or {@link connectHere} found the cluster; empty for a client constructed directly. */
-  private placement: { cluster?: string; deployment: string | null } = { deployment: null };
+  private placement: { cluster?: string; deployment: string | null; package?: string } = { deployment: null };
 
   /**
    * The cluster's name, when known: the one {@link connect} was given, or the
@@ -535,6 +550,11 @@ export class CalimeroClient {
   /** The deployment the page was opened for ({@link connectHere}), or `null`. */
   get deployment(): string | null {
     return this.placement.deployment;
+  }
+
+  /** The package whose frontend served the page, from its manifest ({@link connectHere}); `undefined` elsewhere. */
+  get package(): string | undefined {
+    return this.placement.package;
   }
 
   /**
@@ -650,14 +670,42 @@ export class CalimeroClient {
    * {@link SignUpRefused} (from `begin`, before any passkey is made).
    */
   async signUp(passkey: PasskeyProvider, name: string, options: SignUpOptions = {}): Promise<CalimeroSession> {
-    const origin = this.pageOrigin(options);
-    const invite = options.invite ? { invite: options.invite } : {};
-    const begin = await this.begin<{ challengeId: string; options: Record<string, unknown> }>(
-      this.auth.registerBegin({ ...origin === undefined ? { name, ...invite } : { name, origin, ...invite } }),
-      origin,
-    );
+    const begin = await this.signUpBegin(name, options);
     const signal = options.signal;
     const registration = await (signal ? passkey.create(begin.options, { signal }) : passkey.create(begin.options));
+    return this.signUpFinish(passkey, begin.challengeId, registration, options);
+  }
+
+  /** `register/begin` of {@link signUp}: the node's options for the new passkey. */
+  private signUpBegin(name: string, options: SignUpOptions): Promise<{ challengeId: string; options: Record<string, unknown> }> {
+    const origin = this.pageOrigin(options);
+    // `deployment` is sent only when given: a sign-up without one keeps the shape nodes have always taken.
+    const body = {
+      name,
+      ...(origin === undefined ? {} : { origin }),
+      ...(options.invite ? { invite: options.invite } : {}),
+      ...(options.deployment ? { deployment: options.deployment } : {}),
+    };
+    return this.begin(this.auth.registerBegin(body as Parameters<Routes['auth']['registerBegin']>[0]), origin);
+  }
+
+  /**
+   * `register/finish` of {@link signUp} for the passkey `registration` made,
+   * then its confirmation; signs the client in. Sent again with an
+   * `admission` after {@link AdmissionRequired}, with the same challenge.
+   */
+  private async signUpFinish(
+    passkey: PasskeyProvider,
+    challengeId: string,
+    registration: RegistrationJSON,
+    options: SignUpOptions,
+  ): Promise<CalimeroSession> {
+    const signal = options.signal;
+    const extra = {
+      ...(options.invite ? { invite: options.invite } : {}),
+      ...(options.deployment ? { deployment: options.deployment } : {}),
+      ...(options.admission ? { admission: options.admission } : {}),
+    };
     // The node checks the sign-up's confirmation with the user present, not
     // verified (core `api.rs`: `rp(node)`, `require_uv: false`), as it made
     // the passkey with `preferred`: asking `required` here would refuse a
@@ -667,7 +715,7 @@ export class CalimeroClient {
     // asks the passkey for it.
     const finish = (holderKey: string | undefined) =>
       this.auth.registerFinish(
-        { challengeId: begin.challengeId, registration, ...invite, ...(holderKey === undefined ? {} : { holderKey }) },
+        { challengeId, registration, ...extra, ...(holderKey === undefined ? {} : { holderKey }) } as Parameters<Routes['auth']['registerFinish']>[0],
         this.confirmWith(passkey, { signal }),
       );
     const session = await this.held(finish);
@@ -1106,6 +1154,77 @@ export class CalimeroClient {
       if (options.expiresAt !== undefined && Date.now() / 1000 >= options.expiresAt) return result;
       await new Promise((resolve) => setTimeout(resolve, interval));
     }
+  }
+
+  // ---------------------------------------------------------------- opening an app
+
+  /**
+   * Open the app this page is the frontend of, from its deployment, in one
+   * call: sign the person in (or up, when the cluster does not know their
+   * passkey, or with `start: 'signUp'`), find their instances of the package
+   * (`GET /apps?package=`, every page), open the one the path keeps or their
+   * only one, offer a pick among several, or create one from the deployment
+   * (`POST /apps { package, deployment, name, newOrg }`: a session opened on
+   * the package's frontend creates instances of that package), by default in
+   * a new organization the person owns. Answers the step the page shows next
+   * ({@link OpenAppStep}); it renders nothing.
+   *
+   * Every step stays on this page's host. A sign-up names the deployment
+   * (`register/*`'s `deployment`, sent only when there is one); a gated
+   * deployment's `403 ADMISSION_REQUIRED` is the `needsAdmission` step, and a
+   * full deployment's `409 INSTANCES_FULL` the `full` step. A release that
+   * takes no new organization (`400 ORG_INSTANCE`) gets the person's only
+   * one, one that makes its own (`400 STANDALONE_INSTANCE`) is named none, and
+   * a person in several organizations naming none (`400 ORG_REQUIRED`) gets a
+   * new one. A passkey held to another site is thrown as
+   * {@link PasskeySiteRefused}, never retried.
+   */
+  openApp(options: OpenAppOptions): Promise<OpenAppStep> {
+    return openApp(
+      {
+        session: this.session,
+        deployment: this.deployment,
+        package: this.package,
+        signIn: (passkey, o) => this.signIn(passkey, o),
+        signUpBegin: (name, o) => this.signUpBegin(name, o),
+        signUpFinish: (passkey, id, registration, o) => this.signUpFinish(passkey, id, registration, o),
+        listApps: (pkg) => allPages((page) => this.apps.list({ package: pkg, ...pageParams(page) })),
+        createApp: (body) => this.apps.create(body),
+      },
+      options,
+    );
+  }
+
+  /**
+   * The signed-in person's instances of `pkg` (default: the page's package),
+   * for a workspace switcher: each with its name and organization, and with
+   * `orgNames` the organization's name where the session may read it
+   * (`GET /orgs/{org}`; left out where it may not).
+   */
+  async workspaces(pkg?: string, options: { orgNames?: boolean } = {}): Promise<Workspace[]> {
+    const name = pkg ?? this.package;
+    if (!name) throw new Error('workspaces needs the package: pass it, or connect with `connectHere` on a page the cluster serves');
+    const apps = await allPages((page) => this.apps.list({ package: name, ...pageParams(page) }));
+    const orgNames = new Map<string, string>();
+    if (options.orgNames) {
+      await Promise.all(
+        [...new Set(apps.map((a) => a.org))].map(async (org) => {
+          try {
+            orgNames.set(org, (await this.orgs.get({ org, limit: 1 })).name);
+          } catch {
+            // Not readable with this session: the switcher shows the id.
+          }
+        }),
+      );
+    }
+    return apps.map((app) => ({
+      appId: app.appId,
+      name: app.name,
+      org: app.org,
+      ...(orgNames.has(app.org) ? { orgName: orgNames.get(app.org) } : {}),
+      deployment: app.deployment,
+      app,
+    }));
   }
 
   // ---------------------------------------------------------------- operator

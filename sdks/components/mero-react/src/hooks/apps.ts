@@ -5,7 +5,7 @@
  */
 
 import { useCallback } from 'react';
-import { allPages, type ApiComponents, type AppInfo, type PackageSummary } from '@calimero-network/mero-js';
+import { allPages, type ApiComponents, type AppInfo, type PackageSummary, type Workspace } from '@calimero-network/mero-js';
 import { useMero } from '../context';
 import { confirmWith, NotConnectedError, useAppId, useAsyncAction, useResource, useSignedInClient, type MutationOptions } from './internal';
 
@@ -28,6 +28,21 @@ export function useApps(filter: { package?: string; bundle?: string } = {}) {
       : null,
     [],
     [client, pkg, bundle],
+  );
+}
+
+/**
+ * The signed-in person's instances of `pkg` (default: the package whose page
+ * this is), each with its name and organization, for a workspace switcher
+ * (`client.workspaces`). With `orgNames` (the default) each organization's
+ * name where the session may read it.
+ */
+export function useWorkspaces(pkg?: string, { orgNames = true }: { orgNames?: boolean } = {}) {
+  const client = useSignedInClient();
+  return useResource<Workspace[]>(
+    client ? () => client.workspaces(pkg || undefined, { orgNames }) : null,
+    [],
+    [client, pkg, orgNames],
   );
 }
 

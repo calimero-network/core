@@ -24,8 +24,15 @@ export type { Failure, FailureKind } from './errors';
 export * from './hooks';
 
 // Components
-export { ConnectButton, LoginModal, CalimeroLogo, shortAccount } from './components';
-export type { ConnectButtonProps, LoginModalProps, LoginModalTab, CalimeroLogoProps } from './components';
+export { ConnectButton, LoginModal, CalimeroLogo, WorkspaceSwitcher, shortAccount } from './components';
+export type {
+  ConnectButtonProps,
+  LoginModalProps,
+  LoginModalTab,
+  CalimeroLogoProps,
+  WorkspaceSwitcherProps,
+  WorkspaceSwitcherLabels,
+} from './components';
 
 // Create workspace
 export {
