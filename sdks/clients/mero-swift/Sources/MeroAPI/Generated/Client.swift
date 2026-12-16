@@ -6027,7 +6027,7 @@ public struct Client: APIProtocol {
     }
     /// Finish a sign-up
     ///
-    /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
+    /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite` and `admission`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`. `admission` is a gate's admission for the new passkey (`GateAdmission`), checked on both halves and again where the account applies, which spends its nonce: `403 ADMISSION_REQUIRED` for one signed by a key its deployment does not hold, for another deployment or passkey, expired or spent, before any account is made; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings admissions.
     ///
     /// **Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -7966,6 +7966,225 @@ public struct Client: APIProtocol {
                     case "application/json":
                         body = try await converter.getResponseBodyAsJSON(
                             Components.Schemas.AppWithdrawn.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    return .undocumented(
+                        statusCode: response.status.code,
+                        .init(
+                            headerFields: response.headerFields,
+                            body: responseBody
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// A deployment's gate keys
+    ///
+    /// At most 8, so not paged. For its managers, on fresh state: the gate keys registered on the deployment, whose admissions a sign-up through it may carry (`register/finish { admission }`).
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `GET /deployments/{id}/gate-keys`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/gate-keys/get(deployment_gate_keys)`.
+    public func deploymentGateKeys(_ input: Operations.DeploymentGateKeys.Input) async throws -> Operations.DeploymentGateKeys.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.DeploymentGateKeys.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/deployments/{}/gate-keys",
+                    parameters: [
+                        input.path.id
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .get
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.DeploymentGateKeys.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.GateKeys.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    return .undocumented(
+                        statusCode: response.status.code,
+                        .init(
+                            headerFields: response.headerFields,
+                            body: responseBody
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Register a gate key on a deployment
+    ///
+    /// A gate is a service that checks a condition (a captcha, an email code) and signs an admission bound to the new passkey's public key (`GateAdmission`); the node checks only that signature. A manager of the deployment, with a step-up over `deployment:{id} / __add_gate_key / { key, label }`. `400 REJECTED` for a key that is not 32 bytes of base64url, a name past 64 characters, or a key registered already; at most 8 per deployment (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below the cluster version that brings admissions.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /deployments/{id}/gate-keys`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/gate-keys/post(deployment_gate_key_add)`.
+    public func deploymentGateKeyAdd(_ input: Operations.DeploymentGateKeyAdd.Input) async throws -> Operations.DeploymentGateKeyAdd.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.DeploymentGateKeyAdd.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/deployments/{}/gate-keys",
+                    parameters: [
+                        input.path.id
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.DeploymentGateKeyAdd.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.GateKeys.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    return .undocumented(
+                        statusCode: response.status.code,
+                        .init(
+                            headerFields: response.headerFields,
+                            body: responseBody
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Remove a gate key from a deployment
+    ///
+    /// Admissions the key signed admit no one from then on. A manager, with a step-up over `deployment:{id} / __remove_gate_key / { key }`; `404` when the deployment holds no such key; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings admissions.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `DELETE /deployments/{id}/gate-keys/{key}`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/gate-keys/{key}/delete(deployment_gate_key_remove)`.
+    public func deploymentGateKeyRemove(_ input: Operations.DeploymentGateKeyRemove.Input) async throws -> Operations.DeploymentGateKeyRemove.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.DeploymentGateKeyRemove.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/deployments/{}/gate-keys/{}",
+                    parameters: [
+                        input.path.id,
+                        input.path.key
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .delete
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case .none:
+                    body = nil
+                case let .json(value):
+                    body = try converter.setOptionalRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.DeploymentGateKeyRemove.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.GateKeys.self,
                             from: responseBody,
                             transforming: { value in
                                 .json(value)

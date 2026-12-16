@@ -728,7 +728,7 @@ public protocol APIProtocol: Sendable {
     func registerBegin(_ input: Operations.RegisterBegin.Input) async throws -> Operations.RegisterBegin.Output
     /// Finish a sign-up
     ///
-    /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
+    /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite` and `admission`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`. `admission` is a gate's admission for the new passkey (`GateAdmission`), checked on both halves and again where the account applies, which spends its nonce: `403 ADMISSION_REQUIRED` for one signed by a key its deployment does not hold, for another deployment or passkey, expired or spent, before any account is made; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings admissions.
     ///
     /// **Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -957,6 +957,33 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `DELETE /deployments/{id}/apps/{app}`.
     /// - Remark: Generated from `#/paths//deployments/{id}/apps/{app}/delete(deployment_withdraw)`.
     func deploymentWithdraw(_ input: Operations.DeploymentWithdraw.Input) async throws -> Operations.DeploymentWithdraw.Output
+    /// A deployment's gate keys
+    ///
+    /// At most 8, so not paged. For its managers, on fresh state: the gate keys registered on the deployment, whose admissions a sign-up through it may carry (`register/finish { admission }`).
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `GET /deployments/{id}/gate-keys`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/gate-keys/get(deployment_gate_keys)`.
+    func deploymentGateKeys(_ input: Operations.DeploymentGateKeys.Input) async throws -> Operations.DeploymentGateKeys.Output
+    /// Register a gate key on a deployment
+    ///
+    /// A gate is a service that checks a condition (a captcha, an email code) and signs an admission bound to the new passkey's public key (`GateAdmission`); the node checks only that signature. A manager of the deployment, with a step-up over `deployment:{id} / __add_gate_key / { key, label }`. `400 REJECTED` for a key that is not 32 bytes of base64url, a name past 64 characters, or a key registered already; at most 8 per deployment (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below the cluster version that brings admissions.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /deployments/{id}/gate-keys`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/gate-keys/post(deployment_gate_key_add)`.
+    func deploymentGateKeyAdd(_ input: Operations.DeploymentGateKeyAdd.Input) async throws -> Operations.DeploymentGateKeyAdd.Output
+    /// Remove a gate key from a deployment
+    ///
+    /// Admissions the key signed admit no one from then on. A manager, with a step-up over `deployment:{id} / __remove_gate_key / { key }`; `404` when the deployment holds no such key; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings admissions.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `DELETE /deployments/{id}/gate-keys/{key}`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/gate-keys/{key}/delete(deployment_gate_key_remove)`.
+    func deploymentGateKeyRemove(_ input: Operations.DeploymentGateKeyRemove.Input) async throws -> Operations.DeploymentGateKeyRemove.Output
     /// The organizations a deployment serves
     ///
     /// For its managers: each organization with instances from it, its name (`null` when unknown), member counts (`activeMembers30d`: active in the last 30 days), its instances and the releases they run, and when its first was created (RFC 3339); instances outside an organization are only counted (`outsideOrgs`). Never who the members are.
@@ -3065,7 +3092,7 @@ extension APIProtocol {
     }
     /// Finish a sign-up
     ///
-    /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
+    /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite` and `admission`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`. `admission` is a gate's admission for the new passkey (`GateAdmission`), checked on both halves and again where the account applies, which spends its nonce: `403 ADMISSION_REQUIRED` for one signed by a key its deployment does not hold, for another deployment or passkey, expired or spent, before any account is made; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings admissions.
     ///
     /// **Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -3505,6 +3532,61 @@ extension APIProtocol {
         body: Operations.DeploymentWithdraw.Input.Body? = nil
     ) async throws -> Operations.DeploymentWithdraw.Output {
         try await deploymentWithdraw(Operations.DeploymentWithdraw.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// A deployment's gate keys
+    ///
+    /// At most 8, so not paged. For its managers, on fresh state: the gate keys registered on the deployment, whose admissions a sign-up through it may carry (`register/finish { admission }`).
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `GET /deployments/{id}/gate-keys`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/gate-keys/get(deployment_gate_keys)`.
+    public func deploymentGateKeys(
+        path: Operations.DeploymentGateKeys.Input.Path,
+        headers: Operations.DeploymentGateKeys.Input.Headers = .init()
+    ) async throws -> Operations.DeploymentGateKeys.Output {
+        try await deploymentGateKeys(Operations.DeploymentGateKeys.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Register a gate key on a deployment
+    ///
+    /// A gate is a service that checks a condition (a captcha, an email code) and signs an admission bound to the new passkey's public key (`GateAdmission`); the node checks only that signature. A manager of the deployment, with a step-up over `deployment:{id} / __add_gate_key / { key, label }`. `400 REJECTED` for a key that is not 32 bytes of base64url, a name past 64 characters, or a key registered already; at most 8 per deployment (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below the cluster version that brings admissions.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /deployments/{id}/gate-keys`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/gate-keys/post(deployment_gate_key_add)`.
+    public func deploymentGateKeyAdd(
+        path: Operations.DeploymentGateKeyAdd.Input.Path,
+        headers: Operations.DeploymentGateKeyAdd.Input.Headers = .init(),
+        body: Operations.DeploymentGateKeyAdd.Input.Body
+    ) async throws -> Operations.DeploymentGateKeyAdd.Output {
+        try await deploymentGateKeyAdd(Operations.DeploymentGateKeyAdd.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Remove a gate key from a deployment
+    ///
+    /// Admissions the key signed admit no one from then on. A manager, with a step-up over `deployment:{id} / __remove_gate_key / { key }`; `404` when the deployment holds no such key; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings admissions.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `DELETE /deployments/{id}/gate-keys/{key}`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/gate-keys/{key}/delete(deployment_gate_key_remove)`.
+    public func deploymentGateKeyRemove(
+        path: Operations.DeploymentGateKeyRemove.Input.Path,
+        headers: Operations.DeploymentGateKeyRemove.Input.Headers = .init(),
+        body: Operations.DeploymentGateKeyRemove.Input.Body? = nil
+    ) async throws -> Operations.DeploymentGateKeyRemove.Output {
+        try await deploymentGateKeyRemove(Operations.DeploymentGateKeyRemove.Input(
             path: path,
             headers: headers,
             body: body
@@ -5216,6 +5298,106 @@ public enum Components {
                     "value",
                     "confirm"
                 ])
+            }
+        }
+        /// The request body of `POST /deployments/{id}/gate-keys`: the gate's Ed25519 public key (32 bytes, base64url) and a name for it (at most 64 characters, empty when left out).
+        ///
+        /// - Remark: Generated from `#/components/schemas/GateKeyBody`.
+        public struct GateKeyBody: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/GateKeyBody/key`.
+            public var key: Swift.String
+            /// - Remark: Generated from `#/components/schemas/GateKeyBody/label`.
+            public var label: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/GateKeyBody/confirm`.
+            public var confirm: Components.Schemas.Confirm?
+            /// Creates a new `GateKeyBody`.
+            ///
+            /// - Parameters:
+            ///   - key:
+            ///   - label:
+            ///   - confirm:
+            public init(
+                key: Swift.String,
+                label: Swift.String? = nil,
+                confirm: Components.Schemas.Confirm? = nil
+            ) {
+                self.key = key
+                self.label = label
+                self.confirm = confirm
+            }
+            public enum CodingKeys: String, CodingKey {
+                case key
+                case label
+                case confirm
+            }
+            public init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.key = try container.decode(
+                    Swift.String.self,
+                    forKey: .key
+                )
+                self.label = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .label
+                )
+                self.confirm = try container.decodeIfPresent(
+                    Components.Schemas.Confirm.self,
+                    forKey: .confirm
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "key",
+                    "label",
+                    "confirm"
+                ])
+            }
+        }
+        /// A gate's admission of a sign-up: through `deployment`, with the passkey whose public key is `passkeyKey` (base64url of the uncompressed P-256 point or the Ed25519 key, as the passkey's registration gives it), until `expiresAt` (Unix seconds, at most 15 minutes ahead), once (`nonce`: base64url of 16 to 32 random bytes), signed by `gateKey` (base64url, a key registered on the deployment) over `"calimero.admission.v1\0" || deployment || 0 || passkeyKey || 0 || expiresAt || 0 || nonce` (`signature`: base64url of the Ed25519 signature).
+        ///
+        /// - Remark: Generated from `#/components/schemas/GateAdmission`.
+        public struct GateAdmission: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/GateAdmission/deployment`.
+            public var deployment: Swift.String
+            /// - Remark: Generated from `#/components/schemas/GateAdmission/passkeyKey`.
+            public var passkeyKey: Swift.String
+            /// - Remark: Generated from `#/components/schemas/GateAdmission/expiresAt`.
+            public var expiresAt: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/GateAdmission/nonce`.
+            public var nonce: Swift.String
+            /// - Remark: Generated from `#/components/schemas/GateAdmission/gateKey`.
+            public var gateKey: Swift.String
+            /// - Remark: Generated from `#/components/schemas/GateAdmission/signature`.
+            public var signature: Swift.String
+            /// Creates a new `GateAdmission`.
+            ///
+            /// - Parameters:
+            ///   - deployment:
+            ///   - passkeyKey:
+            ///   - expiresAt:
+            ///   - nonce:
+            ///   - gateKey:
+            ///   - signature:
+            public init(
+                deployment: Swift.String,
+                passkeyKey: Swift.String,
+                expiresAt: Swift.Int64,
+                nonce: Swift.String,
+                gateKey: Swift.String,
+                signature: Swift.String
+            ) {
+                self.deployment = deployment
+                self.passkeyKey = passkeyKey
+                self.expiresAt = expiresAt
+                self.nonce = nonce
+                self.gateKey = gateKey
+                self.signature = signature
+            }
+            public enum CodingKeys: String, CodingKey {
+                case deployment
+                case passkeyKey
+                case expiresAt
+                case nonce
+                case gateKey
+                case signature
             }
         }
         /// The request body of `POST /orgs/{org}/invites`.
@@ -10700,6 +10882,78 @@ public enum Components {
             public enum CodingKeys: String, CodingKey {
                 case deployment
                 case name
+            }
+        }
+        /// A deployment's gate keys, by key (base64url): each one's name (`label`, left out when it has none), who registered it (`addedBy`) and when (`addedAt`, Unix seconds).
+        ///
+        /// - Remark: Generated from `#/components/schemas/GateKeys`.
+        public struct GateKeys: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/GateKeys/deployment`.
+            public var deployment: Swift.String
+            /// - Remark: Generated from `#/components/schemas/GateKeys/gateKeys`.
+            public struct GateKeysPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/GateKeys/gateKeys/additionalProperties`.
+                public struct AdditionalPropertiesPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/components/schemas/GateKeys/gateKeys/additionalProperties/label`.
+                    public var label: Swift.String?
+                    /// - Remark: Generated from `#/components/schemas/GateKeys/gateKeys/additionalProperties/addedBy`.
+                    public var addedBy: Swift.String
+                    /// - Remark: Generated from `#/components/schemas/GateKeys/gateKeys/additionalProperties/addedAt`.
+                    public var addedAt: Swift.Int64
+                    /// Creates a new `AdditionalPropertiesPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - label:
+                    ///   - addedBy:
+                    ///   - addedAt:
+                    public init(
+                        label: Swift.String? = nil,
+                        addedBy: Swift.String,
+                        addedAt: Swift.Int64
+                    ) {
+                        self.label = label
+                        self.addedBy = addedBy
+                        self.addedAt = addedAt
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case label
+                        case addedBy
+                        case addedAt
+                    }
+                }
+                /// A container of undocumented properties.
+                public var additionalProperties: [String: Components.Schemas.GateKeys.GateKeysPayload.AdditionalPropertiesPayload]
+                /// Creates a new `GateKeysPayload`.
+                ///
+                /// - Parameters:
+                ///   - additionalProperties: A container of undocumented properties.
+                public init(additionalProperties: [String: Components.Schemas.GateKeys.GateKeysPayload.AdditionalPropertiesPayload] = .init()) {
+                    self.additionalProperties = additionalProperties
+                }
+                public init(from decoder: any Decoder) throws {
+                    additionalProperties = try decoder.decodeAdditionalProperties(knownKeys: [])
+                }
+                public func encode(to encoder: any Encoder) throws {
+                    try encoder.encodeAdditionalProperties(additionalProperties)
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/GateKeys/gateKeys`.
+            public var gateKeys: Components.Schemas.GateKeys.GateKeysPayload
+            /// Creates a new `GateKeys`.
+            ///
+            /// - Parameters:
+            ///   - deployment:
+            ///   - gateKeys:
+            public init(
+                deployment: Swift.String,
+                gateKeys: Components.Schemas.GateKeys.GateKeysPayload
+            ) {
+                self.deployment = deployment
+                self.gateKeys = gateKeys
+            }
+            public enum CodingKeys: String, CodingKey {
+                case deployment
+                case gateKeys
             }
         }
         /// What `SetDeploymentSecret` answers: never the value, its fingerprint.
@@ -33210,7 +33464,7 @@ public enum Operations {
     }
     /// Finish a sign-up
     ///
-    /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
+    /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite` and `admission`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`. `admission` is a gate's admission for the new passkey (`GateAdmission`), checked on both halves and again where the account applies, which spends its nonce: `403 ADMISSION_REQUIRED` for one signed by a key its deployment does not hold, for another deployment or passkey, expired or spent, before any account is made; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings admissions.
     ///
     /// **Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -33245,6 +33499,8 @@ public enum Operations {
                     public var confirm: Components.Schemas.Confirm?
                     /// - Remark: Generated from `#/paths/auth/passkey/register/finish/POST/requestBody/json/holderKey`.
                     public var holderKey: Swift.String?
+                    /// - Remark: Generated from `#/paths/auth/passkey/register/finish/POST/requestBody/json/admission`.
+                    public var admission: Components.Schemas.GateAdmission?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
@@ -33253,18 +33509,21 @@ public enum Operations {
                     ///   - invite:
                     ///   - confirm:
                     ///   - holderKey:
+                    ///   - admission:
                     public init(
                         challengeId: Swift.String,
                         registration: Components.Schemas.Registration,
                         invite: Swift.String? = nil,
                         confirm: Components.Schemas.Confirm? = nil,
-                        holderKey: Swift.String? = nil
+                        holderKey: Swift.String? = nil,
+                        admission: Components.Schemas.GateAdmission? = nil
                     ) {
                         self.challengeId = challengeId
                         self.registration = registration
                         self.invite = invite
                         self.confirm = confirm
                         self.holderKey = holderKey
+                        self.admission = admission
                     }
                     public enum CodingKeys: String, CodingKey {
                         case challengeId
@@ -33272,6 +33531,7 @@ public enum Operations {
                         case invite
                         case confirm
                         case holderKey
+                        case admission
                     }
                 }
                 /// - Remark: Generated from `#/paths/auth/passkey/register/finish/POST/requestBody/content/application\/json`.
@@ -37090,6 +37350,427 @@ public enum Operations {
             /// - Throws: An error if `self` is not `.ok`.
             /// - SeeAlso: `.ok`.
             public var ok: Operations.DeploymentWithdraw.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// A deployment's gate keys
+    ///
+    /// At most 8, so not paged. For its managers, on fresh state: the gate keys registered on the deployment, whose admissions a sign-up through it may carry (`register/finish { admission }`).
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `GET /deployments/{id}/gate-keys`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/gate-keys/get(deployment_gate_keys)`.
+    public enum DeploymentGateKeys {
+        public static let id: Swift.String = "deployment_gate_keys"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/deployments/{id}/gate-keys/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/deployments/{id}/gate-keys/GET/path/id`.
+                public var id: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - id:
+                public init(id: Swift.String) {
+                    self.id = id
+                }
+            }
+            public var path: Operations.DeploymentGateKeys.Input.Path
+            /// - Remark: Generated from `#/paths/deployments/{id}/gate-keys/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.DeploymentGateKeys.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.DeploymentGateKeys.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.DeploymentGateKeys.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.DeploymentGateKeys.Input.Path,
+                headers: Operations.DeploymentGateKeys.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/deployments/{id}/gate-keys/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/deployments/{id}/gate-keys/GET/responses/200/content/application\/json`.
+                    case json(Components.Schemas.GateKeys)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.GateKeys {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.DeploymentGateKeys.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.DeploymentGateKeys.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//deployments/{id}/gate-keys/get(deployment_gate_keys)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.DeploymentGateKeys.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.DeploymentGateKeys.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Register a gate key on a deployment
+    ///
+    /// A gate is a service that checks a condition (a captcha, an email code) and signs an admission bound to the new passkey's public key (`GateAdmission`); the node checks only that signature. A manager of the deployment, with a step-up over `deployment:{id} / __add_gate_key / { key, label }`. `400 REJECTED` for a key that is not 32 bytes of base64url, a name past 64 characters, or a key registered already; at most 8 per deployment (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below the cluster version that brings admissions.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /deployments/{id}/gate-keys`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/gate-keys/post(deployment_gate_key_add)`.
+    public enum DeploymentGateKeyAdd {
+        public static let id: Swift.String = "deployment_gate_key_add"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/deployments/{id}/gate-keys/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/deployments/{id}/gate-keys/POST/path/id`.
+                public var id: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - id:
+                public init(id: Swift.String) {
+                    self.id = id
+                }
+            }
+            public var path: Operations.DeploymentGateKeyAdd.Input.Path
+            /// - Remark: Generated from `#/paths/deployments/{id}/gate-keys/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.DeploymentGateKeyAdd.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.DeploymentGateKeyAdd.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.DeploymentGateKeyAdd.Input.Headers
+            /// - Remark: Generated from `#/paths/deployments/{id}/gate-keys/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/deployments/{id}/gate-keys/POST/requestBody/content/application\/json`.
+                case json(Components.Schemas.GateKeyBody)
+            }
+            public var body: Operations.DeploymentGateKeyAdd.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.DeploymentGateKeyAdd.Input.Path,
+                headers: Operations.DeploymentGateKeyAdd.Input.Headers = .init(),
+                body: Operations.DeploymentGateKeyAdd.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/deployments/{id}/gate-keys/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/deployments/{id}/gate-keys/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.GateKeys)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.GateKeys {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.DeploymentGateKeyAdd.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.DeploymentGateKeyAdd.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//deployments/{id}/gate-keys/post(deployment_gate_key_add)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.DeploymentGateKeyAdd.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.DeploymentGateKeyAdd.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Remove a gate key from a deployment
+    ///
+    /// Admissions the key signed admit no one from then on. A manager, with a step-up over `deployment:{id} / __remove_gate_key / { key }`; `404` when the deployment holds no such key; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings admissions.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `DELETE /deployments/{id}/gate-keys/{key}`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/gate-keys/{key}/delete(deployment_gate_key_remove)`.
+    public enum DeploymentGateKeyRemove {
+        public static let id: Swift.String = "deployment_gate_key_remove"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/deployments/{id}/gate-keys/{key}/DELETE/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/deployments/{id}/gate-keys/{key}/DELETE/path/id`.
+                public var id: Swift.String
+                /// - Remark: Generated from `#/paths/deployments/{id}/gate-keys/{key}/DELETE/path/key`.
+                public var key: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - id:
+                ///   - key:
+                public init(
+                    id: Swift.String,
+                    key: Swift.String
+                ) {
+                    self.id = id
+                    self.key = key
+                }
+            }
+            public var path: Operations.DeploymentGateKeyRemove.Input.Path
+            /// - Remark: Generated from `#/paths/deployments/{id}/gate-keys/{key}/DELETE/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.DeploymentGateKeyRemove.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.DeploymentGateKeyRemove.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.DeploymentGateKeyRemove.Input.Headers
+            /// - Remark: Generated from `#/paths/deployments/{id}/gate-keys/{key}/DELETE/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/deployments/{id}/gate-keys/{key}/DELETE/requestBody/content/application\/json`.
+                case json(Components.Schemas.ConfirmOnly)
+            }
+            public var body: Operations.DeploymentGateKeyRemove.Input.Body?
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.DeploymentGateKeyRemove.Input.Path,
+                headers: Operations.DeploymentGateKeyRemove.Input.Headers = .init(),
+                body: Operations.DeploymentGateKeyRemove.Input.Body? = nil
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/deployments/{id}/gate-keys/{key}/DELETE/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/deployments/{id}/gate-keys/{key}/DELETE/responses/200/content/application\/json`.
+                    case json(Components.Schemas.GateKeys)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.GateKeys {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.DeploymentGateKeyRemove.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.DeploymentGateKeyRemove.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//deployments/{id}/gate-keys/{key}/delete(deployment_gate_key_remove)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.DeploymentGateKeyRemove.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.DeploymentGateKeyRemove.Output.Ok {
                 get throws {
                     switch self {
                     case let .ok(response):

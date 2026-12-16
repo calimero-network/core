@@ -170,7 +170,10 @@ pub fn effect_of(cmd: &SystemCmd) -> SysEffect {
         | C::GrantOperatorSecret { .. }
         | C::RevokeOperatorSecret { .. }
         // What runs spent with a limited secret: read by the outbound gate, never a view.
-        | C::NoteOperatorSecretUse { .. } => SysEffect::Quiet,
+        | C::NoteOperatorSecretUse { .. }
+        // A deployment's gate keys: read by sign-up alone, never a view.
+        | C::AddGateKey { .. }
+        | C::RemoveGateKey { .. } => SysEffect::Quiet,
         C::RevokeSession { .. }
         | C::RevokeAllSessions { .. }
         | C::RevokeShardSessions { .. }

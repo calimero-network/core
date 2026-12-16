@@ -836,7 +836,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
 
 /// `actor`'s passkey consent, not used before, stating `method` on the
 /// deployment (`deployment:<id>`) with arguments `accepts` takes.
-fn manager_consent(
+pub(super) fn manager_consent(
     proofs: &Proofs<'_>,
     actor: &str,
     consent: &Value,
@@ -1161,7 +1161,7 @@ fn create_deployment(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, R
 }
 
 /// The deployment, for an actor who manages it.
-fn managed_deployment<'s>(
+pub(super) fn managed_deployment<'s>(
     state: &'s SystemState,
     deployment: &str,
     actor: &str,
@@ -1433,6 +1433,7 @@ fn delete_deployment(
     }
     let _gone = state.deployments.records.remove(&deployment);
     let _secrets = state.deployments.deployment_secrets.remove(&deployment);
+    let _gates = state.admissions.gate_keys.remove(&deployment);
     state.forget_operator_grants(&Grantee::Deployment(deployment.clone()));
     Ok(json!(DeploymentDeleted { deployment }))
 }

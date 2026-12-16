@@ -131,7 +131,7 @@ field or variant, bytes that are no JSON) or a query or path parameter that does
 | --- | --- | --- | --- |
 | `GET /sign-up` | anyone | The cluster's [sign-up policy](/operate/auth/#sign-up-policy): `{ policy, orgInvites, signUpInvites, inviteRequired }` | |
 | `POST /auth/passkey/register/begin` | anyone | Start a sign-up: `{ name, invite? }` → `{ challengeId, options }`; `403 SIGN_UP_REFUSED` when the policy would refuse it | `login` (new file) |
-| `POST /auth/passkey/register/finish` | anyone | `{ challengeId, registration, invite? }` → `412 CONFIRM_REQUIRED` (the new passkey signs the account it creates); the retry with `confirm` (and the same `invite`) → a session. `invite` (an organization or cluster sign-up invite token) is redeemed for the new account | `login` |
+| `POST /auth/passkey/register/finish` | anyone | `{ challengeId, registration, invite? }` → `412 CONFIRM_REQUIRED` (the new passkey signs the account it creates); the retry with `confirm` (and the same `invite`) → a session. `invite` (an organization or cluster sign-up invite token) is redeemed for the new account. `admission`, a gate's admission for the new passkey, is checked on both halves and where the account applies, which spends it (`403 ADMISSION_REQUIRED`; [Admissions](/protocol/governance/#admissions)) | `login` |
 | `POST /sign-up`, `POST\|GET /sign-up/invites`, `DELETE /sign-up/invites/{key}` | the cluster's owner, once named | Set the policy and run sign-up invites with a passkey (`412` first); `GET` answers `{ signUp, runBy, items, next }` | |
 | `POST /auth/passkey/login/begin` | anyone | Start a sign-in | `login` |
 | `POST /auth/passkey/login/finish` | anyone | `{ challengeId, assertion }` → a session | `login` |
@@ -341,6 +341,9 @@ deployers are who may install where `--deployments granted`.
 | `GET /deployments/{id}/secrets` | signed in (its managers) | Each secret its offered releases declare (or a release they `use` declares) or it holds: the apps that reach it, the releases that declare it (`declaredBy`), `set`, and when set its fingerprint, `setBy` and `setAt`; never a value | |
 | `PUT /deployments/{id}/secrets/{name}` | account holder (its managers) | `{ value, confirm? }`: the value every instance created from it uses unless the instance set its own or a secret of the cluster operator's covers its release; a name an offered release declares, or a release an offered one `uses` (`404 UNDECLARED_SECRET`); `412` first | |
 | `DELETE /deployments/{id}/secrets/{name}` | account holder (its managers) | Remove its value: instances fall back to the node's operator value; `412` first | |
+| `GET /deployments/{id}/gate-keys` | signed in (its managers) | `{ deployment, gateKeys }`: the gate keys registered on it, each with its `label`, `addedBy` and `addedAt` ([Admissions](/protocol/governance/#admissions)) | |
+| `POST /deployments/{id}/gate-keys` | account holder (its managers) | `{ key, label?, confirm? }`: register a gate's Ed25519 public key (32 bytes, base64url), whose admissions a sign-up through it may carry; at most 8 (`429 QUOTA_EXCEEDED`); `412` first | |
+| `DELETE /deployments/{id}/gate-keys/{key}` | account holder (its managers) | Remove one: admissions it signed admit no one from then on; `412` first | |
 | `GET /deployers` | account holder (the cluster's owner) or ops | The deployments and deployers governance, the owner, and `{ items, next }` of the grants | |
 | `POST /deployers`, `DELETE /deployers/{key}` | account holder (the cluster's owner, once named) | `{ deployer, until?, confirm? }`: grant, or revoke, a deployer with a passkey; `412` first | |
 

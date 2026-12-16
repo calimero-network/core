@@ -34,6 +34,7 @@ fn signing_up(id: &str, token: Option<&str>, now: u64) -> SystemCmd {
     let mut pk =
         calimero_identity::testing::SoftAuthenticator::new("localhost", "http://localhost:3000");
     let SystemCmd::CreateAccount {
+        admission: None,
         account,
         refresh,
         consent,
@@ -43,6 +44,7 @@ fn signing_up(id: &str, token: Option<&str>, now: u64) -> SystemCmd {
         unreachable!()
     };
     SystemCmd::CreateAccount {
+        admission: None,
         at: 0,
         account,
         invite: token.map(|t| SignUpRedemption {
@@ -167,6 +169,7 @@ fn an_invite_cluster_takes_only_invited_people() {
     org_invite(&mut m, "inv_org");
     let _e = refused(m.run(signing_up("a", Some("inv_org"), 100)));
     let SystemCmd::CreateAccount {
+        admission: None,
         account,
         refresh,
         consent,
@@ -176,6 +179,7 @@ fn an_invite_cluster_takes_only_invited_people() {
         unreachable!()
     };
     let forged = SystemCmd::CreateAccount {
+        admission: None,
         at: 0,
         account,
         invite: Some(SignUpRedemption {

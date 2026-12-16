@@ -580,6 +580,8 @@ of these changes:
 | Delete | `DELETE /deployments/{id}` | `deployment:{id} / __delete_deployment / {}` | A manager; only once it offers nothing and no instance came from it. Its secret values go with it |
 | Set a secret | `PUT /deployments/{id}/secrets/{name} { value }` | `deployment:{id} / __set_secret / { name, fingerprint }` | A manager; a name a release it offers declares, or a release one of those references in its `uses` (an installed release of the package in the reference's range; `deploymentUsedSecrets`, rc.32) (`404 UNDECLARED_SECRET`), a value of 1 to 4,096 bytes; at most 16 per deployment and 4,096 in the cluster. The consent names the value's fingerprint, which apply works out again from the value, never the value itself |
 | Clear a secret | `DELETE /deployments/{id}/secrets/{name}` | `deployment:{id} / __clear_secret / { name }` | A manager; only a value it holds |
+| Register a gate key | `POST /deployments/{id}/gate-keys { key, label? }` | `deployment:{id} / __add_gate_key / { key, label }` | A manager; a 32-byte Ed25519 key it does not hold yet, a name of at most 64 characters; at most 8 per deployment ([Admissions](#admissions)) |
+| Remove a gate key | `DELETE /deployments/{id}/gate-keys/{key}` | `deployment:{id} / __remove_gate_key / { key }` | A manager; only a key it holds |
 
 Each answers `412 CONFIRM_REQUIRED` first. An organization that owns a
 deployment is not deleted until the deployment is.
@@ -734,6 +736,42 @@ Frontends open at a deployment's release with `/d/{deployment}/`, or on the
 deployment's own host, `{dlabel}.{apps-domain}`, which `POST /deployments` and
 the reads above return as `host`
 ([Deployment hosts](/protocol/packages/#deployment-hosts)).
+
+### Admissions
+
+A deployment can let people sign up through it only once a **gate** it trusts
+admitted them: a service that checks a condition (a captcha, an email code)
+and signs. The node never talks to a gate, a captcha provider or an email
+service; it checks one thing, the gate's signature.
+
+**Gate keys**: the deployment's managers register a gate's Ed25519 public key
+on it with their passkey (`AddGateKey`, `RemoveGateKey`; the table above), at
+most 8 (`MAX_GATE_KEYS_PER_DEPLOYMENT`), each with an optional name. Removing a
+key stops every admission it signed; deleting the deployment removes its keys.
+`GET /deployments/{id}/gate-keys` lists them for its managers.
+
+**An admission** is bound to the new passkey, since no account exists yet:
+
+| Field | What |
+| --- | --- |
+| `deployment` | The deployment the sign-up goes through |
+| `passkeyKey` | The new passkey's public key as its registration gives it (base64url of the uncompressed P-256 point, or of the Ed25519 key) |
+| `expiresAt` | Unix seconds; at most 15 minutes (`MAX_ADMISSION_SECS`) past the sign-up's time, and 2 more for the gate's clock |
+| `nonce` | Base64url of 16 to 32 random bytes |
+| `gateKey` | The key that signed it, base64url |
+| `signature` | Base64url of the Ed25519 signature over `"calimero.admission.v1\0" ‖ deployment ‖ 0 ‖ passkeyKey ‖ 0 ‖ expiresAt ‖ 0 ‖ nonce` (`expiresAt` in decimal; no field holds a 0 byte) |
+
+The frontend makes the passkey, sends its public key to the gate with
+whatever the gate checks, and sends the admission on both halves of
+`register/finish`. The node checks it there and again where `CreateAccount`
+applies, against the entry's own time: signed by a key registered on that
+deployment, naming that deployment and the new passkey, not expired, and its
+nonce not spent. The entry that creates the account records the nonce spent
+(a used proof, kept until the admission expires), so a copy of it admits no
+one on any node. Any refusal is `403 ADMISSION_REQUIRED`, before an account is
+made. The gate keys and the admission are a feature of the cluster version
+(`signUpAdmissions`, 1.0.2): below it the routes and an admission answer `409
+FEATURE_NOT_ACTIVE`.
 
 ## Reading the approvals
 

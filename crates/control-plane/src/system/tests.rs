@@ -37,6 +37,7 @@ use crate::types::{Access, AppRecord, Audience, RefreshRecord, Team, TeamJoin};
 // One module per `system::Area` the tests exercise, beside `refusals` (each area's
 // refusal wording and codes) and `shared` (rules no one area owns).
 mod accounts;
+mod admissions;
 mod approvals;
 mod apps;
 mod compute;
@@ -52,6 +53,7 @@ mod updates;
 
 fn account(id: &str) -> SystemCmd {
     SystemCmd::CreateAccount {
+        admission: None,
         at: 0,
         account: serde_json::from_value(
             json!({ "accountId": id, "name": id, "createdAt": 0, "passkeys": [] }),
@@ -125,6 +127,7 @@ pub(super) fn account_with(
     .unwrap();
     let args = super::account_args(&account, None);
     SystemCmd::CreateAccount {
+        admission: None,
         at: 0,
         consent: consent(pk, &format!("account:{id}"), "__create_account", &args),
         account,

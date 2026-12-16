@@ -714,6 +714,18 @@ fn components() -> Vec<Component> {
         )
         .closed_body(),
         component(
+            "GateKeyBody",
+            "The request body of `POST /deployments/{id}/gate-keys`: the gate's Ed25519 public key (32 bytes, base64url) and a name for it (at most 64 characters, empty when left out).",
+            "{ key: string, label?: string, confirm?: #Confirm }",
+        )
+        .closed_body(),
+        component(
+            "GateAdmission",
+            "A gate's admission of a sign-up: through `deployment`, with the passkey whose public key is `passkeyKey` (base64url of the uncompressed P-256 point or the Ed25519 key, as the passkey's registration gives it), until `expiresAt` (Unix seconds, at most 15 minutes ahead), once (`nonce`: base64url of 16 to 32 random bytes), signed by `gateKey` (base64url, a key registered on the deployment) over `\"calimero.admission.v1\\0\" || deployment || 0 || passkeyKey || 0 || expiresAt || 0 || nonce` (`signature`: base64url of the Ed25519 signature).",
+            "{ deployment: string, passkeyKey: string, expiresAt: uint, nonce: string, gateKey: string, signature: string }",
+        )
+        .of::<crate::system::GateAdmission>(),
+        component(
             "InviteBody",
             "The request body of `POST /orgs/{org}/invites`.",
             "{ role: #OrgRole, teams?: string[], ttlSecs?: uint, uses?: uint, allApps?: bool, capabilities?: uint, confirm?: #Confirm }",
@@ -1595,6 +1607,12 @@ fn components() -> Vec<Component> {
         )
         .of::<crate::system::DeploymentSecretCleared>(),
         component(
+            "GateKeys",
+            "A deployment's gate keys, by key (base64url): each one's name (`label`, left out when it has none), who registered it (`addedBy`) and when (`addedAt`, Unix seconds).",
+            "{ deployment: string, gateKeys: { [string]: { label?: string, addedBy: string, addedAt: uint } } }",
+        )
+        .of::<crate::system::GateKeys>(),
+        component(
             "DeploymentSecretSet",
             "What `SetDeploymentSecret` answers: never the value, its fingerprint.",
             "{ deployment: string, name: string, fingerprint: string, setBy: string, setAt: uint }",
@@ -2443,11 +2461,11 @@ fn operations() -> Vec<Op> {
             .ok("#PasskeyChallenge")
             .errors(&[(403, "SIGN_UP_REFUSED"), (429, "RATE_LIMITED")]),
         post("/auth/passkey/register/finish", "register_finish", Anyone, "Finish a sign-up")
-            .about("The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.")
-            .json::<super::RegisterFinish>("{ challengeId: string, registration: #Registration, invite?: string, confirm?: #Confirm, holderKey?: string }")
+            .about("The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite` and `admission`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`. `admission` is a gate's admission for the new passkey (`GateAdmission`), checked on both halves and again where the account applies, which spends its nonce: `403 ADMISSION_REQUIRED` for one signed by a key its deployment does not hold, for another deployment or passkey, expired or spent, before any account is made; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings admissions.")
+            .json::<super::RegisterFinish>("{ challengeId: string, registration: #Registration, invite?: string, confirm?: #Confirm, holderKey?: string, admission?: #GateAdmission }")
             .ok("#Session")
             .step_up_uv_preferred()
-            .errors(&[(400, "BAD_HOLDER_KEY"), (400, "BAD_REGISTRATION"), (400, "WRONG_CHALLENGE"), (401, "PASSKEY_UNKNOWN_HERE"), (403, "SIGN_UP_REFUSED"), (409, "FEATURE_NOT_ACTIVE"), (421, "WRONG_NODE"), (429, "RATE_LIMITED")]),
+            .errors(&[(400, "BAD_HOLDER_KEY"), (400, "BAD_REGISTRATION"), (400, "WRONG_CHALLENGE"), (401, "PASSKEY_UNKNOWN_HERE"), (403, "ADMISSION_REQUIRED"), (403, "SIGN_UP_REFUSED"), (409, "FEATURE_NOT_ACTIVE"), (421, "WRONG_NODE"), (429, "RATE_LIMITED")]),
         post("/auth/passkey/login/begin", "login_begin", Anyone, "Start a sign-in")
             .about("A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.")
             .opt_json::<super::LoginBegin>("{ origin?: string, holderKey?: string, then?: { approveOutbound: { org?: string, newOrg?: string, package: string, prefixes: string[], replace?: bool } }[] }")
@@ -3569,6 +3587,22 @@ fn operations() -> Vec<Op> {
             .about("Its instances that set no value of their own fall back to the operator's. A manager, with a step-up over `deployment:{id} / __clear_secret / { name }`; `404` when the deployment holds no value of it.")
             .opt_json::<super::ConfirmOnlyBody>("#ConfirmOnly")
             .ok("#DeploymentSecretCleared")
+            .step_up()
+            .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE")]),
+        get("/deployments/{id}/gate-keys", "deployment_gate_keys", SignedIn, "A deployment's gate keys")
+            .about("At most 8, so not paged. For its managers, on fresh state: the gate keys registered on the deployment, whose admissions a sign-up through it may carry (`register/finish { admission }`).")
+            .ok("#GateKeys")
+            .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
+        post("/deployments/{id}/gate-keys", "deployment_gate_key_add", AccountHolder, "Register a gate key on a deployment")
+            .about("A gate is a service that checks a condition (a captcha, an email code) and signs an admission bound to the new passkey's public key (`GateAdmission`); the node checks only that signature. A manager of the deployment, with a step-up over `deployment:{id} / __add_gate_key / { key, label }`. `400 REJECTED` for a key that is not 32 bytes of base64url, a name past 64 characters, or a key registered already; at most 8 per deployment (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below the cluster version that brings admissions.")
+            .json::<super::GateKeyBody>("#GateKeyBody")
+            .ok("#GateKeys")
+            .step_up()
+            .errors(&[(400, "REJECTED"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (429, "QUOTA_EXCEEDED")]),
+        delete("/deployments/{id}/gate-keys/{key}", "deployment_gate_key_remove", AccountHolder, "Remove a gate key from a deployment")
+            .about("Admissions the key signed admit no one from then on. A manager, with a step-up over `deployment:{id} / __remove_gate_key / { key }`; `404` when the deployment holds no such key; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings admissions.")
+            .opt_json::<super::ConfirmOnlyBody>("#ConfirmOnly")
+            .ok("#GateKeys")
             .step_up()
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE")]),
     ]

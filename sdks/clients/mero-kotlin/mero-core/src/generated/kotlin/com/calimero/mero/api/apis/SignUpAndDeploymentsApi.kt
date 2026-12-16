@@ -49,6 +49,8 @@ import com.calimero.mero.api.models.DeploymentTransferAcceptRequest
 import com.calimero.mero.api.models.DeploymentTransferCancelled
 import com.calimero.mero.api.models.DeploymentTransferOfferRequest
 import com.calimero.mero.api.models.Error
+import com.calimero.mero.api.models.GateKeyBody
+import com.calimero.mero.api.models.GateKeys
 import com.calimero.mero.api.models.InviteKey
 import com.calimero.mero.api.models.OfferBody
 import com.calimero.mero.api.models.PublicDeployment
@@ -466,6 +468,236 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
         return RequestConfig(
             method = RequestMethod.DELETE,
             path = "/deployments/{id}".replace("{"+"id"+"}", encodeURIComponent(id.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /deployments/{id}/gate-keys
+     * Register a gate key on a deployment
+     * A gate is a service that checks a condition (a captcha, an email code) and signs an admission bound to the new passkey&#39;s public key (&#x60;GateAdmission&#x60;); the node checks only that signature. A manager of the deployment, with a step-up over &#x60;deployment:{id} / __add_gate_key / { key, label }&#x60;. &#x60;400 REJECTED&#x60; for a key that is not 32 bytes of base64url, a name past 64 characters, or a key registered already; at most 8 per deployment (&#x60;429 QUOTA_EXCEEDED&#x60;); &#x60;409 FEATURE_NOT_ACTIVE&#x60; below the cluster version that brings admissions.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param id 
+     * @param gateKeyBody 
+     * @return GateKeys
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun deploymentGateKeyAdd(id: kotlin.String, gateKeyBody: GateKeyBody) : GateKeys = withContext(Dispatchers.IO) {
+        val localVarResponse = deploymentGateKeyAddWithHttpInfo(id = id, gateKeyBody = gateKeyBody)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as GateKeys
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /deployments/{id}/gate-keys
+     * Register a gate key on a deployment
+     * A gate is a service that checks a condition (a captcha, an email code) and signs an admission bound to the new passkey&#39;s public key (&#x60;GateAdmission&#x60;); the node checks only that signature. A manager of the deployment, with a step-up over &#x60;deployment:{id} / __add_gate_key / { key, label }&#x60;. &#x60;400 REJECTED&#x60; for a key that is not 32 bytes of base64url, a name past 64 characters, or a key registered already; at most 8 per deployment (&#x60;429 QUOTA_EXCEEDED&#x60;); &#x60;409 FEATURE_NOT_ACTIVE&#x60; below the cluster version that brings admissions.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param id 
+     * @param gateKeyBody 
+     * @return ApiResponse<GateKeys?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun deploymentGateKeyAddWithHttpInfo(id: kotlin.String, gateKeyBody: GateKeyBody) : ApiResponse<GateKeys?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = deploymentGateKeyAddRequestConfig(id = id, gateKeyBody = gateKeyBody)
+
+        return@withContext request<GateKeyBody, GateKeys>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation deploymentGateKeyAdd
+     *
+     * @param id 
+     * @param gateKeyBody 
+     * @return RequestConfig
+     */
+    fun deploymentGateKeyAddRequestConfig(id: kotlin.String, gateKeyBody: GateKeyBody) : RequestConfig<GateKeyBody> {
+        val localVariableBody = gateKeyBody
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/deployments/{id}/gate-keys".replace("{"+"id"+"}", encodeURIComponent(id.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * DELETE /deployments/{id}/gate-keys/{key}
+     * Remove a gate key from a deployment
+     * Admissions the key signed admit no one from then on. A manager, with a step-up over &#x60;deployment:{id} / __remove_gate_key / { key }&#x60;; &#x60;404&#x60; when the deployment holds no such key; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below the cluster version that brings admissions.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param id 
+     * @param key 
+     * @param confirmOnly May be absent. (optional)
+     * @return GateKeys
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun deploymentGateKeyRemove(id: kotlin.String, key: kotlin.String, confirmOnly: ConfirmOnly? = null) : GateKeys = withContext(Dispatchers.IO) {
+        val localVarResponse = deploymentGateKeyRemoveWithHttpInfo(id = id, key = key, confirmOnly = confirmOnly)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as GateKeys
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * DELETE /deployments/{id}/gate-keys/{key}
+     * Remove a gate key from a deployment
+     * Admissions the key signed admit no one from then on. A manager, with a step-up over &#x60;deployment:{id} / __remove_gate_key / { key }&#x60;; &#x60;404&#x60; when the deployment holds no such key; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below the cluster version that brings admissions.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param id 
+     * @param key 
+     * @param confirmOnly May be absent. (optional)
+     * @return ApiResponse<GateKeys?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun deploymentGateKeyRemoveWithHttpInfo(id: kotlin.String, key: kotlin.String, confirmOnly: ConfirmOnly?) : ApiResponse<GateKeys?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = deploymentGateKeyRemoveRequestConfig(id = id, key = key, confirmOnly = confirmOnly)
+
+        return@withContext request<ConfirmOnly, GateKeys>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation deploymentGateKeyRemove
+     *
+     * @param id 
+     * @param key 
+     * @param confirmOnly May be absent. (optional)
+     * @return RequestConfig
+     */
+    fun deploymentGateKeyRemoveRequestConfig(id: kotlin.String, key: kotlin.String, confirmOnly: ConfirmOnly?) : RequestConfig<ConfirmOnly> {
+        val localVariableBody = confirmOnly
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.DELETE,
+            path = "/deployments/{id}/gate-keys/{key}".replace("{"+"id"+"}", encodeURIComponent(id.toString())).replace("{"+"key"+"}", encodeURIComponent(key.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /deployments/{id}/gate-keys
+     * A deployment&#39;s gate keys
+     * At most 8, so not paged. For its managers, on fresh state: the gate keys registered on the deployment, whose admissions a sign-up through it may carry (&#x60;register/finish { admission }&#x60;).  **Who:** signed in (a session or an API key).
+     * @param id 
+     * @return GateKeys
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun deploymentGateKeys(id: kotlin.String) : GateKeys = withContext(Dispatchers.IO) {
+        val localVarResponse = deploymentGateKeysWithHttpInfo(id = id)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as GateKeys
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /deployments/{id}/gate-keys
+     * A deployment&#39;s gate keys
+     * At most 8, so not paged. For its managers, on fresh state: the gate keys registered on the deployment, whose admissions a sign-up through it may carry (&#x60;register/finish { admission }&#x60;).  **Who:** signed in (a session or an API key).
+     * @param id 
+     * @return ApiResponse<GateKeys?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun deploymentGateKeysWithHttpInfo(id: kotlin.String) : ApiResponse<GateKeys?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = deploymentGateKeysRequestConfig(id = id)
+
+        return@withContext request<Unit, GateKeys>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation deploymentGateKeys
+     *
+     * @param id 
+     * @return RequestConfig
+     */
+    fun deploymentGateKeysRequestConfig(id: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/deployments/{id}/gate-keys".replace("{"+"id"+"}", encodeURIComponent(id.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,

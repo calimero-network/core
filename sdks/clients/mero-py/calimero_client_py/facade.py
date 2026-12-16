@@ -242,6 +242,15 @@ from .openapi.api.sign_up_and_deployments import deployer_list as _deployer_list
 from .openapi.api.sign_up_and_deployments import deployer_revoke as _deployer_revoke
 from .openapi.api.sign_up_and_deployments import deployment_create as _deployment_create
 from .openapi.api.sign_up_and_deployments import deployment_delete as _deployment_delete
+from .openapi.api.sign_up_and_deployments import (
+    deployment_gate_key_add as _deployment_gate_key_add,
+)
+from .openapi.api.sign_up_and_deployments import (
+    deployment_gate_key_remove as _deployment_gate_key_remove,
+)
+from .openapi.api.sign_up_and_deployments import (
+    deployment_gate_keys as _deployment_gate_keys,
+)
 from .openapi.api.sign_up_and_deployments import deployment_get as _deployment_get
 from .openapi.api.sign_up_and_deployments import deployment_list as _deployment_list
 from .openapi.api.sign_up_and_deployments import deployment_offer as _deployment_offer
@@ -339,6 +348,7 @@ from .openapi.models import DeploymentSecretBody
 from .openapi.models import DeploymentTransferAcceptBody
 from .openapi.models import DeploymentTransferOfferBody
 from .openapi.models import ExportAppBody
+from .openapi.models import GateKeyBody
 from .openapi.models import IntentsBody
 from .openapi.models import InviteBody
 from .openapi.models import LoginBeginBody
@@ -2644,11 +2654,12 @@ class Auth(Group):
         registration,
         invite=UNSET,
         holder_key=UNSET,
+        admission=UNSET,
         confirm=None,
     ):
         """Finish a sign-up (`POST /auth/passkey/register/finish`, `register_finish`).
 
-        The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
+        The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite` and `admission`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`. `admission` is a gate's admission for the new passkey (`GateAdmission`), checked on both halves and again where the account applies, which spends its nonce: `403 ADMISSION_REQUIRED` for one signed by a key its deployment does not hold, for another deployment or passkey, expired or spent, before any account is made; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings admissions.
 
         **Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -2657,6 +2668,7 @@ class Auth(Group):
             registration: body `registration`
             invite: body `invite`
             holder_key: body `holderKey`
+            admission: body `admission`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: Session
@@ -2670,6 +2682,7 @@ class Auth(Group):
                 "registration": registration,
                 "invite": invite,
                 "holderKey": holder_key,
+                "admission": admission,
             },
             confirm=confirm,
         )
@@ -2812,6 +2825,26 @@ _DEPLOYER_LIST = Operation(
 )
 _DEPLOYER_REVOKE = Operation(
     _deployer_revoke, "deployer_revoke", body=ConfirmOnly, answer="json", confirm=True
+)
+_DEPLOYMENT_GATE_KEY_ADD = Operation(
+    _deployment_gate_key_add,
+    "deployment_gate_key_add",
+    body=GateKeyBody,
+    answer="json",
+    confirm=True,
+)
+_DEPLOYMENT_GATE_KEY_REMOVE = Operation(
+    _deployment_gate_key_remove,
+    "deployment_gate_key_remove",
+    body=ConfirmOnly,
+    answer="json",
+    confirm=True,
+)
+_DEPLOYMENT_GATE_KEYS = Operation(
+    _deployment_gate_keys,
+    "deployment_gate_keys",
+    body="none",
+    answer="json",
 )
 _DEPLOYMENT_GET = Operation(
     _deployment_get,
@@ -2996,6 +3029,68 @@ class Deployments(Group):
         Returns: DeployerRevoked
         """
         return self._run(_DEPLOYER_REVOKE, (key,), {}, {}, confirm=confirm)
+
+    def gate_key_add(self, *, id, key, label=UNSET, confirm=None):
+        """Register a gate key on a deployment (`POST /deployments/{id}/gate-keys`, `deployment_gate_key_add`).
+
+        A gate is a service that checks a condition (a captcha, an email code) and signs an admission bound to the new passkey's public key (`GateAdmission`); the node checks only that signature. A manager of the deployment, with a step-up over `deployment:{id} / __add_gate_key / { key, label }`. `400 REJECTED` for a key that is not 32 bytes of base64url, a name past 64 characters, or a key registered already; at most 8 per deployment (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below the cluster version that brings admissions.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            id: path
+            key: body `key`
+            label: body `label`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: GateKeys
+        """
+        return self._run(
+            _DEPLOYMENT_GATE_KEY_ADD,
+            (id,),
+            {},
+            {"key": key, "label": label},
+            confirm=confirm,
+        )
+
+    def gate_key_remove(self, *, id, key, confirm=None):
+        """Remove a gate key from a deployment (`DELETE /deployments/{id}/gate-keys/{key}`, `deployment_gate_key_remove`).
+
+        Admissions the key signed admit no one from then on. A manager, with a step-up over `deployment:{id} / __remove_gate_key / { key }`; `404` when the deployment holds no such key; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings admissions.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            id: path
+            key: path
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: GateKeys
+        """
+        return self._run(
+            _DEPLOYMENT_GATE_KEY_REMOVE,
+            (
+                id,
+                key,
+            ),
+            {},
+            {},
+            confirm=confirm,
+        )
+
+    def gate_keys(self, *, id):
+        """A deployment's gate keys (`GET /deployments/{id}/gate-keys`, `deployment_gate_keys`).
+
+        At most 8, so not paged. For its managers, on fresh state: the gate keys registered on the deployment, whose admissions a sign-up through it may carry (`register/finish { admission }`).
+
+        **Who:** signed in (a session or an API key).
+
+        Args:
+            id: path
+
+        Returns: GateKeys
+        """
+        return self._run(_DEPLOYMENT_GATE_KEYS, (id,), {}, None)
 
     def get(self, *, id):
         """One deployment (`GET /deployments/{id}`, `deployment_get`).

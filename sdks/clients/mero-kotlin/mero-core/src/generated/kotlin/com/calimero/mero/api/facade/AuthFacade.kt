@@ -472,7 +472,7 @@ class AuthFacade internal constructor(
     /**
      * Finish a sign-up
      *
-     * The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
+     * The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite` and `admission`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`. `admission` is a gate's admission for the new passkey (`GateAdmission`), checked on both halves and again where the account applies, which spends its nonce: `403 ADMISSION_REQUIRED` for one signed by a key its deployment does not hold, for another deployment or passkey, expired or spent, before any account is made; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings admissions.
      *
      * **Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -487,9 +487,10 @@ class AuthFacade internal constructor(
         registration: Registration,
         invite: kotlin.String? = null,
         holderKey: kotlin.String? = null,
+        admission: GateAdmission? = null,
         passkey: PasskeyProvider? = null,
     ): Session =
-        api(passkey, null, emptySet()).accounts.registerFinish(registerFinishRequest = RegisterFinishRequest(challengeId = challengeId, registration = registration, invite = invite, holderKey = holderKey))
+        api(passkey, null, emptySet()).accounts.registerFinish(registerFinishRequest = RegisterFinishRequest(challengeId = challengeId, registration = registration, invite = invite, holderKey = holderKey, admission = admission))
 
     /**
      * End one session

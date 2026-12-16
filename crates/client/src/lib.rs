@@ -404,6 +404,7 @@ impl Client {
                 registration,
                 invite,
                 None,
+                None,
                 Some(passkey),
             )
             .await?;

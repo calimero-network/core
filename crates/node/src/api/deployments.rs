@@ -1295,6 +1295,121 @@ async fn deployment_secret_clear(
     ))
 }
 
+/// The request body of `POST /deployments/{id}/gate-keys`: the gate's public key and a name
+/// for it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct GateKeyBody {
+    key: String,
+    #[serde(default)]
+    label: String,
+    /// The manager's passkey, once the node asked for it (`412`).
+    #[serde(default)]
+    confirm: Option<ConfirmBody>,
+}
+
+/// The gate keys registered on the deployment, for its managers, on fresh state.
+///
+/// Spec: [Admissions](https://calimero-network.github.io/core/protocol/governance/#admissions)
+async fn deployment_gate_keys(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<Json<crate::system::GateKeys>> {
+    let p = signed_in(&node, &headers).await?;
+    p.unbound()?;
+    let _d = managed_deployment(&node, &p, &id).await?;
+    let gate_keys = node.sys(|s| s.admissions.gate_keys.get(&id).cloned().unwrap_or_default());
+    Ok(Json(crate::system::GateKeys {
+        deployment: id,
+        gate_keys,
+    }))
+}
+
+/// Register a gate key on the deployment, whose admissions a sign-up through it may carry,
+/// with a passkey assertion over `deployment:{id} / __add_gate_key / { key, label }`: a manager
+/// of it, once the cluster version brings admissions.
+async fn deployment_gate_key_add(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<GateKeyBody>,
+) -> ApiResult {
+    crate::system::check_gate_key(&body.key, &body.label).map_err(crate::node::rejected)?;
+    node.require_features(&[crate::system::cluster_version::Feature::SignUpAdmissions])
+        .await?;
+    let p = holder(&node, &headers).await?;
+    let account = p.account()?;
+    let _d = managed_deployment(&node, &p, &id).await?;
+    let consent = consent(
+        &node,
+        &p,
+        &format!("deployment:{id}"),
+        "__add_gate_key",
+        &crate::system::gate_key_args(&body.key, &body.label),
+        body.confirm,
+    )
+    .await?;
+    let standings = node.deployment_standings(&[&account], Some(&id), &[]).await;
+    Ok(Json(
+        node.sys_write(&SystemCmd::AddGateKey {
+            deployment: id,
+            key: body.key,
+            label: body.label,
+            actor: account,
+            at: now_secs(),
+            consent,
+            standings,
+        })
+        .await?,
+    ))
+}
+
+/// Remove a gate key from the deployment, with a passkey assertion over `deployment:{id} /
+/// __remove_gate_key / { key }`: admissions it signed admit no one from then on.
+async fn deployment_gate_key_remove(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path((id, key)): Path<(String, String)>,
+    body: Option<Json<ConfirmOnlyBody>>,
+) -> ApiResult {
+    node.require_features(&[crate::system::cluster_version::Feature::SignUpAdmissions])
+        .await?;
+    let p = holder(&node, &headers).await?;
+    let account = p.account()?;
+    let _d = managed_deployment(&node, &p, &id).await?;
+    let held = node.sys(|s| {
+        s.admissions
+            .gate_keys
+            .get(&id)
+            .is_some_and(|keys| keys.contains_key(&key))
+    });
+    if !held {
+        return Err(crate::node::rejected(crate::system::NO_SUCH_GATE_KEY));
+    }
+    let confirm = body.and_then(|Json(b)| b.confirm);
+    let consent = consent(
+        &node,
+        &p,
+        &format!("deployment:{id}"),
+        "__remove_gate_key",
+        &json!({ "key": key }),
+        confirm,
+    )
+    .await?;
+    let standings = node.deployment_standings(&[&account], Some(&id), &[]).await;
+    Ok(Json(
+        node.sys_write(&SystemCmd::RemoveGateKey {
+            deployment: id,
+            key,
+            actor: account,
+            consent,
+            standings,
+        })
+        .await?,
+    ))
+}
+
 /// One customer organization of a deployment, as its listing counts it.
 struct Customer<'a> {
     instances: u64,
@@ -1412,6 +1527,14 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route(
             "/deployments/{id}/transfer/accept",
             post(deployment_transfer_accept),
+        )
+        .route(
+            "/deployments/{id}/gate-keys",
+            get(deployment_gate_keys).post(deployment_gate_key_add),
+        )
+        .route(
+            "/deployments/{id}/gate-keys/{key}",
+            delete(deployment_gate_key_remove),
         )
         .route("/deployments/{id}/secrets", get(deployment_secrets))
         .route(

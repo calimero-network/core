@@ -305,6 +305,36 @@ pub(super) struct RegisterFinish {
     /// ([`LoginBegin::holder_key`]); the new passkey signs it with the account.
     #[serde(default)]
     holder_key: Option<String>,
+    /// A gate's admission for the new passkey ([`crate::system::GateAdmission`]), sent on the
+    /// first finish and again on its `412` retry: checked on both halves
+    /// ([`refuse_admission`]) and again where the account applies, which spends its nonce.
+    #[serde(default)]
+    admission: Option<crate::system::GateAdmission>,
+}
+
+/// Refuse a sign-up whose `admission` does not hold for the new passkey `cred` now (`403
+/// ADMISSION_REQUIRED`, [`crate::system::verify_admission`]), judged again on fresh state, so a
+/// replica behind a gate key registered a moment ago does not refuse what the log would take;
+/// `apply` decides in the end. A sign-up without one is not judged here.
+///
+/// Spec: [Admissions](https://calimero-network.github.io/core/protocol/governance/#admissions)
+async fn refuse_admission(
+    node: &Node,
+    admission: Option<&crate::system::GateAdmission>,
+    cred: &calimero_identity::Credential,
+) -> Result<(), ApiError> {
+    let Some(a) = admission else {
+        return Ok(());
+    };
+    let key = crate::system::passkey_key(&cred.public_key);
+    let judge = |node: &Node| {
+        node.sys(|s| crate::system::verify_admission(s, &a.deployment, key, Some(a), now_secs()))
+    };
+    if judge(node).is_ok() {
+        return Ok(());
+    }
+    let _caught_up = node.sys_fresh().await;
+    judge(node).map_err(crate::node::rejected)
 }
 
 /// The site a passkey made on `app`, a package's frontend, is held to (none: the cluster's own).
@@ -330,8 +360,18 @@ async fn register_finish(
     // Before a challenge is spent, on both halves: a person refused for a
     // missing or bad invite starts again with one.
     refuse_sign_up(&node, body.invite.as_deref()).await?;
+    if body.admission.is_some() {
+        node.require_features(&[crate::system::cluster_version::Feature::SignUpAdmissions])
+            .await?;
+    }
     if let Some(confirm) = body.confirm {
-        return sign_up_confirmed(&node, confirm, body.invite.as_deref()).await;
+        return sign_up_confirmed(
+            &node,
+            confirm,
+            body.invite.as_deref(),
+            body.admission.map(Box::new),
+        )
+        .await;
     }
     let holder = holder_for(body.holder_key)?;
     let Pending::Register {
@@ -353,6 +393,7 @@ async fn register_finish(
         &body.registration,
     )
     .map_err(|e| ApiError::bad_request("BAD_REGISTRATION", &e.to_string()))?;
+    refuse_admission(&node, body.admission.as_ref(), &cred).await?;
     let passkey_sites = site_of(app.as_ref())?
         .map(|site| (cred.id.clone(), site))
         .into_iter()
@@ -424,11 +465,14 @@ async fn register_finish(
 
 /// The sign-up's retry: the new passkey's assertion over the account, then
 /// the account and its first session. `invite` (the same token the first
-/// half carried) is redeemed for the account here, signed with its key.
+/// half carried) is redeemed for the account here, signed with its key;
+/// `admission` (the one the first half carried) is checked again and logged
+/// with the account, whose entry spends it.
 async fn sign_up_confirmed(
     node: &Node,
     confirm: ConfirmBody,
     invite: Option<&str>,
+    admission: Option<Box<crate::system::GateAdmission>>,
 ) -> ApiResult<Json<SessionAnswer>> {
     let Pending::SignUp {
         challenge,
@@ -473,6 +517,8 @@ async fn sign_up_confirmed(
         &confirm.assertion,
     )
     .map_err(|e| ApiError::unauthenticated(&e.to_string()))?;
+    // Before the sign-up spends this node's allowance or an invite's use.
+    refuse_admission(node, admission.as_deref(), cred).await?;
     let account_id = account.account_id.clone();
     let passkey = cred.id.clone();
     let token = session_token_for(
@@ -544,6 +590,7 @@ async fn sign_up_confirmed(
             }),
             consent: super::consent_value(&consent)?,
             at: now,
+            admission,
         })
         .await?;
     // The session the sign-up opened lives in its session group: put it there,

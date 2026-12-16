@@ -199,6 +199,7 @@ async fn an_invite_only_cluster_takes_invited_people() {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -778,4 +779,142 @@ async fn root_unbinds_a_spent_invite_the_sign_ups_node_left_bound() {
         );
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
+}
+
+/// A sign-up through `client` with the passkey `pk`, carrying `admission`.
+#[allow(
+    clippy::result_large_err,
+    reason = "the client's own error type, as its route methods return it"
+)]
+async fn admitted(
+    client: Client,
+    name: &str,
+    pk: &mut SoftAuthenticator,
+    admission: Value,
+) -> Result<(), calimero_client::Error> {
+    let begin = client
+        .auth()
+        .register_begin(Some(name), None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    let registration = Passkey::create(pk, &begin["options"]);
+    client
+        .auth()
+        .register_finish(
+            begin["challengeId"].as_str().unwrap(),
+            registration,
+            None,
+            Some(typed(admission)),
+            None,
+            Some(pk),
+        )
+        .await
+        .map(|_| ())
+}
+
+/// A deployment's manager registers a gate's key on it; a sign-up carrying the gate's
+/// admission for the new passkey is taken, and the admission, spent where the account
+/// applied, admits no one again on any node. One for another passkey, or signed by a key
+/// the manager removed, is refused `403 ADMISSION_REQUIRED` before any account is made, and
+/// only a manager registers a key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_admitted_sign_up_spends_its_admission_on_every_node() {
+    let c = Cluster::start(3).await;
+    let (alice, mut alice_pk) = harness::signed_up(&c, 0, "alice").await;
+    let alice_id = alice.auth().me().await.map(wire).unwrap()["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let d = alice
+        .deployments()
+        .create(
+            "labs",
+            typed(json!({ "account": alice_id })),
+            Some(&mut alice_pk),
+        )
+        .await
+        .map(wire)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let seed = [7; 32];
+    let gate = calimero_node::proof::sign_admission(&seed, "", "", 0, "").0;
+    let (bob, mut bob_pk) = harness::signed_up(&c, 1, "bob").await;
+    let e = bob
+        .deployments()
+        .gate_key_add(&d, &gate, None, Some(&mut bob_pk))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
+    let keys = alice
+        .deployments()
+        .gate_key_add(&d, &gate, Some("captcha"), Some(&mut alice_pk))
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(keys["gateKeys"][&gate]["label"], "captcha", "{keys}");
+
+    let expires_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 300;
+    // The gate's admission for the passkey whose key is `key`.
+    let admit = |key: &str, nonce: u8| {
+        let nonce = calimero_identity::b64url(&[nonce; 16]);
+        let (gate_key, signature) =
+            calimero_node::proof::sign_admission(&seed, &d, key, expires_at, &nonce);
+        json!({
+            "deployment": d, "passkeyKey": key, "expiresAt": expires_at, "nonce": nonce,
+            "gateKey": gate_key, "signature": signature,
+        })
+    };
+    let key_of = |pk: &mut SoftAuthenticator| {
+        let challenge = calimero_identity::random::<32>();
+        let rp = calimero_identity::RelyingParty {
+            id: "localhost".into(),
+            origins: vec![ORIGIN.into()],
+            require_uv: false,
+        };
+        let cred =
+            calimero_identity::verify_registration(&rp, &challenge, &pk.register(&challenge))
+                .unwrap();
+        calimero_node::system::passkey_key(&cred.public_key).to_owned()
+    };
+    let refused = |r: Result<(), calimero_client::Error>, why: &str| {
+        let e = r.unwrap_err();
+        assert_eq!(e.code(), Some("ADMISSION_REQUIRED"), "{e}");
+        assert!(e.to_string().contains(why), "{why}: {e}");
+    };
+
+    let mut eve_pk = SoftAuthenticator::new("localhost", ORIGIN);
+    let eve_key = key_of(&mut eve_pk);
+    admitted(c.client(1), "eve", &mut eve_pk, admit(&eve_key, 1))
+        .await
+        .unwrap();
+    // The same passkey and admission again, on another node: spent.
+    let mut again = SoftAuthenticator::with_key(&eve_pk, "localhost", ORIGIN);
+    refused(
+        admitted(c.client(2), "eve", &mut again, admit(&eve_key, 1)).await,
+        "used already",
+    );
+    // Eve's admission, presented with another passkey.
+    let mut frank_pk = SoftAuthenticator::new("localhost", ORIGIN);
+    refused(
+        admitted(c.client(2), "frank", &mut frank_pk, admit(&eve_key, 2)).await,
+        "another passkey",
+    );
+    // A key the manager removed admits no one.
+    let _removed = alice
+        .deployments()
+        .gate_key_remove(&d, &gate, Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let frank_key = key_of(&mut frank_pk);
+    refused(
+        admitted(c.client(0), "frank", &mut frank_pk, admit(&frank_key, 3)).await,
+        "trusts",
+    );
 }

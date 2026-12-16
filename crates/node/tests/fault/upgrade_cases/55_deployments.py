@@ -446,6 +446,55 @@ class DeployerGrants(DeepCase):
         self.check(w, s)
 
 
+def _gate_key(n: int) -> str:
+    """A gate's Ed25519 public key, base64url, from a seed of `n`."""
+    return b64url(ed25519_sign.public_key(bytes([n]) * 32))
+
+
+@case
+class DeploymentGateKeys(DeepCase):
+    name = "deployment-gate-keys"
+    area = "Deployments"
+    since = "1.0.0-rc.47"
+    seeds = ("a deployment's gate keys (`POST /deployments/{id}/gate-keys`): two registered by its manager, one "
+             "named, and one of them removed again")
+    verifies = ("the gate keys as the manager reads them on every node (`GET /deployments/{id}/gate-keys`: each key, "
+                "its name and who registered it); an outsider refused the list and a new key, a key registered "
+                "already refused; on the new release one more key registered and the first removed")
+
+    def populate(self, w):
+        dev = person(w, "gate-dev")
+        d = dev.raw("post", "deployments", {"name": "gate-labs", "owner": {"account": dev.id}})["id"]
+        for n, label in ((1, "captcha"), (2, ""), (3, "email")):
+            dev.raw("post", f"deployments/{d}/gate-keys", {"key": _gate_key(n), "label": label})
+        dev.raw("delete", f"deployments/{d}/gate-keys/{_gate_key(2)}", {})
+        return {"deployment": d, "keys": {_gate_key(1): "captcha", _gate_key(3): "email"}}
+
+    def check(self, w, s):
+        dev, out = people(w, "gate-dev", "gate-out")
+        d = s["deployment"]
+        for n in w.members():
+            got = dev.raw("get", f"deployments/{d}/gate-keys", node=n, approve=False).get("gateKeys", {})
+            eq({k: v.get("label", "") for k, v in got.items()}, s["keys"], f"the gate keys on node {n}")
+            eq({v.get("addedBy") for v in got.values()}, {dev.id}, f"who registered them on node {n}")
+        refused(("FORBIDDEN",), lambda: out.get(f"deployments/{d}/gate-keys"), "an outsider reads the gate keys")
+        refused(("FORBIDDEN",), lambda: out.raw("post", f"deployments/{d}/gate-keys", {"key": _gate_key(9)},
+                                                approve=False),
+                "an outsider registers a gate key")
+        first = next(iter(s["keys"]))
+        refused(("REJECTED",), lambda: dev.raw("post", f"deployments/{d}/gate-keys", {"key": first}),
+                "a gate key registered already")
+
+    def exercise(self, w, s):
+        dev = person(w, "gate-dev")
+        d = s["deployment"]
+        dev.raw("post", f"deployments/{d}/gate-keys", {"key": _gate_key(4), "label": "after"})
+        s["keys"][_gate_key(4)] = "after"
+        dev.raw("delete", f"deployments/{d}/gate-keys/{_gate_key(1)}", {})
+        del s["keys"][_gate_key(1)]
+        self.check(w, s)
+
+
 # What no case in this file seeds yet, and why (the matrix lists it as not covered).
 
 not_covered("Deployments", "A deployment's customer accepting its offer on the consent page",
@@ -462,3 +511,10 @@ not_covered("Deployments", "A customer's instance outside every deployment on a 
             "`on_a_granted_cluster_a_customer_creates_only_from_an_offer` (`deployments.rs`) and "
             "`system::tests::deployments::on_a_granted_cluster_an_instance_outside_every_deployment_is_a_deployers` and "
             "`..._keeps_out_of_a_deployers_package` cover it on one build")
+
+not_covered("Deployments", ("An account made with a gate's admission (`register/finish { admission }`), its nonce spent "
+                            "where the account applies"),
+            "the finish carries a WebAuthn registration made by a new P-256 passkey, which the suite's standard-library "
+            "Python cannot make, and meroctl's `login --dev-passkey` carries no admission. "
+            "`an_admitted_sign_up_spends_its_admission_on_every_node` (`tests/it/sign_up.rs`) and "
+            "`system::tests::admissions` cover it on one build")

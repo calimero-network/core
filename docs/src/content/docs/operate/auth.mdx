@@ -131,6 +131,23 @@ invite's redemption with the token's key, as for
 the token. With the Rust client: `Client::sign_up_invited(passkey, name,
 Some(token))`.
 
+A deployment's managers may register **gates** on it: services that check a
+condition (a captcha, an email code) and sign an **admission** for the new
+passkey. The frontend makes the passkey, sends its public key to the gate, and
+sends the gate's admission on both halves of `finish`:
+
+```json
+POST /auth/passkey/register/finish  { "challengeId": "...", "registration": {...},
+  "admission": { "deployment": "<id>", "passkeyKey": "<base64url>", "expiresAt": 1765900000,
+                 "nonce": "<base64url>", "gateKey": "<base64url>", "signature": "<base64url>" } }
+```
+
+The node never talks to the gate: it checks that the admission is signed by a
+key registered on that deployment, names it and this passkey, has not expired,
+and has not been used, in the API and again where the account applies, which
+records its nonce spent; otherwise `403 ADMISSION_REQUIRED`, before any account
+is made. The format and the checks: [Admissions](/protocol/governance/#admissions).
+
 Who runs sign-up (its policy and its sign-up invites) is the party that runs
 the cluster's deployers: the operator, with its key, until the operator names
 the cluster's owner on a `--deployers owner` cluster; from then on the owner,

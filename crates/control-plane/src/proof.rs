@@ -514,6 +514,77 @@ pub fn verify_refresh_holder(
         .map_err(|_| "the holder proof is not signed with the session's holder key")
 }
 
+/// What a gate's admission signs before its fields.
+pub const ADMISSION_DOMAIN: &[u8] = b"calimero.admission.v1\0";
+
+/// The bytes a gate signs to admit a sign-up: `"calimero.admission.v1\0" || deployment || 0
+/// || passkey_key || 0 || expires_at || 0 || nonce`, the passkey's key and the nonce as their
+/// base64url text, `expires_at` in decimal Unix seconds. None of the fields holds a 0 byte
+/// (the API refuses one that does), so each ends where its 0 does.
+///
+/// Spec: [Admissions](https://calimero-network.github.io/core/protocol/governance/#admissions)
+#[must_use]
+pub fn admission_message(
+    deployment: &str,
+    passkey_key: &str,
+    expires_at: u64,
+    nonce: &str,
+) -> Vec<u8> {
+    let mut m = ADMISSION_DOMAIN.to_vec();
+    for part in [deployment, passkey_key, &expires_at.to_string()] {
+        m.extend_from_slice(part.as_bytes());
+        m.push(0);
+    }
+    m.extend_from_slice(nonce.as_bytes());
+    m
+}
+
+/// Check that `signature` (base64url, 64 bytes) over [`admission_message`] is the gate key
+/// `gate_key`'s (base64url of a 32-byte Ed25519 public key).
+///
+/// # Errors
+/// A key or signature that is not base64url, or a signature the key did not make.
+pub fn verify_admission_signature(
+    gate_key: &str,
+    message: &[u8],
+    signature: &str,
+) -> Result<(), &'static str> {
+    let public = from_b64url(gate_key).map_err(|_| "the gate key is not base64url")?;
+    let signature =
+        from_b64url(signature).map_err(|_| "the admission's signature is not base64url")?;
+    UnparsedPublicKey::new(&ED25519, &public)
+        .verify(message, &signature)
+        .map_err(|_| "the admission is not signed with its gate key")
+}
+
+/// What marks the admission with `nonce` for `deployment` spent, in
+/// [`crate::system::SystemState::used_proofs`].
+#[must_use]
+pub fn admission_used(deployment: &str, nonce: &str) -> String {
+    used(
+        b"admission",
+        &[deployment.as_bytes(), b"\0", nonce.as_bytes()].concat(),
+    )
+}
+
+/// Sign an admission with the Ed25519 key whose seed is `seed`, as a gate does: its gate key
+/// and the signature over [`admission_message`], both base64url.
+#[must_use]
+pub fn sign_admission(
+    seed: &[u8; 32],
+    deployment: &str,
+    passkey_key: &str,
+    expires_at: u64,
+    nonce: &str,
+) -> (String, String) {
+    use ed25519_dalek::Signer;
+    let key = ed25519_dalek::SigningKey::from_bytes(seed);
+    let public = calimero_identity::b64url(key.verifying_key().as_bytes());
+    let message = admission_message(deployment, passkey_key, expires_at, nonce);
+    let signature = calimero_identity::b64url(&key.sign(&message).to_bytes());
+    (public, signature)
+}
+
 /// What an account recovery code's key is derived from, before the code.
 pub const RECOVERY_CODE_DOMAIN: &[u8] = b"calimero.account-recovery-code.v1\0";
 

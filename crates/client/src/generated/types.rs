@@ -81,6 +81,31 @@ pub struct DeploymentSecretBody {
     pub confirm: Option<Confirm>,
 }
 
+/// The request body of `POST /deployments/{id}/gate-keys`: the gate's Ed25519 public key (32 bytes, base64url) and a name for it (at most 64 characters, empty when left out).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GateKeyBody {
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<Confirm>,
+}
+
+/// A gate's admission of a sign-up: through `deployment`, with the passkey whose public key is `passkeyKey` (base64url of the uncompressed P-256 point or the Ed25519 key, as the passkey's registration gives it), until `expiresAt` (Unix seconds, at most 15 minutes ahead), once (`nonce`: base64url of 16 to 32 random bytes), signed by `gateKey` (base64url, a key registered on the deployment) over `"calimero.admission.v1\0" || deployment || 0 || passkeyKey || 0 || expiresAt || 0 || nonce` (`signature`: base64url of the Ed25519 signature).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GateAdmission {
+    pub deployment: String,
+    #[serde(rename = "passkeyKey")]
+    pub passkey_key: String,
+    #[serde(rename = "expiresAt")]
+    pub expires_at: u64,
+    pub nonce: String,
+    #[serde(rename = "gateKey")]
+    pub gate_key: String,
+    pub signature: String,
+}
+
 /// The request body of `POST /orgs/{org}/invites`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct InviteBody {
@@ -3379,6 +3404,30 @@ pub struct DeploymentOrgs {
 pub struct DeploymentSecretCleared {
     pub deployment: String,
     pub name: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GateKeysGateKeysValue {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(rename = "addedBy")]
+    pub added_by: String,
+    #[serde(rename = "addedAt")]
+    pub added_at: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A deployment's gate keys, by key (base64url): each one's name (`label`, left out when it has none), who registered it (`addedBy`) and when (`addedAt`, Unix seconds).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GateKeys {
+    pub deployment: String,
+    #[serde(rename = "gateKeys")]
+    pub gate_keys: BTreeMap<String, GateKeysGateKeysValue>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

@@ -24,6 +24,7 @@
 package com.calimero.mero.api.models
 
 import com.calimero.mero.api.models.Confirm
+import com.calimero.mero.api.models.GateAdmission
 import com.calimero.mero.api.models.Registration
 
 import kotlinx.serialization.Serializable
@@ -38,6 +39,7 @@ import kotlinx.serialization.Contextual
  * @param invite 
  * @param confirm 
  * @param holderKey 
+ * @param admission 
  */
 @Serializable
 
@@ -56,7 +58,10 @@ data class RegisterFinishRequest (
     val confirm: Confirm? = null,
 
     @SerialName(value = "holderKey")
-    val holderKey: kotlin.String? = null
+    val holderKey: kotlin.String? = null,
+
+    @SerialName(value = "admission")
+    val admission: GateAdmission? = null
 
 ) {
 

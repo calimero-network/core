@@ -21,6 +21,7 @@ use crate::types::{
 
 pub mod account_log;
 mod accounts;
+mod admissions;
 mod approvals;
 mod apps;
 mod byte_caps;
@@ -102,6 +103,11 @@ pub struct ScopedTeam {
     pub join: Option<TeamJoin>,
     pub dropped: usize,
 }
+pub use admissions::{
+    check_gate_key, gate_key_args, passkey_key, verify_admission, Admissions, GateAdmission,
+    GateKey, GateKeys, ADMISSION_REQUIRED, MAX_ADMISSION_SECS, MAX_GATE_KEYS_PER_DEPLOYMENT,
+    NO_SUCH_GATE_KEY,
+};
 pub use rejection::{Rejection, RejectionKind};
 pub use sign_up::{InviteKeyAnswer, SignUps};
 pub use updates::PolicyView;
@@ -1077,6 +1083,11 @@ pub struct SystemState {
     /// state reads and writes as it did when it was its own.
     #[serde(flatten)]
     pub sign_up: sign_up::SignUps,
+    /// The admissions area's table ([`Admissions`]): the gate keys registered on each
+    /// deployment. Flattened, and left out when empty, so state from before reads and writes
+    /// as it did.
+    #[serde(flatten)]
+    pub admissions: admissions::Admissions,
     /// The compute area's tables ([`Compute`]): the compute runs queued or granted and their counters. Flattened: the state reads and writes
     /// as it did when they were its own.
     #[serde(flatten)]
@@ -1281,6 +1292,7 @@ impl SystemState {
         self.accounts.attach(&store);
         self.recovery.attach(&store);
         self.sign_up.attach(&store);
+        self.admissions.attach(&store);
         self.orgs.attach(&store);
         self.fleet.attach(&store);
         self.packages.attach(&store);
@@ -1314,6 +1326,7 @@ impl SystemState {
         self.accounts.flush(&mut store);
         self.recovery.flush(&mut store);
         self.sign_up.flush(&mut store);
+        self.admissions.flush(&mut store);
         self.orgs.flush(&mut store);
         self.fleet.flush(&mut store);
         self.packages.flush(&mut store);
@@ -1357,6 +1370,7 @@ impl SystemState {
         self.accounts.write(&mut out);
         self.recovery.write(&mut out);
         self.sign_up.write(&mut out);
+        self.admissions.write(&mut out);
         self.orgs.write(&mut out);
         self.fleet.write(&mut out);
         self.packages.write(&mut out);
@@ -6028,6 +6042,7 @@ pub fn authorize(s: &SystemState, cmd: &SystemCmd) -> Result<Option<String>, Rej
         Area::Approvals => approvals::authorize(&proofs, cmd),
         Area::Deployments => deployments::authorize(&proofs, cmd),
         Area::SignUp => sign_up::authorize(&proofs, cmd),
+        Area::Admissions => admissions::authorize(&proofs, cmd),
         Area::Orgs => orgs::authorize(&proofs, cmd),
         Area::Updates => updates::authorize(&proofs, cmd),
     }
@@ -6158,6 +6173,9 @@ pub enum Area {
     Deployments,
     /// The sign-up policy and sign-up invites (`system/sign_up.rs`).
     SignUp,
+    /// The gate keys registered on deployments, whose admissions a sign-up carries
+    /// (`system/admissions.rs`).
+    Admissions,
     /// Organizations, members, teams and invites (`system/orgs.rs`).
     Orgs,
     /// Update policies and first approvals of red updates (`system/updates.rs`).
@@ -6244,6 +6262,7 @@ impl SystemCmd {
             | Self::CancelDeploymentTransfer { .. } => Area::Deployments,
             Self::SetDeploymentSecret { .. } => Area::Deployments,
             Self::ClearDeploymentSecret { .. } => Area::Deployments,
+            Self::AddGateKey { .. } | Self::RemoveGateKey { .. } => Area::Admissions,
             Self::SetOperatorSecret { .. }
             | Self::ClearOperatorSecret { .. }
             | Self::GrantOperatorSecret { .. }
@@ -7230,6 +7249,13 @@ pub enum SystemCmd {
         /// sign-up an earlier release logged): unknown.
         #[serde(default, skip_serializing_if = "is_zero")]
         at: u64,
+        /// A gate's admission for the new passkey ([`GateAdmission`]), checked where the entry
+        /// applies ([`verify_admission`], against `at`) and its nonce spent there. Outside what
+        /// the passkey signs: the gate's signature binds it to the passkey. Left out when
+        /// absent, so an entry without one reads and writes as before
+        /// (`Feature::SignUpAdmissions`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        admission: Option<Box<GateAdmission>>,
     },
     /// A new passkey, approved by one the account already has.
     AddPasskey {
@@ -7956,6 +7982,40 @@ pub enum SystemCmd {
         /// wrote, so it judges the actor against these (keyed by their own
         /// `org_id`). Empty: read from this state's own copy
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        standings: Vec<crate::types::Org>,
+    },
+    /// A manager of `deployment` registers a gate key on it, whose admissions a sign-up
+    /// through it may carry (`deployment:{id} / __add_gate_key / { key, label }`, the
+    /// manager's passkey `consent`).
+    AddGateKey {
+        deployment: String,
+        /// Base64url of the gate's Ed25519 public key.
+        key: String,
+        /// A name for the gate; empty for none.
+        #[serde(default)]
+        label: String,
+        actor: AccountId,
+        /// When it was registered (Unix seconds).
+        at: u64,
+        #[serde(default)]
+        consent: Value,
+        /// The actor's standing (`Org::standing_of`) in each organization the
+        /// deployment rules read, read at propose from each organization's own shard, as
+        /// [`SystemCmd::SetDeploymentSecret`]'s
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        standings: Vec<crate::types::Org>,
+    },
+    /// A manager of `deployment` removes a gate key from it (`deployment:{id} /
+    /// __remove_gate_key / { key }`): its admissions admit no one from then on.
+    RemoveGateKey {
+        deployment: String,
+        key: String,
+        actor: AccountId,
+        #[serde(default)]
+        consent: Value,
+        /// As [`SystemCmd::AddGateKey::standings`].
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         standings: Vec<crate::types::Org>,
     },
@@ -8919,7 +8979,10 @@ fn next_registries_epoch() -> u64 {
 const fn keeps_registries(cmd: &SystemCmd) -> bool {
     match cmd {
         SystemCmd::CreateAccount { invite, .. } => invite.is_none(),
-        _ => matches!(cmd.area(), Area::Accounts | Area::Sessions | Area::SignUp),
+        _ => matches!(
+            cmd.area(),
+            Area::Accounts | Area::Sessions | Area::SignUp | Area::Admissions
+        ),
     }
 }
 
@@ -9069,6 +9132,7 @@ impl SystemMachine {
             Area::Approvals => approvals::apply(m, cmd),
             Area::Deployments => deployments::apply(m, cmd),
             Area::SignUp => sign_up::apply(m, cmd),
+            Area::Admissions => admissions::apply(m, cmd),
             Area::Orgs => orgs::apply(m, cmd),
             Area::Updates => updates::apply(m, cmd),
         }

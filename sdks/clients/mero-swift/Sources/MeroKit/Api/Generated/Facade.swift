@@ -1190,12 +1190,12 @@ extension CalimeroClient {
 
         /// Finish a sign-up: `POST /auth/passkey/register/finish` (`register_finish`).
         ///
-        /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
+        /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite` and `admission`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`. `admission` is a gate's admission for the new passkey (`GateAdmission`), checked on both halves and again where the account applies, which spends its nonce: `403 ADMISSION_REQUIRED` for one signed by a key its deployment does not hold, for another deployment or passkey, expired or spent, before any account is made; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings admissions.
         ///
         /// **Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func registerFinish(challengeId: Swift.String, registration: Components.Schemas.Registration, invite: Swift.String? = nil, holderKey: Swift.String? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.Session {
-            let input = Operations.RegisterFinish.Input(body: .json(.init(challengeId: challengeId, registration: registration, invite: invite, holderKey: holderKey)))
+        public func registerFinish(challengeId: Swift.String, registration: Components.Schemas.Registration, invite: Swift.String? = nil, holderKey: Swift.String? = nil, admission: Components.Schemas.GateAdmission? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.Session {
+            let input = Operations.RegisterFinish.Input(body: .json(.init(challengeId: challengeId, registration: registration, invite: invite, holderKey: holderKey, admission: admission)))
             return try await client.perform(passkey: passkey) { api in
                 try await api.registerFinish(input).ok.body.json
             }
@@ -1344,6 +1344,45 @@ extension CalimeroClient {
             let input = Operations.DeploymentDelete.Input(path: .init(id: id))
             return try await client.perform(passkey: passkey) { api in
                 try await api.deploymentDelete(input).ok.body.json
+            }
+        }
+
+        /// Register a gate key on a deployment: `POST /deployments/{id}/gate-keys` (`deployment_gate_key_add`).
+        ///
+        /// A gate is a service that checks a condition (a captcha, an email code) and signs an admission bound to the new passkey's public key (`GateAdmission`); the node checks only that signature. A manager of the deployment, with a step-up over `deployment:{id} / __add_gate_key / { key, label }`. `400 REJECTED` for a key that is not 32 bytes of base64url, a name past 64 characters, or a key registered already; at most 8 per deployment (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below the cluster version that brings admissions.
+        ///
+        /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+        @discardableResult
+        public func gateKeyAdd(id: Swift.String, key: Swift.String, label: Swift.String? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.GateKeys {
+            let input = Operations.DeploymentGateKeyAdd.Input(path: .init(id: id), body: .json(.init(key: key, label: label)))
+            return try await client.perform(passkey: passkey) { api in
+                try await api.deploymentGateKeyAdd(input).ok.body.json
+            }
+        }
+
+        /// Remove a gate key from a deployment: `DELETE /deployments/{id}/gate-keys/{key}` (`deployment_gate_key_remove`).
+        ///
+        /// Admissions the key signed admit no one from then on. A manager, with a step-up over `deployment:{id} / __remove_gate_key / { key }`; `404` when the deployment holds no such key; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings admissions.
+        ///
+        /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+        @discardableResult
+        public func gateKeyRemove(id: Swift.String, key: Swift.String, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.GateKeys {
+            let input = Operations.DeploymentGateKeyRemove.Input(path: .init(id: id, key: key))
+            return try await client.perform(passkey: passkey) { api in
+                try await api.deploymentGateKeyRemove(input).ok.body.json
+            }
+        }
+
+        /// A deployment's gate keys: `GET /deployments/{id}/gate-keys` (`deployment_gate_keys`).
+        ///
+        /// At most 8, so not paged. For its managers, on fresh state: the gate keys registered on the deployment, whose admissions a sign-up through it may carry (`register/finish { admission }`).
+        ///
+        /// **Who:** signed in (a session or an API key).
+        @discardableResult
+        public func gateKeys(id: Swift.String) async throws -> Components.Schemas.GateKeys {
+            let input = Operations.DeploymentGateKeys.Input(path: .init(id: id))
+            return try await client.perform { api in
+                try await api.deploymentGateKeys(input).ok.body.json
             }
         }
 

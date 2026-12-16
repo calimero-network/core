@@ -121,7 +121,7 @@ Generated from core's `docs/public/openapi.json`.
 | `recovery_remove(confirm=None)` | `DELETE /auth/recovery` | Remove the recovery code. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `refresh(refresh_token, holder_proof=…)` | `POST /auth/refresh` | Refresh a session. *Refusals:* `401 BAD_HOLDER_PROOF`, `401 HOLDER_PROOF_REQUIRED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `register_begin(name=…, origin=…, invite=…)` | `POST /auth/passkey/register/begin` | Start a sign-up. *Refusals:* `403 SIGN_UP_REFUSED`, `415 UNSUPPORTED_MEDIA_TYPE` |
-| `register_finish(challenge_id, registration, invite=…, holder_key=…, confirm=None)` | `POST /auth/passkey/register/finish` | Finish a sign-up. **passkey**. *Refusals:* `400 BAD_HOLDER_KEY`, `400 BAD_REGISTRATION`, `401 PASSKEY_UNKNOWN_HERE`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `403 SIGN_UP_REFUSED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
+| `register_finish(challenge_id, registration, invite=…, holder_key=…, admission=…, confirm=None)` | `POST /auth/passkey/register/finish` | Finish a sign-up. **passkey**. *Refusals:* `400 BAD_HOLDER_KEY`, `400 BAD_REGISTRATION`, `401 PASSKEY_UNKNOWN_HERE`, `403 ADMISSION_REQUIRED`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `403 SIGN_UP_REFUSED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `session_revoke(session)` | `DELETE /auth/sessions/{session}` | End one session |
 | `sessions_list(cursor=…, limit=…)` | `GET /auth/sessions` | The account's live sessions |
 | `usage()` | `GET /auth/usage` | The account's usage against its quotas |
@@ -142,6 +142,9 @@ Generated from core's `docs/public/openapi.json`.
 | `deployer_grant(deployer, until=…, confirm=None)` | `POST /deployers` | Grant a deployer. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `deployer_list(cursor=…, limit=…)` | `GET /deployers` | The deployers. *Refusals:* `400 BAD_CURSOR` |
 | `deployer_revoke(key, confirm=None)` | `DELETE /deployers/{key}` | Revoke a deployer. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
+| `gate_key_add(id, key, label=…, confirm=None)` | `POST /deployments/{id}/gate-keys` | Register a gate key on a deployment. **passkey**. *Refusals:* `400 REJECTED`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 QUOTA_EXCEEDED` |
+| `gate_key_remove(id, key, confirm=None)` | `DELETE /deployments/{id}/gate-keys/{key}` | Remove a gate key from a deployment. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
+| `gate_keys(id)` | `GET /deployments/{id}/gate-keys` | A deployment's gate keys |
 | `get(id)` | `GET /deployments/{id}` | One deployment |
 | `list(cursor=…, limit=…)` | `GET /deployments` | Deployments |
 | `offer(id, app, package, version, confirm=None)` | `POST /deployments/{id}/apps` | Offer a release in a deployment. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |

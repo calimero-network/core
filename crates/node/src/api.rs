@@ -165,7 +165,7 @@ use {
     calls::{EventsQuery, IntentBody, MethodBody, PresenceBody, ViewBody},
     deployments::{
         ClusterOwnerBody, DeployerBody, DeploymentBody, DeploymentSecretBody,
-        DeploymentTransferBody, OfferBody,
+        DeploymentTransferBody, GateKeyBody, OfferBody,
     },
     ops::{
         BackupQuery, NodeBody, OperatorSecretBody, OperatorSecretChange, PoolsBody, PricesBody,

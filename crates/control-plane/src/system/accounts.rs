@@ -328,8 +328,9 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             invite,
             refresh,
             at,
+            admission,
             ..
-        } => create_account(state, account, invite, refresh, at),
+        } => create_account(state, account, (invite, admission), refresh, at),
         SystemCmd::AddPasskey {
             account,
             credential,
@@ -380,7 +381,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
 fn create_account(
     state: &mut SystemState,
     mut account: Account,
-    invite: Option<SignUpRedemption>,
+    (invite, admission): (Option<SignUpRedemption>, Option<Box<GateAdmission>>),
     mut refresh: Option<RefreshGrant>,
     at: u64,
 ) -> Result<Value, Rejection> {
@@ -393,7 +394,19 @@ fn create_account(
         return Err(ACCOUNT_EXISTS);
     }
     // Judged before anything changes: a refusal leaves no trace.
-    let admission = state.admits(invite.as_ref())?;
+    let admitted = state.admits(invite.as_ref())?;
+    // A gate's admission presented is checked whatever the deployment's rule, as an invite
+    // is: one that does not hold is a refusal, never an account made without it. A
+    // deployment that admits only through its gate calls `verify_admission` where its rule
+    // is judged, with the deployment the account signs up through and `admission`.
+    if let Some(gate) = admission.as_deref() {
+        let passkey = account
+            .passkeys
+            .first()
+            .map(|c| admissions::passkey_key(&c.public_key))
+            .unwrap_or_default();
+        admissions::verify_admission(state, &gate.deployment, passkey, Some(gate), at)?;
+    }
     if state.accounts.records.len() >= state.fleet.quotas.max_accounts as usize {
         return Err(Rejection::quota("accounts"));
     }
@@ -410,6 +423,9 @@ fn create_account(
     let signed_in = refresh.as_ref().and_then(|grant| sign_in_of(&grant.record));
     let id = account.account_id.clone();
     let _prev = state.accounts.records.insert(id.clone(), account);
+    if let Some(gate) = admission.as_deref() {
+        admissions::spend_admission(state, gate);
+    }
     state.orgs.account_made(&id);
     if let Some(r) = &invite {
         state.orgs.account_made_by_invite(&r.invite_key);
@@ -417,7 +433,7 @@ fn create_account(
     if let Some(entry) = signed_in {
         state.record_activity(&id, entry);
     }
-    let org = redeem_sign_up_invite(state, &id, admission, invite)?;
+    let org = redeem_sign_up_invite(state, &id, admitted, invite)?;
     Ok(match org {
         Some(org) => json!({ "accountId": id, "org": org }),
         None => json!({ "accountId": id }),

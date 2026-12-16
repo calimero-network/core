@@ -1564,6 +1564,7 @@ impl Auth<'_> {
         challenge_id: &str,
         registration: Registration,
         invite: Option<&str>,
+        admission: Option<GateAdmission>,
         holder_key: Option<&str>,
         passkey: Option<&mut dyn Passkey>,
     ) -> Result<Session> {
@@ -1571,6 +1572,7 @@ impl Auth<'_> {
         route::put(&mut fields, "challengeId", &challenge_id)?;
         route::put(&mut fields, "registration", &registration)?;
         route::put_some(&mut fields, "invite", invite)?;
+        route::put_some(&mut fields, "admission", admission)?;
         route::put_some(&mut fields, "holderKey", holder_key)?;
         let body = Value::Object(fields);
         let req = Request::new(Method::POST, "auth/passkey/register/finish").json(body);
@@ -1757,6 +1759,65 @@ impl Deployments<'_> {
         let req =
             Request::new(Method::DELETE, format!("deployers/{}", route::segment(key))).json(body);
         route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
+    /// Register a gate key on a deployment.
+    ///
+    /// `POST /deployments/{id}/gate-keys` (`deployment_gate_key_add`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn gate_key_add(
+        self,
+        id: &str,
+        key: &str,
+        label: Option<&str>,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<GateKeys> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "key", &key)?;
+        route::put_some(&mut fields, "label", label)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::POST,
+            format!("deployments/{}/gate-keys", route::segment(id)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
+    /// Remove a gate key from a deployment.
+    ///
+    /// `DELETE /deployments/{id}/gate-keys/{key}` (`deployment_gate_key_remove`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn gate_key_remove(
+        self,
+        id: &str,
+        key: &str,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<GateKeys> {
+        let body = Value::Object(Map::new());
+        let req = Request::new(
+            Method::DELETE,
+            format!(
+                "deployments/{}/gate-keys/{}",
+                route::segment(id),
+                route::segment(key)
+            ),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
+    /// A deployment's gate keys.
+    ///
+    /// `GET /deployments/{id}/gate-keys` (`deployment_gate_keys`). Who: signed in (a session or an API key).
+    pub async fn gate_keys(self, id: &str) -> Result<GateKeys> {
+        let req = Request::new(
+            Method::GET,
+            format!("deployments/{}/gate-keys", route::segment(id)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
     }
 
     /// One deployment.

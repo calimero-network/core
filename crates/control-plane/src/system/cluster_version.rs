@@ -64,6 +64,12 @@ pub enum Feature {
     /// A deployment's instances count against its owner's per-payer quotas, each customer capped
     /// at its own limit inside the pool, seeded at the crossing with the sum (`quota_payer`). An apply rule.
     DeploymentQuotaPayer,
+    /// Admissions at sign-up: a deployment's gate keys (`AddGateKey`, `RemoveGateKey`) and
+    /// the admission a `CreateAccount` carries (`CreateAccount::admission`), checked and its
+    /// nonce spent where it applies
+    /// ([Admissions](https://calimero-network.github.io/core/protocol/governance/#admissions)).
+    /// An older node would apply such an account without spending the nonce.
+    SignUpAdmissions,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -80,6 +86,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::PageKeyRetention,
     Feature::DeclaredXcalls,
     Feature::DeploymentQuotaPayer,
+    Feature::SignUpAdmissions,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -102,6 +109,7 @@ impl Feature {
             Self::PageKeyRetention => "pageKeyRetention",
             Self::DeclaredXcalls => "declaredXcalls",
             Self::DeploymentQuotaPayer => "deploymentQuotaPayer",
+            Self::SignUpAdmissions => "signUpAdmissions",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -121,7 +129,7 @@ impl Feature {
             Self::CallEgressRows | Self::PageKeyRetention => "1.0.1",
             Self::DeclaredXcalls => "1.0.2",
             // Above 1.0.1, which rc.45 and rc.46 already advertise.
-            Self::DeploymentQuotaPayer => "1.0.2",
+            Self::DeploymentQuotaPayer | Self::SignUpAdmissions => "1.0.2",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -360,6 +368,12 @@ impl SystemCmd {
             {
                 vec![Feature::DeclaredXcalls]
             }
+            Self::AddGateKey { .. } | Self::RemoveGateKey { .. } => {
+                vec![Feature::SignUpAdmissions]
+            }
+            Self::CreateAccount {
+                admission: Some(_), ..
+            } => vec![Feature::SignUpAdmissions],
             _ => Vec::new(),
         }
     }
@@ -443,6 +457,52 @@ mod tests {
             proof: Value::Null,
         };
         assert!(remove.features().is_empty());
+    }
+
+    /// A deployment's gate keys are commands an older node does not know, and a sign-up's
+    /// admission a field it would apply without spending its nonce: each is refused `409
+    /// FEATURE_NOT_ACTIVE` below the version that brings them, and a sign-up without one
+    /// needs nothing.
+    #[test]
+    fn admissions_need_their_cluster_version() {
+        let account = |admission: Option<Value>| SystemCmd::CreateAccount {
+            account: serde_json::from_value(
+                json!({ "accountId": "a", "name": "a", "createdAt": 0, "passkeys": [] }),
+            )
+            .unwrap(),
+            invite: None,
+            refresh: None,
+            consent: Value::Null,
+            at: 0,
+            admission: admission.map(|a| serde_json::from_value(a).unwrap()),
+        };
+        let admission = json!({
+            "deployment": "d", "passkeyKey": "k", "expiresAt": 1, "nonce": "n",
+            "gateKey": "g", "signature": "s",
+        });
+        let add = SystemCmd::AddGateKey {
+            deployment: "d".into(),
+            key: "g".into(),
+            label: String::new(),
+            actor: "alice".into(),
+            at: 1,
+            consent: Value::Null,
+            standings: Vec::new(),
+        };
+        let remove = SystemCmd::RemoveGateKey {
+            deployment: "d".into(),
+            key: "g".into(),
+            actor: "alice".into(),
+            consent: Value::Null,
+            standings: Vec::new(),
+        };
+        for cmd in [account(Some(admission)), add, remove] {
+            assert_eq!(cmd.features(), vec![Feature::SignUpAdmissions], "{cmd:?}");
+            let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
+            assert_eq!(refused.details()["feature"], "signUpAdmissions");
+            assert!(check(Some(supported()), &cmd.features()).is_ok());
+        }
+        assert!(account(None).features().is_empty());
     }
 
     /// A release that keeps the methods it calls as the person is an entry an older node

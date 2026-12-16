@@ -109,6 +109,63 @@ class DeploymentsFacade internal constructor(
         api(passkey, null, emptySet()).signUpAndDeployments.deploymentDelete(id = id)
 
     /**
+     * Register a gate key on a deployment
+     *
+     * A gate is a service that checks a condition (a captcha, an email code) and signs an admission bound to the new passkey's public key (`GateAdmission`); the node checks only that signature. A manager of the deployment, with a step-up over `deployment:{id} / __add_gate_key / { key, label }`. `400 REJECTED` for a key that is not 32 bytes of base64url, a name past 64 characters, or a key registered already; at most 8 per deployment (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below the cluster version that brings admissions.
+     *
+     * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+     *
+     * `POST /deployments/{id}/gate-keys` (`deployment_gate_key_add`).
+     *
+     * Answers `412 CONFIRM_REQUIRED` first: approved with [passkey], else the client's ([CalimeroClient.passkey]); with neither, [com.calimero.mero.ConfirmRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun gateKeyAdd(
+        id: kotlin.String,
+        key: kotlin.String,
+        label: kotlin.String? = null,
+        passkey: PasskeyProvider? = null,
+    ): GateKeys =
+        api(passkey, null, emptySet()).signUpAndDeployments.deploymentGateKeyAdd(id = id, gateKeyBody = GateKeyBody(key = key, label = label))
+
+    /**
+     * Remove a gate key from a deployment
+     *
+     * Admissions the key signed admit no one from then on. A manager, with a step-up over `deployment:{id} / __remove_gate_key / { key }`; `404` when the deployment holds no such key; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings admissions.
+     *
+     * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+     *
+     * `DELETE /deployments/{id}/gate-keys/{key}` (`deployment_gate_key_remove`).
+     *
+     * Answers `412 CONFIRM_REQUIRED` first: approved with [passkey], else the client's ([CalimeroClient.passkey]); with neither, [com.calimero.mero.ConfirmRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun gateKeyRemove(
+        id: kotlin.String,
+        key: kotlin.String,
+        passkey: PasskeyProvider? = null,
+    ): GateKeys =
+        api(passkey, null, emptySet()).signUpAndDeployments.deploymentGateKeyRemove(id = id, key = key)
+
+    /**
+     * A deployment's gate keys
+     *
+     * At most 8, so not paged. For its managers, on fresh state: the gate keys registered on the deployment, whose admissions a sign-up through it may carry (`register/finish { admission }`).
+     *
+     * **Who:** signed in (a session or an API key).
+     *
+     * `GET /deployments/{id}/gate-keys` (`deployment_gate_keys`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun gateKeys(
+        id: kotlin.String,
+    ): GateKeys =
+        api(null, null, emptySet()).signUpAndDeployments.deploymentGateKeys(id = id)
+
+    /**
      * One deployment
      *
      * As anyone may read it: its name, its owner's kind and name (`null` when unknown), and the releases it offers (at most `MAX_APPS_PER_DEPLOYMENT`, 64, so not paged); never its managers or customers.
