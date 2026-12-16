@@ -93,7 +93,9 @@ def sync_detailed(
     holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's
     value of it is granted to the instance or its organization and scoped to its package, signer and the
     binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's
-    operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that
+    operator value, if it bound one). `from: \"deployment\"` when the binding takes its value only from
+    the instance's deployment or an operator (the manifest's `from`): no value of the instance's own is
+    used, so `source` is never `app`. `managed: true` when a secret of the cluster operator's of that
     name is scoped to the release's package and signer: then no value of the instance's own or its
     deployment's is used, `source` is `operator` while the secret is granted to the instance and bound
     to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the
@@ -140,7 +142,9 @@ def sync(
     holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's
     value of it is granted to the instance or its organization and scoped to its package, signer and the
     binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's
-    operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that
+    operator value, if it bound one). `from: \"deployment\"` when the binding takes its value only from
+    the instance's deployment or an operator (the manifest's `from`): no value of the instance's own is
+    used, so `source` is never `app`. `managed: true` when a secret of the cluster operator's of that
     name is scoped to the release's package and signer: then no value of the instance's own or its
     deployment's is used, `source` is `operator` while the secret is granted to the instance and bound
     to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the
@@ -182,7 +186,9 @@ async def asyncio_detailed(
     holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's
     value of it is granted to the instance or its organization and scoped to its package, signer and the
     binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's
-    operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that
+    operator value, if it bound one). `from: \"deployment\"` when the binding takes its value only from
+    the instance's deployment or an operator (the manifest's `from`): no value of the instance's own is
+    used, so `source` is never `app`. `managed: true` when a secret of the cluster operator's of that
     name is scoped to the release's package and signer: then no value of the instance's own or its
     deployment's is used, `source` is `operator` while the secret is granted to the instance and bound
     to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the
@@ -227,7 +233,9 @@ async def asyncio(
     holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's
     value of it is granted to the instance or its organization and scoped to its package, signer and the
     binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's
-    operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that
+    operator value, if it bound one). `from: \"deployment\"` when the binding takes its value only from
+    the instance's deployment or an operator (the manifest's `from`): no value of the instance's own is
+    used, so `source` is never `app`. `managed: true` when a secret of the cluster operator's of that
     name is scoped to the release's package and signer: then no value of the instance's own or its
     deployment's is used, `source` is `operator` while the secret is granted to the instance and bound
     to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the

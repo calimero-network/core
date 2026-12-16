@@ -45,7 +45,9 @@
 //! - **`secretBindingChanged`**: a release declares a secret it did not, or binds one to
 //!   another host, header, format or body field, or to a path its earlier binding did not
 //!   cover ([`crate::BundleSecret`]): a credential someone supplied would be sent somewhere,
-//!   or in a way, they did not agree to. A binding narrowed to fewer paths stays green.
+//!   or in a way, they did not agree to; or lifts its `from` restriction, so a value the
+//!   instance holds, ignored until then, would be sent again. A binding narrowed to fewer
+//!   paths, or come to take its value only from the deployment, stays green.
 //!
 //! Otherwise it is **green**: the same signers, egress the same or smaller, the same state
 //! versions, the same credential bindings or fewer, and no new way to act as the person. New and removed methods are reported
@@ -425,7 +427,7 @@ pub fn classify(before: &Unit, after: &Unit) -> Classification {
         }
         for (name, secret) in &to.secrets {
             let had = from.secrets.get(name);
-            // Narrowed (fewer paths, the same host and place): no new reach.
+            // Narrowed (fewer paths, the same host and place, no restriction lifted): no new reach.
             if !had.is_some_and(|h| secret.narrows(h)) {
                 reasons.push(Reason::SecretBindingChanged {
                     member: at.clone(),

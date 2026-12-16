@@ -84,6 +84,9 @@ from .app_secret_set_body import AppSecretSetBody
 from .app_secrets import AppSecrets
 from .app_secrets_secrets import AppSecretsSecrets
 from .app_secrets_secrets_additional_property import AppSecretsSecretsAdditionalProperty
+from .app_secrets_secrets_additional_property_from import (
+    AppSecretsSecretsAdditionalPropertyFrom,
+)
 from .app_secrets_secrets_additional_property_source import (
     AppSecretsSecretsAdditionalPropertySource,
 )
@@ -863,6 +866,7 @@ __all__ = (
     "AppSecretSetBody",
     "AppSecretsSecrets",
     "AppSecretsSecretsAdditionalProperty",
+    "AppSecretsSecretsAdditionalPropertyFrom",
     "AppSecretsSecretsAdditionalPropertySource",
     "AppSetEgressBody",
     "AppsReport",

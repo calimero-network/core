@@ -664,6 +664,40 @@ impl<'de> Deserialize<'de> for AppSecretsSecretsValueSource {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum AppSecretsSecretsValueFrom {
+    /// `deployment`.
+    Deployment,
+    /// A value this client does not know yet.
+    Other(String),
+}
+
+impl AppSecretsSecretsValueFrom {
+    /// The value on the wire.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Deployment => "deployment",
+            Self::Other(s) => s,
+        }
+    }
+}
+
+impl Serialize for AppSecretsSecretsValueFrom {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for AppSecretsSecretsValueFrom {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(d)?.as_str() {
+            "deployment" => Self::Deployment,
+            other => Self::Other(other.to_owned()),
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AppSecretsSecretsValue {
     pub host: String,
@@ -689,6 +723,8 @@ pub struct AppSecretsSecretsValue {
     pub set_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub managed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<AppSecretsSecretsValueFrom>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

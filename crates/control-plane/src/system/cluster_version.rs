@@ -57,6 +57,11 @@ pub enum Feature {
     /// A page session's idempotency key (`page:`) takes the retention class of the key it wraps,
     /// for an entry the leader marked (`CallEntry::page_key`): an older node gives it its own.
     PageKeyRetention,
+    /// `InstallPackage` of a release with a secret binding that takes its value only from
+    /// the deployment (`calimero_bundle::BundleSecret::from`): an earlier node refuses the
+    /// unknown field, so it could not decode the entry, and would attach the instance's own
+    /// value ([Who supplies the value](https://calimero-network.github.io/core/protocol/secrets/#who-supplies-the-value)).
+    SecretsFromDeployment,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -71,6 +76,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::DeploymentGrants,
     Feature::CallEgressRows,
     Feature::PageKeyRetention,
+    Feature::SecretsFromDeployment,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -91,6 +97,7 @@ impl Feature {
             Self::DeploymentGrants => "deploymentGrants",
             Self::CallEgressRows => "callEgressRows",
             Self::PageKeyRetention => "pageKeyRetention",
+            Self::SecretsFromDeployment => "secretsFromDeployment",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -108,6 +115,8 @@ impl Feature {
             | Self::DeploymentGrants => "1.0.0",
             // Above 1.0.0, which every build before them advertises (`supported`).
             Self::CallEgressRows | Self::PageKeyRetention => "1.0.1",
+            // Above 1.0.1, which the release that brought those advertises.
+            Self::SecretsFromDeployment => "1.0.2",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -341,6 +350,11 @@ impl SystemCmd {
                 grantee: super::Grantee::Deployment(_),
                 ..
             } => vec![Feature::DeploymentGrants],
+            Self::InstallPackage { release, .. }
+                if release.secrets.values().any(|s| !s.takes_instance_value()) =>
+            {
+                vec![Feature::SecretsFromDeployment]
+            }
             _ => Vec::new(),
         }
     }
@@ -622,6 +636,40 @@ mod tests {
             compare_versions(supported(), V1_0),
             std::cmp::Ordering::Greater
         );
+    }
+
+    /// A release whose binding takes its value only from the deployment is installed only on
+    /// a cluster version past what the nodes before it advertise (1.0.1): such a node could
+    /// not decode the entry. Any other release installs as before.
+    #[test]
+    fn a_binding_from_the_deployment_waits_for_every_node_to_read_it() {
+        let install = |from: Option<&str>| {
+            let mut secret = json!({ "host": "api.example.com", "paths": ["/"],
+                "header": "authorization" });
+            if let Some(from) = from {
+                secret["from"] = json!(from);
+            }
+            SystemCmd::InstallPackage {
+                package: "p".into(),
+                signer_id: "did:key:z".into(),
+                release: serde_json::from_value(json!({
+                    "version": "1.0.0", "mpk": "m", "mpkSize": 1, "source": "upload",
+                    "services": { "": "b" }, "installedBy": "a", "installedAt": 1,
+                    "outbound": ["https://api.example.com/"], "secrets": { "K": secret },
+                }))
+                .unwrap(),
+            }
+        };
+        assert!(install(None).features().is_empty());
+        let restricted = install(Some("deployment")).features();
+        assert_eq!(restricted, vec![Feature::SecretsFromDeployment]);
+        let v1_0_1 = Feature::CallEgressRows.since();
+        assert!(check(Some(v1_0_1), &restricted).is_err());
+        assert!(matches!(
+            admit(Some(v1_0_1), Some(v1_0_1), &restricted),
+            Admission::Refused(_)
+        ));
+        assert!(check(Some(supported()), &restricted).is_ok());
     }
 
     /// This build supports every feature it knows and its own release.

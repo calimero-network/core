@@ -1999,3 +1999,211 @@ async fn an_operator_secret_granted_to_a_deployment_reaches_the_instances_made_f
         .unwrap();
     assert_eq!(grants, json!({ "grants": [] }));
 }
+
+/// A binding that takes its value only from the deployment (`from: "deployment"`): a
+/// customer's instance created from a developer's deployment never sends a value of its own
+/// for it. Its owner's value, set while the release bound it without `from`, goes out until
+/// the instance moves to the release that says `from`; from then on the deployment's goes,
+/// and with none the node operator's, while the owner's is kept, unused and unlisted. Setting
+/// one again is refused before any step-up (`SECRET_FROM_DEPLOYMENT`); clearing it is not.
+/// The capability card says where the value comes from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_binding_from_the_deployment_never_sends_the_instances_own_value() {
+    const PREFIX: &str = "https://echo.outbound.test/v1/";
+    const HOST: &str = "echo.outbound.test";
+    const PACKAGE: &str = "com.calimero.deployment-only-echo";
+    const OPERATORS: &str = "operators-value";
+    const DEPLOYMENTS: &str = "the-developers-own-value";
+    const OWN: &str = "own";
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[37; 32]);
+    let signer = calimero_bundle::derive_signer_id_did_key(publisher.verifying_key().as_bytes());
+    let settings = calimero_outbound::OutboundSettings {
+        enabled: true,
+        hosts: vec![HOST.to_owned()],
+        testing: Some(calimero_outbound::OutboundTestSettings {
+            echo: true,
+            turnstile: false,
+            secrets: [(
+                "ECHO_KEY".to_owned(),
+                calimero_outbound::TestSecretSettings {
+                    value: OPERATORS.to_owned(),
+                    packages: vec![PACKAGE.to_owned()],
+                    signers: vec![signer],
+                    hosts: vec![HOST.to_owned()],
+                },
+            )]
+            .into(),
+        }),
+        ..calimero_outbound::OutboundSettings::default()
+    };
+    let service = calimero_outbound::OutboundService::from_settings(&settings).unwrap();
+    let c = Cluster::start_with(3, |cfg| cfg.outbound.clone_from(&service)).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
+    let (bob, mut bob_pk) = signed_up(&c, 1, "bob").await;
+    let alice_id = alice.auth().me().await.map(wire).unwrap()["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let release_echo = |version: &'static str, from: Option<calimero_bundle::SecretFrom>| {
+        let binding = calimero_bundle::BundleSecret {
+            required: true,
+            from,
+            ..calimero_bundle::BundleSecret::header(
+                HOST,
+                &["/v1/"],
+                "authorization",
+                Some("Bearer {}"),
+            )
+        };
+        alice.packages().upload(
+            mpk_bound(
+                PACKAGE,
+                version,
+                (&kv_wasm(), None),
+                &publisher,
+                &[PREFIX],
+                Some([("ECHO_KEY".to_owned(), binding)].into()),
+                Value::Null,
+                (None, None),
+            ),
+            None,
+        )
+    };
+
+    // The developer offers 0.1.0 (no `from`) and sets the deployment's value; the customer
+    // creates an instance from it in their own organization and sets their own value.
+    let _ = release_echo("0.1.0", None).await.unwrap();
+    let d = alice
+        .deployments()
+        .create("labs", typed(json!({ "account": alice_id })), Some(&mut pk))
+        .await
+        .map(wire)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _ = alice
+        .deployments()
+        .offer(&d, "echo", PACKAGE, "0.1.0", Some(&mut pk))
+        .await
+        .unwrap();
+    let _ = alice
+        .deployments()
+        .secret_set(&d, "ECHO_KEY", DEPLOYMENTS, Some(&mut pk))
+        .await
+        .unwrap();
+    let app = bob
+        .apps()
+        .create(AppCreateRequest {
+            name: Some("from-labs".to_owned()),
+            deployment: Some(d.clone()),
+            package: Some(PACKAGE.to_owned()),
+            ..AppCreateRequest::default()
+        })
+        .await
+        .unwrap()
+        .app_id;
+    let _ = bob
+        .orgs()
+        .outbound_approval(
+            &home_org(&bob).await,
+            PACKAGE,
+            Some(typed(json!("manifest"))),
+            Some(false),
+            Some(&mut bob_pk),
+        )
+        .await
+        .unwrap();
+    let _ = bob
+        .apps()
+        .secret_set(&app, "ECHO_KEY", OWN, Some(&mut bob_pk))
+        .await
+        .unwrap();
+    let mut round = 0;
+    assert_eq!(
+        echoed_secret(&bob, &app, &mut round).await,
+        json!([OWN.len()]),
+        "without `from`, the instance's own value wins"
+    );
+
+    // 0.2.0 takes the value only from the deployment, and says so on its card.
+    let _ = release_echo("0.2.0", Some(calimero_bundle::SecretFrom::Deployment))
+        .await
+        .unwrap();
+    let card = alice
+        .packages()
+        .capabilities(PACKAGE, "0.2.0", None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(
+        card["secretBindings"],
+        json!([
+            "sends ECHO_KEY as the Authorization header (Bearer …) to echo.outbound.test \
+                under /v1/, its value from the deployment or an operator, never the \
+                instance's own"
+        ]),
+        "{card}"
+    );
+    assert_eq!(card["secrets"]["ECHO_KEY"]["from"], "deployment", "{card}");
+    let _ = alice
+        .deployments()
+        .offer(&d, "echo", PACKAGE, "0.2.0", Some(&mut pk))
+        .await
+        .unwrap();
+    let up = bob
+        .apps()
+        .upgrade(
+            &app,
+            typed(json!({ "version": "0.2.0" })),
+            Some(&mut bob_pk),
+        )
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(up["status"], "ok", "{up}");
+
+    // The owner's value is kept but never sent nor listed: the deployment's goes.
+    let row = |listed: &Value| listed["secrets"]["ECHO_KEY"].clone();
+    let listed = bob.apps().secrets(&app).await.map(wire).unwrap();
+    assert_eq!(row(&listed)["source"], "deployment", "{listed}");
+    assert_eq!(row(&listed)["from"], "deployment", "{listed}");
+    assert!(row(&listed).get("fingerprint").is_none(), "{listed}");
+    assert_eq!(
+        echoed_secret(&bob, &app, &mut round).await,
+        json!([DEPLOYMENTS.len()])
+    );
+
+    // Setting one again is refused before any step-up.
+    let e = bob
+        .apps()
+        .secret_set(&app, "ECHO_KEY", OWN, None)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("SECRET_FROM_DEPLOYMENT"), "{e}");
+
+    // The deployment's cleared: the node operator's value, never the owner's.
+    let _ = alice
+        .deployments()
+        .secret_clear(&d, "ECHO_KEY", Some(&mut pk))
+        .await
+        .unwrap();
+    let listed = bob.apps().secrets(&app).await.map(wire).unwrap();
+    assert_eq!(row(&listed)["source"], "cluster", "{listed}");
+    assert_eq!(
+        echoed_secret(&bob, &app, &mut round).await,
+        json!([OPERATORS.len()])
+    );
+
+    // The kept value can still be removed.
+    let _ = bob
+        .apps()
+        .secret_clear(&app, "ECHO_KEY", Some(&mut bob_pk))
+        .await
+        .unwrap();
+    assert_eq!(
+        echoed_secret(&bob, &app, &mut round).await,
+        json!([OPERATORS.len()])
+    );
+}

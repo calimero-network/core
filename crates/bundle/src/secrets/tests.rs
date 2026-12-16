@@ -175,6 +175,65 @@ fn a_secret_declares_where_a_streamed_answer_carries_its_text() {
     ));
 }
 
+/// A binding may take its value only from the deployment (`from: "deployment"`): read back
+/// as written, said in its words, and only that value; a binding without it serializes as
+/// before, byte for byte, so a release that does not restrict it signs and installs alike.
+#[test]
+fn a_secret_may_take_its_value_only_from_the_deployment() {
+    let out = ["https://api.example.com/v1/"];
+    let bound = json!({ "host": "api.example.com", "paths": ["/v1/"], "header": "authorization",
+        "format": "Bearer {}" });
+    let mut restricted = bound.clone();
+    restricted["from"] = json!("deployment");
+    let ok = with_secrets(&out, json!({ "K": restricted }));
+    assert_eq!(ok.check_secrets(), Ok(()));
+    let k = &ok.secrets.as_ref().unwrap()["K"];
+    assert_eq!(k.from, Some(SecretFrom::Deployment));
+    assert!(!k.takes_instance_value());
+    assert_eq!(serde_json::to_value(k).unwrap(), restricted);
+    assert_eq!(
+        k.describe("K"),
+        "sends K as the Authorization header (Bearer …) to api.example.com under /v1/, \
+         its value from the deployment or an operator, never the instance's own"
+    );
+
+    let plain = with_secrets(&out, json!({ "K": bound }));
+    let k = &plain.secrets.as_ref().unwrap()["K"];
+    assert!(k.takes_instance_value());
+    assert_eq!(serde_json::to_value(k).unwrap(), bound, "no `from` written");
+    assert_eq!(
+        k.describe("K"),
+        "sends K as the Authorization header (Bearer …) to api.example.com under /v1/"
+    );
+
+    for bad in [
+        json!("app"),
+        json!("any"),
+        json!("Deployment"),
+        json!(null),
+        json!(1),
+    ] {
+        let mut b = bound.clone();
+        b["from"] = bad.clone();
+        // `null` reads as absent, as every optional field of a binding does.
+        assert_eq!(unreadable(json!({ "K": b })), !bad.is_null(), "{bad}");
+    }
+}
+
+/// Keeping or adding the restriction narrows a binding (no more sources of its value);
+/// lifting it widens one, as a wider path does.
+#[test]
+fn lifting_the_deployment_restriction_widens_a_binding() {
+    let any = BundleSecret::header("api.acme.com", &["/v1/"], "x-key", None);
+    let deployment = BundleSecret {
+        from: Some(SecretFrom::Deployment),
+        ..any.clone()
+    };
+    assert!(deployment.narrows(&any), "adding it");
+    assert!(deployment.narrows(&deployment), "keeping it");
+    assert!(!any.narrows(&deployment), "lifting it");
+}
+
 /// A secret is a credential bound to one host the release sends to, path prefixes there
 /// under its `outbound` prefixes, and one place: a header (with a format) or a body
 /// field; names, counts, paths, places and descriptions are bounded, and two secrets

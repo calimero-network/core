@@ -52,8 +52,8 @@ pub use manifest::{
 pub use policy::{BundleBytes, GuestPolicy, InstanceOrg, Lineage, UpgradeAuthority};
 pub use secrets::{
     is_forbidden_header, is_secret_body_field, is_secret_format, is_secret_header, is_secret_name,
-    is_secret_path, is_stream_text, path_covers, BundleSecret, BundleStream, SecretPlacement,
-    SecretsError, FORBIDDEN_HEADERS, MAX_SECRETS, MAX_SECRET_DESCRIPTION_BYTES,
+    is_secret_path, is_stream_text, path_covers, BundleSecret, BundleStream, SecretFrom,
+    SecretPlacement, SecretsError, FORBIDDEN_HEADERS, MAX_SECRETS, MAX_SECRET_DESCRIPTION_BYTES,
     MAX_SECRET_FIELD_BYTES, MAX_SECRET_FORMAT_BYTES, MAX_SECRET_NAME_BYTES, MAX_SECRET_PATHS,
     MAX_SECRET_PATH_BYTES, MAX_STREAM_TEXT_BYTES, SECRET_FORMAT_SLOT,
 };

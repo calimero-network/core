@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 
-from upgrade_deep import DeepCase, check, decision, eq, install, join, new_org, people, person, scrub, subset
+from upgrade_deep import DeepCase, check, decision, eq, install, join, new_org, not_covered, people, person, scrub, subset
 from upgrade_path import case
 
 SECRET = "com.calimero.upgrade.kv-secret"
@@ -137,3 +137,12 @@ class DeploymentUnitSecrets(DeepCase):
         s["fingerprint"] = set_["fingerprint"]
         self._customer(w, s, "suite-2")
         self.check(w, s)
+
+
+# What no case in this file seeds yet, and why (the matrix lists it as not covered).
+
+not_covered("Apps", "A secret binding that takes its value only from the deployment (`from: \"deployment\"`, "
+            "`SECRET_FROM_DEPLOYMENT`)",
+            "a release that says `from` installs only from cluster version 1.0.2 (`secretsFromDeployment`), so no "
+            "release a roll starts from can seed one; the cluster test "
+            "`a_binding_from_the_deployment_never_sends_the_instances_own_value` covers the run, the refusal and the card")
