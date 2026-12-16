@@ -97,6 +97,22 @@ Sign-in and sign-up need the user present. A **step-up** — approving a confirm
 method, an upgrade, an approval or an organization's deletion — needs the user
 **verified** too (PIN or biometric): a touch alone is not consent.
 
+### Accounts made on the account page
+
+An app's own page cannot make an account's first passkey without tying it to
+that site, so an account made there could approve nothing on the cluster's own
+pages. An app's sign-up therefore sends the person to the node's
+[account page](/protocol/consent-page/#the-account-page): the passkey is made
+there on the node's own origin, under the cluster's rpId, and held to no site.
+It signs in on the app's page (a host the cluster serves) with one prompt, as
+any cluster passkey does, and it approves on the consent page. The app gets
+back a session bound to its package and to its holder key, sealed to a key
+only its page holds. On the cluster's own pages a passkey held to a site is
+refused with that advice (`ASSERTION_REFUSED` on the consent page): make an
+account passkey on the account page, then approve again. An account whose only
+passkeys were made inside an app before the account page has no way to add one
+there yet; it signs up again.
+
 ## Sessions
 
 A session token is `v2.<claims>.<Ed25519 signature>`, signed by the node that

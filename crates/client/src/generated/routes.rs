@@ -1666,6 +1666,18 @@ impl Client {
 }
 
 impl Deployments<'_> {
+    /// Send a person to the account page.
+    ///
+    /// `POST /account/requests` (`account_page_create`). Who: anyone.
+    pub async fn account_page_create(
+        self,
+        body: AccountPageCreateRequest,
+    ) -> Result<AccountRequestMade> {
+        let body = route::value(&body)?;
+        let req = Request::new(Method::POST, "account/requests").json(body);
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
     /// Create a deployment.
     ///
     /// `POST /deployments` (`deployment_create`). Who: an account holder (a passkey session not bound to an app's frontend).

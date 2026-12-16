@@ -840,6 +840,8 @@ pub struct Node {
     pub frontends: crate::app_host::FrontendCache,
     /// Consent requests this node issued, and the facts their pages show.
     pub consent: crate::consent_page::ConsentRequests,
+    /// Account requests this node issued ([`crate::account_page`]).
+    pub account_requests: crate::account_page::AccountRequests,
     /// Nodes being added to the system group now.
     joining: Mutex<std::collections::HashSet<NodeId>>,
     /// Root's leader's driver of the sign-up flow (`Node::settle_sign_ups`): each recorded
@@ -1487,6 +1489,7 @@ impl Node {
             presence: crate::presence::Presence::default(),
             frontends: crate::app_host::FrontendCache::default(),
             consent: crate::consent_page::ConsentRequests::default(),
+            account_requests: crate::account_page::AccountRequests::default(),
             joining: Mutex::default(),
             sign_ups_settling: Mutex::default(),
             moving: Mutex::default(),

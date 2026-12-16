@@ -237,6 +237,9 @@ from .openapi.api.public import health as _health
 from .openapi.api.public import publisher_binding as _publisher_binding
 from .openapi.api.public import releases_public as _releases_public
 from .openapi.api.public import restore_recover_holder as _restore_recover_holder
+from .openapi.api.sign_up_and_deployments import (
+    account_page_create as _account_page_create,
+)
 from .openapi.api.sign_up_and_deployments import deployer_grant as _deployer_grant
 from .openapi.api.sign_up_and_deployments import deployer_list as _deployer_list
 from .openapi.api.sign_up_and_deployments import deployer_revoke as _deployer_revoke
@@ -278,6 +281,7 @@ from .openapi.api.sign_up_and_deployments import (
 )
 from .openapi.api.sign_up_and_deployments import sign_up_public as _sign_up_public
 from .openapi.api.sign_up_and_deployments import sign_up_set as _sign_up_set
+from .openapi.models import AccountPageCreateBody
 from .openapi.models import AccountProofProveBody
 from .openapi.models import AccountRecoveryBeginBody
 from .openapi.models import AccountRecoveryFinishBody
@@ -2787,6 +2791,12 @@ class Consent(Group):
         return self._run(_CONSENT_PAGE_RESULT, (request,), {}, None)
 
 
+_ACCOUNT_PAGE_CREATE = Operation(
+    _account_page_create,
+    "account_page_create",
+    body=AccountPageCreateBody,
+    answer="json",
+)
 _DEPLOYMENT_CREATE = Operation(
     _deployment_create,
     "deployment_create",
@@ -2915,6 +2925,49 @@ _DEPLOYMENT_WITHDRAW = Operation(
 
 class Deployments(Group):
     """`client.deployments`: the operations core's document groups as `deployments`."""
+
+    def account_page_create(
+        self,
+        *,
+        package,
+        return_to,
+        holder_key,
+        seal_key,
+        mode,
+        invite=UNSET,
+        name=UNSET,
+    ):
+        """Send a person to the account page (`POST /account/requests`, `account_page_create`).
+
+        An app's page, with no session, asks the node to sign its user up (`signUp`) or in (`signIn`) on the node's own account page (`url`, at `/account/{request}`), where the passkey is made or used under the cluster's rp-id and held to no site, so it also approves on the consent page. `returnTo` must be one of `package`'s own frontend origins (a host the cluster serves it on, an origin registered for it, or one its newest release's signed manifest names: `400 RETURN_TO_NOT_ALLOWED`). `holderKey` (base64url of an uncompressed P-256 point, the app's non-extractable key) binds the session the page opens, which is bound to `package` (and to `returnTo`'s origin when it is a registered one), as a sign-in on the app's own page is. `sealKey` (the same shape, a one-time key) is what the page seals the answer to: it sends the person to `returnTo#state={requestId}&box={sealed}`, where `sealed` is `base64url(epk ‖ iv ‖ ciphertext)` of `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }`, ECDH P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. The request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
+
+        **Who:** anyone.
+
+        Args:
+            package: body `package`
+            return_to: body `returnTo`
+            holder_key: body `holderKey`
+            seal_key: body `sealKey`
+            mode: body `mode`
+            invite: body `invite`
+            name: body `name`
+
+        Returns: AccountRequestMade
+        """
+        return self._run(
+            _ACCOUNT_PAGE_CREATE,
+            (),
+            {},
+            {
+                "package": package,
+                "returnTo": return_to,
+                "holderKey": holder_key,
+                "sealKey": seal_key,
+                "mode": mode,
+                "invite": invite,
+                "name": name,
+            },
+        )
 
     def create(self, *, name, owner, confirm=None):
         """Create a deployment (`POST /deployments`, `deployment_create`).

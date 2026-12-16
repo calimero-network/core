@@ -23,23 +23,30 @@
 
 package com.calimero.mero.api.models
 
-import com.calimero.mero.api.models.Confirm
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * 
+ * `POST /account/requests`: the request, the account page to send the person to and when it lapses.
  *
- * @param confirm 
+ * @param requestId 
+ * @param url 
+ * @param expiresAt 
  */
 @Serializable
 
-data class AppUnlinkRequest (
+data class AccountRequestMade (
 
-    @SerialName(value = "confirm")
-    val confirm: Confirm? = null
+    @SerialName(value = "requestId")
+    val requestId: kotlin.String,
+
+    @SerialName(value = "url")
+    val url: kotlin.String,
+
+    @SerialName(value = "expiresAt")
+    val expiresAt: kotlin.Long
 
 ) {
 
