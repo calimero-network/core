@@ -62,6 +62,7 @@ pub use deployments::{
     GovernanceSet, OperatorSecretCleared, OperatorSecretView, SecretCap, SecretLimits, SecretUse,
     SecretUseNote, BAD_GRANTEE, SECRET_TOTAL,
 };
+pub use deployments::{instance_cap_args, InstanceCap, InstanceCapSet, INSTANCES_FULL};
 pub use deployments::{
     unit_matches, utc_month, MAX_SECRET_LIMIT_PATTERN_BYTES, MAX_SECRET_LIMIT_UNITS,
     MAX_SECRET_USE_NOTES,
@@ -6244,6 +6245,7 @@ impl SystemCmd {
             | Self::CancelDeploymentTransfer { .. } => Area::Deployments,
             Self::SetDeploymentSecret { .. } => Area::Deployments,
             Self::ClearDeploymentSecret { .. } => Area::Deployments,
+            Self::SetInstanceCap { .. } => Area::Deployments,
             Self::SetOperatorSecret { .. }
             | Self::ClearOperatorSecret { .. }
             | Self::GrantOperatorSecret { .. }
@@ -7468,6 +7470,15 @@ pub enum SystemCmd {
         #[serde(default)]
         proof: Value,
     },
+    /// The operator caps the instances made from `deployment` (`cluster / __set_instance_cap
+    /// / { deployment, cap }`, [`instance_cap_args`]); a cap that bounds nothing removes it.
+    SetInstanceCap {
+        deployment: String,
+        cap: InstanceCap,
+        /// The operator's signature over it ([`crate::proof`]).
+        #[serde(default)]
+        proof: Value,
+    },
     /// The operator sets the compute pools (`cluster / __set_pools / { pools }`).
     SetPools {
         pools: BTreeMap<String, PoolConfig>,
@@ -7509,6 +7520,11 @@ pub enum SystemCmd {
         /// entry. Left out when none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         capabilities: Option<u32>,
+        /// The deployment an install makes this organization for, with the instance it
+        /// creates next: the deployment's cap is judged here too, so a refused install leaves
+        /// no organization ([`SystemState::instance_room`]). Left out when none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        install: Option<String>,
     },
     /// Rename an organization: its owner or an admin, with their passkey
     /// consent (`org:<org> / __rename_org / { name }`), to a name that fits

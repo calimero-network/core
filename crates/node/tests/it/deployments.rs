@@ -3020,3 +3020,133 @@ async fn served_pages_count_their_bytes_under_whoever_the_request_names() {
         "{text}"
     );
 }
+
+/// The operator caps the instances made from a deployment: an install past it is refused
+/// `409 INSTANCES_FULL` before anything is made for it, so the new organization it asked
+/// for (`newOrg`) is never made, nor the sheet asking the person to approve one; raising the
+/// cap lets the next install through, and the operator reads what counts against it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_install_past_a_deployments_cap_makes_nothing() {
+    let c = Cluster::start(3).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let alice_id = account_of(&alice).await;
+    let (carol, _carol_pk) = signed_up(&c, 1, "carol").await;
+    let _ok = alice
+        .packages()
+        .upload(release("com.test.notes", "1.0.0"), None)
+        .await
+        .unwrap();
+    let d = deploy(
+        &alice,
+        &mut alice_pk,
+        "alpha",
+        json!({ "account": alice_id }),
+    )
+    .await;
+    let _ok = offer(
+        &alice,
+        &mut alice_pk,
+        &d,
+        "notes",
+        "com.test.notes",
+        "1.0.0",
+    )
+    .await
+    .unwrap();
+    let ops = c.client(2);
+    ops.use_api_key("ops-secret").await;
+    let path = format!("ops/deployments/{d}/instance-cap");
+    let set_cap = |cap: Value| {
+        let req = calimero_client::Request::new(reqwest::Method::PUT, &path).json(cap);
+        let ops = &ops;
+        async move {
+            ops.transport()
+                .approved(req, None, Some(&harness::operator_sign))
+                .await
+        }
+    };
+    // Once the cluster version that brings it is logged.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let set = loop {
+        match set_cap(json!({ "total": 1 })).await {
+            Ok(set) => break set,
+            Err(e) if e.code() == Some("FEATURE_NOT_ACTIVE") => {
+                assert!(std::time::Instant::now() < deadline, "{e}");
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            Err(e) => panic!("{e}"),
+        }
+    };
+    assert_eq!(set["cap"], json!({ "total": 1 }), "{set}");
+    assert_eq!(set["instances"], json!(0), "{set}");
+
+    let install = |name: &str| AppCreateRequest {
+        name: Some(name.to_owned()),
+        deployment: Some(d.clone()),
+        package: Some("com.test.notes".to_owned()),
+        new_org: Some(calimero_client::types::AppCreateRequestNewOrg {
+            name: name.to_owned(),
+        }),
+        ..AppCreateRequest::default()
+    };
+    let _first = carol.apps().create(install("first")).await.unwrap();
+    let orgs = carol.auth().me().await.map(wire).unwrap()["orgs"].clone();
+    let apps = carol
+        .apps()
+        .list(None, None, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+
+    let refused = carol.apps().create(install("second")).await.unwrap_err();
+    assert_eq!(refused.code(), Some("INSTANCES_FULL"), "{refused}");
+    assert!(
+        matches!(refused, calimero_client::Error::Api { status: 409, .. }),
+        "{refused}"
+    );
+    let sheet = carol
+        .transport()
+        .json(
+            calimero_client::Request::new(reqwest::Method::POST, "consent/requests").json(json!({
+                "kind": "install",
+                "returnTo": "http://localhost:3000/",
+                "subject": {
+                    "package": "com.test.notes",
+                    "deployment": d,
+                    "name": "third",
+                    "newOrg": { "name": "third" },
+                },
+            })),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(sheet.code(), Some("INSTANCES_FULL"), "{sheet}");
+    assert_eq!(
+        carol.auth().me().await.map(wire).unwrap()["orgs"],
+        orgs,
+        "a refused install made an organization"
+    );
+    assert_eq!(
+        carol
+            .apps()
+            .list(None, None, None, None)
+            .await
+            .map(wire)
+            .unwrap(),
+        apps
+    );
+
+    let read = ops
+        .transport()
+        .json(calimero_client::Request::new(reqwest::Method::GET, &path))
+        .await
+        .unwrap();
+    assert_eq!(read["instances"], json!(1), "{read}");
+    let _raised = set_cap(json!({ "total": 2, "perMinute": 10 }))
+        .await
+        .unwrap();
+    let _second = carol.apps().create(install("second")).await.unwrap();
+    let read = set_cap(json!({})).await.unwrap();
+    assert_eq!(read["cap"], json!({}), "{read}");
+    assert_eq!(read["instances"], json!(2), "{read}");
+}

@@ -994,6 +994,31 @@ pub struct IntentResult {
     pub extra: Map<String, Value>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct InstanceCapViewCap {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
+    #[serde(rename = "perMinute")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_minute: Option<u64>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A deployment's instance cap (`cap`: `total`, the instances made from it that exist at once, a unit's apps not counted, and `perMinute`, those made in one minute; a bound absent is none, `{}` no cap), the instances made from it that exist (`instances`) and those made this minute (`madeThisMinute`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct InstanceCapView {
+    pub deployment: String,
+    pub cap: InstanceCapViewCap,
+    pub instances: u64,
+    #[serde(rename = "madeThisMinute")]
+    pub made_this_minute: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum JobNodeVerdictReleaseState {
     /// `admitted`.

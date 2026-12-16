@@ -1254,6 +1254,7 @@ fn a_bound_publisher_manages_its_packages_origins() {
             at: 0,
             app_team: None,
             capabilities: None,
+            install: None,
         })
         .unwrap();
     let _prev = m.state.packages.publishers.insert(

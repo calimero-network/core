@@ -641,6 +641,44 @@ too: the offer of the instance's release covers them, and their `CreateApp`
 names that offer (`unit_offer`), which apply checks the deployment still
 offers. Deleting the instance deletes them (`DeleteApp { members }`).
 
+### Instance cap
+
+The operator caps the instances made from a deployment
+(`PUT /ops/deployments/{id}/instance-cap { total?, perMinute? }`, signed over
+`cluster / __set_instance_cap / { deployment, cap }`; `SetInstanceCap`, kept in
+`DeploymentTables::instance_caps`): `total` bounds the instances from it that exist
+at once, and `perMinute` those made in one minute. The apps a unit creates with an
+instance are not counted, so a unit is one instance. A bound left out is none, and a
+deployment with no cap (the default) is bounded by nothing but the quotas, so a
+cluster that sets none behaves as before. Lowering a cap removes nothing: the
+instances that exist stay, and only new ones are refused.
+`GET /ops/deployments/{id}/instance-cap` answers the cap, the instances that count
+against it and those made this minute, so the operator can raise an alert before it
+fills.
+
+Both bounds are counted on the instances root holds (its mirror of every
+organization's apps): the total as they stand, the rate by the `createdAt` each
+instance's own command carries, judged against the time the judging command carries,
+never a replica's clock. An instance stamped in a later minute than the command (a
+proposer's clock ahead of another's) counts against the command's minute too.
+
+Past either bound, `POST /apps { deployment, … }` and the consent page's `install`
+sheet are refused `409 INSTANCES_FULL` before anything is made: before the
+organization an install makes for its instance (`newOrg`, or a release whose instances
+come with their own), and before the apps its unit creates. An install writes that
+organization first and the instance second, and a failure in between would leave an
+empty organization behind; so the cap is judged before the organization is written: in
+the API first, then again where `CreateOrg` applies (on root, which holds the cap),
+which names the deployment it is made for (`install`). A refused install creates
+nothing. `CreateApp` applies in the organization's own group, which holds neither the
+cap nor the other organizations' instances, so it does not judge the cap again: two
+installs racing past the API (or, for new organizations, past root before either
+instance is in its mirror) can both be made, and the cap is exceeded by the race.
+
+The cap, `CreateOrg`'s `install` and `SetInstanceCap` need cluster version 1.0.2
+(`instanceCaps`), and are refused `409 FEATURE_NOT_ACTIVE` below it; below it an
+install names no deployment on its organization, as before.
+
 **Upgrades**: the deployment's managers decide which release its instances
 run; an instance's owner only accepts it. `POST /apps/{app}/upgrade` of an
 instance from a deployment resolves its target from the deployment's offer

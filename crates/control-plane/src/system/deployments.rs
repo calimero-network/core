@@ -65,6 +65,11 @@ pub struct DeploymentTables {
     /// writes as it did.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub operator_secret_use: TrackedMap<String, BTreeMap<String, SecretUse>>,
+    /// The operator's cap on the instances made from each deployment (`SetInstanceCap`), by
+    /// deployment id ([`InstanceCap`]). Left out when empty, so state from before reads and
+    /// writes as it did.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub instance_caps: TrackedMap<String, InstanceCap>,
 }
 
 impl DeploymentTables {
@@ -77,6 +82,7 @@ impl DeploymentTables {
         self.operator_secrets = TrackedMap::load(store, "operator_secrets");
         self.operator_secrets_version = Tracked::load(store, "operator_secrets_version");
         self.operator_secret_use = TrackedMap::load(store, "operator_secret_use");
+        self.instance_caps = TrackedMap::load(store, "instance_caps");
     }
 
     /// Hand what changed to `store` ([`SystemState::flush`]).
@@ -89,6 +95,7 @@ impl DeploymentTables {
         self.operator_secrets_version
             .flush("operator_secrets_version", store);
         self.operator_secret_use.flush("operator_secret_use", store);
+        self.instance_caps.flush("instance_caps", store);
     }
 
     /// Every row of these fields, into `out` ([`SystemState::to_rows`]).
@@ -102,6 +109,7 @@ impl DeploymentTables {
             .write("operator_secrets_version", out);
         self.operator_secret_use
             .write_all("operator_secret_use", out);
+        self.instance_caps.write_all("instance_caps", out);
     }
 }
 
@@ -180,6 +188,53 @@ pub struct DeploymentAccepted {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct DeploymentTransferCancelled {
     pub deployment: String,
+}
+
+/// The operator's cap on the instances made from one deployment
+/// ([`DeploymentTables::instance_caps`]): how many exist at once and how many are made in one
+/// minute. A bound left out is no bound; neither is no cap.
+///
+/// Spec: [Instance cap](https://calimero-network.github.io/core/protocol/governance/#instance-cap)
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InstanceCap {
+    /// Instances made from it that exist at once, the apps a unit creates with one not
+    /// counted ([`SystemState::instances_from`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u32>,
+    /// Instances made from it in one minute of the commands' own times (Unix seconds / 60).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_minute: Option<u32>,
+}
+
+impl InstanceCap {
+    /// Whether it bounds nothing.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.total.is_none() && self.per_minute.is_none()
+    }
+}
+
+/// What the operator signs to set a deployment's instance cap (`cluster / __set_instance_cap
+/// / { deployment, cap }`).
+#[must_use]
+pub fn instance_cap_args(deployment: &str, cap: &InstanceCap) -> Value {
+    json!({ "deployment": deployment, "cap": cap })
+}
+
+/// Why an instance from a deployment, or the organization made for it, is refused: the
+/// deployment holds as many instances as its cap allows, or made as many this minute.
+pub const INSTANCES_FULL: Rejection = Rejection::new(
+    RejectionKind::InstancesFull,
+    "this deployment takes no more instances now; try again later",
+);
+
+/// What `SetInstanceCap` answers: the cap now in force (empty: none).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceCapSet {
+    pub deployment: String,
+    pub cap: InstanceCap,
 }
 
 /// What `SetDeploymentSecret` answers: never the value, its fingerprint.
@@ -818,6 +873,13 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             "__clear_secret",
             &|args| args["name"] == json!(name),
         ),
+        SystemCmd::SetInstanceCap {
+            deployment,
+            cap,
+            proof,
+        } => proofs.operator_signed(proof, "__set_instance_cap", &|a| {
+            *a == instance_cap_args(deployment, cap)
+        }),
         cmd @ (SystemCmd::SetOperatorSecret { version, proof, .. }
         | SystemCmd::ClearOperatorSecret { version, proof, .. }
         | SystemCmd::GrantOperatorSecret { version, proof, .. }
@@ -1032,6 +1094,9 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
         SystemCmd::RevokeOperatorSecret { name, grantee, .. } => {
             change_operator_grant(state, &name, grantee, false)
         }
+        SystemCmd::SetInstanceCap {
+            deployment, cap, ..
+        } => set_instance_cap(state, deployment, cap),
         // SAFETY: `SystemCmd::area` sends a command only to the module of
         // its area, and this match has an arm for each command of it.
         _ => unreachable!("a command of another area reached deployments::apply"),
@@ -1433,6 +1498,7 @@ fn delete_deployment(
     }
     let _gone = state.deployments.records.remove(&deployment);
     let _secrets = state.deployments.deployment_secrets.remove(&deployment);
+    let _cap = state.deployments.instance_caps.remove(&deployment);
     state.forget_operator_grants(&Grantee::Deployment(deployment.clone()));
     Ok(json!(DeploymentDeleted { deployment }))
 }
@@ -1531,6 +1597,27 @@ fn clear_deployment_secret(
 
 /// Set the operator's secret `name`, within [`MAX_OPERATOR_SECRETS`]: a name it holds takes
 /// the new value and scope and keeps its grants. The answer never holds the value.
+/// Set the operator's cap on the instances made from `deployment`, one that exists; a cap
+/// that bounds nothing removes it.
+fn set_instance_cap(
+    state: &mut SystemState,
+    deployment: String,
+    cap: InstanceCap,
+) -> Result<Value, Rejection> {
+    if !state.deployments.records.contains_key(&deployment) {
+        return Err(NO_SUCH_DEPLOYMENT);
+    }
+    if cap.is_empty() {
+        let _gone = state.deployments.instance_caps.remove(&deployment);
+    } else {
+        let _prev = state
+            .deployments
+            .instance_caps
+            .insert(deployment.clone(), cap.clone());
+    }
+    Ok(json!(InstanceCapSet { deployment, cap }))
+}
+
 fn set_operator_secret(
     state: &mut SystemState,
     (name, value): (String, crate::secrets::SecretValue),
@@ -1752,6 +1839,62 @@ impl SystemState {
             Some(owner) if actor != OPERATOR && self.acts_for_with(owner, actor, extra) => Ok(()),
             Some(_) => Err("this cluster's owner grants its deployers"),
         }
+    }
+
+    /// The instances made from `deployment` that exist now, as this state holds them (root's
+    /// mirror of every organization's apps): every app from it but the ones a unit created
+    /// with an instance (named by another's `links`).
+    #[must_use]
+    pub fn instances_from(&self, deployment: &str) -> u64 {
+        self.instances_where(deployment, |_| true)
+    }
+
+    /// Of [`Self::instances_from`], those made in the minute of `at` (Unix seconds), each
+    /// by its own `createdAt`; one stamped in a later minute (a proposer's clock ahead of
+    /// another's) counts as this one's.
+    #[must_use]
+    pub fn made_in_minute(&self, deployment: &str, at: u64) -> u64 {
+        self.instances_where(deployment, |a| a.created_at / 60 >= at / 60)
+    }
+
+    fn instances_where(&self, deployment: &str, counted: impl Fn(&AppRecord) -> bool) -> u64 {
+        let from: Vec<&AppRecord> = self
+            .apps
+            .records
+            .values()
+            .filter(|a| a.deployment.as_deref() == Some(deployment))
+            .collect();
+        let members: BTreeSet<&str> = from
+            .iter()
+            .flat_map(|a| a.links.values().map(String::as_str))
+            .collect();
+        from.iter()
+            .filter(|a| !members.contains(a.app_id.as_str()) && counted(a))
+            .count() as u64
+    }
+
+    /// Whether `deployment` takes one more instance at `at`, the command's own time: under
+    /// its cap's total and its rate for the minute. A deployment with no cap always does.
+    ///
+    /// # Errors
+    /// [`INSTANCES_FULL`].
+    pub fn instance_room(&self, deployment: &str, at: u64) -> Result<(), Rejection> {
+        let Some(cap) = self.deployments.instance_caps.get(deployment) else {
+            return Ok(());
+        };
+        if cap
+            .total
+            .is_some_and(|total| self.instances_from(deployment) >= u64::from(total))
+        {
+            return Err(INSTANCES_FULL);
+        }
+        if cap
+            .per_minute
+            .is_some_and(|rate| self.made_in_minute(deployment, at) >= u64::from(rate))
+        {
+            return Err(INSTANCES_FULL);
+        }
+        Ok(())
     }
 
     /// Whether some release of `package` ships the WASM `bundle`.

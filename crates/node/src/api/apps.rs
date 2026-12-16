@@ -307,6 +307,11 @@ async fn instance_org(
             at: recovery_now(node),
             app_team: None,
             capabilities: None,
+            // An install from a deployment names it, so its cap is judged where the
+            // organization is made too: a refused install leaves none.
+            install: body.deployment.clone().filter(|_| {
+                node.feature_logged(crate::system::cluster_version::Feature::InstanceCaps)
+            }),
         })
         .await?;
     Ok(org_id)
@@ -581,6 +586,10 @@ async fn create_instance(
                 body.service.as_deref(),
             )
             .await?;
+            // Before anything is made for it (its organization, its unit's apps): the
+            // deployment's cap, judged again where an organization made for it applies.
+            node.sys(|s| s.instance_room(d, now))
+                .map_err(crate::node::rejected)?;
             (bundle, compute, Some(release))
         }
         // An app from a release or a bundle.

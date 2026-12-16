@@ -64,6 +64,9 @@ pub enum Feature {
     /// A deployment's instances count against its owner's per-payer quotas, each customer capped
     /// at its own limit inside the pool, seeded at the crossing with the sum (`quota_payer`). An apply rule.
     DeploymentQuotaPayer,
+    /// The operator's cap on the instances made from a deployment (`SetInstanceCap`), and
+    /// the install a `CreateOrg` names (`install`), whose cap is judged where it applies.
+    InstanceCaps,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -80,6 +83,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::PageKeyRetention,
     Feature::DeclaredXcalls,
     Feature::DeploymentQuotaPayer,
+    Feature::InstanceCaps,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -102,6 +106,7 @@ impl Feature {
             Self::PageKeyRetention => "pageKeyRetention",
             Self::DeclaredXcalls => "declaredXcalls",
             Self::DeploymentQuotaPayer => "deploymentQuotaPayer",
+            Self::InstanceCaps => "instanceCaps",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -122,6 +127,7 @@ impl Feature {
             Self::DeclaredXcalls => "1.0.2",
             // Above 1.0.1, which rc.45 and rc.46 already advertise.
             Self::DeploymentQuotaPayer => "1.0.2",
+            Self::InstanceCaps => "1.0.2",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -360,6 +366,10 @@ impl SystemCmd {
             {
                 vec![Feature::DeclaredXcalls]
             }
+            Self::SetInstanceCap { .. }
+            | Self::CreateOrg {
+                install: Some(_), ..
+            } => vec![Feature::InstanceCaps],
             _ => Vec::new(),
         }
     }
@@ -466,6 +476,40 @@ mod tests {
         assert_eq!(install(with).features(), vec![Feature::DeclaredXcalls]);
         assert!(install(without).features().is_empty());
         assert!(install(json!({})).features().is_empty());
+    }
+
+    /// A deployment's instance cap, and an organization made for an install (which an
+    /// older node would make without judging the cap), are refused `409 FEATURE_NOT_ACTIVE`
+    /// below the version that brings them; an organization made for no install needs nothing.
+    #[test]
+    fn an_instance_cap_and_an_install_naming_org_need_their_cluster_version() {
+        let org = |install: Option<&str>| SystemCmd::CreateOrg {
+            org_id: "o".into(),
+            name: "o".into(),
+            actor: "bob".into(),
+            release: None,
+            recovery_key: None,
+            at: 0,
+            app_team: None,
+            capabilities: None,
+            install: install.map(str::to_owned),
+        };
+        let cap = SystemCmd::SetInstanceCap {
+            deployment: "d".into(),
+            cap: crate::system::InstanceCap::default(),
+            proof: Value::Null,
+        };
+        for cmd in [org(Some("d")), cap] {
+            assert_eq!(cmd.features(), vec![Feature::InstanceCaps], "{cmd:?}");
+            let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
+            assert_eq!(refused.details()["feature"], "instanceCaps");
+            assert!(matches!(
+                admit(Some(NEWEST_SHIPPED), Some(NEWEST_SHIPPED), &cmd.features()),
+                Admission::Refused(_)
+            ));
+            assert!(check(Some(supported()), &cmd.features()).is_ok());
+        }
+        assert!(org(None).features().is_empty());
     }
 
     /// A later feature's entry is proposed only after the version that brings it

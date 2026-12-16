@@ -229,6 +229,7 @@ impl Log {
                 at,
                 app_team: None,
                 capabilities: None,
+                install: None,
             },
             Op::RenameOrg {
                 actor,

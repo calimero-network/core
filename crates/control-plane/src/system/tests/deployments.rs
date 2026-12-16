@@ -3450,3 +3450,232 @@ fn accepting_a_deployment_counts_its_instances_against_the_new_owner() {
         .unwrap_err();
     assert!(refused.is_quota(), "{refused}");
 }
+
+/// `SetInstanceCap` on `deployment`, `total` and `per_minute` its bounds.
+fn instance_cap(deployment: &str, total: Option<u32>, per_minute: Option<u32>) -> SystemCmd {
+    SystemCmd::SetInstanceCap {
+        deployment: deployment.into(),
+        cap: super::super::InstanceCap { total, per_minute },
+        proof: Value::Null,
+    }
+}
+
+/// bob's instance `id` of `notes@1.0.0` from `deployment`, made at `at`.
+fn instance_at(id: &str, deployment: &str, at: u64) -> SystemCmd {
+    SystemCmd::CreateApp {
+        app: Box::new(
+            serde_json::from_value(json!({
+                "appId": id, "name": id, "group": 0, "bundle": "b-1.0.0", "owner": "bob",
+                "org": p("bob"), "replicas": [1], "createdAt": at, "deployment": deployment,
+            }))
+            .unwrap(),
+        ),
+        org: None,
+        unit_offer: None,
+    }
+}
+
+/// bob's new organization `id`, made at `at` for an install from `install`.
+fn install_org(id: &str, install: Option<&str>, at: u64) -> SystemCmd {
+    SystemCmd::CreateOrg {
+        org_id: id.into(),
+        name: id.into(),
+        actor: "bob".into(),
+        release: None,
+        recovery_key: None,
+        at,
+        app_team: None,
+        capabilities: None,
+        install: install.map(str::to_owned),
+    }
+}
+
+/// A cluster where alice's deployment `a` offers `notes@1.0.0`.
+fn offering() -> SystemMachine {
+    let mut m = deploying(super::Deployments::Open);
+    let alice = super::Deployer::Account("alice".into());
+    let _ok = m
+        .run_unproven(create_deployment("a", alice, "alice"))
+        .unwrap();
+    let _ok = m.run_unproven(install_at("alice", "1.0.0", 5)).unwrap();
+    let _ok = m
+        .run_unproven(offer_app("a", "notes", "1.0.0", "alice"))
+        .unwrap();
+    m
+}
+
+/// A deployment's total: the organization an install would make for one more instance is
+/// refused `409 INSTANCES_FULL` where it applies (root, which holds the cap and its mirror
+/// of every organization's apps), so a refused install leaves nothing; deleting an instance
+/// frees its place, instances that exist are kept when the cap is lowered, and an
+/// organization made for no install, or for a deployment with no cap, goes on.
+#[test]
+fn an_install_past_a_deployments_total_creates_no_organization() {
+    use super::super::INSTANCES_FULL;
+    const T: u64 = 6_000;
+    let mut m = offering();
+    let _ok = m.run_unproven(instance_cap("a", Some(2), None)).unwrap();
+    let _ok = m.run_unproven(install_org("o1", Some("a"), T)).unwrap();
+    let _ok = m.run_unproven(instance_at("i1", "a", T)).unwrap();
+    let _ok = m.run_unproven(install_org("o2", Some("a"), T)).unwrap();
+    let _ok = m.run_unproven(instance_at("i2", "a", T)).unwrap();
+    assert_eq!(m.state.instances_from("a"), 2);
+
+    // Full: the organization an install names is refused where it applies.
+    let orgs = m.state.orgs.records.len();
+    let e = m.run_unproven(install_org("o3", Some("a"), T)).unwrap_err();
+    assert_eq!(e, INSTANCES_FULL);
+    assert_eq!(e.status(), 409);
+    assert_eq!(e.code(), "INSTANCES_FULL");
+    assert!(!m.state.orgs.records.contains_key("o3"));
+    assert_eq!(m.state.orgs.records.len(), orgs);
+    assert_eq!(m.state.instance_room("a", T), Err(INSTANCES_FULL));
+    // An organization made for nothing; none for a deployment that does not exist.
+    let _ok = m.run_unproven(install_org("o4", None, T)).unwrap();
+    assert!(m.run_unproven(install_org("o5", Some("zz"), T)).is_err());
+
+    // Lowered under what exists: nothing is removed, nothing new is made.
+    let _ok = m.run_unproven(instance_cap("a", Some(1), None)).unwrap();
+    assert_eq!(m.state.instances_from("a"), 2);
+    let _gone = m.state.apps.records.remove("i1");
+    assert_eq!(
+        m.run_unproven(install_org("o3", Some("a"), T)).unwrap_err(),
+        INSTANCES_FULL
+    );
+    let _gone = m.state.apps.records.remove("i2");
+    let _ok = m.run_unproven(install_org("o3", Some("a"), T)).unwrap();
+
+    // No cap: no bound.
+    let _ok = m.run_unproven(instance_cap("a", None, None)).unwrap();
+    assert!(m.state.deployments.instance_caps.is_empty());
+    let _ok = m.run_unproven(instance_at("i3", "a", T)).unwrap();
+    let _ok = m.run_unproven(install_org("o6", Some("a"), T)).unwrap();
+}
+
+/// A deployment's rate: the instances made in one minute, each by the time its own command
+/// carries, judged against the time the install's command carries, never a node's clock.
+/// Past it, the organization an install would make is refused until the next minute; a
+/// command stamped by a clock behind counts the later minute's instances too.
+#[test]
+fn an_install_past_a_deployments_rate_waits_for_the_next_minute() {
+    use super::super::INSTANCES_FULL;
+    const MINUTE: u64 = 100 * 60;
+    let mut m = offering();
+    let _ok = m.run_unproven(instance_cap("a", None, Some(2))).unwrap();
+    let _ok = m.run_unproven(instance_at("i0", "a", MINUTE - 1)).unwrap();
+    let _ok = m.run_unproven(instance_at("i1", "a", MINUTE)).unwrap();
+    let _ok = m.run_unproven(instance_at("i2", "a", MINUTE + 59)).unwrap();
+    assert_eq!(m.state.made_in_minute("a", MINUTE + 30), 2);
+    assert_eq!(
+        m.run_unproven(install_org("o1", Some("a"), MINUTE + 1))
+            .unwrap_err(),
+        INSTANCES_FULL
+    );
+    assert!(!m.state.orgs.records.contains_key("o1"));
+    // An earlier minute's stamp (a proposer's clock behind) is no way around it.
+    assert_eq!(
+        m.run_unproven(install_org("o1", Some("a"), MINUTE - 60))
+            .unwrap_err(),
+        INSTANCES_FULL
+    );
+    // The next minute starts again.
+    let _ok = m
+        .run_unproven(install_org("o1", Some("a"), MINUTE + 60))
+        .unwrap();
+}
+
+/// The apps a unit creates with an instance carry its deployment but are not instances of
+/// their own: they are not counted, so a unit is one instance of its deployment.
+#[test]
+fn a_units_apps_count_as_their_instance() {
+    use super::super::INSTANCES_FULL;
+    let mut m = offering();
+    let _ok = m.run_unproven(install_member_release("alice")).unwrap();
+    let _ok = m.run_unproven(instance_cap("a", Some(2), None)).unwrap();
+    let _ok = m
+        .run_unproven(kv_member("d1", Some("a"), json!({}), Some("1.0.0")))
+        .unwrap();
+    let _ok = m
+        .run_unproven(notes_instance("i1", Some("a"), json!({ "kv": "d1" })))
+        .unwrap();
+    assert_eq!(m.state.instances_from("a"), 1);
+    assert_eq!(m.state.instance_room("a", 10), Ok(()));
+    let _ok = m.run_unproven(instance_at("i2", "a", 10)).unwrap();
+    assert_eq!(m.state.instance_room("a", 10), Err(INSTANCES_FULL));
+}
+
+/// The operator alone sets a deployment's cap: its signature over `{ deployment, cap }`,
+/// that cap and no other, on a deployment that exists; deleting the deployment drops it.
+#[test]
+fn an_instance_cap_carries_the_operators_signature() {
+    use super::super::{instance_cap_args, InstanceCap};
+    let mut m = SystemMachine::default();
+    let _ok = m
+        .run_unproven(SystemCmd::Genesis {
+            governance: Governance::default(),
+            release: Some("1.0.0".into()),
+            operator_key: Some(operator_signer().1),
+            nodes: Vec::new(),
+        })
+        .unwrap();
+    let _ok = m.run_unproven(account("alice")).unwrap();
+    let _ok = m
+        .run_unproven(create_deployment(
+            "a",
+            super::Deployer::Account("alice".into()),
+            "alice",
+        ))
+        .unwrap();
+    let cap = InstanceCap {
+        total: Some(10),
+        per_minute: Some(2),
+    };
+    let set = |deployment: &str, cap: &InstanceCap, proof: Value| SystemCmd::SetInstanceCap {
+        deployment: deployment.into(),
+        cap: cap.clone(),
+        proof,
+    };
+    let over = |deployment: &str, cap: &InstanceCap| {
+        signed(
+            "cluster",
+            "__set_instance_cap",
+            &instance_cap_args(deployment, cap),
+        )
+    };
+    assert!(m.run(set("a", &cap, Value::Null)).is_err(), "unsigned");
+    let other = InstanceCap {
+        total: Some(1_000),
+        ..cap.clone()
+    };
+    assert!(
+        m.run(set("a", &other, over("a", &cap))).is_err(),
+        "another cap"
+    );
+    assert!(
+        m.run(set("zz", &cap, over("zz", &cap))).is_err(),
+        "no such deployment"
+    );
+    let _ok = m.run(set("a", &cap, over("a", &cap))).unwrap();
+    assert_eq!(m.state.deployments.instance_caps["a"], cap);
+
+    let _ok = m.run_unproven(delete_deployment("a", "alice")).unwrap();
+    assert!(m.state.deployments.instance_caps.is_empty());
+}
+
+/// State and entries from before instance caps read with none and write as they were: a
+/// `CreateOrg` naming no install, and deployment tables holding no cap.
+#[test]
+fn state_and_entries_from_before_instance_caps_read_and_write_as_before() {
+    let org = json!({ "op": "createOrg", "args": {
+        "org_id": "o", "name": "o", "actor": "bob", "release": null, "at": 0,
+    }});
+    let cmd: SystemCmd = serde_json::from_value(org.clone()).unwrap();
+    assert!(matches!(cmd, SystemCmd::CreateOrg { install: None, .. }));
+    assert_eq!(serde_json::to_value(&cmd).unwrap(), org);
+
+    let m = offering();
+    let before = serde_json::to_value(&m.state).unwrap();
+    assert!(before.get("instanceCaps").is_none(), "{before}");
+    let restored: SystemState = serde_json::from_value(before.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&restored).unwrap(), before);
+}

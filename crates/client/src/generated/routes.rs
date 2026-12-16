@@ -2233,6 +2233,41 @@ impl Ops<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
+    /// A deployment's instance cap.
+    ///
+    /// `GET /ops/deployments/{id}/instance-cap` (`ops_instance_cap_get`). Who: the ops token.
+    pub async fn instance_cap_get(self, id: &str) -> Result<InstanceCapView> {
+        let req = Request::new(
+            Method::GET,
+            format!("ops/deployments/{}/instance-cap", route::segment(id)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Cap the instances made from a deployment.
+    ///
+    /// `PUT /ops/deployments/{id}/instance-cap` (`ops_instance_cap_set`). Who: the ops token.
+    ///
+    /// Operator: answers `428 OPERATOR_SIGNATURE_REQUIRED` first where governance gives the decision to the operator; `operator` signs the statement it names, without it the refusal is returned.
+    pub async fn instance_cap_set(
+        self,
+        id: &str,
+        total: Option<u64>,
+        per_minute: Option<u64>,
+        operator: Option<&OperatorSigner<'_>>,
+    ) -> Result<InstanceCapView> {
+        let mut fields = Map::new();
+        route::put_some(&mut fields, "total", total)?;
+        route::put_some(&mut fields, "perMinute", per_minute)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::PUT,
+            format!("ops/deployments/{}/instance-cap", route::segment(id)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, None, operator, false).await
+    }
+
     /// Whether the cluster accepts a job node.
     ///
     /// `GET /ops/job-nodes/{id}/attestation` (`ops_job_node_attestation`). Who: the ops token.

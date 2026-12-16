@@ -437,9 +437,19 @@ pub(super) async fn install_request(
     }
     let release = match &subject.deployment {
         Some(d) => {
-            crate::api::apps::offered_bundle(node, d, &package, subject.version.as_deref(), None)
-                .await?
-                .2
+            let release = crate::api::apps::offered_bundle(
+                node,
+                d,
+                &package,
+                subject.version.as_deref(),
+                None,
+            )
+            .await?
+            .2;
+            // A full deployment is said before the sheet, as the install would say it.
+            node.sys(|s| s.instance_room(d, crate::types::now_secs()))
+                .map_err(crate::node::rejected)?;
+            release
         }
         None => {
             let version = node

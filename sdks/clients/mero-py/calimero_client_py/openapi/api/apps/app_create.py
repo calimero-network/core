@@ -118,8 +118,9 @@ def sync_detailed(
     else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who
     reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of
     earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's
-    `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed;
-    `compute` says whether the app has a compute component.
+    `init` and `metadata` is kept as given (both free-form JSON). An instance from a deployment past the
+    cap the operator set on it is refused `409 INSTANCES_FULL` before its organization or any app is
+    made. Answers once `init` committed; `compute` says whether the app has a compute component.
 
     **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
 
@@ -161,8 +162,9 @@ def sync(
     else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who
     reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of
     earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's
-    `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed;
-    `compute` says whether the app has a compute component.
+    `init` and `metadata` is kept as given (both free-form JSON). An instance from a deployment past the
+    cap the operator set on it is refused `409 INSTANCES_FULL` before its organization or any app is
+    made. Answers once `init` committed; `compute` says whether the app has a compute component.
 
     **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
 
@@ -199,8 +201,9 @@ async def asyncio_detailed(
     else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who
     reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of
     earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's
-    `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed;
-    `compute` says whether the app has a compute component.
+    `init` and `metadata` is kept as given (both free-form JSON). An instance from a deployment past the
+    cap the operator set on it is refused `409 INSTANCES_FULL` before its organization or any app is
+    made. Answers once `init` committed; `compute` says whether the app has a compute component.
 
     **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
 
@@ -240,8 +243,9 @@ async def asyncio(
     else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who
     reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of
     earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's
-    `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed;
-    `compute` says whether the app has a compute component.
+    `init` and `metadata` is kept as given (both free-form JSON). An instance from a deployment past the
+    cap the operator set on it is refused `409 INSTANCES_FULL` before its organization or any app is
+    made. Answers once `init` committed; `compute` says whether the app has a compute component.
 
     **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
 

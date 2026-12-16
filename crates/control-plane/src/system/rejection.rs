@@ -107,6 +107,8 @@ pub enum RejectionKind {
     LineageOlderRelease,
     /// `409 OPERATOR_SECRET_VERSION`: [`super::OPERATOR_SECRET_VERSION`].
     OperatorSecretVersion,
+    /// `409 INSTANCES_FULL`: [`super::INSTANCES_FULL`].
+    InstancesFull,
 }
 
 impl RejectionKind {
@@ -154,6 +156,7 @@ impl RejectionKind {
         Self::OutsideLineage,
         Self::LineageOlderRelease,
         Self::OperatorSecretVersion,
+        Self::InstancesFull,
     ];
 
     /// The code the API answers it with, and `apply`'s answer carries.
@@ -202,6 +205,7 @@ impl RejectionKind {
             Self::OutsideLineage => "OUTSIDE_LINEAGE",
             Self::LineageOlderRelease => "LINEAGE_OLDER_RELEASE",
             Self::OperatorSecretVersion => "OPERATOR_SECRET_VERSION",
+            Self::InstancesFull => "INSTANCES_FULL",
         }
     }
 
@@ -246,7 +250,8 @@ impl RejectionKind {
             | Self::OffersNotUsable
             | Self::OutsideLineage
             | Self::LineageOlderRelease
-            | Self::OperatorSecretVersion => 409,
+            | Self::OperatorSecretVersion
+            | Self::InstancesFull => 409,
         }
     }
 

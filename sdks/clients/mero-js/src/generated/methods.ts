@@ -1072,6 +1072,21 @@ export function createRoutes(api: RouteClient) {
       groups: (args: NonNullable<operations['ops_groups']['parameters']['query']> = {}, options?: MethodOptions): Promise<operations['ops_groups']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/ops/groups","pathParams":[],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_groups']['responses'][200]['content']['application/json']>,
       /**
+       * A deployment's instance cap.
+       *
+       * `GET /ops/deployments/{id}/instance-cap` (`ops_instance_cap_get`). **Who:** the ops token.
+       */
+      instanceCapGet: (args: operations['ops_instance_cap_get']['parameters']['path'], options?: MethodOptions): Promise<operations['ops_instance_cap_get']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/deployments/{id}/instance-cap","pathParams":["id"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_instance_cap_get']['responses'][200]['content']['application/json']>,
+      /**
+       * Cap the instances made from a deployment.
+       *
+       * `PUT /ops/deployments/{id}/instance-cap` (`ops_instance_cap_set`). **Who:** the ops token.
+       * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: give `operatorProof` (here or on the client).
+       */
+      instanceCapSet: (args: operations['ops_instance_cap_set']['parameters']['path'] & operations['ops_instance_cap_set']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['ops_instance_cap_set']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"PUT","path":"/ops/deployments/{id}/instance-cap","pathParams":["id"],"query":[],"body":"fields","optionalBody":false,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_instance_cap_set']['responses'][200]['content']['application/json']>,
+      /**
        * Whether the cluster accepts a job node.
        *
        * `GET /ops/job-nodes/{id}/attestation` (`ops_job_node_attestation`). **Who:** the ops token.
