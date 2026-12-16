@@ -567,6 +567,8 @@ enum Action {
         app: String,
         version: String,
         targets: BTreeMap<String, crate::types::RunTarget>,
+        /// The members the upgrade creates (`UnitPlan::adds`), by name: package and release.
+        adds: BTreeMap<String, (String, String)>,
         /// Each app's bundle when the page was made, the instance's included.
         from: BTreeMap<String, String>,
     },
@@ -2623,6 +2625,12 @@ async fn unit_upgrade_request(
     let name = plan.app.name.clone();
     let others = pages.len() - 1;
     let mut points: Vec<Value> = pages.iter().map(|m| m["points"][0].clone()).collect();
+    points.extend(plan.adds.iter().map(|(member, (package, version))| {
+        json!(format!(
+            "Creates {member} ({package} {version}) for {} first, which it then uses.",
+            plan.app.name
+        ))
+    }));
     points.push(json!(
         "Until you approve, nothing changes: every one of them keeps running its current version."
     ));
@@ -2707,9 +2715,17 @@ async fn unit_upgrade_request(
         let _prev = o.insert("update".into(), update);
         let _prev = o.insert(
             "headline".into(),
-            json!(format!(
-                "Upgrade {name} and the {others} app(s) it created, in one approval"
-            )),
+            json!(match (others, plan.adds.len()) {
+                (others, 0) => {
+                    format!("Upgrade {name} and the {others} app(s) it created, in one approval")
+                }
+                (0, adds) => {
+                    format!("Upgrade {name} and create the {adds} app(s) it now uses, in one approval")
+                }
+                (others, adds) => format!(
+                    "Upgrade {name} and the {others} app(s) it created, and create {adds} more it now uses, in one approval"
+                ),
+            }),
         );
         let _prev = o.insert(
             "title".into(),
@@ -2739,6 +2755,7 @@ async fn unit_upgrade_request(
             app: app_id,
             version,
             targets: plan.targets,
+            adds: plan.adds,
             from,
         }
     };
@@ -4171,13 +4188,17 @@ async fn act(
             app,
             version,
             targets,
+            adds,
             ..
         } => {
             // What the page showed is what is approved: the same members to the same
-            // releases, judged again now.
+            // releases, and the same apps created, judged again now.
             let plan = crate::api::unit_plan(node, &req.account, app, version).await?;
             if &plan.targets != targets {
                 return Err(stale("the releases the unit's apps would move to"));
+            }
+            if &plan.adds != adds {
+                return Err(stale("the apps the upgrade would create"));
             }
             crate::api::upgrade_unit(node, &p, app, version, confirm).await?
         }

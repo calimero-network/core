@@ -371,6 +371,10 @@ pub(super) struct CreateAppBody {
     /// session does. The node's own, never a client's.
     #[serde(skip)]
     from_frontend: bool,
+    /// A member an upgrade adds: the instance it joins (`CreateApp { join }`). The node's
+    /// own, never a client's.
+    #[serde(skip)]
+    join: Option<crate::types::UnitJoin>,
 }
 
 /// What the consent page's install sheet creates (`install`), in `POST /apps`'s terms.
@@ -409,6 +413,7 @@ pub(crate) async fn create_installed(
         unit_offer: None,
         unit_release: None,
         from_frontend: i.from_frontend,
+        join: None,
     };
     create_instance(node, p, owner, body, 0, None).await
 }
@@ -730,28 +735,15 @@ async fn create_instance(
                 });
                 let mut links = BTreeMap::new();
                 for (name, (package, version)) in unit.members {
-                    let chosen = PackageRef {
-                        package: package.clone(),
-                        version: version.clone(),
-                        service: None,
-                        compute: false,
-                    };
-                    let member = CreateAppBody {
-                        name: format!("{}.{name}", body.name),
-                        bundle: None,
-                        package: Some(package),
-                        version: Some(version),
-                        service: None,
-                        org: Some(org.clone()),
-                        new_org: None,
+                    let member = MemberOf {
+                        instance: &body.name,
+                        org: &org,
                         grants: body.grants.clone(),
-                        init_args: Value::Null,
-                        metadata: json!({ "unit": { "of": body.name, "as": name } }),
                         deployment: body.deployment.clone(),
                         unit_offer: unit_offer.clone(),
-                        unit_release: Some(chosen),
                         from_frontend: body.from_frontend,
-                    };
+                    }
+                    .body(&name, package, version, None);
                     let made = Box::pin(create_instance(
                         node,
                         p,
@@ -830,7 +822,7 @@ async fn create_instance(
             }),
             org: baked_org,
             unit_offer: body.unit_offer,
-            join: None,
+            join: body.join,
         })
         .await;
     // Given back only for an install refused outright; one whose entry may yet be logged
@@ -925,6 +917,94 @@ impl Drop for HeldPlace {
             let _released = node.sys_write(&cmd).await;
         }));
     }
+}
+
+/// What every member of one instance's unit is made with: the instance's name,
+/// organization, grants and deployment.
+struct MemberOf<'a> {
+    instance: &'a str,
+    org: &'a str,
+    grants: Option<Vec<crate::types::Grant>>,
+    deployment: Option<String>,
+    unit_offer: Option<PackageRef>,
+    from_frontend: bool,
+}
+
+impl MemberOf<'_> {
+    /// The body that creates member `name` at `package@version`, joining `join` if given.
+    fn body(
+        &self,
+        name: &str,
+        package: String,
+        version: String,
+        join: Option<crate::types::UnitJoin>,
+    ) -> CreateAppBody {
+        CreateAppBody {
+            name: format!("{}.{name}", self.instance),
+            bundle: None,
+            unit_release: Some(PackageRef {
+                package: package.clone(),
+                version: version.clone(),
+                service: None,
+                compute: false,
+            }),
+            package: Some(package),
+            version: Some(version),
+            service: None,
+            org: Some(self.org.to_owned()),
+            new_org: None,
+            grants: self.grants.clone(),
+            init_args: Value::Null,
+            metadata: json!({ "unit": { "of": self.instance, "as": name } }),
+            deployment: self.deployment.clone(),
+            unit_offer: self.unit_offer.clone(),
+            from_frontend: self.from_frontend,
+            join,
+        }
+    }
+}
+
+/// Creates each member an upgrade of `instance` to `target` adds (`UnitPlan::adds`), each
+/// linked in the entry that creates it, waiting for its `init`. A failure stops the rest;
+/// members already made stay linked, so a retry makes only what is still missing.
+pub(crate) async fn add_unit_members(
+    node: &Arc<Node>,
+    p: &Principal,
+    instance: &crate::types::AppRecord,
+    target: &PackageRef,
+    adds: &BTreeMap<String, (String, String)>,
+) -> Result<(), ApiError> {
+    let depth = node.sys(|s| s.unit_depth(&instance.app_id)) + 1;
+    let member = MemberOf {
+        instance: &instance.name,
+        org: &instance.org,
+        grants: Some(instance.access.without_links().grants().to_vec()),
+        deployment: instance.deployment.clone(),
+        unit_offer: instance.deployment.as_ref().map(|_| PackageRef {
+            package: target.package.clone(),
+            version: target.version.clone(),
+            service: None,
+            compute: false,
+        }),
+        from_frontend: false,
+    };
+    for (name, (package, version)) in adds {
+        let join = crate::types::UnitJoin {
+            app: instance.app_id.clone(),
+            name: name.clone(),
+        };
+        let body = member.body(name, package.clone(), version.clone(), Some(join));
+        let _made = Box::pin(create_instance(
+            node,
+            p,
+            instance.owner.clone(),
+            body,
+            depth,
+            None,
+        ))
+        .await?;
+    }
+    Ok(())
 }
 
 /// What a release creates with an instance of it: by name, the package and the release of

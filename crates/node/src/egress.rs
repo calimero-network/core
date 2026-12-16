@@ -197,8 +197,8 @@ async fn placed(
             }
         }
     }
-    // A member the target release would create that the instance lacks: shown as joining
-    // (`unit_plan` refuses such an upgrade; a unit gains members only when created).
+    // A member the target release would create that the instance lacks: shown as joining,
+    // as the upgrade creates it (`UnitPlan::adds`).
     for (name, (package, version)) in &moves {
         if out.unit.members.contains_key(name) {
             continue;

@@ -2,7 +2,9 @@
 //! their instance.
 
 use super::*;
-use crate::common::run_apps;
+use crate::common::{finished_run, run_apps};
+
+const BEFORE_UNIT_JOIN: &str = "1.0.0"; // the newest cluster version a node of the release before supports
 
 /// A release names the apps it calls in its signed manifest (`uses`): a node refuses one
 /// that breaks the rules before anything is recorded (`400 BAD_USES`), and the release's
@@ -764,26 +766,142 @@ async fn a_unit_upgrades_in_one_consent_and_its_members_keep_to_their_range() {
         .as_str()
         .unwrap()
         .to_owned();
-    let run_id = run["runId"].as_str().unwrap().to_owned();
-    let mut status = Value::Null;
-    for _ in 0..100 {
-        status = alice
-            .orgs()
-            .upgrade_status(&org, &run_id, None, None)
-            .await
-            .map(wire)
-            .unwrap();
-        if status["finished"] == json!(true) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert_eq!(status["finished"], json!(true), "{status}");
+    let status = finished_run(&alice, &org, run["runId"].as_str().unwrap()).await;
     assert!(run_apps(&status, "failed").is_empty(), "{status}");
     for (app, version) in [(&notes, "0.2.0"), (&kv, "0.1.1")] {
         let record = alice.apps().get(app).await.map(wire).unwrap();
         assert_eq!(record["release"]["version"], json!(version), "{record}");
     }
+}
+
+/// An upgrade creates the members its new release uses that the instance lacks, each linked
+/// as it is created and before the instance moves: a member refused (here by the app quota)
+/// leaves the instance on its release, and the retry creates only the members still missing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_upgrade_creates_the_members_its_new_release_uses() {
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[29; 32]);
+    let c = Cluster::start(3).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
+    let member = |package: &str| json!({ "package": package, "range": "^0.1", "version": "0.1.0" });
+    let uses =
+        json!({ "kv": member("com.calimero.add-kv"), "log": member("com.calimero.add-log") });
+    for (package, version, u) in [
+        ("com.calimero.add-kv", "0.1.0", Value::Null),
+        ("com.calimero.add-log", "0.1.0", Value::Null),
+        ("com.calimero.add-notes", "0.1.0", Value::Null),
+        ("com.calimero.add-notes", "0.2.0", uses),
+    ] {
+        let _ = alice
+            .packages()
+            .upload(
+                mpk_using(package, version, &kv_wasm(), &publisher, &[], u),
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    let made = alice
+        .apps()
+        .create(typed(
+            json!({ "name": "notes", "package": "com.calimero.add-notes", "version": "0.1.0" }),
+        ))
+        .await
+        .map(wire)
+        .unwrap();
+    let notes = made["appId"].as_str().unwrap().to_owned();
+    let org = alice.apps().get(&notes).await.map(wire).unwrap()["org"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let ops = c.client(1);
+    ops.use_api_key("ops-secret").await;
+
+    // Room for one member only: kv is created and linked, log refused, notes stays.
+    crate::common::set_app_cap(&ops, 2).await;
+    let e = alice
+        .apps()
+        .upgrade_unit(&notes, "0.2.0", Some(&mut pk))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("QUOTA_EXCEEDED"), "{e}");
+    let record = alice.apps().get(&notes).await.map(wire).unwrap();
+    assert_eq!(record["release"]["version"], json!("0.1.0"), "{record}");
+    let links = record["links"].as_object().unwrap();
+    assert_eq!(links.keys().collect::<Vec<_>>(), ["kv"], "{record}");
+    let kv = links["kv"].as_str().unwrap().to_owned();
+
+    // The retry creates log alone, then moves notes.
+    crate::common::set_app_cap(&ops, 100).await;
+    let run = alice
+        .apps()
+        .upgrade_unit(&notes, "0.2.0", Some(&mut pk))
+        .await
+        .map(wire)
+        .unwrap();
+    let status = finished_run(&alice, &org, run["runId"].as_str().unwrap()).await;
+    assert!(run_apps(&status, "failed").is_empty(), "{status}");
+    let record = alice.apps().get(&notes).await.map(wire).unwrap();
+    assert_eq!(record["release"]["version"], json!("0.2.0"), "{record}");
+    assert_eq!(record["links"]["kv"], json!(kv), "{record}");
+    let log = record["links"]["log"].as_str().unwrap().to_owned();
+    assert_eq!(
+        strong_view(&alice, &notes, "linked", json!({ "name": "log" })).await,
+        json!(log)
+    );
+    assert_eq!(
+        strong_view(&alice, &log, "unitOf", json!({})).await,
+        json!(notes)
+    );
+}
+
+/// Until every node supports `unitJoin`, an upgrade that would create a member is
+/// refused `409 FEATURE_NOT_ACTIVE` before a passkey is asked for, and creates nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_upgrade_that_adds_a_member_waits_for_every_node_to_join_units() {
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[31; 32]);
+    let c = Cluster::start_with(3, |cfg| {
+        calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some(BEFORE_UNIT_JOIN));
+    })
+    .await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
+    let uses =
+        json!({ "kv": { "package": "com.calimero.gate-kv", "range": "^0.1", "version": "0.1.0" } });
+    for (package, version, u) in [
+        ("com.calimero.gate-kv", "0.1.0", Value::Null),
+        ("com.calimero.gate-notes", "0.1.0", Value::Null),
+        ("com.calimero.gate-notes", "0.2.0", uses),
+    ] {
+        let _ = alice
+            .packages()
+            .upload(
+                mpk_using(package, version, &kv_wasm(), &publisher, &[], u),
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    let notes = alice
+        .apps()
+        .create(typed(
+            json!({ "name": "notes", "package": "com.calimero.gate-notes", "version": "0.1.0" }),
+        ))
+        .await
+        .map(wire)
+        .unwrap()["appId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let e = alice
+        .apps()
+        .upgrade_unit(&notes, "0.2.0", None)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("FEATURE_NOT_ACTIVE"), "{e}");
+    let record = alice.apps().get(&notes).await.map(wire).unwrap();
+    assert_eq!(record["links"]["kv"], Value::Null, "{record}");
 }
 
 /// An owner attaches an app they run to an instance's `attach` reference, with a passkey: the

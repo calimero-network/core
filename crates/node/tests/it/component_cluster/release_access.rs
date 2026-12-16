@@ -2,7 +2,7 @@
 //! longer serve.
 
 use super::*;
-use crate::common::{run_apps, run_error};
+use crate::common::{finished_run, run_apps, run_error};
 
 /// A first approval names only a release its approver may use: Bob, removed from Acme,
 /// keeps an instance of Acme's private 0.1.0 under a policy asking for a second approver;
@@ -244,28 +244,6 @@ async fn an_org_run_answers_a_release_its_starter_may_not_use_as_a_missing_one()
     );
     let r = bob.apps().get(&app).await.map(wire).unwrap();
     assert_eq!(r["release"]["version"], json!("0.1.0"), "{r}");
-}
-
-/// `who`'s upgrade run `run` of `org`, once it finished.
-async fn finished_run(who: &Client, org: &str, run: &str) -> Value {
-    crate::harness::poll::eventually(
-        Duration::from_secs(20),
-        &format!("run {run} finished"),
-        || async {
-            let r = who
-                .orgs()
-                .upgrade_status(org, run, None, None)
-                .await
-                .map(wire)
-                .unwrap();
-            if r["finished"] == json!(true) {
-                Ok(r)
-            } else {
-                Err(r)
-            }
-        },
-    )
-    .await
 }
 
 /// An offer that no longer serves: Mal, a member of Acme, offers Acme's private V 0.1.0 and

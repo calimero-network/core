@@ -223,9 +223,10 @@ detail.
      installed one in range), with one passkey assertion over the instance, its
      version and every member's target. It answers an upgrade run, followed with
      `GET /orgs/{org}/upgrades/{run}`. A member is not moved on its own off the
-     range its instance takes it with (`409 OUTSIDE_UNIT_RANGE`), and a new
-     release that creates a member the instance does not have is refused: a unit
-     gains members only when it is created.
+     range its instance takes it with (`409 OUTSIDE_UNIT_RANGE`). A new release
+     that creates a member the instance does not have creates it in the same
+     upgrade, linked before the instance moves, so the new code never runs
+     without it.
 
    A package of several services (each app instance runs one of them, named by
    `meroctl instance create --service NAME`) gives each with `--service

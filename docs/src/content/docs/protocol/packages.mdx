@@ -595,7 +595,8 @@ Code: `api/apps.rs`: `create_instance`, `unit_members`; `api/upgrades.rs`: `app_
 
 #### Upgrading a unit
 
-- `POST /apps/{app}/upgrade-unit` starts a run whose consent (`org:<org> / __upgrade_unit / { app, package, version, targets }`) names each member's release (`UpgradeRun::targets`, `RunTarget`).
+- `POST /apps/{app}/upgrade-unit` starts a run whose consent (`org:<org> / __upgrade_unit / { app, package, version, targets, adds }`) names each member's release (`UpgradeRun::targets`, `RunTarget`) and each member it creates (`adds`).
+- A member the target release creates that the instance lacks (`UnitPlan::adds`) is created first, each linked in the entry that creates it (`CreateApp { join }`, gated by `unitJoin`); a failure leaves the instance on its release, and a retry creates only the members still missing.
 - Apply derives the apps from `links` (`upgrade_run_apps`); `run_may_move` and `UpgradeApp { run }` judge each by `UpgradeRun::target_of`.
 - A member upgraded alone outside its instance's range is `409 OUTSIDE_UNIT_RANGE` (`refuse_off_unit_range`).
 - `unit_plan` reads nothing of a target its account may not use: before any member, target or passkey it answers as `resolve_release` answers a missing release.
