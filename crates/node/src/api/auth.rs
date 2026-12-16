@@ -161,8 +161,8 @@ async fn begin_rp_id(node: &Node, origin: Option<&str>) -> Result<String, ApiErr
 /// judged again on fresh state, so a replica behind a policy change or a new
 /// invite does not refuse what the log would take; `apply` decides in the end.
 /// A sign-up through `deployment` is judged by that deployment's setting too
-/// ([`SystemState::admits_through`]), once the cluster version brings it
-/// (`409 FEATURE_NOT_ACTIVE` before).
+/// ([`SystemState::admits_through`]), unless an invite let it in, once the cluster
+/// version brings it (`409 FEATURE_NOT_ACTIVE` before).
 async fn refuse_sign_up(
     node: &Node,
     invite: Option<&str>,
@@ -173,11 +173,15 @@ async fn refuse_sign_up(
             .await?;
     }
     refuse_by_policy(node, invite, deployment).await?;
-    let Some(deployment) = deployment else {
+    // An invite the policy took admits on its own: the deployment's setting judges only a
+    // sign-up without one.
+    let Some(deployment) = deployment.filter(|_| invite.is_none()) else {
         return Ok(());
     };
     // On root's state, where deployments and their counts are.
-    let through = |node: &Node| node.sys(|s| s.admits_through(Some(deployment), now_secs()));
+    let through = |node: &Node| {
+        node.sys(|s| s.admits_through(Some(deployment), crate::system::Admission::Open, now_secs()))
+    };
     if through(node).is_ok() {
         return Ok(());
     }

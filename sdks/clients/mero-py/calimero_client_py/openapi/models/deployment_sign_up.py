@@ -15,7 +15,8 @@ T = TypeVar("T", bound="DeploymentSignUp")
 class DeploymentSignUp:
     """A deployment's sign-up setting: its policy, the accounts a minute it takes on each node (`perMinute`, the log admits
     that many times the cluster's replica nodes in a minute) and the accounts it takes in all (`total`). A deployment
-    that never set one has the defaults: `open`, 10 a minute, 10,000 in all.
+    that never set one has none: under the cluster's `deployments` policy it takes no sign-ups (a deployment opts in),
+    under any other the cluster's policy alone judges sign-ups through it.
 
         Attributes:
             policy (DeploymentSignUpPolicy): Who may sign up through a deployment: `open` anyone, within its allowance and

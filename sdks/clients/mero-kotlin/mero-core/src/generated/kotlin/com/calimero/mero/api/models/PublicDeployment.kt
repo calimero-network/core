@@ -32,7 +32,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /deployments/{id}`, public: its name, whose it is, what it offers, and who may sign up through it.
+ * `GET /deployments/{id}`, public: its name, whose it is, what it offers, and who may sign up through it (`signUp`: its setting's policy; `none` under the cluster's `deployments` policy when it set none; left out when the cluster's policy alone judges sign-ups through it, and by nodes from before sign-up through a deployment).
  *
  * @param id 
  * @param host 
@@ -61,7 +61,7 @@ data class PublicDeployment (
     val apps: kotlin.collections.List<PublicDeploymentApp>,
 
     @Contextual @SerialName(value = "signUp")
-    val signUp: DeploymentSignUpPolicy
+    val signUp: DeploymentSignUpPolicy? = null
 
 ) {
 

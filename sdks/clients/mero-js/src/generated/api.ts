@@ -1485,7 +1485,7 @@ export interface paths {
         put?: never;
         /**
          * Start a sign-up
-         * @description Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `deployment` the deployment the person signs up through (a frontend on its host names it), whose sign-up setting is judged too: `403 SIGN_UP_REFUSED` for one that takes no new accounts or does not exist, `403 ADMISSION_REQUIRED` for a gated one, `429 QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+         * @description Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `deployment` the deployment the person signs up through (a frontend on its host names it), whose sign-up setting is judged too unless `invite` admits it (an invite admits on its own and is not counted against the deployment): `403 SIGN_UP_REFUSED` for one that takes no new accounts, does not exist or, under the `deployments` policy, never set its sign-up, `403 ADMISSION_REQUIRED` for a gated one, `429 QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
          *
          *     **Who:** anyone.
          */
@@ -2080,7 +2080,7 @@ export interface paths {
         get?: never;
         /**
          * Set who may sign up through a deployment
-         * @description A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the whole setting): its policy (`open`, `gated` or `none`), the accounts a minute it takes on each node (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where each sign-up through it applies (`register/begin { deployment }`), so a leader cannot let anyone else in; the accounts made through it so far still count against a new total. `400 REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+         * @description A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the whole setting): its policy (`open`, `gated` or `none`), the accounts a minute it takes on each node (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where each sign-up through it without an invite applies (`register/begin { deployment }`), so a leader cannot let anyone else in; until it is set, the deployment takes no sign-ups under the cluster's `deployments` policy. The accounts made through it so far still count against a new total. `400 REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -5901,14 +5901,14 @@ export interface components {
             developerWritesToday: string;
             quotas: components["schemas"]["Quotas"];
         };
-        /** @description `GET /deployments/{id}`, public: its name, whose it is, what it offers, and who may sign up through it. */
+        /** @description `GET /deployments/{id}`, public: its name, whose it is, what it offers, and who may sign up through it (`signUp`: its setting's policy; `none` under the cluster's `deployments` policy when it set none; left out when the cluster's policy alone judges sign-ups through it, and by nodes from before sign-up through a deployment). */
         PublicDeployment: {
             id: string;
             host: string | null;
             name: string;
             owner: components["schemas"]["DeploymentOwner"];
             apps: components["schemas"]["PublicDeploymentApp"][];
-            signUp: components["schemas"]["DeploymentSignUpPolicy"];
+            signUp?: components["schemas"]["DeploymentSignUpPolicy"];
         };
         /** @description What `BindPublisher` answers: the key's binding generation now. */
         PublisherBound: {
@@ -6344,7 +6344,7 @@ export interface components {
          * @enum {string}
          */
         DeploymentSignUpPolicy: "open" | "gated" | "none";
-        /** @description A deployment's sign-up setting: its policy, the accounts a minute it takes on each node (`perMinute`, the log admits that many times the cluster's replica nodes in a minute) and the accounts it takes in all (`total`). A deployment that never set one has the defaults: `open`, 10 a minute, 10,000 in all. */
+        /** @description A deployment's sign-up setting: its policy, the accounts a minute it takes on each node (`perMinute`, the log admits that many times the cluster's replica nodes in a minute) and the accounts it takes in all (`total`). A deployment that never set one has none: under the cluster's `deployments` policy it takes no sign-ups (a deployment opts in), under any other the cluster's policy alone judges sign-ups through it. */
         DeploymentSignUp: {
             policy: components["schemas"]["DeploymentSignUpPolicy"];
             /** Format: int64 */
@@ -7256,7 +7256,7 @@ export interface components {
             myRole: components["schemas"]["TeamRole"] | null;
             member: boolean;
         };
-        /** @description A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`. `signUp`: who may sign up through it (the defaults when it set none), and `signedUp` the accounts made through it so far, which its total counts. */
+        /** @description A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`. `signUp`: who may sign up through it, left out until its managers set it (then under the cluster's `deployments` policy it takes no sign-ups, under any other the cluster's policy alone judges them); `signedUp` the accounts made through it so far without an invite, which its total counts. Both are left out by nodes from before sign-up through a deployment. */
         Deployment: {
             id: string;
             host: string | null;
@@ -7275,9 +7275,9 @@ export interface components {
                 from: components["schemas"]["Deployer"];
                 at: string;
             } | null;
-            signUp: components["schemas"]["DeploymentSignUp"];
+            signUp?: components["schemas"]["DeploymentSignUp"];
             /** Format: int64 */
-            signedUp: number;
+            signedUp?: number;
         };
         /** @description The deployment an instance comes from, as its customers are shown it: names are not unique, so always with its id and its owner's kind and name (`null` once the owner is gone); once it changed hands, whom it came from and when (`transferred`, RFC 3339). */
         DeploymentShown: {
@@ -7321,7 +7321,7 @@ export interface components {
             /** @enum {string} */
             deployers?: "owner" | "operator";
             /** @enum {string} */
-            signUp?: "invite" | "closed" | "open";
+            signUp?: "invite" | "closed" | "open" | "deployments";
         };
         /** @description What an owner approved for one publisher's apps to call out to: the approved URL prefixes, and every prefix it was shown. */
         OutboundApproval: {

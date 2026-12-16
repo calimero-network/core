@@ -3523,10 +3523,14 @@ fn a_deployments_managers_set_its_sign_up() {
     let c = consent(&mut alice, "deployment:d", "__set_sign_up", &args);
     let v = m.run(set("alice", &shut, c.clone())).unwrap();
     assert_eq!(v["signUp"]["policy"], "none");
-    assert_eq!(m.state.deployments.records["d"].sign_up(), shut);
+    assert_eq!(
+        m.state.deployments.records["d"].sign_up.as_ref(),
+        Some(&shut)
+    );
     assert!(m.run(set("alice", &shut, c)).is_err(), "used once");
 
-    m.state.count_sign_up(Some("d"), 60);
+    m.state
+        .count_sign_up(Some("d"), crate::system::Admission::Open, 60);
     let _ok = m.run_unproven(delete_deployment("d", "alice")).unwrap();
     assert!(m.state.sign_up.deployments.is_empty());
 }

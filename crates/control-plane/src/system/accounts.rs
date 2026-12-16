@@ -395,7 +395,7 @@ fn create_account(
     // Judged before anything changes: a refusal leaves no trace.
     let through = account.deployment.clone();
     let admission = state.admits(invite.as_ref(), through.as_deref())?;
-    state.admits_through(through.as_deref(), at)?;
+    state.admits_through(through.as_deref(), admission, at)?;
     if state.accounts.records.len() >= state.fleet.quotas.max_accounts as usize {
         return Err(Rejection::quota("accounts"));
     }
@@ -412,7 +412,7 @@ fn create_account(
     let signed_in = refresh.as_ref().and_then(|grant| sign_in_of(&grant.record));
     let id = account.account_id.clone();
     let _prev = state.accounts.records.insert(id.clone(), account);
-    state.count_sign_up(through.as_deref(), at);
+    state.count_sign_up(through.as_deref(), admission, at);
     state.orgs.account_made(&id);
     if let Some(r) = &invite {
         state.orgs.account_made_by_invite(&r.invite_key);

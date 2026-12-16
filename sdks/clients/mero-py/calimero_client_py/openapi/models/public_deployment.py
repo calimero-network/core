@@ -9,6 +9,7 @@ from ..types import UNSET, Unset
 from ..models.deployment_sign_up_policy import DeploymentSignUpPolicy
 from typing import cast
 from typing import cast, Union
+from typing import Union
 
 if TYPE_CHECKING:
     from ..models.deployment_owner import DeploymentOwner
@@ -20,17 +21,19 @@ T = TypeVar("T", bound="PublicDeployment")
 
 @_attrs_define
 class PublicDeployment:
-    """`GET /deployments/{id}`, public: its name, whose it is, what it offers, and who may sign up through it.
+    """`GET /deployments/{id}`, public: its name, whose it is, what it offers, and who may sign up through it (`signUp`:
+    its setting's policy; `none` under the cluster's `deployments` policy when it set none; left out when the cluster's
+    policy alone judges sign-ups through it, and by nodes from before sign-up through a deployment).
 
-    Attributes:
-        id (str):
-        host (Union[None, str]):
-        name (str):
-        owner (DeploymentOwner): Whose deployment it is: an account or an organization, and its name (`null`: gone).
-        apps (list['PublicDeploymentApp']):
-        sign_up (DeploymentSignUpPolicy): Who may sign up through a deployment: `open` anyone, within its allowance and
-            total; `gated` someone its gate admitted first (until admissions are taken, no one: `403 ADMISSION_REQUIRED`);
-            `none` no one, existing accounts only.
+        Attributes:
+            id (str):
+            host (Union[None, str]):
+            name (str):
+            owner (DeploymentOwner): Whose deployment it is: an account or an organization, and its name (`null`: gone).
+            apps (list['PublicDeploymentApp']):
+            sign_up (Union[Unset, DeploymentSignUpPolicy]): Who may sign up through a deployment: `open` anyone, within its
+                allowance and total; `gated` someone its gate admitted first (until admissions are taken, no one: `403
+                ADMISSION_REQUIRED`); `none` no one, existing accounts only.
     """
 
     id: str
@@ -38,7 +41,7 @@ class PublicDeployment:
     name: str
     owner: "DeploymentOwner"
     apps: list["PublicDeploymentApp"]
-    sign_up: DeploymentSignUpPolicy
+    sign_up: Union[Unset, DeploymentSignUpPolicy] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -59,7 +62,9 @@ class PublicDeployment:
             apps_item = apps_item_data.to_dict()
             apps.append(apps_item)
 
-        sign_up = self.sign_up.value
+        sign_up: Union[Unset, str] = UNSET
+        if not isinstance(self.sign_up, Unset):
+            sign_up = self.sign_up.value
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -70,9 +75,10 @@ class PublicDeployment:
                 "name": name,
                 "owner": owner,
                 "apps": apps,
-                "signUp": sign_up,
             }
         )
+        if sign_up is not UNSET:
+            field_dict["signUp"] = sign_up
 
         return field_dict
 
@@ -102,7 +108,12 @@ class PublicDeployment:
 
             apps.append(apps_item)
 
-        sign_up = DeploymentSignUpPolicy(d.pop("signUp"))
+        _sign_up = d.pop("signUp", UNSET)
+        sign_up: Union[Unset, DeploymentSignUpPolicy]
+        if isinstance(_sign_up, Unset):
+            sign_up = UNSET
+        else:
+            sign_up = DeploymentSignUpPolicy(_sign_up)
 
         public_deployment = cls(
             id=id,

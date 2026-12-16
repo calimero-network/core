@@ -3572,7 +3572,7 @@ pub struct OrgUsage {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /deployments/{id}`, public: its name, whose it is, what it offers, and who may sign up through it.
+/// `GET /deployments/{id}`, public: its name, whose it is, what it offers, and who may sign up through it (`signUp`: its setting's policy; `none` under the cluster's `deployments` policy when it set none; left out when the cluster's policy alone judges sign-ups through it, and by nodes from before sign-up through a deployment).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PublicDeployment {
     pub id: String,
@@ -3581,7 +3581,8 @@ pub struct PublicDeployment {
     pub owner: DeploymentOwner,
     pub apps: Vec<PublicDeploymentApp>,
     #[serde(rename = "signUp")]
-    pub sign_up: DeploymentSignUpPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_up: Option<DeploymentSignUpPolicy>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -4571,7 +4572,7 @@ impl<'de> Deserialize<'de> for DeploymentSignUpPolicy {
     }
 }
 
-/// A deployment's sign-up setting: its policy, the accounts a minute it takes on each node (`perMinute`, the log admits that many times the cluster's replica nodes in a minute) and the accounts it takes in all (`total`). A deployment that never set one has the defaults: `open`, 10 a minute, 10,000 in all.
+/// A deployment's sign-up setting: its policy, the accounts a minute it takes on each node (`perMinute`, the log admits that many times the cluster's replica nodes in a minute) and the accounts it takes in all (`total`). A deployment that never set one has none: under the cluster's `deployments` policy it takes no sign-ups (a deployment opts in), under any other the cluster's policy alone judges sign-ups through it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeploymentSignUp {
     pub policy: DeploymentSignUpPolicy,
@@ -6744,7 +6745,7 @@ pub struct DeploymentTransferred {
     pub extra: Map<String, Value>,
 }
 
-/// A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`. `signUp`: who may sign up through it (the defaults when it set none), and `signedUp` the accounts made through it so far, which its total counts.
+/// A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`. `signUp`: who may sign up through it, left out until its managers set it (then under the cluster's `deployments` policy it takes no sign-ups, under any other the cluster's policy alone judges them); `signedUp` the accounts made through it so far without an invite, which its total counts. Both are left out by nodes from before sign-up through a deployment.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Deployment {
     pub id: String,
@@ -6759,9 +6760,11 @@ pub struct Deployment {
     pub transfer: Option<DeploymentTransfer>,
     pub transferred: Option<DeploymentTransferred>,
     #[serde(rename = "signUp")]
-    pub sign_up: DeploymentSignUp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_up: Option<DeploymentSignUp>,
     #[serde(rename = "signedUp")]
-    pub signed_up: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_up: Option<u64>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

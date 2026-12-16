@@ -236,6 +236,8 @@ fn revoke_sign_up_invite(
 
 /// A sign-up through a deployment whose policy is `none`.
 const DEPLOYMENT_TAKES_NONE: &str = "this deployment takes no new accounts";
+/// A sign-up through a deployment that never set its sign-up, under the `deployments` policy.
+const DEPLOYMENT_NOT_OPENED: &str = "this deployment has not opened sign-up";
 /// A sign-up through a deployment the cluster does not have.
 const NO_SUCH_SIGN_UP_DEPLOYMENT: &str = "no such deployment";
 /// A sign-up through a deployment that is `gated`, without an admission.
@@ -243,18 +245,50 @@ pub const ADMISSION_REQUIRED: Rejection = Rejection::new(
     RejectionKind::AdmissionRequired,
     "this deployment admits new accounts through its gate first",
 );
+/// How far, in minutes, a sign-up's time may be behind the minute its deployment's allowance
+/// is counted in and still count in it: the skew between attested nodes' clocks that core
+/// takes elsewhere ([`crate::proof::HOLDER_PROOF_SKEW_SECS`]). A sign-up further behind is
+/// counted in a window of its own minute, so a node whose clock ran ahead, which moved the
+/// window into the future, never holds the others' sign-ups to it.
+const SIGN_UP_WINDOW_SKEW_MINUTES: u64 = crate::proof::HOLDER_PROOF_SKEW_SECS / 60;
+
+impl DeploymentSignUps {
+    /// The minute a sign-up at `at` (Unix seconds) is counted in, and the sign-ups counted in
+    /// it before this one. A later minute starts a window of its own; one at most
+    /// [`SIGN_UP_WINDOW_SKEW_MINUTES`] behind the window counts in it, so its allowance
+    /// never restarts on a slightly slower clock; one further behind starts its own window.
+    /// No sign-up's time is trusted to hold the others back for longer than the skew.
+    fn window(&self, at: u64) -> (u64, u32) {
+        let minute = at / 60;
+        if minute > self.minute || minute.saturating_add(SIGN_UP_WINDOW_SKEW_MINUTES) < self.minute
+        {
+            (minute, 0)
+        } else {
+            (self.minute, self.in_minute)
+        }
+    }
+}
 
 impl SystemState {
-    /// Whether a sign-up through `deployment` at `at` (Unix seconds, the sign-up's own time)
-    /// is admitted by that deployment's sign-up setting ([`DeploymentSignUp`]): its policy,
-    /// its allowance in the minute of `at` and its total. A sign-up that names none is the
-    /// cluster policy's alone ([`Self::admits_key`]).
+    /// Whether a sign-up through `deployment` at `at` (Unix seconds, the sign-up's own time),
+    /// let in by the cluster's policy as `admission`, is admitted by that deployment's sign-up
+    /// setting ([`DeploymentSignUp`]): its policy, its allowance in the minute of `at`
+    /// (counted as `DeploymentSignUps::window` says) and its total. An invite admits on its
+    /// own: the deployment's setting does not judge an invited sign-up, nor count it. A deployment
+    /// that never set one takes no sign-ups under the `deployments` policy and leaves them to
+    /// the cluster's policy under any other. A sign-up that names none is the cluster
+    /// policy's alone ([`Self::admits_key`]).
     ///
     /// # Errors
-    /// `403 SIGN_UP_REFUSED` for an unknown deployment or one that takes none, `403
-    /// ADMISSION_REQUIRED` for a gated one, `429 QUOTA_EXCEEDED` past its allowance or its
-    /// total.
-    pub fn admits_through(&self, deployment: Option<&str>, at: u64) -> Result<(), Rejection> {
+    /// `403 SIGN_UP_REFUSED` for an unknown deployment, one that takes none or (under
+    /// `deployments`) never set its sign-up, `403 ADMISSION_REQUIRED` for a gated one, `429
+    /// QUOTA_EXCEEDED` past its allowance or its total.
+    pub fn admits_through(
+        &self,
+        deployment: Option<&str>,
+        admission: Admission,
+        at: u64,
+    ) -> Result<(), Rejection> {
         let Some(id) = deployment else {
             return Ok(());
         };
@@ -263,7 +297,15 @@ impl SystemState {
             .records
             .get(id)
             .ok_or_else(|| Rejection::sign_up(NO_SUCH_SIGN_UP_DEPLOYMENT))?;
-        let setting = d.sign_up();
+        if admission != Admission::Open {
+            return Ok(());
+        }
+        let Some(setting) = &d.sign_up else {
+            return match self.governance().sign_up {
+                SignUp::Deployments => Err(Rejection::sign_up(DEPLOYMENT_NOT_OPENED)),
+                SignUp::Open | SignUp::Invite | SignUp::Closed => Ok(()),
+            };
+        };
         match setting.policy {
             DeploymentSignUpPolicy::Open => {}
             // Admissions from a gate the deployment trusts are judged here once they ship
@@ -281,7 +323,7 @@ impl SystemState {
         if made.total >= setting.total {
             return Err(Rejection::quota("sign-ups through this deployment"));
         }
-        if made.minute >= at / 60 && made.in_minute >= self.sign_ups_a_minute(&setting) {
+        if made.window(at).1 >= self.sign_ups_a_minute(setting) {
             return Err(Rejection::quota(
                 "sign-ups through this deployment this minute",
             ));
@@ -304,12 +346,20 @@ impl SystemState {
     }
 
     /// Count an account made through `deployment` at `at`, once [`Self::admits_through`]
-    /// admitted it. A time before the minute counted is counted in it, so the allowance
-    /// never restarts on an earlier minute.
-    pub(super) fn count_sign_up(&mut self, deployment: Option<&str>, at: u64) {
+    /// admitted it, in the minute [`DeploymentSignUps::window`] puts it in. An invited
+    /// sign-up (`admission` other than open) is not the deployment's to count.
+    pub(super) fn count_sign_up(
+        &mut self,
+        deployment: Option<&str>,
+        admission: Admission,
+        at: u64,
+    ) {
         let Some(id) = deployment else {
             return;
         };
+        if admission != Admission::Open {
+            return;
+        }
         let mut made = self
             .sign_up
             .deployments
@@ -317,12 +367,9 @@ impl SystemState {
             .cloned()
             .unwrap_or_default();
         made.total = made.total.saturating_add(1);
-        if at / 60 > made.minute {
-            made.minute = at / 60;
-            made.in_minute = 1;
-        } else {
-            made.in_minute = made.in_minute.saturating_add(1);
-        }
+        let (minute, before) = made.window(at);
+        made.minute = minute;
+        made.in_minute = before.saturating_add(1);
         let _prev = self.sign_up.deployments.insert(id.to_owned(), made);
     }
 }

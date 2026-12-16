@@ -719,7 +719,7 @@ public protocol APIProtocol: Sendable {
     func loginFinish(_ input: Operations.LoginFinish.Input) async throws -> Operations.LoginFinish.Output
     /// Start a sign-up
     ///
-    /// Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `deployment` the deployment the person signs up through (a frontend on its host names it), whose sign-up setting is judged too: `403 SIGN_UP_REFUSED` for one that takes no new accounts or does not exist, `403 ADMISSION_REQUIRED` for a gated one, `429 QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+    /// Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `deployment` the deployment the person signs up through (a frontend on its host names it), whose sign-up setting is judged too unless `invite` admits it (an invite admits on its own and is not counted against the deployment): `403 SIGN_UP_REFUSED` for one that takes no new accounts, does not exist or, under the `deployments` policy, never set its sign-up, `403 ADMISSION_REQUIRED` for a gated one, `429 QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
     ///
     /// **Who:** anyone.
     ///
@@ -995,7 +995,7 @@ public protocol APIProtocol: Sendable {
     func deploymentSecretClear(_ input: Operations.DeploymentSecretClear.Input) async throws -> Operations.DeploymentSecretClear.Output
     /// Set who may sign up through a deployment
     ///
-    /// A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the whole setting): its policy (`open`, `gated` or `none`), the accounts a minute it takes on each node (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where each sign-up through it applies (`register/begin { deployment }`), so a leader cannot let anyone else in; the accounts made through it so far still count against a new total. `400 REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+    /// A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the whole setting): its policy (`open`, `gated` or `none`), the accounts a minute it takes on each node (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where each sign-up through it without an invite applies (`register/begin { deployment }`), so a leader cannot let anyone else in; until it is set, the deployment takes no sign-ups under the cluster's `deployments` policy. The accounts made through it so far still count against a new total. `400 REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -3075,7 +3075,7 @@ extension APIProtocol {
     }
     /// Start a sign-up
     ///
-    /// Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `deployment` the deployment the person signs up through (a frontend on its host names it), whose sign-up setting is judged too: `403 SIGN_UP_REFUSED` for one that takes no new accounts or does not exist, `403 ADMISSION_REQUIRED` for a gated one, `429 QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+    /// Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `deployment` the deployment the person signs up through (a frontend on its host names it), whose sign-up setting is judged too unless `invite` admits it (an invite admits on its own and is not counted against the deployment): `403 SIGN_UP_REFUSED` for one that takes no new accounts, does not exist or, under the `deployments` policy, never set its sign-up, `403 ADMISSION_REQUIRED` for a gated one, `429 QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
     ///
     /// **Who:** anyone.
     ///
@@ -3613,7 +3613,7 @@ extension APIProtocol {
     }
     /// Set who may sign up through a deployment
     ///
-    /// A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the whole setting): its policy (`open`, `gated` or `none`), the accounts a minute it takes on each node (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where each sign-up through it applies (`register/begin { deployment }`), so a leader cannot let anyone else in; the accounts made through it so far still count against a new total. `400 REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+    /// A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the whole setting): its policy (`open`, `gated` or `none`), the accounts a minute it takes on each node (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where each sign-up through it without an invite applies (`register/begin { deployment }`), so a leader cannot let anyone else in; until it is set, the deployment takes no sign-ups under the cluster's `deployments` policy. The accounts made through it so far still count against a new total. `400 REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -11334,7 +11334,7 @@ public enum Components {
                 case quotas
             }
         }
-        /// `GET /deployments/{id}`, public: its name, whose it is, what it offers, and who may sign up through it.
+        /// `GET /deployments/{id}`, public: its name, whose it is, what it offers, and who may sign up through it (`signUp`: its setting's policy; `none` under the cluster's `deployments` policy when it set none; left out when the cluster's policy alone judges sign-ups through it, and by nodes from before sign-up through a deployment).
         ///
         /// - Remark: Generated from `#/components/schemas/PublicDeployment`.
         public struct PublicDeployment: Codable, Hashable, Sendable {
@@ -11349,7 +11349,7 @@ public enum Components {
             /// - Remark: Generated from `#/components/schemas/PublicDeployment/apps`.
             public var apps: [Components.Schemas.PublicDeploymentApp]
             /// - Remark: Generated from `#/components/schemas/PublicDeployment/signUp`.
-            public var signUp: Components.Schemas.DeploymentSignUpPolicy
+            public var signUp: Components.Schemas.DeploymentSignUpPolicy?
             /// Creates a new `PublicDeployment`.
             ///
             /// - Parameters:
@@ -11365,7 +11365,7 @@ public enum Components {
                 name: Swift.String,
                 owner: Components.Schemas.DeploymentOwner,
                 apps: [Components.Schemas.PublicDeploymentApp],
-                signUp: Components.Schemas.DeploymentSignUpPolicy
+                signUp: Components.Schemas.DeploymentSignUpPolicy? = nil
             ) {
                 self.id = id
                 self.host = host
@@ -12691,7 +12691,7 @@ public enum Components {
             case gated = "gated"
             case none = "none"
         }
-        /// A deployment's sign-up setting: its policy, the accounts a minute it takes on each node (`perMinute`, the log admits that many times the cluster's replica nodes in a minute) and the accounts it takes in all (`total`). A deployment that never set one has the defaults: `open`, 10 a minute, 10,000 in all.
+        /// A deployment's sign-up setting: its policy, the accounts a minute it takes on each node (`perMinute`, the log admits that many times the cluster's replica nodes in a minute) and the accounts it takes in all (`total`). A deployment that never set one has none: under the cluster's `deployments` policy it takes no sign-ups (a deployment opts in), under any other the cluster's policy alone judges sign-ups through it.
         ///
         /// - Remark: Generated from `#/components/schemas/DeploymentSignUp`.
         public struct DeploymentSignUp: Codable, Hashable, Sendable {
@@ -17072,7 +17072,7 @@ public enum Components {
                 case member
             }
         }
-        /// A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`. `signUp`: who may sign up through it (the defaults when it set none), and `signedUp` the accounts made through it so far, which its total counts.
+        /// A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`. `signUp`: who may sign up through it, left out until its managers set it (then under the cluster's `deployments` policy it takes no sign-ups, under any other the cluster's policy alone judges them); `signedUp` the accounts made through it so far without an invite, which its total counts. Both are left out by nodes from before sign-up through a deployment.
         ///
         /// - Remark: Generated from `#/components/schemas/Deployment`.
         public struct Deployment: Codable, Hashable, Sendable {
@@ -17153,9 +17153,9 @@ public enum Components {
             /// - Remark: Generated from `#/components/schemas/Deployment/transferred`.
             public var transferred: Components.Schemas.Deployment.TransferredPayload?
             /// - Remark: Generated from `#/components/schemas/Deployment/signUp`.
-            public var signUp: Components.Schemas.DeploymentSignUp
+            public var signUp: Components.Schemas.DeploymentSignUp?
             /// - Remark: Generated from `#/components/schemas/Deployment/signedUp`.
-            public var signedUp: Swift.Int64
+            public var signedUp: Swift.Int64?
             /// Creates a new `Deployment`.
             ///
             /// - Parameters:
@@ -17180,8 +17180,8 @@ public enum Components {
                 createdAt: Swift.String,
                 transfer: Components.Schemas.Deployment.TransferPayload? = nil,
                 transferred: Components.Schemas.Deployment.TransferredPayload? = nil,
-                signUp: Components.Schemas.DeploymentSignUp,
-                signedUp: Swift.Int64
+                signUp: Components.Schemas.DeploymentSignUp? = nil,
+                signedUp: Swift.Int64? = nil
             ) {
                 self.id = id
                 self.host = host
@@ -17418,6 +17418,7 @@ public enum Components {
                 case invite = "invite"
                 case closed = "closed"
                 case open = "open"
+                case deployments = "deployments"
             }
             /// - Remark: Generated from `#/components/schemas/Governance/signUp`.
             public var signUp: Components.Schemas.Governance.SignUpPayload?
@@ -33489,7 +33490,7 @@ public enum Operations {
     }
     /// Start a sign-up
     ///
-    /// Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `deployment` the deployment the person signs up through (a frontend on its host names it), whose sign-up setting is judged too: `403 SIGN_UP_REFUSED` for one that takes no new accounts or does not exist, `403 ADMISSION_REQUIRED` for a gated one, `429 QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+    /// Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `deployment` the deployment the person signs up through (a frontend on its host names it), whose sign-up setting is judged too unless `invite` admits it (an invite admits on its own and is not counted against the deployment): `403 SIGN_UP_REFUSED` for one that takes no new accounts, does not exist or, under the `deployments` policy, never set its sign-up, `403 ADMISSION_REQUIRED` for a gated one, `429 QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
     ///
     /// **Who:** anyone.
     ///
@@ -38163,7 +38164,7 @@ public enum Operations {
     }
     /// Set who may sign up through a deployment
     ///
-    /// A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the whole setting): its policy (`open`, `gated` or `none`), the accounts a minute it takes on each node (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where each sign-up through it applies (`register/begin { deployment }`), so a leader cannot let anyone else in; the accounts made through it so far still count against a new total. `400 REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+    /// A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the whole setting): its policy (`open`, `gated` or `none`), the accounts a minute it takes on each node (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where each sign-up through it without an invite applies (`register/begin { deployment }`), so a leader cannot let anyone else in; until it is set, the deployment takes no sign-ups under the cluster's `deployments` policy. The accounts made through it so far still count against a new total. `400 REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///

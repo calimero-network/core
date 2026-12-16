@@ -400,6 +400,11 @@ fn an_invited_account_records_its_invite_for_the_unbind() {
 /// `id`'s account through `deployment`, taken at `at`, with its passkey's consent over the
 /// account (the deployment among it).
 fn through(id: &str, deployment: Option<&str>, at: u64) -> SystemCmd {
+    through_invited(id, deployment, None, at)
+}
+
+/// [`through`], presenting invite `token` (signed for `id` at `at`).
+fn through_invited(id: &str, deployment: Option<&str>, token: Option<&str>, at: u64) -> SystemCmd {
     let mut pk =
         calimero_identity::testing::SoftAuthenticator::new("localhost", "http://localhost:3000");
     let SystemCmd::CreateAccount { mut account, .. } = account_with(id, &mut pk) else {
@@ -411,7 +416,11 @@ fn through(id: &str, deployment: Option<&str>, at: u64) -> SystemCmd {
         at,
         consent: super::consent(&mut pk, &format!("account:{id}"), "__create_account", &args),
         account,
-        invite: None,
+        invite: token.map(|t| SignUpRedemption {
+            invite_key: crate::proof::invite_key(t),
+            now: at,
+            signature: crate::proof::sign_invite_redeem(t, id, at),
+        }),
         refresh: None,
     }
 }
@@ -548,7 +557,11 @@ fn past_its_total_a_deployment_refuses() {
 #[test]
 fn the_deployments_policy_refuses_a_sign_up_through_no_deployment() {
     let mut m = machine(SignUp::Deployments);
-    deployment(&mut m, "d", None);
+    deployment(
+        &mut m,
+        "d",
+        Some(setting(DeploymentSignUpPolicy::Open, 10, 100)),
+    );
     let e = m.run(through("a", None, 60)).unwrap_err();
     assert_eq!(e.kind(), RejectionKind::SignUpRefused, "{e}");
     assert!(e.message().contains("through a deployment"), "{e}");
@@ -570,19 +583,13 @@ fn accounts_from_before_name_no_deployment() {
     let account: crate::types::Account = serde_json::from_value(old.clone()).unwrap();
     assert!(account.deployment.is_none());
     assert_eq!(serde_json::to_value(&account).unwrap(), old);
-    // A deployment from before has no setting, and reads as the defaults.
+    // A deployment from before has no setting, and writes none.
     let d: super::super::Deployment = serde_json::from_value(json!({
         "id": "d", "name": "d", "owner": { "account": "alice" }, "apps": {},
         "createdBy": "alice", "createdAt": 0
     }))
     .unwrap();
     assert!(d.sign_up.is_none());
-    assert_eq!(d.sign_up(), DeploymentSignUp::default());
-    assert_eq!(
-        (d.sign_up().per_minute, d.sign_up().total),
-        (10, 10_000),
-        "the defaults"
-    );
     assert!(serde_json::to_value(&d).unwrap().get("signUp").is_none());
 
     let mut m = machine(SignUp::Open);
@@ -605,4 +612,104 @@ fn accounts_from_before_name_no_deployment() {
         .unwrap()
         .deployment
         .is_none());
+}
+
+/// Under the `deployments` policy a deployment opts in: one that never set its sign-up takes
+/// no one through it, and writes no count. Under `open` the cluster's policy alone judges a
+/// sign-up through it, as before the setting existed.
+#[test]
+fn a_deployment_with_no_setting_takes_no_one_under_the_deployments_policy() {
+    let mut m = machine(SignUp::Deployments);
+    deployment(&mut m, "unset", None);
+    let e = refused(m.run(through("a", Some("unset"), 60)));
+    assert!(e.message().contains("has not opened sign-up"), "{e}");
+    assert!(m.state.accounts.records.is_empty());
+    assert!(m.state.sign_up.deployments.is_empty());
+
+    let mut m = machine(SignUp::Open);
+    deployment(&mut m, "unset", None);
+    let _ok = m.run(through("a", Some("unset"), 60)).unwrap();
+}
+
+/// An invite admits on its own: a sign-up through a deployment that is gated, takes no one,
+/// never set its sign-up or used up its total is taken with a valid organization or cluster
+/// sign-up invite, records the deployment, and is not counted against it.
+#[test]
+fn an_invite_admits_through_any_deployment_and_is_not_counted() {
+    let mut m = machine(SignUp::Deployments);
+    deployment(
+        &mut m,
+        "gate",
+        Some(setting(DeploymentSignUpPolicy::Gated, 10, 100)),
+    );
+    deployment(
+        &mut m,
+        "shut",
+        Some(setting(DeploymentSignUpPolicy::None, 10, 100)),
+    );
+    deployment(&mut m, "unset", None);
+    deployment(
+        &mut m,
+        "full",
+        Some(setting(DeploymentSignUpPolicy::Open, 10, 1)),
+    );
+    let _ok = m.run(through("first", Some("full"), 60)).unwrap();
+    let _e = m.run(through("second", Some("full"), 60)).unwrap_err();
+    org_invite(&mut m, "inv_org");
+    let _ok = m.run(sign_up_invite("sup_many", 10, 1_000)).unwrap();
+    let mut n = 0;
+    for d in ["gate", "shut", "unset", "full"] {
+        for token in ["sup_many", "inv_org"] {
+            if token == "inv_org" && d != "full" {
+                continue; // one use
+            }
+            n += 1;
+            let id = format!("a{n}");
+            let _ok = m
+                .run(through_invited(&id, Some(d), Some(token), 60))
+                .unwrap_or_else(|e| panic!("{d} with {token}: {e}"));
+            assert_eq!(
+                m.state
+                    .accounts
+                    .records
+                    .get(&id)
+                    .unwrap()
+                    .deployment
+                    .as_deref(),
+                Some(d)
+            );
+        }
+    }
+    assert_eq!(m.state.sign_up.deployments["full"].total, 1, "not counted");
+    for d in ["gate", "shut", "unset"] {
+        assert!(!m.state.sign_up.deployments.contains_key(d), "{d}");
+    }
+}
+
+/// A sign-up stamped far in the future by a node whose clock ran ahead moves the minute
+/// counted, but never holds the sign-ups at real time to it: the next one at real time
+/// counts in its own minute, so the allowance is there again.
+#[test]
+fn a_far_future_sign_up_does_not_block_sign_ups_at_real_time() {
+    let mut m = machine(SignUp::Open);
+    deployment(
+        &mut m,
+        "d",
+        Some(setting(DeploymentSignUpPolicy::Open, 2, 100)),
+    );
+    let now = 1_000 * 60;
+    let _ok = m.run(through("a", Some("d"), now)).unwrap();
+    let _ok = m.run(through("ahead", Some("d"), now + 86_400)).unwrap();
+    let _ok = m.run(through("future2", Some("d"), now + 86_400)).unwrap();
+    for (i, at) in [now + 1, now + 2, now + 61, now + 62]
+        .into_iter()
+        .enumerate()
+    {
+        let _ok = m
+            .run(through(&format!("b{i}"), Some("d"), at))
+            .unwrap_or_else(|e| panic!("at real time {at}: {e}"));
+    }
+    // Within the skew the window holds: a slightly slower clock gets no fresh allowance.
+    let e = m.run(through("c", Some("d"), now + 61 - 60)).unwrap_err();
+    assert_eq!(e.kind(), RejectionKind::QuotaExceeded, "{e}");
 }

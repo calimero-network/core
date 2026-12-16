@@ -1855,18 +1855,12 @@ pub struct Deployment {
     /// Its last hand-over: its customers' next update sheet names the new owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transferred: Option<Transferred>,
-    /// Who may sign up through it, and how many (`SetDeploymentSignUp`). Absent: the
-    /// defaults ([`DeploymentSignUp::default`]), and the record reads and writes as before.
+    /// Who may sign up through it, and how many (`SetDeploymentSignUp`). Absent until its
+    /// managers set one, and the record reads and writes as before: under the `deployments`
+    /// policy it then takes no sign-ups (a deployment opts in), under any other the
+    /// cluster's policy alone judges a sign-up through it ([`SystemState::admits_through`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_up: Option<DeploymentSignUp>,
-}
-
-impl Deployment {
-    /// Its sign-up setting: its own, or the defaults.
-    #[must_use]
-    pub fn sign_up(&self) -> DeploymentSignUp {
-        self.sign_up.clone().unwrap_or_default()
-    }
 }
 
 /// Who may create an account through a deployment ([`DeploymentSignUp::policy`]).
@@ -1899,6 +1893,8 @@ pub struct DeploymentSignUp {
     pub total: u64,
 }
 
+/// What a manager's setting takes for the allowance and total it leaves out (`PUT
+/// /deployments/{id}/sign-up`). A deployment that never set one has no setting, not these.
 impl Default for DeploymentSignUp {
     fn default() -> Self {
         Self {
@@ -1909,15 +1905,16 @@ impl Default for DeploymentSignUp {
     }
 }
 
-/// A deployment's [`DeploymentSignUp::per_minute`] when it sets none.
+/// The [`DeploymentSignUp::per_minute`] a manager's setting takes when it names none.
 pub const DEFAULT_DEPLOYMENT_SIGN_UPS_PER_MINUTE: u32 = 10;
 /// The most [`DeploymentSignUp::per_minute`] a deployment sets.
 pub const MAX_DEPLOYMENT_SIGN_UPS_PER_MINUTE: u32 = 600;
-/// A deployment's [`DeploymentSignUp::total`] when it sets none.
+/// The [`DeploymentSignUp::total`] a manager's setting takes when it names none.
 pub const DEFAULT_DEPLOYMENT_SIGN_UP_TOTAL: u64 = 10_000;
 
 /// The accounts made through one deployment ([`sign_up::SignUps::deployments`]): in all, and
-/// in the minute (Unix seconds / 60) of the last sign-up's time.
+/// in the minute (Unix seconds / 60) its allowance is counted in now
+/// ([`SystemState::admits_through`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeploymentSignUps {

@@ -116,9 +116,10 @@ def sync_detailed(
      A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the
     whole setting): its policy (`open`, `gated` or `none`), the accounts a minute it takes on each node
     (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where
-    each sign-up through it applies (`register/begin { deployment }`), so a leader cannot let anyone
-    else in; the accounts made through it so far still count against a new total. `400 REJECTED` out of
-    bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+    each sign-up through it without an invite applies (`register/begin { deployment }`), so a leader
+    cannot let anyone else in; until it is set, the deployment takes no sign-ups under the cluster's
+    `deployments` policy. The accounts made through it so far still count against a new total. `400
+    REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -160,9 +161,10 @@ def sync(
      A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the
     whole setting): its policy (`open`, `gated` or `none`), the accounts a minute it takes on each node
     (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where
-    each sign-up through it applies (`register/begin { deployment }`), so a leader cannot let anyone
-    else in; the accounts made through it so far still count against a new total. `400 REJECTED` out of
-    bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+    each sign-up through it without an invite applies (`register/begin { deployment }`), so a leader
+    cannot let anyone else in; until it is set, the deployment takes no sign-ups under the cluster's
+    `deployments` policy. The accounts made through it so far still count against a new total. `400
+    REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -199,9 +201,10 @@ async def asyncio_detailed(
      A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the
     whole setting): its policy (`open`, `gated` or `none`), the accounts a minute it takes on each node
     (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where
-    each sign-up through it applies (`register/begin { deployment }`), so a leader cannot let anyone
-    else in; the accounts made through it so far still count against a new total. `400 REJECTED` out of
-    bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+    each sign-up through it without an invite applies (`register/begin { deployment }`), so a leader
+    cannot let anyone else in; until it is set, the deployment takes no sign-ups under the cluster's
+    `deployments` policy. The accounts made through it so far still count against a new total. `400
+    REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -241,9 +244,10 @@ async def asyncio(
      A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the
     whole setting): its policy (`open`, `gated` or `none`), the accounts a minute it takes on each node
     (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where
-    each sign-up through it applies (`register/begin { deployment }`), so a leader cannot let anyone
-    else in; the accounts made through it so far still count against a new total. `400 REJECTED` out of
-    bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+    each sign-up through it without an invite applies (`register/begin { deployment }`), so a leader
+    cannot let anyone else in; until it is set, the deployment takes no sign-ups under the cluster's
+    `deployments` policy. The accounts made through it so far still count against a new total. `400
+    REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over

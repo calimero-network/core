@@ -459,8 +459,8 @@ fn deployment_json(node: &Node, s: &crate::system::SystemState, d: &Deployment) 
             from: t.from.clone(),
             at: crate::system::rfc3339(t.at),
         }),
-        sign_up: d.sign_up(),
-        signed_up: s.sign_up.deployments.get(&d.id).map_or(0, |n| n.total),
+        sign_up: d.sign_up.clone(),
+        signed_up: Some(s.sign_up.deployments.get(&d.id).map_or(0, |n| n.total)),
     }
 }
 
@@ -499,10 +499,15 @@ pub(super) struct DeploymentView {
     created_at: String,
     transfer: Option<TransferShown>,
     transferred: Option<TransferredShown>,
-    /// Who may sign up through it, how many a minute on each node and how many in all.
-    sign_up: crate::system::DeploymentSignUp,
-    /// The accounts made through it so far, which its total counts.
-    signed_up: u64,
+    /// Who may sign up through it, how many a minute on each node and how many in all;
+    /// left out until its managers set it (under the `deployments` policy it then takes no
+    /// sign-ups, under any other the cluster's policy alone judges them).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sign_up: Option<crate::system::DeploymentSignUp>,
+    /// The accounts made through it so far without an invite, which its total counts. Always
+    /// written; optional only for what a node from before writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    signed_up: Option<u64>,
 }
 
 /// The offer of a [`DeploymentView`] to another owner, waiting for acceptance.
@@ -572,9 +577,10 @@ pub(super) struct PublicDeployment {
     owner: DeploymentOwner,
     apps: Vec<PublicDeploymentApp>,
     /// Who may sign up through it, so a frontend on its host shows whether it takes new
-    /// accounts before a passkey ceremony.
-    #[serde(rename = "signUp")]
-    sign_up: crate::system::DeploymentSignUpPolicy,
+    /// accounts before a passkey ceremony ([`public_sign_up`]); left out when the cluster's
+    /// policy alone judges sign-ups through it.
+    #[serde(rename = "signUp", default, skip_serializing_if = "Option::is_none")]
+    sign_up: Option<crate::system::DeploymentSignUpPolicy>,
 }
 
 /// The owner of a [`PublicDeployment`]: its kind and name.
@@ -1123,11 +1129,27 @@ async fn deployment_get(
                     version: o.version.clone(),
                 })
                 .collect(),
-            sign_up: d.sign_up().policy,
+            sign_up: public_sign_up(s, d),
         })
     })
     .map(Json)
     .ok_or_else(|| ApiError::not_found("no such deployment"))
+}
+
+/// Who may sign up through `d` as its public answer shows it: its own setting's policy; with
+/// none, `none` under the `deployments` policy (a deployment opts in), else nothing, as the
+/// cluster's policy alone judges sign-ups through it.
+fn public_sign_up(
+    s: &crate::system::SystemState,
+    d: &Deployment,
+) -> Option<crate::system::DeploymentSignUpPolicy> {
+    match (&d.sign_up, s.governance().sign_up) {
+        (Some(setting), _) => Some(setting.policy),
+        (None, crate::system::SignUp::Deployments) => {
+            Some(crate::system::DeploymentSignUpPolicy::None)
+        }
+        (None, _) => None,
+    }
 }
 
 /// Whose deployment `id` is, by the owner's id: the operator confirms whom a
@@ -1584,8 +1606,8 @@ mod answer_tests {
                     from: Deployer::Org("o1".to_owned()),
                     at: crate::system::rfc3339(3),
                 }),
-                sign_up: d.sign_up(),
-                signed_up: 3,
+                sign_up: None,
+                signed_up: Some(3),
             };
             let before = json!({
                 "id": d.id,
@@ -1611,9 +1633,8 @@ mod answer_tests {
                     "from": Deployer::Org("o1".to_owned()),
                     "at": crate::system::rfc3339(3),
                 }),
-                // Added with sign-up through a deployment: a deployment from before shows
-                // the defaults.
-                "signUp": { "policy": "open", "perMinute": 10, "total": 10_000 },
+                // Added with sign-up through a deployment: a deployment from before has no
+                // setting, so `signUp` is left out.
                 "signedUp": 3,
             });
             same(&view, &before);
@@ -1666,7 +1687,7 @@ mod answer_tests {
                         version: o.version.clone(),
                     })
                     .collect(),
-                sign_up: d.sign_up().policy,
+                sign_up: None,
             };
             let name: Option<String> = None;
             same(
@@ -1679,7 +1700,6 @@ mod answer_tests {
                     "apps": d.apps.iter().map(|(app, o)| json!({
                         "app": app, "package": o.package, "version": o.version,
                     })).collect::<Vec<_>>(),
-                    "signUp": "open",
                 }),
             );
             // `POST /deployments`: the log's answer, then the host.

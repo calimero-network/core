@@ -3111,6 +3111,36 @@ async fn a_deployment_admits_only_the_sign_ups_its_setting_allows() {
         (mine["id"].as_str(), &mine["signedUp"]),
         (Some(d.as_str()), &json!(1))
     );
+    // An invite admits on its own: through a deployment past its total, or one that takes
+    // no one, a sign-up with a valid invite is taken and not counted against it.
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let _i = crate::sign_up::operator_invite(&ops, "sup_through_000000", 2).await;
+    let invited = |i: usize, name: &'static str| {
+        let client = c.client(i);
+        let d = d.clone();
+        async move {
+            let mut pk = SoftAuthenticator::new("localhost", harness::ORIGIN);
+            client
+                .sign_up_through(&mut pk, name, None, Some("sup_through_000000"), Some(&d))
+                .await
+                .map(|_| ())
+        }
+    };
+    invited(2, "dave").await.unwrap();
+    let _none = sign_up_setting(&alice, &mut alice_pk, &d, Policy::None, None).await;
+    invited(1, "frank").await.unwrap();
+    let listed = alice
+        .deployments()
+        .list(None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(
+        listed["items"][0]["signedUp"],
+        json!(1),
+        "invited: not counted"
+    );
     // A deployment the cluster does not have admits no one.
     let client = c.client(0);
     let mut pk = SoftAuthenticator::new("localhost", harness::ORIGIN);
@@ -3119,4 +3149,55 @@ async fn a_deployment_admits_only_the_sign_ups_its_setting_allows() {
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("SIGN_UP_REFUSED"), "{e}");
+}
+
+/// Under the cluster's `deployments` policy a deployment opts in: one whose managers never
+/// set its sign-up takes no one through it (`403 SIGN_UP_REFUSED`), and anyone reads its
+/// policy as `none`; once set `open`, it takes people.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn under_the_deployments_policy_an_unset_deployment_takes_no_one() {
+    use calimero_client::types::DeploymentSignUpPolicy as Policy;
+    let c = Cluster::start(3).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let alice_id = account_of(&alice).await;
+    let d = deploy(
+        &alice,
+        &mut alice_pk,
+        "labs",
+        json!({ "account": alice_id }),
+    )
+    .await;
+    let listed = alice
+        .deployments()
+        .list(None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert!(
+        listed["items"][0].get("signUp").is_none(),
+        "unset: {listed}"
+    );
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let _set = ops_signed(&ops, "ops/sign-up", json!({ "policy": "deployments" }))
+        .await
+        .unwrap();
+    let public = alice.deployments().get(&d).await.map(wire).unwrap();
+    assert_eq!(public["signUp"], "none", "{public}");
+    let through = |name: &'static str| {
+        let client = c.client(1);
+        let d = d.clone();
+        async move {
+            let mut pk = SoftAuthenticator::new("localhost", harness::ORIGIN);
+            client
+                .sign_up_through(&mut pk, name, None, None, Some(&d))
+                .await
+                .map(|_| ())
+        }
+    };
+    let e = through("carol").await.unwrap_err();
+    assert_eq!(e.code(), Some("SIGN_UP_REFUSED"), "{e}");
+    assert!(e.to_string().contains("has not opened sign-up"), "{e}");
+    let _open = sign_up_setting(&alice, &mut alice_pk, &d, Policy::Open, None).await;
+    through("carol").await.unwrap();
 }
