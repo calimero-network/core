@@ -115,6 +115,7 @@ fn genesis() -> &'static Rows {
                     zone: String::new(),
                     role: NodeRole::Replica,
                     pool: String::new(),
+                    slots: 0,
                 })
                 .collect(),
         };
