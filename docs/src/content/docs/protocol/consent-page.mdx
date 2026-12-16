@@ -352,17 +352,18 @@ the account's first passkey is made on the node's own origin.
 1. **Request.** The app's page asks `POST /account/requests { package,
    returnTo, holderKey, sealKey, mode: signUp | signIn, invite?, name? }`
    inside the sealed channel, with no session (the person has none yet).
-   `returnTo` must be one of the package's own frontend origins, judged as
-   [above](#where-the-app-may-be-sent-back) for a package-bound session, with
-   the manifest read from the package's newest release (no account
-   asks). A sign-up is judged by the cluster's sign-up policy (with `invite`)
+   `returnTo` must be an origin the cluster serves the package on (its
+   package or deployment host, a served custom domain) or one registered for
+   it: those alone may collect the session it hands off. An origin the
+   package's manifest merely names, which a consent page may return to, is
+   refused here (`400 RETURN_TO_NOT_ALLOWED`). A sign-up is judged by the cluster's sign-up policy (with `invite`)
    and this node's pace of sign-ups before any page exists. The request is
    held in this node's memory for ten minutes, at most 1,000 at once, and is
    used once; the node answers `{ requestId, url, expiresAt }`.
 2. **Page.** `GET /account/{id}`: static HTML compiled into the node, under the
    consent page's headers (hash-only CSP, `connect-src 'self'`,
    `frame-ancestors 'none'`, `no-store`). It shows which app sent the person
-   (its display name and publisher, from the newest release) and the
+   (its display name and publisher, from its newest release open to anyone) and the
    cluster's name; it reads `GET /account/{id}/model`.
 3. **Ceremony.** `POST /account/{id}/begin` and `/finish` run the passkey
    sign-up of `/auth/passkey/register/*` (its `412` confirmation asked on the
@@ -386,8 +387,8 @@ the account's first passkey is made on the node's own origin.
 
 Why the handoff is safe:
 
-- Only the app's own page receives the answer: `returnTo` is one of its
-  origins, and the box opens only with the private half of `sealKey`, which
+- Only the app's own page receives the answer: `returnTo` is an origin the
+  cluster serves it on or registered for it, and the box opens only with the private half of `sealKey`, which
   never leaves that page.
 - A refresh token copied out of it does not refresh: it is bound to the
   app's holder key, as every browser session is.
@@ -726,7 +727,7 @@ Code: `account_page.rs` and `account_page/`; the ceremonies in `api/auth.rs`
 (`proof::check_holder_key`; the seal key with a trial ECDH), `returnTo`
 (`consent_page::package_return_to`) and, for a sign-up, `api::refuse_sign_up`; the request
 (`AccountRequests`, `ACCOUNT_REQUEST_TTL`, `MAX_ACCOUNT_REQUESTS`) keeps the binding
-(`api::AppOrigin` of `returnTo`'s origin when it is the package's, else the package alone), the
+(`api::AppOrigin` of `returnTo`'s origin), the
 holder and seal keys and the challenge its page began last. `account_page::layer` serves
 `/account/{id}`, `/model`, `/begin`, `/finish` and `/cancel` in the clear beside
 `consent_page::layer`, with its headers (`consent_page::guarded`) and origin check

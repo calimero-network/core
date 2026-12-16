@@ -11,8 +11,8 @@
 //! on the node's own origin, under the cluster's rp-id, so the passkey is held to no site.
 //!
 //! 1. **Request.** The app asks `POST /account/requests { package, returnTo, holderKey,
-//!    sealKey, mode, invite?, name? }` (no session). `returnTo` must be one of the package's
-//!    own frontend origins (`consent_page::package_return_to`); a sign-up is judged
+//!    sealKey, mode, invite?, name? }` (no session). `returnTo` must be an origin the cluster
+//!    serves the package on or registered for it (`consent_page::package_return_to`); a sign-up is judged
 //!    by the sign-up policy and this node's pace of sign-ups first. The request is held in this
 //!    node's memory for [`ACCOUNT_REQUEST_TTL`] and answered `{ requestId, url, expiresAt }`.
 //! 2. **Page.** `GET /account/{id}` on this node's own origin: static, compiled into the node,
@@ -258,7 +258,7 @@ fn finishing() -> ApiError {
 
 /// `POST /account/requests`: hold an account request and answer where its page is. No session:
 /// the person has none yet. Judged up front: the package and `returnTo` (one of its own
-/// frontend origins, so only the app's own page receives the answer), the keys' shapes, and
+/// origins the cluster serves or registered, so only the app's own page receives the answer), the keys' shapes, and
 /// for a sign-up the cluster's sign-up policy and this node's pace of sign-ups.
 pub async fn create(
     State(node): State<Arc<Node>>,
@@ -302,23 +302,12 @@ pub async fn create(
             return Err(ApiError::not_found("no such package"));
         }
     }
-    let return_to =
+    // A registered origin binds the session to it as well (`SessionClaims::origin`).
+    let (return_to, from) =
         crate::consent_page::package_return_to(&node, &body.package, &body.return_to).await?;
     if body.mode == Mode::SignUp {
         crate::api::refuse_sign_up(&node, body.invite.as_deref()).await?;
     }
-    // A registered origin binds the session to it as well (`SessionClaims::origin`); any
-    // other of the package's origins binds it to the package alone.
-    let origin = return_to.origin().ascii_serialization();
-    let from = crate::api::app_origin(&node, &origin)
-        .filter(|a| a.package == body.package)
-        .unwrap_or_else(|| AppOrigin {
-            package: body.package.clone(),
-            origin,
-            rp_id: None,
-            registration: String::new(),
-            site: String::new(),
-        });
     let (app_name, publisher) =
         crate::consent_page::package_names(&node, None, &body.package).await;
     let now = now_secs();

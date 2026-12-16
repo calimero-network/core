@@ -176,8 +176,18 @@ async fn publish(
 ) {
     let (alice, alice_pk) = signed_up_or_invited(&c).await;
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[41; 32]);
-    let (v1, _) = release("1.0.0", &kv_wasm(), &publisher, &Declares::default());
-    let _ = alice.packages().upload(v1, None).await.unwrap();
+    // In the operator's catalog, so anyone reads its name; its manifest names a frontend
+    // the cluster neither serves nor registered.
+    let (v1, _) = release(
+        "1.0.0",
+        &kv_wasm(),
+        &publisher,
+        &Declares {
+            frontend: Some(NAMED_FRONTEND),
+            ..Declares::default()
+        },
+    );
+    crate::package_origins::into_catalog(&c, v1).await;
     let port = url::Url::parse(&c.urls[1]).unwrap().port().unwrap();
     let app_origin = format!(
         "http://{}.localhost:{port}",
@@ -186,6 +196,10 @@ async fn publish(
     let back = format!("{app_origin}/1.0.0/");
     (c, alice, alice_pk, app_origin, back)
 }
+
+/// A frontend origin the release's manifest names, which the cluster neither serves nor
+/// registered.
+const NAMED_FRONTEND: &str = "https://notes.example";
 
 /// Alice, signed up on the console with an operator's invite (so a closed cluster takes her).
 async fn signed_up_or_invited(c: &Cluster) -> (calimero_client::Client, SoftAuthenticator) {
@@ -228,8 +242,9 @@ fn session_of(opened: &Value) -> Session {
 /// An app's user signs up on the node's account page, under the cluster's rp-id with no
 /// origin: the app opens the sealed answer with its seal key (and no other key opens it),
 /// uses the package-bound session, refreshes it only with its holder key, and the request is
-/// used once. That passkey then approves a new organization and an install from a deployment
-/// into a new organization on the consent page, and signs in through the account page again.
+/// used once. The person comes from a deployment's host; from there that passkey then approves
+/// a new organization and an install from the deployment into a new organization on the
+/// consent page, and signs in through the account page again, from the package's host.
 /// A passkey made on the app's own page is refused on the consent page, `403
 /// ASSERTION_REFUSED`, with what to do, and on the account page.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -257,9 +272,16 @@ async fn a_passkey_made_on_the_account_page_approves_on_the_consent_page() {
         .offer(&d, "notes", PACKAGE, "1.0.0", Some(&mut alice_pk))
         .await
         .unwrap();
+    // The person arrives from the deployment's own host.
+    let port = url::Url::parse(&c.urls[1]).unwrap().port().unwrap();
+    let dep_origin = format!(
+        "http://{}.localhost:{port}",
+        calimero_node::app_host::deployment_label(&d)
+    );
+    let dep_back = format!("{dep_origin}/");
 
     let mut keys = HandoffKeys::new();
-    let made = request(&c, &keys, &back, "signUp", json!({ "name": "carol" }))
+    let made = request(&c, &keys, &dep_back, "signUp", json!({ "name": "carol" }))
         .await
         .unwrap();
     let id = made["requestId"].as_str().unwrap().to_owned();
@@ -275,7 +297,7 @@ async fn a_passkey_made_on_the_account_page_approves_on_the_consent_page() {
     assert_eq!(model["app"]["package"], PACKAGE, "{model}");
     assert_eq!(model["app"]["name"], "Notes", "{model}");
     assert_eq!(model["app"]["publisher"], "Example", "{model}");
-    assert_eq!(model["app"]["returnOrigin"], app_origin, "{model}");
+    assert_eq!(model["app"]["returnOrigin"], dep_origin, "{model}");
     assert_eq!(model["name"], "carol", "{model}");
 
     let page_origin = origin(&url);
@@ -284,7 +306,7 @@ async fn a_passkey_made_on_the_account_page_approves_on_the_consent_page() {
     assert_eq!(code, 200, "{done}");
     let redirect = done["redirect"].as_str().unwrap();
     assert!(
-        redirect.starts_with(&format!("{back}#state={id}&box=")),
+        redirect.starts_with(&format!("{dep_back}#state={id}&box=")),
         "{redirect}"
     );
 
@@ -353,7 +375,7 @@ async fn a_passkey_made_on_the_account_page_approves_on_the_consent_page() {
     let (_model, args, result) = approved(
         &c,
         &in_app,
-        &back,
+        &dep_back,
         "createOrg",
         json!({ "name": "carol org" }),
         &mut carol_page,
@@ -365,7 +387,7 @@ async fn a_passkey_made_on_the_account_page_approves_on_the_consent_page() {
     let (_model, args, result) = approved(
         &c,
         &in_app,
-        &back,
+        &dep_back,
         "install",
         json!({ "package": PACKAGE, "deployment": d, "name": "notes", "newOrg": { "name": "Carol's" } }),
         &mut carol_page,
@@ -431,6 +453,8 @@ async fn an_account_request_is_held_to_the_packages_own_origins() {
     let code = |e: calimero_client::Error| e.code().map(str::to_owned).unwrap_or_default();
     for bad in [
         "https://evil.example/".to_owned(),
+        // Named by the manifest, but neither served nor registered: no session goes there.
+        format!("{NAMED_FRONTEND}/"),
         // The cluster's own origin is not the app's.
         format!("{ORIGIN}/"),
         // Another package's host.

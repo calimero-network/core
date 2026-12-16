@@ -1166,7 +1166,7 @@ async fn allowed_return_to(
             .origins
             .iter()
             .any(|o| o.trim_end_matches('/') == origin),
-        Some(p) => package_answers_at(node, Some(account), p, &origin).await?,
+        Some(p) => package_answers_at(node, account, p, &origin).await?,
     };
     if allowed {
         Ok(u)
@@ -1178,23 +1178,30 @@ async fn allowed_return_to(
     }
 }
 
-/// `raw`, if it is one of `package`'s own frontend origins: a host the cluster serves it on
-/// (its package or deployment host, a custom domain), an origin registered for it, or one
-/// its newest release's signed manifest names. For a request no session made (the account
-/// page's), so no account's reading narrows the releases.
+/// `raw`, if it is an origin the cluster serves `package` on (its package or deployment host,
+/// a served custom domain) or one registered for it: the only pages that may collect a session
+/// the account page hands off. An origin a manifest merely names is not one: the cluster
+/// neither serves nor registered it. For a request no session made (the account page's).
+/// Answers the URL and the origin as a ceremony there would name it.
 pub(crate) async fn package_return_to(
     node: &Node,
     package: &str,
     raw: &str,
-) -> Result<Url, ApiError> {
+) -> Result<(Url, crate::api::AppOrigin), ApiError> {
     let u = return_to_url(raw)?;
-    if package_answers_at(node, None, package, &origin_of(&u)).await? {
-        Ok(u)
-    } else {
-        Err(return_to_refused(
-            "must be the app's own frontend origin (served, registered, or one its signed manifest names)",
-        ))
-    }
+    let origin = origin_of(&u);
+    let ours = |node: &Node| crate::api::app_origin(node, &origin).filter(|a| a.package == package);
+    let found = match ours(node) {
+        Some(a) => Some(a),
+        None => {
+            // Installed or registered through another node a moment ago, perhaps.
+            let _caught_up = node.sys_fresh().await;
+            ours(node)
+        }
+    };
+    found.map(|a| (u, a)).ok_or_else(|| {
+        return_to_refused("must be an origin the cluster serves the app on or registered for it")
+    })
 }
 
 fn return_to_refused(why: &str) -> ApiError {
@@ -1221,10 +1228,10 @@ fn return_to_url(raw: &str) -> Result<Url, ApiError> {
 }
 
 /// Whether `origin` is one of `package`'s frontend origins: served or registered for it, or
-/// named by the newest release of it `reader` reads (none: its newest release).
+/// named by the newest release of it `reader` reads.
 async fn package_answers_at(
     node: &Node,
-    reader: Option<&str>,
+    reader: &str,
     package: &str,
     origin: &str,
 ) -> Result<bool, ApiError> {
@@ -1236,14 +1243,13 @@ async fn package_answers_at(
     )
 }
 
-/// The frontend origins the newest release of `package` that `reader` reads signs for
-/// (none: its newest release).
+/// The frontend origins the newest release of `package` that `reader` reads signs for.
 async fn manifest_origins(
     node: &Node,
-    reader: Option<&str>,
+    reader: &str,
     package: &str,
 ) -> Result<BTreeSet<String>, ApiError> {
-    let Some(latest) = newest_for(node, reader, package) else {
+    let Some(latest) = newest_for(node, Some(reader), package) else {
         return Ok(BTreeSet::new());
     };
     let facts = release_facts(node, package, &latest).await?;
@@ -1260,7 +1266,8 @@ async fn manifest_origins(
 }
 
 /// The newest release of `package` that `reader` reads; with no reader (a request no session
-/// made, for a package its `returnTo` proves), the newest one.
+/// made), the newest one open to anyone (public, or the operator's), as a sign-up's passkey
+/// is named.
 fn newest_for(node: &Node, reader: Option<&str>, package: &str) -> Option<PackageVersion> {
     node.sys(|s| match reader {
         Some(account) => s.newest_read(package, account, false).cloned(),
@@ -1268,7 +1275,10 @@ fn newest_for(node: &Node, reader: Option<&str>, package: &str) -> Option<Packag
             .packages
             .records
             .get(package)?
-            .latest_where(|_| true)
+            .latest_where(|v| {
+                v.installed_by_any(crate::system::OPERATOR)
+                    || v.visibility != Some(crate::system::Visibility::Private)
+            })
             .cloned(),
     })
 }
@@ -1584,7 +1594,7 @@ pub fn confirmation_code(request_id: &str) -> String {
 }
 
 /// A package's display name and author, from the signed manifest of its newest release
-/// `reader` reads (none: its newest one); `None` for what it does not name, cannot be
+/// `reader` reads (none: its newest one open to anyone); `None` for what it does not name, cannot be
 /// read now, or with none.
 pub(crate) async fn package_names(
     node: &Node,
