@@ -650,8 +650,8 @@ The operator caps the instances made from a deployment
 at once, and `perMinute` those made in one minute. The apps a unit creates with an
 instance are not counted, so a unit is one instance: each is marked as a member by
 the node that creates it (`metadata.unit`, which `POST /apps` refuses from a caller
-for an instance from a deployment), so a member whose instance was never made is not
-counted either. A bound left out is none, and a deployment with no cap (the default)
+for an instance from a deployment, and `SetAppMetadata` refuses to add or change on
+one), so a member whose instance was never made is not counted either. A bound left out is none, and a deployment with no cap (the default)
 is bounded by nothing but the quotas, so a cluster that sets none behaves as before.
 Lowering a cap removes nothing: the instances that exist stay, and only new ones are
 refused. `GET /ops/deployments/{id}/instance-cap` answers the cap, the instances that
@@ -678,7 +678,9 @@ clock ahead of another's) counts against the command's minute too. A place goes 
 the mirror holds its instance, which then counts itself. An install that fails after
 reserving its place, or whose request is dropped, before its instance is logged gives the
 place back (`ReleaseInstance { deployment, app }`), so a refused install does not hold the
-deployment full. A place never given back (its node stopped first) counts for
+deployment full. An install whose instance's entry may yet be logged (the write timed
+out or found no leader) keeps its place until root holds the instance or the place
+expires. A place never given back (its node stopped first) counts for
 `INSTANCE_RESERVATION_SECS` (ten minutes) past its own time, judged by the time a
 later reservation carries, and then goes. The guarantee is that the instances made from a
 deployment, with the installs underway, never pass its cap.

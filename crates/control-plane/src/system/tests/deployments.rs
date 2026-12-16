@@ -3819,3 +3819,38 @@ fn state_from_before_instance_caps_reads_and_writes_as_before() {
     let restored: SystemState = serde_json::from_value(held.clone()).unwrap();
     assert_eq!(serde_json::to_value(&restored).unwrap(), held);
 }
+
+/// An instance from a deployment does not leave its cap by its metadata: `unit` (which marks
+/// the apps a release creates, uncounted) is the node's, so its owner neither adds nor changes
+/// it, and its other metadata it sets as before. Before the version that brings caps, as then.
+#[test]
+fn an_owner_does_not_mark_an_instance_out_of_its_cap() {
+    use super::super::INSTANCES_FULL;
+    const T: u64 = 6_000;
+    let set = |metadata: Value| SystemCmd::SetAppMetadata {
+        app_id: "i1".into(),
+        metadata,
+        actor: "bob".into(),
+        org: None,
+    };
+    let mut m = offering();
+    let _ok = m.run_unproven(instance_at("i1", "a", T)).unwrap();
+    // Below the version that brings caps, metadata is as free as it was.
+    let _ok = m
+        .run_unproven(set(json!({ "unit": { "of": "x", "as": "y" } })))
+        .unwrap();
+    let _ok = m.run_unproven(set(json!({}))).unwrap();
+
+    *m.state.cluster_version = Some("1.0.2".into());
+    let _ok = m.run_unproven(instance_cap("a", Some(1), None)).unwrap();
+    assert!(m
+        .run_unproven(set(json!({ "unit": { "of": "x", "as": "y" } })))
+        .is_err());
+    assert_eq!(m.state.instances_from("a", T), 1);
+    assert_eq!(
+        m.run_unproven(reserve("i2", "a", T)).unwrap_err(),
+        INSTANCES_FULL
+    );
+    let _ok = m.run_unproven(set(json!({ "title": "mine" }))).unwrap();
+    assert_eq!(m.state.apps.records["i1"].metadata["title"], "mine");
+}

@@ -271,6 +271,11 @@ const ATTACH_SAME_ORG: Rejection = Rejection::new(
 /// A new attachment past [`MAX_ATTACHED`].
 const TOO_MANY_ATTACHED: Rejection =
     Rejection::new(RejectionKind::Rejected, "too many attached apps");
+/// An instance's metadata would gain or change `unit`, which only the node sets.
+const UNIT_IS_THE_NODES: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "`unit` in metadata is the node's: it marks the apps a release creates",
+);
 /// A metadata change by someone neither the app's owner nor an admin of its organization.
 const ONLY_OWNER_OR_ADMIN_SETS_METADATA: Rejection = Rejection::new(
     RejectionKind::Rejected,
@@ -2029,6 +2034,16 @@ fn check_app_metadata(
     }
     if !manages {
         return Err(ONLY_OWNER_OR_ADMIN_SETS_METADATA);
+    }
+    // `unit` marks the apps a release creates, which a deployment's cap does not count: the
+    // node's alone (`POST /apps` takes it from no caller), so no one adds or changes it on an
+    // instance from a deployment ([`SystemState::instances_from`]).
+    if app.deployment.is_some()
+        && metadata.get("unit").is_some()
+        && metadata.get("unit") != app.metadata.get("unit")
+        && state.cluster_brings(super::cluster_version::Feature::InstanceCaps)
+    {
+        return Err(UNIT_IS_THE_NODES);
     }
     Ok(())
 }

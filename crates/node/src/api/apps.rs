@@ -794,6 +794,12 @@ async fn create_instance(
     // against the organization this read sees
     // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     let baked_org = node.org_of(&org).map(Box::new);
+    // From the moment the instance is proposed its place stays held, through a dropped
+    // request too: an entry the log may yet take would otherwise make an instance past the
+    // cap while its place is free.
+    if let Some(held) = &mut held {
+        held.made = true;
+    }
     let out = node
         .sys_write(&SystemCmd::CreateApp {
             app: Box::new(crate::types::AppRecord {
@@ -827,11 +833,13 @@ async fn create_instance(
             org: baked_org,
             unit_offer: body.unit_offer,
         })
-        .await?;
-    // The instance counts itself from here on: its place is not given back.
-    if let Some(held) = &mut held {
-        held.made = true;
+        .await;
+    // Given back only for an install refused outright; one whose entry may yet be logged
+    // (unavailable, timed out) keeps its place until root holds the instance or it expires.
+    if let (Err(e), Some(held)) = (&out, &mut held) {
+        held.made = !refused_outright(e);
     }
+    let out = out?;
     // Wait for the app's first entry (init) to commit somewhere; a compute-only app's is empty,
     // but its group takes no run before it.
     let deadline = tokio::time::Instant::now() + node.app_start_wait();
@@ -857,6 +865,12 @@ async fn create_instance(
         compute: has_compute,
         links: links_answer,
     }))
+}
+
+/// Whether a write answered `e` was judged and refused, so nothing of it is logged: a
+/// client's error, never one that leaves its outcome open (a server's, a timeout).
+fn refused_outright(e: &ApiError) -> bool {
+    (400..500).contains(&e.status) && e.status != 408
 }
 
 /// The place an install holds under its deployment's cap (`ReserveInstance`), given back
@@ -3103,4 +3117,31 @@ pub(super) struct LinkRow {
     app: Option<String>,
     version: Option<String>,
     in_range: Option<bool>,
+}
+
+#[cfg(test)]
+mod held_place_tests {
+    use super::*;
+
+    /// A refused install gives its place back; one whose entry may yet be logged keeps it.
+    #[test]
+    fn only_an_install_refused_outright_gives_its_place_back() {
+        assert!(refused_outright(&ApiError::conflict("app exists")));
+        assert!(refused_outright(&ApiError::bad_request(
+            "BAD_REQUEST",
+            "no"
+        )));
+        assert!(!refused_outright(&ApiError::unavailable("no leader")));
+        assert!(!refused_outright(&ApiError::internal("lost")));
+        assert!(!refused_outright(&ApiError::new(
+            504,
+            "TIMEOUT",
+            "timed out"
+        )));
+        assert!(!refused_outright(&ApiError::new(
+            408,
+            "TIMEOUT",
+            "timed out"
+        )));
+    }
 }
