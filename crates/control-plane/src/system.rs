@@ -2602,7 +2602,44 @@ impl SystemState {
     /// its customers' own limits ([`Self::own_quotas`]).
     #[must_use]
     pub fn payer_quotas(&self, payer: &str) -> (u32, u64, u64) {
-        self.quotas_in(&self.developer_pools(), payer)
+        self.quotas_with(self.developer_pool(payer).as_ref(), payer)
+    }
+
+    /// [`Self::developer_pools`] for one payer alone: `None` for a payer that is no developer
+    /// with an instance. Only a payer that owns a deployment reads the apps, so the other
+    /// payers' quotas (a file write's, a run's) cost no pass over every app.
+    fn developer_pool(&self, payer: &str) -> Option<BTreeSet<String>> {
+        if !self.cluster_brings(cluster_version::Feature::DeploymentQuotaPayer) {
+            return None;
+        }
+        let owned: BTreeSet<&str> = self
+            .deployments
+            .records
+            .values()
+            .filter(|d| crate::usage::deployer_payer(&d.owner) == payer)
+            .map(|d| d.id.as_str())
+            .collect();
+        if owned.is_empty() {
+            return None;
+        }
+        let mut members = BTreeSet::new();
+        let mut direct = false;
+        for app in self.apps.records.values() {
+            match app.deployment.as_deref() {
+                Some(d) if owned.contains(d) => {
+                    let _new = members.insert(crate::usage::app_org(app));
+                }
+                None => direct = direct || crate::usage::app_org(app) == payer,
+                Some(_) => {}
+            }
+        }
+        if members.is_empty() {
+            return None;
+        }
+        if direct {
+            let _new = members.insert(payer.to_owned());
+        }
+        Some(members)
     }
 
     /// [`Self::payer_quotas`] with the developers' pools read once ([`Self::developer_pools`]),
@@ -2610,7 +2647,12 @@ impl SystemState {
     /// where it has one, else the sum of its pool's members' own limits, so each new customer
     /// adds its share and one that leaves takes it back; any other payer's is its own.
     fn quotas_in(&self, pools: &DeveloperPools, payer: &str) -> (u32, u64, u64) {
-        let Some(members) = pools.get(payer) else {
+        self.quotas_with(pools.get(payer), payer)
+    }
+
+    /// [`Self::quotas_in`] given `payer`'s pool members (`None`: it is no developer).
+    fn quotas_with(&self, members: Option<&BTreeSet<String>>, payer: &str) -> (u32, u64, u64) {
+        let Some(members) = members else {
             return self.own_quotas(payer);
         };
         let (runs, fuel, bytes) = self.sum_of_limits(members);
@@ -2826,7 +2868,9 @@ impl SystemState {
     /// The most fuel one run of `app` may ask: the least of its payer's and its customer's.
     #[must_use]
     pub fn fuel_cap(&self, app: &AppRecord) -> u64 {
-        self.fuel_cap_in(&self.developer_pools(), app)
+        let payer = self.payer_quotas(&self.quota_payer(app)).1;
+        self.customer_of(app)
+            .map_or(payer, |c| payer.min(self.own_quotas(&c).1))
     }
 
     /// [`Self::fuel_cap`] with the developers' pools read once.

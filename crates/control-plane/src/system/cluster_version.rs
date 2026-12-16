@@ -806,6 +806,15 @@ mod tests {
             (1, 5, 10),
             "a customer's own are kept"
         );
+        // One payer's pool, read alone, is what the pass over every payer reads.
+        let pools = m.state.developer_pools();
+        for payer in ["dev", "solo", "c1", "c2", "nobody"] {
+            assert_eq!(
+                m.state.payer_quotas(payer),
+                m.state.quotas_in(&pools, payer),
+                "{payer}"
+            );
+        }
     }
 
     /// A machine on 1.0.0 whose payers may hold 4 runs, 1000 fuel and 100 file bytes each, with
