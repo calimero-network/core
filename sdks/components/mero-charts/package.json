@@ -49,5 +49,5 @@
   "peerDependencies": {
     "react": ">=18 <20"
   },
-  "license": "MIT"
+  "license": "Apache-2.0"
 }

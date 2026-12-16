@@ -3,7 +3,7 @@ version = "0.0.0" # managed by cargo-workspaces; see RELEASING.md
 authors = ["Calimero Limited <info@calimero.network>"]
 edition = "2021"
 repository = "https://github.com/calimero-network/core"
-license = "MIT OR Apache-2.0"
+license = "Apache-2.0"
 description = "Core Calimero infrastructure and tools"
 
 # Update workspace metadata (see RELEASING.md, "How a release is cut", for versioning and release)

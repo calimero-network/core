@@ -190,4 +190,6 @@ Docs: <https://calimero-network.github.io/core/clients/mero-kotlin/> (part of co
 
 ## License
 
-MIT © Calimero Network. Ports the MIT-licensed `mero-js`.
+Licensed under the Apache License, Version 2.0 ([LICENSE](LICENSE)).
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be licensed as above, without any additional terms or conditions.
