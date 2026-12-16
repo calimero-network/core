@@ -184,7 +184,7 @@ const NO_RESTORE_UNDER_WAY: Rejection = Rejection::new(
 /// An access change by someone who may not change the app's access.
 const ONLY_MANAGERS_SET_ACCESS: Rejection = Rejection::new(
     RejectionKind::Rejected,
-    "only the app's owner, an organization admin, or whoever manages its team's apps (MANAGE_APPLICATION) may change its access",
+    "only the app's owner, an organization admin, or whoever manages its team's apps (MANAGE_PACKAGE) may change its access",
 );
 /// An access change that would add or drop a public link.
 const LINKS_KEEP_THEIR_CONSENT: Rejection = Rejection::new(
@@ -1548,13 +1548,7 @@ fn transfer_app(
     }
     state.forget_app_origins(&app_id);
     state.forget_operator_grants(&Grantee::App(app_id.clone()));
-    let payer = state.apps.records.get(&app_id).map(crate::usage::payer);
-    if let (Some(payer), Some(runs)) = (payer, state.compute.runs.get_mut(&app_id)) {
-        for slot in runs.values_mut() {
-            slot.payer.clone_from(&payer);
-        }
-        state.grant_runs();
-    }
+    state.repay_slots(&app_id);
     Ok(Value::Null)
 }
 
@@ -2383,12 +2377,24 @@ impl SystemState {
             }
         }
 
-        // The target pays from here on: its quotas (its own override where it
-        // has one) hold what the app holds.
-        let (max_runs, max_fuel, max_bytes) = self.payer_quotas(to_org);
+        // The target pays from here on: its quotas (its own override where it has one)
+        // hold what the app holds, in each scope it enters: a new payer's pool, a new
+        // customer's share of a developer's pool.
+        let moved = AppRecord {
+            org: to_org.to_owned(),
+            ..app.clone()
+        };
         let held = self.apps.app_file_bytes.get(app_id).copied().unwrap_or(0);
-        if self.file_bytes(to_org).saturating_add(held) > max_bytes {
-            return Err(Rejection::quota("file bytes"));
+        let (from_payer, to_payer) = (self.quota_payer(app), self.quota_payer(&moved));
+        let mut scopes = Vec::new();
+        if from_payer != to_payer {
+            scopes.push((to_payer.clone(), self.payer_quotas(&to_payer)));
+        }
+        if let Some(customer) = self.customer_of(&moved) {
+            if self.customer_of(app).as_deref() != Some(customer.as_str()) {
+                let key = crate::usage::share_key(&to_payer, &customer);
+                scopes.push((key, self.payer_quotas(&customer)));
+            }
         }
         let granted = |slots: &mut dyn Iterator<Item = &RunSlot>| {
             slots
@@ -2402,19 +2408,22 @@ impl SystemState {
             .runs
             .get(app_id)
             .map_or((0, 0), |r| granted(&mut r.values()));
-        let (target_runs, target_fuel) = granted(
-            &mut self
-                .compute
-                .runs
-                .values()
-                .flat_map(BTreeMap::values)
-                .filter(|slot| slot.payer == to_org),
-        );
-        if runs > 0
-            && (target_runs.saturating_add(runs) > max_runs
-                || target_fuel.saturating_add(fuel) > max_fuel)
-        {
-            return Err(Rejection::quota("compute runs"));
+        for (key, (max_runs, max_fuel, max_bytes)) in scopes {
+            if self.file_bytes(&key).saturating_add(held) > max_bytes {
+                return Err(Rejection::quota("file bytes"));
+            }
+            let (target_runs, target_fuel) = granted(
+                &mut self
+                    .slots()
+                    .filter(|(id, slot)| self.slot_keys(id, slot).contains(&key))
+                    .map(|(_, slot)| slot),
+            );
+            if runs > 0
+                && (target_runs.saturating_add(runs) > max_runs
+                    || target_fuel.saturating_add(fuel) > max_fuel)
+            {
+                return Err(Rejection::quota("compute runs"));
+            }
         }
 
         // The team whose invites lose their reason once the app leaves it.
@@ -2546,12 +2555,7 @@ impl SystemState {
             let _approval = o.pending_upgrades.remove(app_id);
         }
         self.set_app_file_bytes(app_id, held);
-        if let Some(slots) = self.compute.runs.get_mut(app_id) {
-            for slot in slots.values_mut() {
-                to_org.clone_into(&mut slot.payer);
-            }
-            self.grant_runs();
-        }
+        self.repay_slots(app_id);
         let mut revoked = 0usize;
         if let Some(team) = leaves_team.as_deref() {
             let from = from.as_str();

@@ -320,6 +320,9 @@ pub struct Config {
     /// The domain app frontends are served under (`--apps-domain`): a
     /// package's at `{label}.{apps_domain}` (`app_host`). `None`: not served.
     pub apps_domain: Option<String>,
+    /// Where a registered origin's TXT proof is looked up (`None`: none is asked for, as on a
+    /// development node).
+    pub origin_dns: Option<crate::origin_proof::OriginDns>,
     /// The independent attestation verifier's base URL
     /// (`--attestation-verifier-url`, checked by `consent_page::verifier_base`):
     /// the consent page links there to check this node's TDX attestation and

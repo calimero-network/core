@@ -13,10 +13,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UpgradeAuthority {
-    /// Each instance's owner, or an organization's `MANAGE_APPLICATION` holders there.
+    /// Each instance's owner, or an organization's `MANAGE_PACKAGE` holders there.
     #[default]
     Owner,
-    /// The organization the signing key is bound to: its `MANAGE_APPLICATION` holders upgrade
+    /// The organization the signing key is bound to: its `MANAGE_PACKAGE` holders upgrade
     /// every instance. Until it binds the key (`BindPublisher`), nobody upgrades them.
     Publisher,
 }

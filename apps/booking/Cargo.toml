@@ -13,7 +13,7 @@ package = "com.calimero.example.booking"
 
 # The owner attaches a calendar they already run (`PUT /apps/{booking}/links/calendar`).
 # `methods` is what booking calls there as the person it serves, once they grant it
-# (the consent page's `delegate`); without the grant it calls as itself.
+# (the consent page's `delegate`); without the grant the node refuses the call.
 [package.metadata.calimero.uses]
 calendar = { package = "com.calimero.example.calendar", range = "^0.1", mode = "attach", methods = ["addEvent", "myEvents"] }
 

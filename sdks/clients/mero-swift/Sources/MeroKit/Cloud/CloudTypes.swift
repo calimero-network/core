@@ -587,7 +587,7 @@ public struct OrgCapabilities: OptionSet, Sendable, Hashable {
     public static let inviteMembers = OrgCapabilities(rawValue: 1 << 1)
     public static let joinOpenTeams = OrgCapabilities(rawValue: 1 << 2)
     public static let manageMembers = OrgCapabilities(rawValue: 1 << 3)
-    public static let manageApplication = OrgCapabilities(rawValue: 1 << 4)
+    public static let managePackage = OrgCapabilities(rawValue: 1 << 4)
     public static let createTeam = OrgCapabilities(rawValue: 1 << 5)
     public static let deleteTeam = OrgCapabilities(rawValue: 1 << 6)
     public static let manageVisibility = OrgCapabilities(rawValue: 1 << 7)

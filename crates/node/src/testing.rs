@@ -836,6 +836,11 @@ pub(crate) fn unplaced(cluster: &str, id: u64) -> bool {
         .is_ok_and(|u| u.iter().any(|(c, ids)| c == cluster && ids.contains(&id)))
 }
 
+/// The organizations the node's updates page lists for `account`, as it reads them now.
+pub async fn updates_page_orgs(node: &crate::node::Node, account: &str) -> Vec<String> {
+    crate::consent_page::updates_page_orgs(node, account).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

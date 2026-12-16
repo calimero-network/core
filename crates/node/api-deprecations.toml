@@ -3,8 +3,8 @@
 #
 # `scripts/check-api-compat.py` (ci-checks' `Compatibility` job) compares the routes and JSON
 # field names of a change with the base it merges into, and fails one that removes either
-# unless an entry here allows it. Entries are read from both sides, so the change that removes
-# a route may drop its entry.
+# unless an entry here allows it. A [[deprecated]] entry counts only as the base has it, so one
+# written or edited in the same change allows nothing; [[cutover]] entries are read from both sides.
 #
 # [[deprecated]]: a route or field still served, with the RFC 9745 `Deprecation` header on a
 # route's answers (`build.rs` reads the routes for `api::deprecation`).
@@ -12,7 +12,8 @@
 #   since        = "1.0.0-rc.16"          # the first release that deprecates it
 #   date         = 2026-11-12             # the day the deprecation merged (the header's date)
 #   remove_after = "1.0.0-rc.19"          # the first release that may ship without it,
-#                                         # at least 3 releases after `since`
+#                                         # at least 3 releases after `since`, and not
+#                                         # removed before `date` + 90 days
 #   replacement  = "POST /auth/new"       # what to use instead, or "nothing"
 #
 # [[cutover]]: removed at once, which breaks earlier clients, apps or nodes; also marked
@@ -21,6 +22,8 @@
 #   route = "...", field = "...", wit = "0.6.0" or abi = 2   # what it removes
 #   pr    = 4999                                              # the PR that removes it
 #   why   = "..."                                             # what breaks, and for whom
+#   since = "2.0.0-rc.1"   # the release that ships it; once compat.yaml has a baseline an entry
+#                          # allows a removal only when this is after the baseline
 
 # 1.0.0 is a hard cutover from the release candidates: every route and field they deprecated is
 # removed, and the WIT starts again at 1.0.0. The entries for what the candidates removed are
@@ -45,6 +48,11 @@ why = "a job node keeps no run log; deprecated since 1.0.0-rc.36, past its remov
 wit = "1.0.0"
 pr = 5896
 why = "the calimero:app WIT starts again at 1.0.0 with core 1.0.0: a component built on any 0.y.z world is refused at install and rebuilt with the 1.0 SDK"
+
+[[cutover]]
+wit = "1.1.0"
+pr = 6095
+why = "rebuild.put, delete and add answer result<_, limit-exceeded>; components built on calimero:app 1.0.z still install, except one importing rebuild"
 
 [[cutover]]
 route = "GET /auth/backup-key"

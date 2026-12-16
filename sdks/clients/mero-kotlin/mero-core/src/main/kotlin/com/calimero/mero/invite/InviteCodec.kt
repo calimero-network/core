@@ -8,7 +8,7 @@ import java.util.zip.Inflater
  * Turning a signed invitation into something a person can send, and back.
  *
  * [com.calimero.mero.admin.AdminApi] already mints invitations
- * (`createNamespaceInvitation`) and redeems them (`joinNamespace`). What was
+ * (`createOrgInvite`) and redeems them (`joinOrganization`). What was
  * missing is the bit in between: the wire format the rest of the fleet shares,
  * so an invitation created on a phone can be redeemed by the desktop or the web
  * build, and vice versa.

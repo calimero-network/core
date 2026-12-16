@@ -60,8 +60,8 @@ DeleteApp { app_id, actor }
 UpgradeApp { app_id, bundle, by_operator, actor, at, consent, … }
   → refused unless governance gives app upgrades to whoever this is, and
     (an `owner` package) actor is the app's owner, or, for an org app, holds
-    MANAGE_APPLICATION on its team or org-wide (owner, admin, lead, granted),
-    or (a `publisher` package) holds MANAGE_APPLICATION in the publisher org;
+    MANAGE_PACKAGE on its team or org-wide (owner, admin, lead, granted),
+    or (a `publisher` package) holds MANAGE_PACKAGE in the publisher org;
     and refused past a release deadline its approver has not met (at `at`)
 SetReleaseApproval { scope, version, actor, … }
   → refused unless actor holds APPROVE_RELEASES in the org

@@ -8,7 +8,7 @@ What it deliberately does **not** do: verify signatures or digests, install,
 record the release, or ask a peer. Those belong to the node
 (`calimero_bundle::VerifiedBundle`, `InstallPackage`, `Node::release_wasm` in
 `crates/node/src/packages.rs`). Spec:
-[Installing a release](https://calimero-network.github.io/core/protocol/applications/#installing-a-release).
+[Installing a release](https://calimero-network.github.io/core/protocol/packages/#installing-a-release).
 
 ## Package Identity
 

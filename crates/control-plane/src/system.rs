@@ -634,6 +634,10 @@ pub struct ReleaseUse {
     /// The release the app was built against (`calimero.lock`), inside `range`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// The methods of the package this release calls as the person its run serves
+    /// (`BundleUse::methods`); `None` in a record that did not keep them, whose manifest says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub methods: Option<Vec<String>>,
 }
 
 impl From<&calimero_bundle::BundleUse> for ReleaseUse {
@@ -642,8 +646,19 @@ impl From<&calimero_bundle::BundleUse> for ReleaseUse {
             package: u.package.clone(),
             range: u.range.clone(),
             version: u.version.clone(),
+            methods: Some(u.methods.clone()),
         }
     }
+}
+
+/// Whether the release an app runs lists a method of another app's package as called as the
+/// person its run serves ([`SystemState::declaration`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Declaration {
+    Listed,
+    Unlisted,
+    /// The release's record did not keep its methods: only its manifest says.
+    Unrecorded,
 }
 
 /// One release of a package, as its signed manifest describes it.
@@ -1826,7 +1841,7 @@ pub struct Deployment {
     pub id: String,
     /// Shown to customers ("acme-labs").
     pub name: String,
-    /// An account, or an organization whose org-wide `MANAGE_APPLICATION`
+    /// An account, or an organization whose org-wide `MANAGE_PACKAGE`
     /// holders manage it.
     pub owner: Deployer,
     /// App name -> the release it offers.
@@ -2494,7 +2509,146 @@ impl SystemState {
             .filter(|n| n.role == NodeRole::Job)
     }
 
-    /// The `(runs, fuel, file bytes)` `payer` ([`crate::usage::payer`]) may hold.
+    /// The owner of the deployment `app` was created from, once the feature is logged: who
+    /// pays its per-payer quotas.
+    fn paying_owner(&self, app: &AppRecord) -> Option<&Deployer> {
+        let d = app.deployment.as_ref()?;
+        self.cluster_brings(cluster_version::Feature::DeploymentQuotaPayer)
+            .then(|| self.deployments.records.get(d).map(|d| &d.owner))
+            .flatten()
+    }
+
+    /// Who `app` counts against for the per-payer quotas: its deployment's owner when
+    /// the feature is logged, else its organization ([`crate::usage::app_org`]).
+    #[must_use]
+    pub fn quota_payer(&self, app: &AppRecord) -> String {
+        self.paying_owner(app)
+            .map_or_else(|| crate::usage::app_org(app), crate::usage::deployer_payer)
+    }
+
+    /// The organization whose own limits cap `app` inside its payer's pool: its own, for an
+    /// instance of a deployment whose owner pays.
+    #[must_use]
+    pub fn customer_of(&self, app: &AppRecord) -> Option<String> {
+        self.paying_owner(app).map(|_| crate::usage::app_org(app))
+    }
+
+    /// The scope of `app`'s files that has the least room: its payer's pool, or its customer's
+    /// share of it. `(key in payer_file_bytes, bytes held, bytes allowed)`.
+    #[must_use]
+    pub fn file_room(&self, app: &AppRecord) -> (String, u64, u64) {
+        let payer = self.quota_payer(app);
+        let pool = (self.file_bytes(&payer), self.payer_quotas(&payer).2);
+        let share = self.customer_of(app).map(|c| {
+            let key = crate::usage::share_key(&payer, &c);
+            (key.clone(), self.file_bytes(&key), self.payer_quotas(&c).2)
+        });
+        let room = |(_, used, quota): &(String, u64, u64)| quota.saturating_sub(*used);
+        let pool = (payer, pool.0, pool.1);
+        match share {
+            Some(share) if room(&share) < room(&pool) => share,
+            _ => pool,
+        }
+    }
+
+    /// The `payer_file_bytes` keys `app`'s files count under: its payer's, and its customer's
+    /// share of it.
+    pub fn share_keys(&self, app: &AppRecord) -> Vec<String> {
+        let payer = self.quota_payer(app);
+        let share = self
+            .customer_of(app)
+            .map(|c| crate::usage::share_key(&payer, &c));
+        std::iter::once(payer).chain(share).collect()
+    }
+
+    /// Counts the compute runs of `app_id` against its `quota_payer`, and grants what that frees.
+    fn repay_slots(&mut self, app_id: &str) {
+        if self.set_slot_payers(app_id) {
+            self.grant_runs();
+        }
+    }
+
+    /// Sets the payer of `app_id`'s run slots to its `quota_payer`: whether it has any.
+    fn set_slot_payers(&mut self, app_id: &str) -> bool {
+        let Some(payer) = self.apps.records.get(app_id).map(|a| self.quota_payer(a)) else {
+            return false;
+        };
+        let Some(slots) = self.compute.runs.get_mut(app_id) else {
+            return false;
+        };
+        for slot in slots.values_mut() {
+            slot.payer.clone_from(&payer);
+        }
+        true
+    }
+
+    /// Gives each developer the sum of its customers' current limits, so that counting their
+    /// instances against it takes nothing from its total; see `limits.mdx`, "Quotas".
+    fn seed_developer_limits(&mut self) {
+        let mut pools: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for app in self.apps.records.values() {
+            let owner = app
+                .deployment
+                .as_ref()
+                .and_then(|d| self.deployments.records.get(d))
+                .map(|d| crate::usage::deployer_payer(&d.owner));
+            if let Some(developer) = owner {
+                let _new = pools
+                    .entry(developer)
+                    .or_default()
+                    .insert(crate::usage::app_org(app));
+            }
+        }
+        for (developer, pool) in &mut pools {
+            let keeps_own_apps = self
+                .apps
+                .records
+                .values()
+                .any(|a| a.deployment.is_none() && crate::usage::app_org(a) == *developer);
+            if keeps_own_apps {
+                let _new = pool.insert(developer.clone());
+            }
+        }
+        for (developer, pool) in pools {
+            let (mut runs, mut fuel, mut bytes) = (0_u32, 0_u64, 0_u64);
+            for payer in &pool {
+                let (r, f, b) = limits_of(&self.fleet.quotas, &self.fleet.org_quotas, payer);
+                (runs, fuel, bytes) = (
+                    runs.saturating_add(r),
+                    fuel.saturating_add(f),
+                    bytes.saturating_add(b),
+                );
+            }
+            let seeded = OrgQuotas {
+                max_concurrent_runs: Some(runs),
+                compute_fuel: Some(fuel),
+                max_file_bytes: Some(bytes),
+            };
+            let _prev = self.fleet.org_quotas.insert(developer, seeded);
+        }
+    }
+
+    /// Counts every app's file bytes and compute runs against `quota_payer` again, after
+    /// something that moves it (the feature turning on, a deployment changing hands).
+    fn requota(&mut self) {
+        let mut sums = BTreeMap::new();
+        for (id, bytes) in self.apps.app_file_bytes.iter() {
+            if let Some(app) = self.apps.records.get(id) {
+                for key in self.share_keys(app) {
+                    let total: &mut u64 = sums.entry(key).or_default();
+                    *total = total.saturating_add(*bytes);
+                }
+            }
+        }
+        let _old = self.apps.payer_file_bytes.replace(sums);
+        let apps: Vec<AppId> = self.compute.runs.keys().cloned().collect();
+        for id in &apps {
+            let _had = self.set_slot_payers(id);
+        }
+        self.grant_runs();
+    }
+
+    /// The `(runs, fuel, file bytes)` `payer` ([`Self::quota_payer`]) may hold.
     #[must_use]
     pub fn payer_quotas(&self, payer: &str) -> (u32, u64, u64) {
         limits_of(&self.fleet.quotas, &self.fleet.org_quotas, payer)
@@ -2556,12 +2710,14 @@ impl SystemState {
         let Some(app) = self.apps.records.get(app_id) else {
             return;
         };
-        let payer = crate::usage::payer(app);
+        let keys = self.share_keys(app);
         let before = self.apps.app_file_bytes.get(app_id).copied().unwrap_or(0);
-        let total = self.apps.payer_file_bytes.entry(payer.clone()).or_default();
-        *total = total.saturating_sub(before).saturating_add(now);
-        if *total == 0 {
-            let _gone = self.apps.payer_file_bytes.remove(&payer);
+        for key in keys {
+            let total = self.apps.payer_file_bytes.entry(key.clone()).or_default();
+            *total = total.saturating_sub(before).saturating_add(now);
+            if *total == 0 {
+                let _gone = self.apps.payer_file_bytes.remove(&key);
+            }
         }
         if now == 0 {
             let _gone = self.apps.app_file_bytes.remove(app_id);
@@ -2657,20 +2813,57 @@ impl SystemState {
         self.compute.runs.get(app)?.get(run)
     }
 
+    pub(crate) fn slots(&self) -> impl Iterator<Item = (&String, &RunSlot)> {
+        self.compute
+            .runs
+            .iter()
+            .flat_map(|(app, runs)| runs.values().map(move |slot| (app, slot)))
+    }
+
+    /// The keys `slot`'s load counts under: its payer, and its customer's share of that pool.
+    pub(crate) fn slot_keys(&self, app: &str, slot: &RunSlot) -> Vec<String> {
+        let share = self
+            .apps
+            .records
+            .get(app)
+            .and_then(|a| self.customer_of(a))
+            .map(|c| crate::usage::share_key(&slot.payer, &c));
+        std::iter::once(slot.payer.clone()).chain(share).collect()
+    }
+
+    /// The `(runs, fuel, file bytes)` limits `slot`'s load is judged against, by key: its
+    /// payer's, and its customer's own limits for its share of the pool.
+    fn slot_limits(&self, app: &str, slot: &RunSlot) -> Vec<(String, (u32, u64, u64))> {
+        let customer = self.apps.records.get(app).and_then(|a| self.customer_of(a));
+        let mut limits = vec![(slot.payer.clone(), self.payer_quotas(&slot.payer))];
+        if let Some(c) = customer {
+            let key = crate::usage::share_key(&slot.payer, &c);
+            limits.push((key, self.payer_quotas(&c)));
+        }
+        limits
+    }
+
+    /// The most fuel one run of `app` may ask: the least of its payer's and its customer's.
+    #[must_use]
+    pub fn fuel_cap(&self, app: &AppRecord) -> u64 {
+        let payer = self.payer_quotas(&self.quota_payer(app)).1;
+        self.customer_of(app)
+            .map_or(payer, |c| payer.min(self.payer_quotas(&c).1))
+    }
+
     /// The granted runs each pool holds, and the `(runs, fuel)` each payer holds.
     fn held(&self) -> (BTreeMap<String, usize>, BTreeMap<String, (u32, u64)>) {
         let mut granted_in: BTreeMap<String, usize> = BTreeMap::new();
         let mut load: BTreeMap<String, (u32, u64)> = BTreeMap::new();
-        for slot in self.compute.runs.values().flat_map(BTreeMap::values) {
-            if slot.refused || !slot.granted {
-                continue;
-            }
+        for (app, slot) in self.slots().filter(|(_, s)| s.granted && !s.refused) {
             *granted_in
                 .entry(self.slot_pool(slot).to_owned())
                 .or_default() += 1;
-            let held = load.entry(slot.payer.clone()).or_default();
-            held.0 += 1;
-            held.1 = held.1.saturating_add(slot.fuel);
+            for key in self.slot_keys(app, slot) {
+                let held = load.entry(key).or_default();
+                held.0 += 1;
+                held.1 = held.1.saturating_add(slot.fuel);
+            }
         }
         (granted_in, load)
     }
@@ -2716,15 +2909,18 @@ impl SystemState {
         let pool = self.slot_pool(slot);
         let capacity = self.pool_capacity(pool);
         let (granted_in, load) = self.held();
-        let (max_runs, max_fuel, _) = self.payer_quotas(&slot.payer);
-        let (runs, fuel) = load.get(&slot.payer).copied().unwrap_or_default();
+        let limits = self.slot_limits(app, slot);
+        let held = |key: &String| load.get(key).copied().unwrap_or_default();
         if capacity == 0 {
             Some("NO_CAPACITY")
         } else if granted_in.get(pool).copied().unwrap_or(0) >= capacity {
             Some("POOL_FULL")
-        } else if runs >= max_runs {
+        } else if limits.iter().any(|(k, l)| held(k).0 >= l.0) {
             Some("PAYER_AT_RUN_QUOTA")
-        } else if fuel.saturating_add(slot.fuel) > max_fuel {
+        } else if limits
+            .iter()
+            .any(|(k, l)| held(k).1.saturating_add(slot.fuel) > l.1)
+        {
             Some("PAYER_AT_FUEL_QUOTA")
         } else {
             None
@@ -2734,33 +2930,54 @@ impl SystemState {
     /// Grants waiting runs up to the job nodes' places, to the payers in turn (longest served
     /// first); a payer at a quota is passed over for the pass. Granted runs stay.
     fn grant_runs(&mut self) {
-        for slot in self
+        let over: Vec<(String, String)> = self
             .compute
             .runs
-            .values_mut()
-            .flat_map(BTreeMap::values_mut)
-        {
-            let fuel = limits_of(&self.fleet.quotas, &self.fleet.org_quotas, &slot.payer).1;
-            slot.refused |= !slot.granted && slot.fuel > fuel;
-        }
-        let (mut granted_in, mut load) = self.held();
-        let mut waiting: BTreeMap<String, Vec<WaitingRun>> = BTreeMap::new();
-        for (app, runs) in &*self.compute.runs {
-            for (run, slot) in runs.iter().filter(|(_, s)| !s.refused && !s.granted) {
-                waiting.entry(slot.payer.clone()).or_default().push((
-                    slot.seq,
-                    app.clone(),
-                    run.clone(),
-                    slot.fuel,
-                    self.slot_pool(slot).to_owned(),
-                ));
+            .iter()
+            .flat_map(|(app, runs)| runs.iter().map(move |(run, slot)| (app, run, slot)))
+            .filter(|(app, _, slot)| {
+                let cap = self.apps.records.get(*app).map_or_else(
+                    || self.payer_quotas(&slot.payer).1,
+                    |record| self.fuel_cap(record),
+                );
+                !slot.granted && slot.fuel > cap
+            })
+            .map(|(app, run, _)| (app.clone(), run.clone()))
+            .collect();
+        for (app, run) in over {
+            if let Some(slot) = self
+                .compute
+                .runs
+                .get_mut(&app)
+                .and_then(|r| r.get_mut(&run))
+            {
+                slot.refused = true;
             }
         }
-        let mut waiting: BTreeMap<String, VecDeque<_>> = waiting
+        let (mut granted_in, mut load) = self.held();
+        // Waiting runs by group: a customer's share of a pool, or a payer's own runs.
+        let mut waiting: BTreeMap<String, (String, Vec<WaitingRun>)> = BTreeMap::new();
+        for (app, runs) in &*self.compute.runs {
+            for (run, slot) in runs.iter().filter(|(_, s)| !s.refused && !s.granted) {
+                let group = self.slot_keys(app, slot).pop().unwrap_or_default();
+                waiting
+                    .entry(group)
+                    .or_insert_with(|| (slot.payer.clone(), Vec::new()))
+                    .1
+                    .push((
+                        slot.seq,
+                        app.clone(),
+                        run.clone(),
+                        slot.fuel,
+                        self.slot_pool(slot).to_owned(),
+                    ));
+            }
+        }
+        let mut waiting: BTreeMap<String, (String, VecDeque<_>)> = waiting
             .into_iter()
-            .map(|(payer, mut runs)| {
+            .map(|(group, (payer, mut runs))| {
                 runs.sort();
-                (payer, runs.into())
+                (group, (payer, runs.into()))
             })
             .collect();
         let mut grants = Vec::new();
@@ -2768,28 +2985,39 @@ impl SystemState {
         loop {
             let next = waiting
                 .iter()
-                .filter(|(payer, _)| !passed.contains(*payer))
-                .filter_map(|(payer, queue)| {
+                .filter(|(group, _)| !passed.contains(*group))
+                .filter_map(|(group, (payer, queue))| {
                     let served = self.compute.run_served.get(payer).copied().unwrap_or(0);
-                    Some((served, queue.front()?.0, payer.clone()))
+                    Some((served, queue.front()?.0, group.clone()))
                 })
                 .min();
-            let Some((_, _, payer)) = next else { break };
-            let Some((_, app, run, fuel, pool)) =
-                waiting.get_mut(&payer).and_then(VecDeque::pop_front)
-            else {
+            let Some((_, _, group)) = next else { break };
+            let Some((payer, queue)) = waiting.get_mut(&group) else {
                 break;
             };
-            // A full pool stays full for this pass: the run waits, the payer's next may go.
+            let payer = payer.clone();
+            let Some((_, app, run, fuel, pool)) = queue.pop_front() else {
+                break;
+            };
+            // A full pool stays full for this pass: the run waits, the group's next may go.
             let used = granted_in.entry(pool.clone()).or_default();
             if *used >= self.pool_capacity(&pool) {
                 continue;
             }
-            let (max_runs, max_fuel, _) = self.payer_quotas(&payer);
-            let held = load.entry(payer.clone()).or_default();
-            if held.0 < max_runs && held.1.saturating_add(fuel) <= max_fuel {
-                held.0 += 1;
-                held.1 += fuel;
+            let Some(slot) = self.run_slot(&app, &run) else {
+                continue;
+            };
+            let limits = self.slot_limits(&app, slot);
+            let fits = limits.iter().all(|(key, (max_runs, max_fuel, _))| {
+                let held = load.get(key).copied().unwrap_or_default();
+                held.0 < *max_runs && held.1.saturating_add(fuel) <= *max_fuel
+            });
+            if fits {
+                for (key, _) in limits {
+                    let held = load.entry(key).or_default();
+                    held.0 += 1;
+                    held.1 += fuel;
+                }
                 *used += 1;
                 *self.compute.run_grants += 1;
                 let _prev = self
@@ -2798,7 +3026,7 @@ impl SystemState {
                     .insert(payer, *self.compute.run_grants);
                 grants.push((app, run));
             } else {
-                let _new = passed.insert(payer);
+                let _new = passed.insert(group);
             }
         }
         for (app, run) in grants {
@@ -2823,7 +3051,7 @@ impl SystemState {
             .retain(|payer, _| payers.contains(payer));
     }
 
-    /// The file bytes held by the apps `payer` ([`crate::usage::payer`]) is billed for.
+    /// The file bytes held by the apps `payer` ([`Self::quota_payer`]) counts.
     #[must_use]
     pub fn file_bytes(&self, payer: &str) -> u64 {
         self.apps.payer_file_bytes.get(payer).copied().unwrap_or(0)
@@ -3727,7 +3955,7 @@ impl SystemState {
     /// Whether `account` may install apps (packages, raw bundles) at `now`,
     /// the install's own time: anyone where deployments are open; where they
     /// are granted, the operator, an account holding a live grant of its own,
-    /// or one holding `MANAGE_APPLICATION` organization-wide in an
+    /// or one holding `MANAGE_PACKAGE` organization-wide in an
     /// organization holding one. Creating instances of a release one sees is
     /// not an install.
     #[must_use]
@@ -3817,7 +4045,7 @@ impl SystemState {
     }
 
     /// Whether `account` acts for `owner`: it is that account, or holds
-    /// `MANAGE_APPLICATION` organization-wide in that organization.
+    /// `MANAGE_PACKAGE` organization-wide in that organization.
     #[must_use]
     pub fn acts_for(&self, owner: &Deployer, account: &str) -> bool {
         match owner {
@@ -3906,7 +4134,7 @@ impl SystemState {
 
     /// Whether `actor` may hand `owner`'s deployment to another owner: the account itself,
     /// or an owner or admin of the organization (more than managing it, which
-    /// `MANAGE_APPLICATION` gives).
+    /// `MANAGE_PACKAGE` gives).
     #[must_use]
     pub fn hands_over(&self, owner: &Deployer, actor: &str) -> bool {
         match owner {
@@ -5078,7 +5306,7 @@ impl SystemState {
 
     /// Whether `account` may upgrade `app`: an owner or admin of the app's organization
     /// ([`Self::approves_upgrades`]), whatever its package declares, and nobody else: not
-    /// the app's creator as a member, a team's lead or a holder of `MANAGE_APPLICATION`,
+    /// the app's creator as a member, a team's lead or a holder of `MANAGE_PACKAGE`,
     /// nor the publisher's organization for an instance elsewhere.
     #[must_use]
     pub fn may_upgrade(&self, app: &AppRecord, account: &str) -> bool {
@@ -5144,7 +5372,7 @@ impl SystemState {
     }
 
     /// Whether `actor`, not `app`'s owner, may change its access to `to`:
-    /// someone who manages the organization's apps (`MANAGE_APPLICATION`,
+    /// someone who manages the organization's apps (`MANAGE_PACKAGE`,
     /// [`Self::manages_apps`]) where the app is now and where it goes, on its
     /// each team its grants name, organization-wide for grants with no team
     /// ([`Self::manages_access`]). Org admins and the owner hold it everywhere, a
@@ -5228,7 +5456,7 @@ impl SystemState {
 /// org-wide `MANAGE_MEMBERS`, which [`Org::may`] falls back to on a team
 /// without a row, opens no restricted team, and nobody below admin grants
 /// themselves or anyone else a capability they lack (such as
-/// `MANAGE_APPLICATION`, which manages the team's apps and their access).
+/// `MANAGE_PACKAGE`, which manages the team's apps and their access).
 ///
 /// # Errors
 ///
@@ -5410,7 +5638,7 @@ pub fn check_team_batch<'a>(
 }
 
 impl SystemState {
-    /// `MANAGE_APPLICATION`: whether `account` may upgrade `org`'s apps
+    /// `MANAGE_PACKAGE`: whether `account` may upgrade `org`'s apps
     /// (on `team`, or org-wide when `None`) and approve its outbound hosts.
     /// The owner, an admin, a team's lead, or a member holding the capability
     /// there; never someone outside the organization or below member.
@@ -5418,7 +5646,7 @@ impl SystemState {
     pub fn manages_apps(&self, org: Option<&Org>, account: &str, team: Option<&str>) -> bool {
         org.is_some_and(|o| {
             o.role(account).is_some_and(|r| r >= OrgRole::Member)
-                && o.may(account, team, crate::types::caps::MANAGE_APPLICATION)
+                && o.may(account, team, crate::types::caps::MANAGE_PACKAGE)
         })
     }
 
@@ -5680,6 +5908,35 @@ impl SystemState {
             account,
             self.orgs.records.get(&app.org),
         )
+    }
+
+    /// Whether the release `source` runs lists `method` of `target`'s package under
+    /// `uses.<ref>.methods`. An app with no release, or a target with none, lists nothing.
+    #[must_use]
+    pub fn declaration(&self, source: &AppRecord, target: &AppRecord, method: &str) -> Declaration {
+        let (Some(from), Some(to)) = (self.running_release(source), self.running_release(target))
+        else {
+            return Declaration::Unlisted;
+        };
+        let Some(release) =
+            (self.packages.records.get(&from.package)).and_then(|p| p.versions.get(&from.version))
+        else {
+            return Declaration::Unrecorded;
+        };
+        let mut uses = release.uses.values().filter(|u| u.package == to.package);
+        let mut unrecorded = false;
+        for u in uses.by_ref() {
+            match &u.methods {
+                Some(m) if m.iter().any(|x| x == method) => return Declaration::Listed,
+                Some(_) => {}
+                None => unrecorded = true,
+            }
+        }
+        if unrecorded {
+            Declaration::Unrecorded
+        } else {
+            Declaration::Unlisted
+        }
     }
 
     /// Whether `account` lets `source`'s runs for them call `method` of `target` as them.
@@ -7040,7 +7297,7 @@ pub enum SystemCmd {
         delta: i64,
     },
     /// Queues a compute run of `app` and grants what the job nodes and quotas allow; a queued run
-    /// answers its state. `payer` is the app's ([`crate::usage::payer`]).
+    /// answers its state. `payer` is the app's ([`SystemState::quota_payer`]).
     AcquireRun {
         app: AppId,
         run: String,

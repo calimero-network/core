@@ -3549,6 +3549,15 @@ async fn page_model(node: &Node, id: &str) -> Result<Value, ApiError> {
     Ok(m)
 }
 
+/// The organizations the unlocked updates page lists for `account` on `node`.
+#[cfg(feature = "testing")]
+pub(crate) async fn updates_page_orgs(node: &Node, account: &str) -> Vec<String> {
+    let model = updates::hub_model(node, account, None).await;
+    let orgs = model["orgs"].as_array().into_iter().flatten();
+    orgs.filter_map(|o| o["org"].as_str().map(str::to_owned))
+        .collect()
+}
+
 /// `POST /consent/{id}/open { kind, subject }`: from the unlocked updates page `id`, an
 /// update sheet (`upgrade`, `upgradeUnit`) or a policy change (`updatePolicy`) for its
 /// account, returning to the updates page; answers where that page is.

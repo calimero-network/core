@@ -1,12 +1,12 @@
 ---
 title: The app layer
-description: MeroAppSession, MeroAppBackend and ContextContract on Calimero 1.0 — the layer native apps build on, and how its names map to orgs, teams and app instances.
+description: MeroAppSession, MeroInstanceBackend and InstanceContract on Calimero 1.0 — the layer native apps build on, and its orgs, teams and app instances.
 sidebar:
   order: 2
 ---
 
 `MeroAppSession` (MeroKitUI) is an app's signed-in account. Its `backend`
-(`any MeroAppBackend`, a `CalimeroAppBackend` when signed in) is what screens
+(`any MeroInstanceBackend`, a `CalimeroAppBackend` when signed in) is what screens
 use; tests hand view models `InMemoryAppBackend` instead.
 
 ```swift
@@ -19,26 +19,25 @@ use; tests hand view models `InMemoryAppBackend` instead.
 | --- | --- |
 | `restore()`, `signIn()`, `signUp(name:)`, `signOut()`, `connect(nodeURL:allowMock:)` | sign-in |
 | `backend`, `revision`, `isSignedIn`, `account`, `applicationId`, `contract` | state |
-| `handle(url)`, `pendingInvitation`, `pendingOrgInvitation`, `redeemPendingInvitation()`, `dismissPendingInvitation()`, `createInvitationLink(namespaceId:)` | invitations |
+| `handle(url)`, `pendingInvitation`, `pendingOrgInvitation`, `redeemPendingInvitation()`, `dismissPendingInvitation()`, `createInvitationLink(orgId:)` | invitations |
 | `pendingApprovals(org:)`, `requestConsent(_:)` (`ConsentLauncher.decide`), `consentResult` | approvals ([the consent page](/clients/mero-swift/guides/consent/)) |
 
 ## Names
 
-The backend keeps the names it had before 1.0; each is one 1.0 concept:
+What the backend's calls take and answer, and the 1.0 concept behind each:
 
 | App layer | Calimero 1.0 |
 | --- | --- |
-| namespace | organization (founded with metadata `{name, package}`) |
-| subgroup (`groupId`) | team: `"{orgId}/{teamId}"` (`teamGroupId`, `GroupRef.parse`); an org id is the org itself |
-| context | app instance (its app id) |
-| application | package |
+| `Organization` (`orgId`) | organization (founded with metadata `{name, package}`) |
+| `Team` (`groupId`) | team: `"{orgId}/{teamId}"` (`teamGroupId`, `GroupRef.parse`); an org id is the org itself |
+| instance (`instanceId`) | app instance (its app id) |
 | `query` / `execute` | `POST /apps/{app}/views` / `intents` |
-| invitation (`OrgInvitation(namespaceId, token, contextId?, name?)`, alias `SignedGroupOpenInvitation`) | invite token `inv_…` |
+| `OrgInvitation(orgId, token, instanceId?, name?)` | invite token `inv_…` |
 | `hasRelay`, `canSubscribe` | always `true` once signed in |
 
-`createServiceContext(groupId:applicationId:service:name:initArgs:)` creates one
+`createServiceInstance(groupId:applicationId:service:name:initArgs:)` creates one
 service of a multi-service package (`package#service`). Signed out, the
-contract is `SignedOutContextContract`, which throws `SignedOutError`.
+contract is `SignedOutInstanceContract`, which throws `SignedOutError`.
 `CalimeroAppBackend.client` is the full `CalimeroClient`.
 
 ## Invitation links
@@ -47,12 +46,12 @@ contract is `SignedOutContextContract`, which throws `SignedOutError`.
 the JSON being an `OrgInvitation` (0.x payloads are refused):
 
 ```json
-{"invitation":"inv_…","namespaceId":"<orgId>","contextId":"<appId, optional>","name":"<org name, optional>"}
+{"invitation":"inv_…","orgId":"<orgId>","instanceId":"<appId, optional>","name":"<org name, optional>"}
 ```
 
 ## Tests
 
-`MeroKitTestSupport` has `InMemoryAppBackend` and `RecordingContextContract`
+`MeroKitTestSupport` has `InMemoryAppBackend` and `RecordingInstanceContract`
 for view models, and `FakeCloudNode` + `FakeCloud` for the whole stack: a node
 that runs the real sealed channel and mock attestation, and an in-memory
 cluster behind it.

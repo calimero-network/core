@@ -22,7 +22,7 @@ use crate::harness;
 
 use harness::{home_org, kv_wasm, ops_signed, signed_up, typed, wire, Cluster};
 
-const MANAGE_APPLICATION: u32 = 1 << 4;
+const MANAGE_PACKAGE: u32 = 1 << 4;
 
 /// A signed single-service `.mpk` shipping `frontend` files (paths under
 /// `frontend/`, the first is the entry).
@@ -554,7 +554,7 @@ async fn a_deployment_changes_hands_when_its_receiver_accepts() {
 }
 
 /// An account owns a deployment it alone changes; an organization owns one
-/// its `MANAGE_APPLICATION` holders change, each with their own passkey.
+/// its `MANAGE_PACKAGE` holders change, each with their own passkey.
 /// Anyone else, a member without the capability, and a manager whose
 /// capability was withdrawn are refused at the API and, logged anyway with
 /// their own valid consent, where the command applies. Its offers are public
@@ -680,11 +680,11 @@ async fn accounts_and_organizations_own_deployments_their_managers_change() {
     assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
 
     // An organization's deployment: alice owns the org, carol holds
-    // MANAGE_APPLICATION org-wide, bob is a plain member.
+    // MANAGE_PACKAGE org-wide, bob is a plain member.
     let acme = org(&alice, "Acme").await;
     join(&alice, &mut alice_pk, &acme, &bob).await;
     join(&alice, &mut alice_pk, &acme, &carol).await;
-    set_caps(&alice, &mut alice_pk, &acme, &carol_id, MANAGE_APPLICATION).await;
+    set_caps(&alice, &mut alice_pk, &acme, &carol_id, MANAGE_PACKAGE).await;
     recoverable(&alice, &mut alice_pk, &acme, [3; 32]).await;
     // carol needs to see the release to offer it: alice installs it for Acme too.
     let _ok = alice
@@ -768,7 +768,7 @@ async fn accounts_and_organizations_own_deployments_their_managers_change() {
     .unwrap_err();
     assert!(e.contains("manage"), "a withdrawn capability: {e}");
     // Granted again, then removed from the organization: refused the same.
-    set_caps(&alice, &mut alice_pk, &acme, &carol_id, MANAGE_APPLICATION).await;
+    set_caps(&alice, &mut alice_pk, &acme, &carol_id, MANAGE_PACKAGE).await;
     let _ok = alice
         .orgs()
         .remove_member(&acme, &carol_id, Some(&mut alice_pk))
@@ -1986,6 +1986,96 @@ async fn an_instances_usage_is_billed_to_its_deployments_developer() {
     }
 }
 
+/// The per-payer quotas follow the deployment's owner: on five nodes (more than a
+/// replica quorum), an instance's file bytes count against the developer, whose override
+/// refuses a charge though the customer's organization is far under its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_instances_quotas_count_against_its_deployments_developer() {
+    use calimero_node::system::cluster_version::Feature;
+    use calimero_node::system::SystemCmd;
+
+    let c = Cluster::start(5).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let alice_id = account_of(&alice).await;
+    let (carol, _carol_pk) = signed_up(&c, 1, "carol").await;
+    let _ok = alice
+        .packages()
+        .upload(release("com.test.notes", "1.0.0"), None)
+        .await
+        .unwrap();
+    let d = deploy(
+        &alice,
+        &mut alice_pk,
+        "alpha",
+        json!({ "account": alice_id }),
+    )
+    .await;
+    let _ok = offer(
+        &alice,
+        &mut alice_pk,
+        &d,
+        "notes",
+        "com.test.notes",
+        "1.0.0",
+    )
+    .await
+    .unwrap();
+    let globex = org(&carol, "Globex").await;
+    let inst = instance(&carol, &d, "com.test.notes", None, Some(&globex))
+        .await
+        .unwrap();
+    let developer = format!("account:{alice_id}");
+
+    let nodes: Vec<_> = c.nodes.iter().flatten().map(|r| &r.node).collect();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !nodes
+        .iter()
+        .all(|n| n.sys(|s| s.cluster_brings(Feature::DeploymentQuotaPayer)))
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the feature never came"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // The operator lowers the developer's pool once the crossing has seeded it.
+    let ops = c.client(1);
+    ops.use_api_key("ops-secret").await;
+    let _ok = ops
+        .ops()
+        .quotas_set(
+            typed(json!({ "org": developer, "maxFileBytes": 100 })),
+            Some(&harness::operator_sign),
+        )
+        .await
+        .unwrap();
+    // The customer's own limit caps its share of that pool.
+    let _ok = ops
+        .ops()
+        .quotas_set(
+            typed(json!({ "org": globex, "maxFileBytes": 60 })),
+            Some(&harness::operator_sign),
+        )
+        .await
+        .unwrap();
+
+    let charge = |app: &str, delta: i64| SystemCmd::ChargeFileBytes {
+        app_id: app.to_owned(),
+        delta,
+    };
+    let _ok = nodes[0].sys_write(&charge(&inst, 60)).await.unwrap();
+    let refused = nodes[0].sys_write(&charge(&inst, 1)).await.unwrap_err();
+    assert_eq!(refused.code, "QUOTA_EXCEEDED");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !nodes
+        .iter()
+        .all(|n| n.sys(|s| (s.file_bytes(&developer), s.file_bytes(&globex))) == (60, 0))
+    {
+        assert!(std::time::Instant::now() < deadline, "a replica disagrees");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// A unit from a deployment is the developer's whole: a customer creating an instance of a
 /// release that creates the apps it uses (`uses`, `mode: create`) gets each member with the
 /// instance's deployment, though the deployment offers only the instance's release (the
@@ -2472,7 +2562,7 @@ async fn an_instance_shows_its_update_and_who_may_approve_it() {
     .unwrap();
 
     // Carol's organization, with bob a member who may create apps and holds
-    // MANAGE_APPLICATION there; bob creates the instance.
+    // MANAGE_PACKAGE there; bob creates the instance.
     let globex = org(&carol, "Globex").await;
     join(&carol, &mut carol_pk, &globex, &bob).await;
     let bob_id = account_of(&bob).await;
@@ -2481,7 +2571,7 @@ async fn an_instance_shows_its_update_and_who_may_approve_it() {
         &mut carol_pk,
         &globex,
         &bob_id,
-        MANAGE_APPLICATION | CREATE_APP,
+        MANAGE_PACKAGE | CREATE_APP,
     )
     .await;
     let inst = instance(&bob, &d, "com.test.notes", None, Some(&globex))

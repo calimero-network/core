@@ -164,3 +164,25 @@ fn write_leb(mut value: usize) -> Vec<u8> {
         out.push(byte | 0x80);
     }
 }
+
+#[test]
+fn a_component_built_on_the_earlier_wit_minor_installs_and_runs() {
+    let fx = Fixture::new();
+    let component = guest("earlier_minor");
+    let imports = calimero_app_build::imports_of(&component).unwrap();
+    assert!(
+        imports.iter().any(|i| i == "calimero:app/storage@1.0.8"),
+        "{imports:?}"
+    );
+    let app = fx.engine.prepare("earlier", &component).expect("accepted");
+    assert_ok(&fx.call(&app, "read", b"k"));
+}
+
+#[test]
+fn a_component_importing_rebuild_of_the_earlier_minor_is_refused_at_prepare() {
+    let fx = Fixture::new();
+    assert_forbidden(
+        fx.engine.prepare("old-rebuild", &guest("earlier_rebuild")),
+        "calimero:app/rebuild@1.0",
+    );
+}

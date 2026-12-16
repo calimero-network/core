@@ -33,49 +33,49 @@ final class CalimeroAppBackendTests: XCTestCase {
 
     func testFoundsAnOrgForTheAppAndListsOnlyThisAppsOrgs() async throws {
         let backend = try await backend()
-        let founded = try await backend.foundNamespace(name: "Acme")
+        let founded = try await backend.foundOrganization(name: "Acme")
         XCTAssertTrue(founded.haEnabled)
         cluster.orgs["org_other"] = ("Other", ["package": "com.calimero.calendar"], [FakeCloud.me: "member"], [:])
-        let listed = try await backend.listNamespaces()
-        XCTAssertEqual(listed.map(\.id), [founded.namespaceId])
+        let listed = try await backend.listOrganizations()
+        XCTAssertEqual(listed.map(\.id), [founded.orgId])
         XCTAssertEqual(listed.first?.name, "Acme")
         XCTAssertEqual(listed.first?.applicationId, "com.calimero.chat")
-        XCTAssertEqual(cluster.orgs[founded.namespaceId]?.metadata["package"], "com.calimero.chat")
+        XCTAssertEqual(cluster.orgs[founded.orgId]?.metadata["package"], "com.calimero.chat")
     }
 
     func testCreatesTeamsAndAppInstancesInThemAndListsThem() async throws {
         let backend = try await backend()
-        let org = try await backend.foundNamespace(name: "Acme").namespaceId
-        let team = try await backend.createSubgroup(namespaceId: org, name: "general", isPublic: true)
+        let org = try await backend.foundOrganization(name: "Acme").orgId
+        let team = try await backend.createTeam(orgId: org, name: "general", isPublic: true)
         XCTAssertEqual(team, teamGroupId(org: org, team: GroupRef.parse(team).team ?? ""))
         let teamId = try XCTUnwrap(GroupRef.parse(team).team)
         XCTAssertEqual(cluster.teams[teamId]?.join, "everyone")
-        let app = try await backend.createContext(
+        let app = try await backend.createInstance(
             groupId: team, applicationId: "com.calimero.chat", name: "general", initArgs: [:])
         let created = try XCTUnwrap(node.requests.last { $0.path == "/apps" }?.json)
         XCTAssertEqual(created["org"]?.stringValue, org)
         XCTAssertEqual(created["grants"], [["kind": "team", "team": .string(teamId)]])
         XCTAssertEqual(created["package"], "com.calimero.chat")
 
-        let rootApp = try await backend.createContext(groupId: org, applicationId: "", name: "lobby", initArgs: [:])
+        let rootApp = try await backend.createInstance(groupId: org, applicationId: "", name: "lobby", initArgs: [:])
         XCTAssertEqual(node.requests.last { $0.path == "/apps" }?.json?["grants"], [["kind": "org"]])
 
-        let subgroups = try await backend.listSubgroups(namespaceId: org)
-        XCTAssertEqual(subgroups, [AppSubgroup(groupId: team, name: "general", contextIds: [app])])
-        let inTeam = try await backend.listContexts(groupId: team)
+        let teams = try await backend.listTeams(orgId: org)
+        XCTAssertEqual(teams, [Team(groupId: team, name: "general", instanceIds: [app])])
+        let inTeam = try await backend.listInstances(groupId: team)
         XCTAssertEqual(inTeam, [app])
-        let atRoot = try await backend.listContexts(groupId: org)
+        let atRoot = try await backend.listInstances(groupId: org)
         XCTAssertEqual(atRoot, [rootApp])
-        let member = try await backend.isMember(contextId: app)
+        let member = try await backend.isMember(instanceId: app)
         XCTAssertTrue(member)
-        let stranger = try await backend.isMember(contextId: "app_nope")
+        let stranger = try await backend.isMember(instanceId: "app_nope")
         XCTAssertFalse(stranger)
     }
 
     func testAPerServiceAppInstanceNamesItsService() async throws {
         let backend = try await backend()
-        let org = try await backend.foundNamespace(name: "Fleet").namespaceId
-        _ = try await backend.createServiceContext(
+        let org = try await backend.foundOrganization(name: "Fleet").orgId
+        _ = try await backend.createServiceInstance(
             groupId: org, applicationId: "com.calimero.battleships", service: "lobby", name: "lobby", initArgs: [:])
         let created = node.requests.last { $0.path == "/apps" }?.json
         XCTAssertEqual(created?["service"], "lobby")
@@ -84,19 +84,19 @@ final class CalimeroAppBackendTests: XCTestCase {
 
     func testInvitesWithATokenAndJoinsByRedeemingIt() async throws {
         let backend = try await backend()
-        let org = try await backend.foundNamespace(name: "Acme").namespaceId
-        let invitation = try await backend.createInvitation(namespaceId: org)
-        XCTAssertEqual(invitation, OrgInvitation(namespaceId: org, token: "inv_\(org)", name: "Acme"))
+        let org = try await backend.foundOrganization(name: "Acme").orgId
+        let invitation = try await backend.createInvitation(orgId: org)
+        XCTAssertEqual(invitation, OrgInvitation(orgId: org, token: "inv_\(org)", name: "Acme"))
         cluster.orgs[org]?.members[FakeCloud.me] = nil
-        let joined = try await backend.joinNamespace(namespaceId: org, invitation: invitation)
-        XCTAssertEqual(joined.namespaceId, org)
+        let joined = try await backend.joinOrganization(orgId: org, invitation: invitation)
+        XCTAssertEqual(joined.orgId, org)
         XCTAssertEqual(joined.nodeURL, "https://node.test")
         XCTAssertEqual(cluster.orgs[org]?.members[FakeCloud.me], "member")
     }
 
     func testMembersRolesAndNames() async throws {
         let backend = try await backend()
-        let org = try await backend.foundNamespace(name: "Acme").namespaceId
+        let org = try await backend.foundOrganization(name: "Acme").orgId
         cluster.orgs[org]?.members["acc_guest"] = "guest"
         try await backend.setMemberName(groupId: org, name: "Ada")
         let members = try await backend.listMembers(groupId: org)
@@ -123,9 +123,9 @@ final class CalimeroAppBackendTests: XCTestCase {
                 baseUrl: "https://node.test", policy: .development, session: MockURLProtocol.makeSession()))
         try await client.signIn(SoftPasskey())
         let bare = CalimeroAppBackend(client: client, account: FakeCloud.me, packageName: "com.calimero.chat")
-        let org = try await bare.foundNamespace(name: "Acme").namespaceId
+        let org = try await bare.foundOrganization(name: "Acme").orgId
         do {
-            _ = try await bare.createInvitation(namespaceId: org)
+            _ = try await bare.createInvitation(orgId: org)
             XCTFail("expected PasskeyRequired")
         } catch let error as PasskeyRequired {
             XCTAssertEqual(error.method, "createInvitation")
@@ -137,12 +137,12 @@ final class CalimeroAppBackendTests: XCTestCase {
     func testWithConsentFoundsInvitesAndJoinsOnTheConsentPage() async throws {
         let consent = RecordingConsent()
         let backend = try await backend(consent: consent)
-        let founded = try await backend.foundNamespace(name: "Acme")
-        XCTAssertEqual(founded.namespaceId, "org_consent")
-        let invitation = try await backend.createInvitation(namespaceId: "org_consent")
+        let founded = try await backend.foundOrganization(name: "Acme")
+        XCTAssertEqual(founded.orgId, "org_consent")
+        let invitation = try await backend.createInvitation(orgId: "org_consent")
         XCTAssertEqual(invitation.token, "inv_consent")
-        let joined = try await backend.joinNamespace(namespaceId: "", invitation: invitation)
-        XCTAssertEqual(joined.namespaceId, "org_joined")
+        let joined = try await backend.joinOrganization(orgId: "", invitation: invitation)
+        XCTAssertEqual(joined.orgId, "org_joined")
         XCTAssertEqual(
             consent.requests,
             [
@@ -161,7 +161,7 @@ final class CalimeroAppBackendTests: XCTestCase {
         let consent = RecordingConsent(status: "declined")
         let backend = try await backend(consent: consent)
         do {
-            _ = try await backend.foundNamespace(name: "Acme")
+            _ = try await backend.foundOrganization(name: "Acme")
             XCTFail("a decline founds nothing")
         } catch let error as OrgConsentNotApproved {
             XCTAssertEqual(error, OrgConsentNotApproved(kind: "createOrg", status: .declined))
@@ -172,15 +172,15 @@ final class CalimeroAppBackendTests: XCTestCase {
     func testDecliningAnInviteOrAJoinThrowsAndCallsNoOrganizationRoute() async throws {
         let backend = try await backend(consent: RecordingConsent(status: "declined"))
         do {
-            _ = try await backend.createInvitation(namespaceId: "org_x")
+            _ = try await backend.createInvitation(orgId: "org_x")
             XCTFail("a declined invite makes no token")
         } catch let error as OrgConsentNotApproved {
             XCTAssertEqual(error.kind, "createInvite")
             XCTAssertEqual(error.errorDescription, "Declined. Nothing was changed.")
         }
         do {
-            _ = try await backend.joinNamespace(
-                namespaceId: "org_x", invitation: OrgInvitation(namespaceId: "org_x", token: "inv_org_x"))
+            _ = try await backend.joinOrganization(
+                orgId: "org_x", invitation: OrgInvitation(orgId: "org_x", token: "inv_org_x"))
             XCTFail("a declined join joins nothing")
         } catch let error as OrgConsentNotApproved {
             XCTAssertEqual(error.kind, "acceptInvite")
@@ -191,7 +191,7 @@ final class CalimeroAppBackendTests: XCTestCase {
     func testAPageLeftWithoutDecidingIsNotAnApproval() async throws {
         let backend = try await backend(consent: RecordingConsent(status: "pending"))
         do {
-            _ = try await backend.foundNamespace(name: "Acme")
+            _ = try await backend.foundOrganization(name: "Acme")
             XCTFail("an undecided request founds nothing")
         } catch let error as OrgConsentNotApproved {
             XCTAssertEqual(error.status, .pending)
@@ -202,7 +202,7 @@ final class CalimeroAppBackendTests: XCTestCase {
     func testAnApprovalWithoutItsOutcomeIsAProtocolViolation() async throws {
         let backend = try await backend(consent: RecordingConsent(outcome: "null"))
         do {
-            _ = try await backend.foundNamespace(name: "Acme")
+            _ = try await backend.foundOrganization(name: "Acme")
             XCTFail("an approved createOrg without an org id")
         } catch let error as OrgConsentNotApproved {
             XCTFail("not a decline: \(error)")
@@ -215,8 +215,8 @@ final class CalimeroAppBackendTests: XCTestCase {
         let consent = RecordingConsent()
         let backend = try await backend(consent: consent)
         // org_consent is not on the fake cluster: its metadata write is refused (404).
-        let founded = try await backend.foundNamespace(name: "Acme")
-        XCTAssertEqual(founded.namespaceId, "org_consent")
+        let founded = try await backend.foundOrganization(name: "Acme")
+        XCTAssertEqual(founded.orgId, "org_consent")
         XCTAssertEqual(founded.nameError, "the workspace name could not be saved")
     }
 
@@ -231,39 +231,39 @@ final class CalimeroAppBackendTests: XCTestCase {
         let backend = try await backend(consent: consent)
 
         // Create a workspace: on the consent page, with Chat's app team.
-        let org = try await backend.foundNamespace(name: "Acme").namespaceId
+        let org = try await backend.foundOrganization(name: "Acme").orgId
         let appTeam = try XCTUnwrap(consent.appTeams[org])
-        let listed = try await backend.listNamespaces()
+        let listed = try await backend.listOrganizations()
         XCTAssertEqual(listed.map(\.name), ["Acme"])
 
         // #general: an open channel reaches the app team.
-        let general = try await backend.createContext(groupId: org, applicationId: "", name: "general", initArgs: [:])
+        let general = try await backend.createInstance(groupId: org, applicationId: "", name: "general", initArgs: [:])
         XCTAssertEqual(
             node.requests.last { $0.path == "/apps" }?.json?["grants"], [["kind": "team", "team": .string(appTeam)]])
-        let openChannels = try await backend.listContexts(groupId: org)
+        let openChannels = try await backend.listInstances(groupId: org)
         XCTAssertEqual(openChannels, [general])
-        let noSubgroups = try await backend.listSubgroups(namespaceId: org)
-        XCTAssertEqual(noSubgroups, [], "the app team is not a channel")
+        let noTeams = try await backend.listTeams(orgId: org)
+        XCTAssertEqual(noTeams, [], "the app team is not a channel")
 
         // A private channel: its team is made under the app team.
-        let secret = try await backend.createSubgroup(namespaceId: org, name: "secret", isPublic: false)
+        let secret = try await backend.createTeam(orgId: org, name: "secret", isPublic: false)
         let secretTeam = try XCTUnwrap(GroupRef.parse(secret).team)
         XCTAssertEqual(cluster.teamParents[secretTeam], appTeam)
-        let inSecret = try await backend.createContext(
+        let inSecret = try await backend.createInstance(
             groupId: secret, applicationId: "", name: "secret", initArgs: [:])
-        let subgroups = try await backend.listSubgroups(namespaceId: org)
-        XCTAssertEqual(subgroups, [AppSubgroup(groupId: secret, name: "secret", contextIds: [inSecret])])
-        let stillOpen = try await backend.listContexts(groupId: org)
+        let teams = try await backend.listTeams(orgId: org)
+        XCTAssertEqual(teams, [Team(groupId: secret, name: "secret", instanceIds: [inSecret])])
+        let stillOpen = try await backend.listInstances(groupId: org)
         XCTAssertEqual(stillOpen, [general])
 
         // Invite: on the consent page, naming the app team, so the invitee has Chat.
-        let invitation = try await backend.createInvitation(namespaceId: org)
+        let invitation = try await backend.createInvitation(orgId: org)
         XCTAssertEqual(invitation.name, "Acme")
         XCTAssertEqual(cluster.inviteTeams[invitation.token], [appTeam])
 
         // Join: on the consent page.
-        let joined = try await backend.joinNamespace(namespaceId: "", invitation: invitation)
-        XCTAssertEqual(joined.namespaceId, org)
+        let joined = try await backend.joinOrganization(orgId: "", invitation: invitation)
+        XCTAssertEqual(joined.orgId, org)
 
         XCTAssertEqual(consent.kinds, ["createOrg", "createInvite", "acceptInvite"])
         XCTAssertEqual(cluster.refused, [])
@@ -275,12 +275,12 @@ final class CalimeroAppBackendTests: XCTestCase {
         cluster.boundPackage = "com.calimero.chat"
         let backend = try await backend()
         do {
-            _ = try await backend.foundNamespace(name: "Acme")
+            _ = try await backend.foundOrganization(name: "Acme")
             XCTFail("POST /orgs is refused to a package-bound session")
         } catch {}
         let org = cluster.consentOrg(name: "Legacy", package: "com.calimero.other").org
         do {
-            _ = try await backend.createSubgroup(namespaceId: org, name: "x", isPublic: false)
+            _ = try await backend.createTeam(orgId: org, name: "x", isPublic: false)
             XCTFail("a team outside the package's app team is refused")
         } catch {}
         XCTAssertEqual(cluster.refused, ["POST /orgs", "POST /orgs/\(org)/teams"])
@@ -288,12 +288,12 @@ final class CalimeroAppBackendTests: XCTestCase {
 
     func testAnOrgWithoutAnAppTeamKeepsOrgAccessAndInvitesToNoTeam() async throws {
         let backend = try await backend()
-        let org = try await backend.foundNamespace(name: "Acme").namespaceId
-        _ = try await backend.createContext(groupId: org, applicationId: "", name: "general", initArgs: [:])
+        let org = try await backend.foundOrganization(name: "Acme").orgId
+        _ = try await backend.createInstance(groupId: org, applicationId: "", name: "general", initArgs: [:])
         XCTAssertEqual(node.requests.last { $0.path == "/apps" }?.json?["grants"], [["kind": "org"]])
-        let token = try await backend.createInvitation(namespaceId: org).token
+        let token = try await backend.createInvitation(orgId: org).token
         XCTAssertEqual(cluster.inviteTeams[token], [])
-        let team = try await backend.createSubgroup(namespaceId: org, name: "t", isPublic: true)
+        let team = try await backend.createTeam(orgId: org, name: "t", isPublic: true)
         XCTAssertNil(cluster.teamParents[GroupRef.parse(team).team ?? ""])
     }
 

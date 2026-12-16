@@ -10,7 +10,7 @@ fn account_deployer(id: &str) -> super::Deployer {
 /// Where deployments are granted, an account installs a package or
 /// uploads a raw bundle only with a live deployer grant, judged at the
 /// install's own time; an organization's grant reaches only its
-/// `MANAGE_APPLICATION` holders; the operator always installs. Revoking
+/// `MANAGE_PACKAGE` holders; the operator always installs. Revoking
 /// stops new installs and keeps what is installed.
 #[test]
 fn on_a_granted_cluster_only_deployers_install() {
@@ -44,7 +44,7 @@ fn on_a_granted_cluster_only_deployers_install() {
         "the same release again is still an install"
     );
 
-    // An organization's grant: its MANAGE_APPLICATION holders only.
+    // An organization's grant: its MANAGE_PACKAGE holders only.
     let _ok = m
         .run_unproven(grant(Deployer::Org("org".into()), None, OPERATOR))
         .unwrap();
@@ -457,7 +457,7 @@ fn delete_deployment(deployment: &str, actor: &str) -> SystemCmd {
 }
 
 /// An account's deployment is its own; an organization's is its
-/// org-wide `MANAGE_APPLICATION` holders'. Offers name installed
+/// org-wide `MANAGE_PACKAGE` holders'. Offers name installed
 /// releases the manager sees; an instance from a deployment runs exactly
 /// an offered release; a withdraw waits for the deployment's own
 /// instances; an offered release is not uninstalled; a deployment is
@@ -472,7 +472,7 @@ fn deployments_are_their_managers_and_keep_what_they_offer() {
         .unwrap();
     let alice = || Deployer::Account("alice".into());
     let org = || Deployer::Org("org".into());
-    // alice, alone, for herself; carol (MANAGE_APPLICATION) for the org.
+    // alice, alone, for herself; carol (MANAGE_PACKAGE) for the org.
     assert!(m
         .run_unproven(create_deployment("a", alice(), "bob"))
         .is_err());
@@ -2104,7 +2104,7 @@ fn a_deployment_changes_hands_when_its_receiver_accepts() {
     );
 
     // Managing an organization's deployment is not handing it over: carol, who holds
-    // MANAGE_APPLICATION, cannot move it to her own account; an owner or admin can.
+    // MANAGE_PACKAGE, cannot move it to her own account; an owner or admin can.
     let now = at + TRANSFER_TTL_SECS + 1;
     let carol = || Deployer::Account("carol".into());
     let _ok = m.run_unproven(grant(carol())).unwrap();
@@ -2118,7 +2118,7 @@ fn a_deployment_changes_hands_when_its_receiver_accepts() {
     if let Some(o) = m.state.orgs.records.get_mut("org") {
         let _prev = o
             .capabilities
-            .insert("bob".into(), crate::types::caps::MANAGE_APPLICATION);
+            .insert("bob".into(), crate::types::caps::MANAGE_PACKAGE);
     }
     let role = |m: &mut SystemMachine, r: OrgRole| {
         if let Some(o) = m.state.orgs.records.get_mut("org") {
@@ -3369,4 +3369,84 @@ fn a_deployment_grant_reaches_the_instances_made_from_it_until_it_is_deleted() {
         serde_json::from_value::<Grantee>(json!(format!("deployment:{D}"))).unwrap(),
         Grantee::Deployment(D.into())
     );
+}
+
+/// Accepting a deployment counts its instances' files and runs against the new owner: the old
+/// owner holds none of them, and the new owner's quota refuses the next byte.
+#[test]
+fn accepting_a_deployment_counts_its_instances_against_the_new_owner() {
+    use super::{Deployer, Deployments};
+    let mut m = deploying(Deployments::Granted);
+    let _ok = m.run_unproven(account("dave")).unwrap();
+    let org = || Deployer::Org("org".into());
+    let dave = || Deployer::Account("dave".into());
+    let grant = |who: Deployer| SystemCmd::GrantDeployer {
+        deployer: who,
+        until: None,
+        at: 1,
+        actor: super::OPERATOR.into(),
+        proof: None,
+        consent: None,
+        standings: Vec::new(),
+    };
+    for who in [dave(), org()] {
+        let _ok = m.run_unproven(grant(who)).unwrap();
+    }
+    let _ok = m
+        .run_unproven(create_deployment("d", dave(), "dave"))
+        .unwrap();
+    let _ok = m.run_unproven(install_declaring("dave", "1.0.0")).unwrap();
+    let _ok = m
+        .run_unproven(offer_app("d", "notes", "1.0.0", "dave"))
+        .unwrap();
+    let _ok = m
+        .run_unproven(instance("i1", "bob", "b-1.0.0", Some("d")))
+        .unwrap();
+    *m.state.cluster_version = Some("1.0.2".into());
+    m.state.set_app_file_bytes("i1", 100);
+    let slot = crate::system::RunSlot {
+        payer: "account:dave".into(),
+        fuel: 1,
+        seq: 1,
+        granted: true,
+        refused: false,
+        pool: String::new(),
+    };
+    let _prev = m
+        .state
+        .compute
+        .runs
+        .entry("i1".into())
+        .or_default()
+        .insert("r".into(), slot);
+    let cap = crate::system::OrgQuotas {
+        max_file_bytes: Some(100),
+        ..crate::system::OrgQuotas::default()
+    };
+    let _prev = m.state.fleet.org_quotas.insert("org".into(), cap);
+    assert_eq!(m.state.file_bytes("account:dave"), 100);
+
+    let _ok = m
+        .run_unproven(offer_deployment("d", org(), "dave", 100))
+        .unwrap();
+    let _ok = m
+        .run_unproven(set_key(Some(public(&SEED)), "alice", Value::Null))
+        .unwrap();
+    let _ok = m.run_unproven(install_declaring("carol", "1.0.0")).unwrap();
+    let _ok = m
+        .run_unproven(accept_deployment("d", org(), 100, "carol", 110))
+        .unwrap();
+    let s = &m.state;
+    assert_eq!(
+        (s.file_bytes("account:dave"), s.file_bytes("org")),
+        (0, 100)
+    );
+    assert_eq!(s.compute.runs["i1"]["r"].payer, "org");
+    let refused = m
+        .run_unproven(SystemCmd::ChargeFileBytes {
+            app_id: "i1".into(),
+            delta: 1,
+        })
+        .unwrap_err();
+    assert!(refused.is_quota(), "{refused}");
 }

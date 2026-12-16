@@ -78,7 +78,11 @@ pub fn logged_on(c: &Cluster, i: usize) -> bool {
         .sys(|s| s.cluster_version.clone());
     check(
         logged.as_deref(),
-        &[Feature::CallEgressRows, Feature::PageKeyRetention],
+        &[
+            Feature::CallEgressRows,
+            Feature::PageKeyRetention,
+            Feature::DeclaredXcalls,
+        ],
     )
     .is_ok()
 }

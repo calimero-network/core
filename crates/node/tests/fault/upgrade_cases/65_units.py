@@ -167,11 +167,16 @@ class Units(DeepCase):
         self.check(w, s)
 
 
-def _free(s, who):
-    """The offered slots `who` is still free at: booking reads the busy times of whoever it
-    calls the calendar as, the person while they grant it, else itself."""
-    taken = s["mine"] if (who == "bree" and s["granted"]) else s["booking"]
-    busy = {e["at"] for e in taken}
+def _delegation_required(f, what):
+    """`f()` is refused as a listed method the person has not granted (`DELEGATION_REQUIRED`)."""
+    got = decision(f)
+    check(got != "ok" and "DELEGATION_REQUIRED" in str(got.detail), f"{what}: {got}")
+
+
+def _free(s):
+    """The offered slots bree is still free at: booking reads the busy times of the person
+    it calls the calendar as, while they grant it."""
+    busy = {e["at"] for e in s["mine"]}
     return [x for x in s["slots"] if x not in busy]
 
 
@@ -182,13 +187,13 @@ class AttachedAppDelegation(DeepCase):
     since = "1.0.0-rc.42"
     seeds = ("a booking page whose release `uses` a calendar with `mode = \"attach\"` and the methods it calls as the "
              "person; its owner attaches their calendar instance (`PUT /apps/{app}/links/calendar`); a member books "
-             "a slot before granting it (the event is booking's own), grants it with their passkey "
+             "a slot before granting it (on the release that runs it then, the event is booking's own), grants it with their passkey "
              "(`PUT /apps/{app}/delegations/{target}`) and books one that lands in their own calendar")
     verifies = ("the attached app (`attached`, the link's row with its release and `inRange`) and the member's grant "
                 "with its methods; booking reaches the attached calendar (`env::linked`) and acts as the member there "
                 "(`env::via`): the member's own events, each one's free slots through every node, and a private "
                 "booking through the app refused; on the new release a booking lands in the member's calendar, the "
-                "grant is taken back and the next booking is booking's own again")
+                "grant is taken back and the next booking is refused")
 
     SLOTS = ["2026-12-07T09:00", "2026-12-07T10:00", "2026-12-07T11:00", "2026-12-07T12:00"]
 
@@ -232,19 +237,24 @@ class AttachedAppDelegation(DeepCase):
         granted = {s["cal"]: ["addEvent", "myEvents"]} if s["granted"] else {}
         eq(bree.get(f"apps/{s['app']}/delegations").get("delegations") or {}, granted, "bree's grant to booking")
         eq(bree.result(s["cal"], "myEvents"), s["mine"], "bree's own events in the calendar")
-        for n in w.members():
-            eq(bree.result(s["app"], "freeSlots", node=n), _free(s, "bree"), f"bree's free slots through node {n}")
-            eq(bran.result(s["app"], "freeSlots", node=n), _free(s, "bran"), f"bran's free slots through node {n}")
+        if s["granted"]:
+            for n in w.members():
+                eq(bree.result(s["app"], "freeSlots", node=n), _free(s), f"bree's free slots through node {n}")
         if s["granted"]:
             eq(decision(lambda: bree.call(s["app"], "book", {"at": s["slots"][2], "title": "secret",
                                                              "private": True})),
                s["private"], "a private booking through booking")
 
     def exercise(self, w, s):
-        bree = person(w, "bree")
+        bran, bree = people(w, "bran", "bree")
         self._book(w, s, self.SLOTS[3], "after the roll")
         eq(bree.result(s["cal"], "myEvents"), s["mine"], "the booking on the new release in bree's calendar")
         bree.raw("delete", f"apps/{s['app']}/delegations/{s['cal']}", approve=False)
         s["granted"] = False
-        self._book(w, s, self.SLOTS[2], "after the grant")
+        until("the cluster version brings declaredXcalls",
+              lambda: "DELEGATION_REQUIRED" in str(getattr(decision(lambda: bree.result(s["app"], "freeSlots")), "detail", "")), 90)
+        _delegation_required(lambda: bree.call(s["app"], "book", {"at": self.SLOTS[2], "title": "after the grant"}),
+                             "a booking once the grant is taken back")
+        _delegation_required(lambda: bree.result(s["app"], "freeSlots"), "bree's free slots without the grant")
+        _delegation_required(lambda: bran.result(s["app"], "freeSlots"), "bran's free slots without a grant")
         self.check(w, s)

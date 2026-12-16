@@ -533,6 +533,7 @@ const ERROR_DETAILS: &[(&str, &str)] = &[
     ("FOLLOW_UP_FAILED", "FollowUpFailed"),
     ("FILES_UNAVAILABLE", "RetryAfter"),
     ("INIT_FAILED", "InitFailed"),
+    ("ORIGIN_PROOF_UNAVAILABLE", "RetryAfter"),
     ("NOT_LEADER", "NotLeader"),
     ("OPERATOR_SIGNATURE_REQUIRED", "OperatorSignatureRequired"),
     ("PART_CONFLICT", "UploadPosition"),
@@ -660,7 +661,9 @@ an idempotency key). The sealed channel's own `503` (`{ error: { code: \"busy\",
 outside the envelope: too many sealed requests or sessions at once; the schema \
 `x-calimero-sealed-refusal` names) carries `Retry-After: 1` on any sealed route, and so does \
 `GET /attestation`'s `503 BUSY` (too many quotes at once); the node's `503 UNAVAILABLE` \
-answers carry none. \
+answers carry none. While the node is under load a handshake's `503` also carries \
+`x-calimero-handshake-cookie`: send the same handshake again once with that header before \
+waiting out the `Retry-After`. \
 `x-calimero-step-up` (with `x-calimero-user-verification`, and `x-calimero-step-up-when` \
 where it applies only sometimes) and `x-calimero-operator` mark \
 the two-round operations below.\n\n\
@@ -1899,7 +1902,7 @@ fn components() -> Vec<Component> {
         ),
         component(
             "RetryAfter",
-            "`details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE`, `503 BYTES_UNAVAILABLE`, `429 TOO_MANY_BODIES` or a `429 RATE_LIMITED` that carries `Retry-After`: the seconds to wait before sending the same request (with the same idempotency key) again.",
+            "`details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE`, `503 BYTES_UNAVAILABLE`, `503 ORIGIN_PROOF_UNAVAILABLE`, `429 TOO_MANY_BODIES` or a `429 RATE_LIMITED` that carries `Retry-After`: the seconds to wait before sending the same request (with the same idempotency key) again.",
             "{ retryAfter: uint }",
         ),
         component(
@@ -2527,7 +2530,7 @@ fn operations() -> Vec<Op> {
             .query::<super::ActivityQuery>("{ after?: uint }")
             .ok("#ActivityList"),
         get("/auth/me", "me", SignedIn, "The caller's account")
-            .about("The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none; `personal` is always false, kept for older clients), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state.")
+            .about("The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none; `personal` is always false, kept for older clients), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state. The listing is read from root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.")
             .ok("#AccountView")
             .errors(&[(404, "NOT_FOUND")]),
         post("/auth/account-proof", "account_proof::prove", Session, "Prove the account to another party")
@@ -2537,7 +2540,7 @@ fn operations() -> Vec<Op> {
             .step_up_when("the body names `org`")
             .errors(&[(400, "BAD_AUDIENCE"), (400, "BAD_NONCE"), (400, "BAD_ORG"), (400, "WRONG_CHALLENGE"), (403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         get("/auth/apps", "account_apps", SignedIn, "The account's own apps")
-            .about("The apps the account owns, in any organization (a package-bound session: its package's), with its only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to, its last upgrade, its replicas' releases and `lastWriteAt`.")
+            .about("The apps the account owns, in any organization (a package-bound session: its package's), with its only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to, its last upgrade, its replicas' releases and `lastWriteAt`. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag, and an owner or admin of an organization is judged from root's mirror on every node.")
             .query::<super::PageQuery>(PAGE)
             .ok("#AppsReport"),
         get("/auth/usage", "usage", SignedIn, "The account's usage against its quotas")
@@ -2577,7 +2580,7 @@ fn operations() -> Vec<Op> {
             .ok("#PackageInstalled")
             .errors(&[(400, "BAD_PACKAGE"), (400, "BAD_BUNDLE"), (400, "COMPUTE_ABI_MISMATCH"), (400, "PUBLIC_VIEW_NEEDS_EGRESS"), (400, "UNSUPPORTED_BUNDLE"), (400, "ORG_REQUIRED"), (403, "UPLOADS_DISABLED"), (403, "DEPLOY_NOT_GRANTED"), (404, "NOT_FOUND"), (413, "TOO_LARGE"), (422, "COMPILE_TIMEOUT"), (429, "TOO_MANY_COMPILES"), (503, "BUSY")]),
         get("/packages", "package_list", SignedIn, "Installed packages")
-            .about("Only the releases the caller may see.")
+            .about("Only the releases the caller may see. A private release's organizations are read from root's mirror of each organization on every node, one that holds a copy included, so the listing can trail a membership change by the mirror's lag.")
             .ok("#PackageList"),
         post("/packages/install", "package_install", Installer, "Install a release from the registry")
             .about("For the organization `org` names (the caller a member, else `404`), else the caller's only one (`400 ORG_REQUIRED` in several). A release the registry serves without its credential is public: everyone here uses it. Else it is fetched with the credential and the caller's account, and is private: only the members of the organizations it was installed for use it, and an install for another adds that one; installed for none (the caller is in none), only the accounts that install it use it. `404` when the registry serves it to neither; `403 ACCOUNT_NOT_LINKED` when the registry refuses the caller's account as linked to no Calimero Cloud developer (link it in Calimero Cloud, under node accounts).")
@@ -2597,11 +2600,11 @@ fn operations() -> Vec<Op> {
             .about("The custom origins (and rp-ids) the package's manager registered for its frontend.")
             .ok("#OriginList"),
         post("/package-origins/{package}", "origins::add", AccountHolder, "Register a frontend origin")
-            .about("By whoever manages the package, with a passkey step-up over the change. Answers the origin as registered (the one already there, when the same origin is registered again).")
+            .about("By whoever manages the package, with a passkey step-up over the change, once the origin's domain publishes the TXT record `_calimero.{host}` = `calimero-origin=package:{package}` (a `localhost` name needs none; a development node asks for none). Answers the origin as registered (the one already there, when the same origin is registered again).")
             .json::<super::origins::AddOriginBody>("{ origin: string, rpId?: string, served?: bool, confirm?: #Confirm }")
             .ok("#PackageOrigin")
             .step_up()
-            .errors(&[(400, "BAD_RP_ID"), (429, "QUOTA_EXCEEDED")]),
+            .errors(&[(400, "BAD_RP_ID"), (422, "ORIGIN_NOT_PROVEN"), (429, "QUOTA_EXCEEDED"), (503, "ORIGIN_PROOF_UNAVAILABLE")]),
         delete("/package-origins/{package}", "origins::remove", AccountHolder, "Remove a frontend origin")
             .json::<super::origins::RemoveOriginBody>("{ origin: string, confirm?: #Confirm }")
             .ok("#OriginRemoved")
@@ -2614,7 +2617,7 @@ fn operations() -> Vec<Op> {
             .ok("#AppCreated")
             .errors(&[(400, "BAD_REQUEST"), (400, "ACCESS_REMOVED"), (400, "NOT_OFFERED"), (400, "VERSION_REQUIRED"), (400, "NO_SUCH_SERVICE"), (400, "AMBIGUOUS_COMPUTE"), (400, "ORG_REQUIRED"), (400, "STANDALONE_INSTANCE"), (400, "ORG_INSTANCE"), (403, "ACCOUNT_NOT_LINKED"), (409, "NO_ORGANIZATION"), (409, "FEATURE_NOT_ACTIVE"), (409, "RELEASE_DEADLINE"), (409, "RUNTIME_TOO_OLD"), (422, "INIT_FAILED"), (429, "QUOTA_EXCEEDED"), (503, "UNAVAILABLE")]),
         get("/apps", "app_list", SignedIn, "Apps the caller reaches")
-            .about("The instances the caller reaches; one an `anyone` grant admits is listed only to its owner.")
+            .about("The instances the caller reaches; one an `anyone` grant admits is listed only to its owner. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag.")
             .query::<super::AppListQuery>("{ package?: string, bundle?: string }")
             .ok("#AppList"),
         get("/apps/{app}", "app_get", SignedIn, "One app")
@@ -2821,7 +2824,7 @@ fn operations() -> Vec<Op> {
             .ok("#Delegations")
             .errors(&[(404, "NOT_FOUND")]),
         put("/apps/{app}/delegations/{target}", "app_delegate", AccountHolder, "Let an app call another as you")
-            .about("The methods of `target` that the release `app` runs lists for `target`'s package in its signed `uses` (`methods`), with your passkey over exactly those. You must reach both apps, which are in one organization. From then on, when `app` calls one of those methods while serving you, `target` runs it with you as the caller and reads `env::via()` = `app`; without the grant it runs as `app`, and `target` never learns who `app` was serving. A method that needs your passkey confirmation is still refused there. `409 NOTHING_TO_DELEGATE` when the release lists none. A session opened on an app's frontend is refused (`403`): the app asks on the consent page instead (`POST /consent/requests { kind: \"delegate\" }`).")
+            .about("The methods of `target` that the release `app` runs lists for `target`'s package in its signed `uses` (`methods`), with your passkey over exactly those. You must reach both apps, which are in one organization. From then on, when `app` calls one of those methods while serving you, `target` runs it with you as the caller and reads `env::via()` = `app`; without the grant a call of a listed method is refused `DELEGATION_REQUIRED`, never run as `app`; a method not listed runs as `app`. A method that needs your passkey confirmation is still refused there. `409 NOTHING_TO_DELEGATE` when the release lists none. A session opened on an app's frontend is refused (`403`): the app asks on the consent page instead (`POST /consent/requests { kind: \"delegate\" }`).")
             .json::<super::apps::DelegateBody>("{ confirm?: #Confirm }")
             .ok("#DelegationMade")
             .step_up()
@@ -2850,11 +2853,11 @@ fn operations() -> Vec<Op> {
             .ok("#AppOriginList")
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         post("/apps/{app}/origins", "app_origin_add", AccountHolder, "Register a web origin for an instance")
-            .about("By whoever manages the instance (its owner or an admin of its organization), with a passkey step-up over `{ origin, rpId }`. A passkey ceremony there opens a session bound to the instance's package that reaches this instance alone; what the account may do in it is the instance's grants'. Answers the origin as registered (the one already there, when the same origin is registered again).")
+            .about("By whoever manages the instance (its owner or an admin of its organization), with a passkey step-up over `{ origin, rpId }`. The origin's domain must publish the TXT record `_calimero.{host}` = `calimero-origin=org:{org}`, which the `422 ORIGIN_NOT_PROVEN` names (a `localhost` name needs none; a development node asks for none). A passkey ceremony there opens a session bound to the instance's package that reaches this instance alone; what the account may do in it is the instance's grants'. Answers the origin as registered (the one already there, when the same origin is registered again).")
             .json::<super::apps::AddAppOriginBody>("{ origin: string, rpId?: string, confirm?: #Confirm }")
             .ok("#PackageOrigin")
             .step_up()
-            .errors(&[(400, "BAD_ORIGIN"), (400, "BAD_RP_ID"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "ORIGIN_TAKEN"), (409, "FEATURE_NOT_ACTIVE"), (429, "QUOTA_EXCEEDED")]),
+            .errors(&[(400, "BAD_ORIGIN"), (400, "BAD_RP_ID"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "ORIGIN_TAKEN"), (409, "FEATURE_NOT_ACTIVE"), (422, "ORIGIN_NOT_PROVEN"), (429, "QUOTA_EXCEEDED"), (503, "ORIGIN_PROOF_UNAVAILABLE")]),
         delete("/apps/{app}/origins", "app_origin_remove", AccountHolder, "Remove an instance's web origin")
             .about("Whoever manages the instance, with a passkey step-up. The sessions opened there end.")
             .json::<super::origins::RemoveOriginBody>("{ origin: string, confirm?: #Confirm }")
@@ -3016,7 +3019,7 @@ fn operations() -> Vec<Op> {
             .ok("#ApprovedReleases")
             .step_up(),
         post("/orgs/{org}/publishers", "org_publisher", AccountHolder, "Bind a package signing key")
-            .about("The key's signature over the binding proves the organization holds it; then its `MANAGE_APPLICATION` holders upgrade the apps of packages that name `publisher`. Answers the key's binding generation now.")
+            .about("The key's signature over the binding proves the organization holds it; then its `MANAGE_PACKAGE` holders upgrade the apps of packages that name `publisher`. Answers the key's binding generation now.")
             .json::<super::PublisherBody>("#PublisherBody")
             .ok("#PublisherBound")
             .step_up()
@@ -3115,7 +3118,7 @@ fn operations() -> Vec<Op> {
             .ok("#BackupKeyAnswer")
             .errors(&[(404, "NOT_FOUND")]),
         post("/orgs/{org}/backup-key", "org_set_backup_key", AccountHolder, "Set the organization's backup key")
-            .about("`publicKey`: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first.")
+            .about("`publicKey`: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_PACKAGE`), where owners upgrade apps; replaces the key before. `412` first.")
             .json::<super::BackupKeyBody>("#BackupKeyBody")
             .ok("#BackupKeyAnswer")
             .step_up()
@@ -3170,7 +3173,7 @@ fn operations() -> Vec<Op> {
             .errors(&[(400, "BAD_REQUEST"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE")]),
         // ---------------------------------------------------------------- consent
         post("/consent/requests", "crate::consent_page::create", Session, "Ask the account's owner to approve")
-            .about("From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most.")
+            .about("From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates page reads root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.")
             .bytes_json::<crate::consent_page::CreateBody>(r#"{ kind: "release", scope: "account" | { org: string }, subject: { version: string, withdraw?: bool }, returnTo: string } | { kind: "upgrade", subject: { app: string, toVersion: string }, returnTo: string } | { kind: "upgradeUnit", subject: { app: string, toVersion: string }, returnTo: string } | { kind: "delegate", subject: { app: string, target: string }, returnTo: string } | { kind: "outbound", scope: "account" | { org: string }, subject: { package?: string, prefixes?: string[] }, returnTo: string } | { kind: "createOrg", subject: { name: string, capabilities?: uint }, returnTo: string } | { kind: "createInvite", subject: { org: string, role: "guest" | "member" | "admin", teams?: string[], ttlSecs?: uint, uses?: uint, allApps?: bool, capabilities?: uint }, returnTo: string } | { kind: "acceptInvite", subject: { token: string }, returnTo: string } | { kind: "leaveOrg", subject: { org: string }, returnTo: string } | { kind: "removeMember", subject: { org: string, account: string }, returnTo: string } | { kind: "setMemberRole", subject: { org: string, account: string, role: "guest" | "member" | "admin" | "owner" }, returnTo: string } | { kind: "setMemberTeams", subject: { org: string, account: string, teams: { team: string, role?: "lead" | "member" | "readOnly", capabilities?: uint }[] }, returnTo: string } | { kind: "removeMemberTeams", subject: { org: string, account: string, teams: string[] }, returnTo: string } | { kind: "revokeInvite", subject: { org: string, inviteKey: string }, returnTo: string } | { kind: "renameOrg", subject: { org: string, name: string }, returnTo: string } | { kind: "deleteOrg", subject: { org: string }, returnTo: string } | { kind: "setCapabilities", subject: { org: string, account?: string, team?: string, capabilities: uint }, returnTo: string } | { kind: "setAllApps", subject: { org: string, account: string, allApps: bool }, returnTo: string } | { kind: "setEgress", subject: { org: string, app?: string, egress: bool }, returnTo: string } | { kind: "install", subject: { package: string, version?: string, deployment?: string, name: string, org?: string, newOrg?: { name: string }, initArgs?: any }, returnTo: string } | { kind: "updatePolicy", subject: { org?: string, app?: string, policy?: { autoApply?: "never" | "noDestinations", holdHours?: uint, secondApprover?: bool } | null }, returnTo: string } | { kind: "updates", subject?: { org?: string }, returnTo: string } | { kind: "createPublicLink", subject: { app: string, label?: string, expiresAt?: uint, ratePerMinute?: uint }, returnTo: string } | { kind: "revokePublicLink", subject: { app: string, link: string }, returnTo: string } | { kind: "setBytesEgress", subject: { app: string, on: bool }, returnTo: string }"#)
             .ok("#ConsentRequestMade")
             .errors(&[(400, "BAD_REQUEST"), (400, "UNKNOWN_CAPABILITIES"), (403, "CANNOT_GRANT_UNHELD"), (409, "FEATURE_NOT_ACTIVE"), (413, "TOO_LARGE")]),
@@ -3371,7 +3374,7 @@ fn operations() -> Vec<Op> {
             .about("The per-account quotas, and the per-payer overrides under `orgs`.")
             .ok("#QuotaSettings"),
         post("/ops/quotas", "ops_quotas_set", Ops, "Change quotas")
-            .about("Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string) and `maxFileBytes` (`null` clears one, back to the cluster's), and no other limit. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.")
+            .about("Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string) and `maxFileBytes` (`null` clears one, back to the cluster's), and no other limit. A deployment owner's payer id holds one pool for its instances, and each customer organization's own limits cap its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.")
             .value("#QuotaChanges")
             .ok("{}")
             .operator()
@@ -3492,7 +3495,7 @@ fn operations() -> Vec<Op> {
             .step_up()
             .errors(&[(404, "NOT_FOUND")]),
         post("/deployments/{id}/transfer", "deployment_transfer_offer", AccountHolder, "Offer a deployment to another owner")
-            .about("The deployment's owner account, or an owner or admin of its organization (managing it, `MANAGE_APPLICATION`, is not enough: `403`), offers it to `to`, another account or organization, with a step-up over `deployment:{id} / __offer_deployment / { to }`. It changes hands only when a manager of `to` accepts within 7 days. One offer waits at a time: `409 TRANSFER_PENDING` until it is cancelled or lapses. `400 SAME_OWNER` for its own owner, `404` for an unknown receiver.")
+            .about("The deployment's owner account, or an owner or admin of its organization (managing it, `MANAGE_PACKAGE`, is not enough: `403`), offers it to `to`, another account or organization, with a step-up over `deployment:{id} / __offer_deployment / { to }`. It changes hands only when a manager of `to` accepts within 7 days. One offer waits at a time: `409 TRANSFER_PENDING` until it is cancelled or lapses. `400 SAME_OWNER` for its own owner, `404` for an unknown receiver.")
             .json::<super::DeploymentTransferBody>("{ to: #Deployer, confirm?: #Confirm }")
             .ok("#DeploymentOffered")
             .step_up()
@@ -3504,7 +3507,7 @@ fn operations() -> Vec<Op> {
             .step_up()
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND"), (404, "NO_TRANSFER"), (409, "FEATURE_NOT_ACTIVE")]),
         post("/deployments/{id}/transfer/accept", "deployment_transfer_accept", AccountHolder, "Accept a deployment offered to an owner")
-            .about("A manager of `to` (the account itself, or `MANAGE_APPLICATION` org-wide in the organization) accepts the offer to `to`, with a step-up over `deployment:{id} / __accept_deployment / { to, offeredAt }` (the offer it accepts): `to` becomes the owner, and the deployment's offers and customers' instances stay with it. The previous owner's secret values are dropped (`secretsDropped` names them): the new owner sets its own. Until a person approves an update of a customer's instance on a sheet that names the new owner, none applies on its own. Refused before the step-up: `404 NO_TRANSFER` when it is not offered to `to`, `409 TRANSFER_STALE` once whoever offered it may no longer hand it over, `409 TRANSFER_LAPSED` 7 days after the offer, `403 DEPLOY_NOT_GRANTED` where deployments are granted and `to` holds no live deployer grant of its own, `409 RECOVERY_KEY_REQUIRED` for an organization without a recovery key, `429` past the receiver's 16 deployments. Each customer's next update sheet names the new owner.")
+            .about("A manager of `to` (the account itself, or `MANAGE_PACKAGE` org-wide in the organization) accepts the offer to `to`, with a step-up over `deployment:{id} / __accept_deployment / { to, offeredAt }` (the offer it accepts): `to` becomes the owner, and the deployment's offers and customers' instances stay with it. The previous owner's secret values are dropped (`secretsDropped` names them): the new owner sets its own. Until a person approves an update of a customer's instance on a sheet that names the new owner, none applies on its own. Refused before the step-up: `404 NO_TRANSFER` when it is not offered to `to`, `409 TRANSFER_STALE` once whoever offered it may no longer hand it over, `409 TRANSFER_LAPSED` 7 days after the offer, `403 DEPLOY_NOT_GRANTED` where deployments are granted and `to` holds no live deployer grant of its own, `409 RECOVERY_KEY_REQUIRED` for an organization without a recovery key, `429` past the receiver's 16 deployments. Each customer's next update sheet names the new owner.")
             .json::<super::DeploymentTransferBody>("{ to: #Deployer, confirm?: #Confirm }")
             .ok("#DeploymentAccepted")
             .step_up()
@@ -4886,6 +4889,11 @@ mod tests {
             crate::node::upload_refusal(409, "UPLOAD_INCOMPLETE", "m", 1),
             crate::node::files_unavailable(),
             crate::node::bytes_unavailable(),
+            crate::origin_proof::refusal(
+                &crate::origin_proof::Unproven::Unavailable,
+                "https://a.example",
+                "org:o",
+            ),
             ApiError::at_cap("TOO_MANY_BODIES", "m"),
             ApiError::at_cap("RATE_LIMITED", "m"),
             crate::packages::of_service(ApiError::unsupported_bundle(), "svc", false),

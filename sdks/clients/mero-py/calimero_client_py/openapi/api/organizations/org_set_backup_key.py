@@ -109,7 +109,7 @@ def sync_detailed(
     """Set the organization's backup key
 
      `publicKey`: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a
-    node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners
+    node). Those who upgrade all the organization's apps (org-wide `MANAGE_PACKAGE`), where owners
     upgrade apps; replaces the key before. `412` first.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
@@ -149,7 +149,7 @@ def sync(
     """Set the organization's backup key
 
      `publicKey`: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a
-    node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners
+    node). Those who upgrade all the organization's apps (org-wide `MANAGE_PACKAGE`), where owners
     upgrade apps; replaces the key before. `412` first.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
@@ -184,7 +184,7 @@ async def asyncio_detailed(
     """Set the organization's backup key
 
      `publicKey`: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a
-    node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners
+    node). Those who upgrade all the organization's apps (org-wide `MANAGE_PACKAGE`), where owners
     upgrade apps; replaces the key before. `412` first.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
@@ -222,7 +222,7 @@ async def asyncio(
     """Set the organization's backup key
 
      `publicKey`: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a
-    node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners
+    node). Those who upgrade all the organization's apps (org-wide `MANAGE_PACKAGE`), where owners
     upgrade apps; replaces the key before. `412` first.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers

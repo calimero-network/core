@@ -12,7 +12,7 @@ An **upgrade** moves an app instance to another bundle, usually another release
 of its package, and keeps its state: the new code reads what the old code
 stored ([Upgrades & state](/build/migrations/)). This page is about what the
 cluster does with it. How a release is parsed, verified and trusted when it is installed is
-in [Packages & frontends](/protocol/applications/#installing-a-release).
+in [Packages & frontends](/protocol/packages/#installing-a-release).
 
 ## Who may upgrade
 
@@ -23,13 +23,13 @@ New code reads the app's data, so an upgrade is one of the three decisions
   (`OrgRole::Admin` or above), whatever its package's signed manifest declares
   (`upgrades: owner | publisher`, [App upgrades](/protocol/governance/#app-upgrades)),
   and nobody else: not the member who created the app, a team's lead, a holder of
-  `MANAGE_APPLICATION`, or the publisher, for an instance of another
+  `MANAGE_PACKAGE`, or the publisher, for an instance of another
   organization. Anyone else is refused `403` before the passkey, and `apply`
   refuses the entry (`ownerApprovedUpgrades`, below). Until every node runs
   1.0.0-rc.33 the rule before holds, and entries logged before it replay as they
-  applied: for `owner` the app's owner or whoever holds `MANAGE_APPLICATION` on
+  applied: for `owner` the app's owner or whoever holds `MANAGE_PACKAGE` on
   its team or organization-wide; for `publisher` the publisher organization's
-  `MANAGE_APPLICATION` holders, for every instance, and nobody until its key is
+  `MANAGE_PACKAGE` holders, for every instance, and nobody until its key is
   bound.
 
   An app's frontend asks `GET /apps/{app}/update` whether there is a release to
@@ -211,7 +211,7 @@ The log checks both signatures, so the statement needs no passkey of the publish
 Afterwards releases the new key signs are accepted and the old key's are refused, and every pinned instance of the package keeps taking its updates: it stays pinned to the package, and its record's signer becomes the new key at its next move.
 Crossing from a release the old key signed to one the new key signed is red, as below, so that first update needs its owner's approval.
 The handover moves the package, not the publisher organization binding.
-The package records the organization that governed it at the handover, and that organization keeps governing it - its approvals gate the instances and its `MANAGE_APPLICATION` holders manage the origins - until it binds the new key.
+The package records the organization that governed it at the handover, and that organization keeps governing it - its approvals gate the instances and its `MANAGE_PACKAGE` holders manage the origins - until it binds the new key.
 Later bindings of the earlier keys change nothing, and a chain of handovers keeps the same organization.
 Only an `APPROVE_RELEASES` holder of that organization may bind the new key (`POST /orgs/{org}/publishers`).
 A key bound to an organization stays bound to it: a package is published by another organization under a new key.
@@ -261,7 +261,7 @@ offered the newest one it can reach (below).
 A release's signed manifest names the oldest runtime it runs on
 (`minRuntimeVersion`): the merod release a node was built as. The node that
 installs a release checks it against its own runtime
-([Installing a release](/protocol/applications/#installing-a-release)), and
+([Installing a release](/protocol/packages/#installing-a-release)), and
 records it with the release (`PackageVersion::min_runtime_version`). The
 other nodes take the release's WASM without verifying the `.mpk`, and a
 cluster runs several releases while its nodes move to a new one, so the
@@ -864,6 +864,8 @@ the cluster's system log; the other nodes go on.
 | `packageHandover` | `HandOverPackage` | 1.0.2 |
 | `lineageMove` | an `UpgradeApp` or `ApproveUpgrade` whose class says `movesLineage` | 1.0.2 |
 | `pageKeyRetention` | a call entry marked `pageKey` keeps a `page:` idempotency key as long as the key it wraps (an apply rule on the mark; nothing refused) | 1.0.1 |
+| `declaredXcalls` | a release's record keeps the methods it calls as the person (`uses.<ref>.methods`), and an outbox row records whether its sender's release lists its method (`declared`); the node refuses a listed method the person has not granted only once it is active, and below it the call runs as the app | 1.0.2 |
+| `deploymentQuotaPayer` | the file, run and fuel quotas of a deployment's instances count against the deployment's owner, not the customer's organization, as one pool per developer, each customer capped at its own limit inside it; the entry that logs 1.0.2 sets each developer's limits to the sum of its customers' (an apply rule; nothing refused) | 1.0.2 |
 
 Until every registered node runs a release that brings `callEgressRows`, calls that open a file for a
 non-member or a page session answer `409 FEATURE_NOT_ACTIVE`. The system leader raises the logged

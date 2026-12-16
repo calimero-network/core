@@ -60,13 +60,16 @@ fn leaving_an_open_team_sticks_until_someone_lets_you_back_in() {
     assert!(reaches(&m), "a lead re-adds them");
 }
 
-/// `MANAGE_APPLICATION`: in an organization, a member holding the
+/// `MANAGE_PACKAGE`: in an organization, a member holding the
 /// capability org-wide approves its outbound hosts, as an admin and the
 /// owner do; a team-only grant does not reach them. Upgrades are the
 /// owner's and admins' alone, whatever capability a member holds.
 #[test]
-fn manage_application_lets_a_member_approve_outbound_but_not_upgrade() {
-    const MANAGE_APPLICATION: u32 = 1 << 4;
+fn manage_package_lets_a_member_approve_outbound_but_not_upgrade() {
+    use crate::types::caps::MANAGE_PACKAGE;
+    // A grant written under the old name is the same bit.
+    #[allow(deprecated)]
+    const OLD_NAME: u32 = crate::types::caps::MANAGE_APPLICATION;
     let mut m = SystemMachine::default();
     let _ok = m.run_authorized(genesis(all(Authority::Owner))).unwrap();
     for who in ["alice", "bob", "carol", "dave", "erin", "frank"] {
@@ -80,11 +83,11 @@ fn manage_application_lets_a_member_approve_outbound_but_not_upgrade() {
                 "alice": "owner", "bob": "member", "carol": "member",
                 "dave": "admin", "frank": "member"
             },
-            "capabilities": { "bob": MANAGE_APPLICATION },
+            "capabilities": { "bob": OLD_NAME },
             "teams": { "t": {
                 "teamId": "t", "name": "T", "join": "invite",
                 "members": { "frank": false },
-                "capabilities": { "frank": MANAGE_APPLICATION }
+                "capabilities": { "frank": MANAGE_PACKAGE }
             } }
         }))
         .unwrap(),
@@ -1679,7 +1682,7 @@ fn one_accounts_rows_in_several_teams_are_set_and_taken_at_once() {
     assert!(rows(&m).is_empty());
 }
 
-/// `APPROVE_RELEASES`: the owner and admins hold it (as `MANAGE_APPLICATION`),
+/// `APPROVE_RELEASES`: the owner and admins hold it (as `MANAGE_PACKAGE`),
 /// a member only when granted organization-wide; a team grant, a guest,
 /// someone outside, a revoked grant and a removed member do not.
 #[test]
@@ -2494,7 +2497,7 @@ fn team_default(pk: &mut Soft, team: &str, capabilities: u32, actor: &str) -> Sy
 
 /// Regression: a member holding `MANAGE_MEMBERS` (org-wide, which
 /// `Org::may` falls back to on a team without a row) wrote their own row into
-/// a restricted team they could not see, with `MANAGE_APPLICATION` there, and
+/// a restricted team they could not see, with `MANAGE_PACKAGE` there, and
 /// so managed its apps and could open them to `anyone`. Below admin a row, a
 /// row's capabilities and a team's default are set only on a team the actor
 /// sees and grant only bits the actor holds organization-wide, as an
@@ -2503,7 +2506,7 @@ fn team_default(pk: &mut Soft, team: &str, capabilities: u32, actor: &str) -> Sy
 fn a_team_row_grants_only_what_its_maker_holds_on_a_team_they_see() {
     use crate::types::caps;
 
-    let escalate = caps::MANAGE_MEMBERS | caps::MANAGE_APPLICATION;
+    let escalate = caps::MANAGE_MEMBERS | caps::MANAGE_PACKAGE;
     // Bob, a member, holds MANAGE_MEMBERS organization-wide; team `t` is closed
     // (`join: invite`) and he is not in it.
     let with_manage_members = |m: &mut SystemMachine| {
@@ -2557,7 +2560,7 @@ fn a_team_row_grants_only_what_its_maker_holds_on_a_team_they_see() {
     assert_eq!(
         refused(
             &mut m,
-            team_default(&mut bob, "t", caps::MANAGE_APPLICATION, "bob")
+            team_default(&mut bob, "t", caps::MANAGE_PACKAGE, "bob")
         ),
         super::CANNOT_GRANT_UNHELD
     );
@@ -3036,6 +3039,75 @@ fn an_app_moved_to_a_deleted_organization_is_removed_on_root() {
         "{:?}",
         root.state.apps.records.get("notes")
     );
+}
+
+/// Root's half of a move of the instance `notes`, on cluster version `version`: root, after.
+fn root_after_moving_an_instance(version: &str) -> SystemState {
+    let (mut root, mut tenant) = root_and_acme_tenant();
+    tenant.apps.records.get_mut("notes").unwrap().deployment = Some("d".into());
+    let _prev = root.state.deployments.records.insert(
+        "d".into(),
+        serde_json::from_value(json!({
+            "id": "d", "name": "labs", "owner": { "org": "dev" }, "apps": {},
+            "createdBy": "alice", "createdAt": 0
+        }))
+        .unwrap(),
+    );
+    *root.state.cluster_version = Some(version.into());
+    let mirror = |root: &mut SystemMachine, tenant: &SystemState, base, through| {
+        let records = super::tenant_sync::mirror_diff("acme", &root.state, tenant);
+        root.run_unproven(SystemCmd::MirrorTenant {
+            org: "acme".into(),
+            group: root.state.tenant_groups["acme"],
+            base,
+            through,
+            records,
+        })
+        .unwrap()
+    };
+    let _ok = mirror(&mut root, &tenant, 0, 9);
+    root.state.set_app_file_bytes("notes", 100);
+    let slot = crate::system::RunSlot {
+        payer: "stale".into(),
+        fuel: 1,
+        seq: 1,
+        granted: true,
+        refused: false,
+        pool: String::new(),
+    };
+    let _prev = root
+        .state
+        .compute
+        .runs
+        .entry("notes".into())
+        .or_default()
+        .insert("r".into(), slot);
+
+    let acme = root.state.orgs.records["acme"].clone();
+    let _prev = root.state.orgs.records.insert("other".into(), acme);
+    root.state.orgs.records.get_mut("other").unwrap().org_id = "other".into();
+    super::orgs::bind_tenant_group(&mut root.state, "other");
+    let _gone = tenant.apps.records.remove("notes");
+    let _prev = tenant.apps.moved_out.insert("notes".into(), "other".into());
+    let _ok = mirror(&mut root, &tenant, 9, 12);
+    root.state
+}
+
+/// Root's half of a move leaves a deployment instance's bytes and runs with the developer.
+#[test]
+fn root_keeps_a_moved_instances_runs_with_the_developer() {
+    let s = root_after_moving_an_instance("1.0.2");
+    assert_eq!(s.apps.records["notes"].org.as_str(), "other");
+    assert_eq!((s.file_bytes("dev"), s.file_bytes("other")), (100, 0));
+    assert_eq!(s.compute.runs["notes"]["r"].payer, "dev");
+}
+
+/// Before the feature the target is the payer, as it always was.
+#[test]
+fn without_the_feature_root_moves_an_instances_runs_to_the_target() {
+    let s = root_after_moving_an_instance("1.0.1");
+    assert_eq!((s.file_bytes("dev"), s.file_bytes("other")), (0, 100));
+    assert_eq!(s.compute.runs["notes"]["r"].payer, "other");
 }
 
 /// Creating and deleting organizations in a loop keeps no more tenant groups

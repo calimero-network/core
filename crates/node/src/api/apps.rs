@@ -1610,23 +1610,40 @@ async fn app_move(
     let (baked_app, source) = (Some(Box::new(app.clone())), source.map(Box::new));
     // Root's accounting the target judges the move's quotas by.
     let payer = Some(node.sys(|s| {
-        let payer_of = |id: &str| s.apps.records.get(id).map(crate::usage::payer);
-        let from = payer_of(&app_id);
+        // The scopes the move can enter: the target's payer pool, and its share of one.
+        let moved = crate::types::AppRecord {
+            org: body.to_org.clone(),
+            ..app.clone()
+        };
+        let to_payer = s.quota_payer(&moved);
+        let to_key = s
+            .customer_of(&moved)
+            .map(|c| calimero_control_plane::usage::share_key(&to_payer, &c));
+        let in_scope = |keys: &[String]| {
+            keys.iter()
+                .any(|k| *k == to_payer || Some(k) == to_key.as_ref())
+        };
+        let keys_of = |id: &str| {
+            s.apps
+                .records
+                .get(id)
+                .map(|a| s.share_keys(a))
+                .unwrap_or_default()
+        };
+        let from = s.quota_payer(&app);
         Box::new(crate::system::MovePayer {
             app_file_bytes: s
                 .apps
                 .app_file_bytes
                 .iter()
-                .filter(|(id, _)| {
-                    **id == app_id || payer_of(id).as_deref() == Some(body.to_org.as_str())
-                })
+                .filter(|(id, _)| **id == app_id || in_scope(&keys_of(id)))
                 .map(|(id, n)| (id.clone(), *n))
                 .collect(),
             payer_file_bytes: s
                 .apps
                 .payer_file_bytes
                 .iter()
-                .filter(|(p, _)| **p == body.to_org || from.as_deref() == Some(p.as_str()))
+                .filter(|(p, _)| **p == to_payer || Some(*p) == to_key.as_ref() || **p == from)
                 .map(|(p, n)| (p.clone(), *n))
                 .collect(),
             compute: s
@@ -1634,7 +1651,7 @@ async fn app_move(
                 .runs
                 .iter()
                 .filter(|(id, slots)| {
-                    **id == app_id || slots.values().any(|slot| slot.payer == body.to_org)
+                    **id == app_id || slots.values().any(|slot| slot.payer == to_payer)
                 })
                 .map(|(id, slots)| (id.clone(), slots.clone()))
                 .collect(),
@@ -1860,7 +1877,7 @@ async fn app_outbound_log(
 /// This area's routes, merged into [`super::router`].
 /// The methods of `target` that the release `source` runs lists for its package in its
 /// signed `uses` (`BundleUse::methods`): what a person is asked to let it call as them.
-async fn delegable_methods(
+pub(crate) async fn delegable_methods(
     node: &Node,
     source: &crate::types::AppRecord,
     target: &crate::types::AppRecord,
@@ -1875,8 +1892,11 @@ async fn delegable_methods(
         from.at.service.as_deref(),
     )
     .await?;
-    let uses: BTreeMap<String, calimero_bundle::BundleUse> =
-        serde_json::from_value(card["uses"].clone()).unwrap_or_default();
+    let uses: BTreeMap<String, calimero_bundle::BundleUse> = match card.get("uses") {
+        None | Some(Value::Null) => BTreeMap::new(),
+        Some(uses) => serde_json::from_value(uses.clone())
+            .map_err(|_| ApiError::internal("the release's uses are not readable"))?,
+    };
     let mut methods: Vec<String> = uses
         .into_values()
         .filter(|u| u.package == to.at.package)
@@ -2593,14 +2613,17 @@ async fn app_origin_add(
     let origin = body.origin;
     let rp_id = super::origins::registrable(&node, &origin, body.rp_id.as_deref())?;
     manages_instance(&node, &account, &app).await?;
-    node.sys(|s| {
+    let org = node
+        .sys(|s| s.apps.records.get(&app).map(|r| r.org.clone()))
+        .ok_or_else(|| ApiError::not_found("no such app"))?;
+    let new = node.sys(|s| {
         match s.packages.package_origins.get(&origin) {
             Some(o) if o.app.as_deref() != Some(app.as_str()) => {
                 return Err(super::origins::taken(
                     "another package or app registered that origin",
                 ))
             }
-            Some(_) => return Ok(()),
+            Some(_) => return Ok(false),
             None => {}
         }
         if s.origins_of_app(&app).count() >= crate::origins::MAX_ORIGINS_PER_APP {
@@ -2634,8 +2657,11 @@ async fn app_origin_add(
                 "this cluster holds as many origins as it takes",
             ));
         }
-        Ok(())
+        Ok(true)
     })?;
+    if new {
+        super::origins::proven(&node, &origin, &format!("org:{org}")).await?;
+    }
     // Before the passkey step-up: a node that could not apply it refuses it anyway.
     let consent = consent(
         &node,

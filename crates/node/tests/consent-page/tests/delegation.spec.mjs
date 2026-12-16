@@ -25,9 +25,12 @@ test('an app asks to act as the person in another app, for exactly the methods i
   const recorded = (key) =>
     JSON.stringify(ctl(owner, ['call', '-i', target, '--view', 'get', '--args', JSON.stringify({ key })]));
 
-  relay('before');
-  await expect.poll(() => recorded('before')).toContain(`app:${source}`);
-  expect(recorded('before')).not.toContain(owner.id);
+  // Once the logged cluster version brings declaredXcalls, an ungranted listed method is refused.
+  let b = 0;
+  await expect.poll(() => JSON.stringify(relay(`before${b++}`))).toContain('DELEGATION_REQUIRED');
+  const refused = recorded(`before${b - 1}`);
+  expect(refused).not.toContain(`app:${source}`);
+  expect(refused).not.toContain(owner.id);
 
   const browser = await launch();
   try {

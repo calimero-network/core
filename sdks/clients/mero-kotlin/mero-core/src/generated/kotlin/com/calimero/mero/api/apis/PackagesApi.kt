@@ -149,7 +149,7 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * POST /package-origins/{package}
      * Register a frontend origin
-     * By whoever manages the package, with a passkey step-up over the change. Answers the origin as registered (the one already there, when the same origin is registered again).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * By whoever manages the package, with a passkey step-up over the change, once the origin&#39;s domain publishes the TXT record &#x60;_calimero.{host}&#x60; &#x3D; &#x60;calimero-origin&#x3D;package:{package}&#x60; (a &#x60;localhost&#x60; name needs none; a development node asks for none). Answers the origin as registered (the one already there, when the same origin is registered again).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param `package` 
      * @param originsAddRequest 
      * @return PackageOrigin
@@ -182,7 +182,7 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * POST /package-origins/{package}
      * Register a frontend origin
-     * By whoever manages the package, with a passkey step-up over the change. Answers the origin as registered (the one already there, when the same origin is registered again).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * By whoever manages the package, with a passkey step-up over the change, once the origin&#39;s domain publishes the TXT record &#x60;_calimero.{host}&#x60; &#x3D; &#x60;calimero-origin&#x3D;package:{package}&#x60; (a &#x60;localhost&#x60; name needs none; a development node asks for none). Answers the origin as registered (the one already there, when the same origin is registered again).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param `package` 
      * @param originsAddRequest 
      * @return ApiResponse<PackageOrigin?>
@@ -833,7 +833,7 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /packages
      * Installed packages
-     * Only the releases the caller may see.  **Who:** signed in (a session or an API key).
+     * Only the releases the caller may see. A private release&#39;s organizations are read from root&#39;s mirror of each organization on every node, one that holds a copy included, so the listing can trail a membership change by the mirror&#39;s lag.  **Who:** signed in (a session or an API key).
      * @return PackageList
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -864,7 +864,7 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /packages
      * Installed packages
-     * Only the releases the caller may see.  **Who:** signed in (a session or an API key).
+     * Only the releases the caller may see. A private release&#39;s organizations are read from root&#39;s mirror of each organization on every node, one that holds a copy included, so the listing can trail a membership change by the mirror&#39;s lag.  **Who:** signed in (a session or an API key).
      * @return ApiResponse<PackageList?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception

@@ -92,6 +92,9 @@ WORKFLOWS = {
             "scripts/tests/check-like-ci.test.sh",
             "scripts/tests/generate-openapi-retry.test.sh",
             "scripts/tests/upgrade-path-cache-marker.test.sh",
+            "scripts/tests/upgrade-path-pin.test.sh",
+            "scripts/is-release-cut.sh",
+            "scripts/tests/is-release-cut.test.sh",
             "sdks/clients/mero-swift/scripts/generate-openapi.sh",
             "scripts/tests/ci-scope-test.py",
             "scripts/tests/ci-paths-test.py",
@@ -102,6 +105,7 @@ WORKFLOWS = {
             "scripts/tests/wit-cutover-test.py",
             # calimero-node's openapi test compares it with what the registry builds.
             "docs/public/openapi.json",
+            "compat.yaml",  # the baseline the compatibility check reads
             "scripts/check-api-compat.py",
             "scripts/tests/check-api-compat-test.py",
             "scripts/check-compat-door.py",
@@ -162,8 +166,10 @@ JOBS: dict = {
         False,
         (
             ".github/upgrade-from",
+            "compat.yaml",
             "crates/node/tests/fault/*",
             "scripts/fetch-release.sh",
+            "scripts/is-release-cut.sh",
             "scripts/build-release-fixtures.sh",
             "scripts/build-upgrade-deep-fixtures.sh",
             "scripts/upgrade-dev-bundle.py",

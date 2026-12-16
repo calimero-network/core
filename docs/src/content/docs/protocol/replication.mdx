@@ -377,7 +377,7 @@ membership change instead.
 A node started without `--bootstrap` waits. Once the operator registers it
 (`POST /ops/nodes`), the system leader adds it to the system group as a
 **learner**; it catches up from the log or a snapshot, learns the directory,
-and from then on [placement](/protocol/context-lifecycle/#create) and replica
+and from then on [placement](/protocol/instance-lifecycle/#create) and replica
 moves can put apps on it.
 
 **Learners become voters up to 3.** On every reconcile pass, a system leader

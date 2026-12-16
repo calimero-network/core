@@ -334,7 +334,7 @@ and the global identity/directory indexes every shard must look up — is root.*
 | Org structure | `orgs` (members, teams), `invites` | **tenant** |
 | Apps | `apps`, `app_invites`, `delegations`, `app_file_bytes`, `deployments`, `deployment_secrets` | **tenant** |
 | Session family | `refresh`, `revoked_sessions`, `revoked_at`, `rotated_refresh`, `api_keys` | **tenant, by org context** (see below) |
-| Byte charges | `payer_file_bytes` (keyed by org = `usage::payer`) | **tenant** |
+| Byte charges | `payer_file_bytes` (keyed by `SystemState::quota_payer`: the app's org, or its deployment's owner) | **tenant** |
 
 ### The crux: identity is root, sessions are tenant
 
@@ -382,7 +382,7 @@ span two orgs without re-minting; account-level actions fall back to root.
   cluster-wide account identity, so the recovery and activity paths stay
   single-shard (no extra cross-shard read).
 - **`payer_file_bytes` — tenant, no discriminator.** The payer is the
-  organization (`usage::payer(app)` = `app.org`): the map is a per-org rollup of
+  organization (`SystemState::quota_payer(app)`, `app.org` unless a deployment's owner pays): the map is a per-org rollup of
   file bytes, so it is tenant-owned keyed by org. Charging it reads the cluster
   `quotas` and the operator's `org_quotas` from root at propose (the `CreateApp`
   pattern).
@@ -715,7 +715,7 @@ Two mechanisms make that consistent:
 
 Regression tests: `tenant_governance::an_admin_who_joined_later_governs_the_organization`
 and the existing `deployments::accounts_and_organizations_own_deployments_their_managers_change`
-(a member granted `MANAGE_APPLICATION` after the organization was made creates
+(a member granted `MANAGE_PACKAGE` after the organization was made creates
 and manages its deployment). Both are green with the cutover off and showed the
 breaks below only with `shard::ACTIVE = true`, where both failed on this branch
 before these fixes — so the earlier "whole suite green with the cutover on"

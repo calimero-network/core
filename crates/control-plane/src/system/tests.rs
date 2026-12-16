@@ -670,7 +670,7 @@ fn grant(deployer: super::Deployer, until: Option<u64>, actor: &str) -> SystemCm
 
 /// A cluster deployed with `deployments`, alice, bob and carol, and
 /// organization `org` where bob is a plain member and carol holds
-/// `MANAGE_APPLICATION` organization-wide.
+/// `MANAGE_PACKAGE` organization-wide.
 fn deploying(deployments: super::Deployments) -> SystemMachine {
     deploying_as(deployments, None)
 }
@@ -694,7 +694,7 @@ fn deploying_as(deployments: super::Deployments, mut passkey: Option<&mut Soft>)
     }
     let o = org(
         &[("alice", "owner"), ("bob", "member"), ("carol", "member")],
-        &[("carol", crate::types::caps::MANAGE_APPLICATION)],
+        &[("carol", crate::types::caps::MANAGE_PACKAGE)],
         &[],
     );
     let _prev = m.state.orgs.records.insert("org".into(), o);

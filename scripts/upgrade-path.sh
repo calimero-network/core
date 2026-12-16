@@ -9,7 +9,10 @@
 #   NODES=5 scripts/upgrade-path.sh         # five nodes, rolled onto five: organizations held by some nodes only,
 #                                           # every request about one sent first to a node holding no copy (relayed)
 #
-# Steps: read the pinned release (a `hard-cutover:` line reports the cutover and stops);
+# Steps: read the pinned release (a `hard-cutover:` line reports the cutover and stops, and
+# is an error once compat.yaml names a baseline unless the line moves the major; a pin behind
+# the newest tag, or a cutover pin whose cut is published, is a warning, and an error with
+# PIN_BEHIND_FATAL=true, which the workflow sets on the release-cut PR);
 # fetch its merod, meroctl (and mero-sign, for a release that shipped it) and kv fixture (scripts/fetch-release.sh) and build
 # its compute fixture from its tag (scripts/build-release-fixtures.sh); build this tree's
 # merod and meroctl, and kv with that meroctl (signed as kv 2.0.0, the app upgrade) and the compute
@@ -52,28 +55,68 @@ SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
 python3 -I crates/node/tests/fault/upgrade_deep.py --matrix >/dev/null
 python3 -I crates/node/tests/fault/upgrade_runner_test.py
 
-pinned=$(grep -v '^[[:space:]]*#' .github/upgrade-from | grep -v '^[[:space:]]*$' | head -n 1)
+PIN_FILE="${UPGRADE_FROM_FILE:-.github/upgrade-from}"
+COMPAT_FILE="${COMPAT_FILE:-compat.yaml}"
+pinned=$(grep -v '^[[:space:]]*#' "$PIN_FILE" | grep -v '^[[:space:]]*$' | head -n 1)
+FROM_SET="${FROM:-}"
 FROM="${FROM:-$pinned}"
+
+# The newest published version tag, the newest final one, and whether the pin is behind the
+# newest tag; a fourth line says `failed` when GitHub is unreachable.
+tags=$(git ls-remote --tags --refs "https://github.com/${REPO:-calimero-network/core}.git" |
+  awk -F/ '{print $3}' | python3 -I -c '
+import re, sys
+def key(v):
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?", v)
+    return None if not m else (int(m[1]), int(m[2]), int(m[3]), 1 if m[4] is None else 0, int(m[4] or 0))
+tags = [t.strip() for t in sys.stdin if key(t.strip())]
+newest = max(tags, key=key) if tags else ""
+finals = [t for t in tags if key(t)[3]]
+pin = key(sys.argv[1])
+print(newest)
+print(max(finals, key=key) if finals else "")
+print("behind" if newest and pin and key(newest) > pin else "")
+print("found")' "$pinned") ||
+  { echo "::warning::The newest-release lookup failed, so the check that the pin is not behind it is skipped." >&2; tags=$'\n\n\nfailed'; }
+{ read -r newest; read -r final; read -r behind; read -r lookup_failed; } <<<"$tags"
+
+# The baseline rule reads the newest final release: with a final 1.0.0 or later published, a
+# baseline that is null or from an earlier major is a warning, and an error on the release-cut
+# PR, as is a failed lookup.
+fatal=()
+[ "${PIN_BEHIND_FATAL:-}" = true ] && fatal=(--fatal)
+lookup=(--newest "$final")
+[ "$lookup_failed" = failed ] && lookup=()
+python3 -I scripts/release/compat.py --compat "$COMPAT_FILE" baseline ${lookup[@]+"${lookup[@]}"} ${fatal[@]+"${fatal[@]}"}
+
 case "$FROM" in
   hard-cutover:*)
-    msg="The upgrade path is not run: .github/upgrade-from declares ${FROM}. Existing clusters are recreated, not rolled; the next release puts a version back."
+    # A cutover pin is refused once compat.yaml names a baseline unless the line moves the
+    # major. Once the cut that carries it is published it is due to move to a version: a
+    # warning, and an error on the release-cut PR (PIN_BEHIND_FATAL=true), as a pin behind
+    # the newest tag is, so every PR is not red between a cut's tag and its pin PR.
+    if [ "${PIN_BEHIND_FATAL:-}" = true ]; then
+      python3 -I scripts/release/compat.py --compat "$COMPAT_FILE" cutover-pin --newest "$newest" --published-fatal
+    else
+      python3 -I scripts/release/compat.py --compat "$COMPAT_FILE" cutover-pin --newest "$newest"
+    fi
+    msg="The upgrade path is not run: $PIN_FILE declares ${FROM}. Existing clusters are recreated, not rolled; the next release puts a version back."
     echo "::warning::$msg"
     echo "$msg" >>"$SUMMARY"
     exit 0
     ;;
 esac
 
-# The newest published version tag, to say when the pin is behind.
-newest=$(git ls-remote --tags --refs "https://github.com/${REPO:-calimero-network/core}.git" | awk -F/ '{print $3}' |
-  python3 -I -c '
-import re, sys
-def key(v):
-    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?", v)
-    return None if not m else (int(m[1]), int(m[2]), int(m[3]), 1 if m[4] is None else 0, int(m[4] or 0))
-tags = [t.strip() for t in sys.stdin if key(t.strip())]
-print(max(tags, key=key) if tags else "")') || newest=""
-if [ -n "$newest" ] && [ "$newest" != "$FROM" ]; then
-  echo "::warning::.github/upgrade-from pins $FROM, and $newest is tagged: once its release is published, set the pin to it (CONTRIBUTING.md, Cutting a release)."
+# The pin (not an explicit FROM, which runs another build on purpose) should be the newest
+# published version tag: a warning, and an error on the release-cut PR (PIN_BEHIND_FATAL=true,
+# set by the workflow).
+if [ -z "$FROM_SET" ] && [ "$behind" = behind ]; then
+  msg="$PIN_FILE pins $pinned, and $newest is tagged: set the pin to it (RELEASING.md, \"The upgrade path pin\")."
+  if [ "${PIN_BEHIND_FATAL:-}" = true ]; then
+    echo "::error::$msg"
+    exit 1
+  fi
+  echo "::warning::$msg"
 fi
 
 rc=0

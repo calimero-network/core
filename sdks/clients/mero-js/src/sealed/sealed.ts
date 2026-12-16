@@ -47,8 +47,14 @@ import type { DcapCollateral } from './verify.js';
 
 /** Where a session is opened, relative to the node's base URL (nodes from 1.0.0-rc.25 on). */
 export const HANDSHAKE_PATH = '/sealed/handshake';
+/** Where a session renews itself, sealed inside the session (the handshake body, a handshake reply). */
+export const RENEW_PATH = '/sealed/renew';
 /** Where sealed requests are posted, relative to the node's base URL (nodes from 1.0.0-rc.25 on). */
 export const SEALED_PATH = '/sealed';
+/** Carries the cookie a loaded node hands out with its busy refusal, and back with the resend. */
+export const HANDSHAKE_COOKIE_HEADER = 'x-calimero-handshake-cookie';
+/** The shape of a cookie worth echoing: at most 20 digits, a dot, a 32-byte MAC in hex. */
+const HANDSHAKE_COOKIE_SHAPE = /^[0-9]{1,20}\.[0-9a-f]{64}$/;
 /** Content type of every sealed body. */
 export const SEALED_CONTENT_TYPE = 'application/vnd.calimero.sealed';
 
@@ -184,9 +190,15 @@ export function createSealedFetch(options: SealedFetchOptions): typeof fetch {
   transportKey.catch(() => undefined);
   let session: Promise<Session> | undefined;
 
-  const openSession = async (): Promise<Session> => {
+  const openSession = async (old?: Session): Promise<Session> => {
     try {
-      return await handshake(baseFetch, nodeUrl, await checkedKey(transportKey));
+      const key = await checkedKey(transportKey);
+      if (old && Date.now() < old.expiresAt) {
+        // An old node, or one that refuses, falls back to the anonymous handshake.
+        const renewed = await renewInSession(baseFetch, nodeUrl, old, key).catch(() => undefined);
+        if (renewed) return renewed;
+      }
+      return await handshake(baseFetch, nodeUrl, key);
     } catch (error) {
       if (!(error instanceof StaleTransportKeyError) || !attest) throw error;
       transportKey = Promise.resolve().then(attest);
@@ -198,14 +210,14 @@ export function createSealedFetch(options: SealedFetchOptions): typeof fetch {
     const pending = session ?? renew(undefined);
     const open = await pending;
     if (Date.now() < open.renewAt) return [open, pending];
-    const renewed = renew(pending);
+    const renewed = renew(pending, open);
     return [await renewed, renewed];
   };
   // Replace the session only if it is still the one found stale, so concurrent
   // requests that all find it stale open one new session between them.
-  const renew = (stale: Promise<Session> | undefined): Promise<Session> => {
+  const renew = (stale: Promise<Session> | undefined, old?: Session): Promise<Session> => {
     if (session === stale) {
-      const opening = openSession();
+      const opening = openSession(old);
       session = opening;
       opening.catch(() => {
         if (session === opening) session = undefined;
@@ -317,18 +329,59 @@ async function handshakeOnce(
   nodeUrl: string,
   transportKey: Uint8Array,
 ): Promise<Session> {
-  const noise = await initiate(transportKey, PROLOGUE);
+  const { noise, request } = await startHandshake(transportKey);
   const sentAt = Date.now();
-  const response = await baseFetch(`${nodeUrl}${HANDSHAKE_PATH}`, {
-    method: 'POST',
-    headers: { 'content-type': SEALED_CONTENT_TYPE },
-    body: concat(new Uint8Array([VERSION]), transportKey, noise.message1),
-  });
+  const post = (cookie?: string) =>
+    baseFetch(`${nodeUrl}${HANDSHAKE_PATH}`, {
+      method: 'POST',
+      headers: { 'content-type': SEALED_CONTENT_TYPE, ...(cookie ? { [HANDSHAKE_COOKIE_HEADER]: cookie } : {}) },
+      body: request,
+    });
+  let response = await post();
+  const cookie = response.status === 503 ? response.headers.get(HANDSHAKE_COOKIE_HEADER) : null;
+  if (cookie && HANDSHAKE_COOKIE_SHAPE.test(cookie)) {
+    // The same bytes, at once: the node binds the cookie to this message.
+    await response.body?.cancel();
+    response = await post(cookie);
+  }
   if (response.headers.get('content-type') !== SEALED_CONTENT_TYPE) {
     throw await envelopeRefusal(response);
   }
   const reply = await readAtMost(response, MAX_HANDSHAKE_REPLY);
   return sessionFrom(noise, reply, sentAt);
+}
+
+async function startHandshake(transportKey: Uint8Array) {
+  const noise = await initiate(transportKey, PROLOGUE);
+  return { noise, request: concat(new Uint8Array([VERSION]), transportKey, noise.message1) };
+}
+
+/** Open the next session from inside `old`: the handshake request travels as a sealed request. */
+async function renewInSession(
+  baseFetch: typeof fetch,
+  nodeUrl: string,
+  old: Session,
+  transportKey: Uint8Array,
+): Promise<Session> {
+  const { noise, request } = await startHandshake(transportKey);
+  const sentAt = Date.now();
+  const { requestId, header, envelope } = await sealRequest(
+    old,
+    { method: 'POST', path: RENEW_PATH, headers: [] },
+    request,
+  );
+  const sealed = await baseFetch(`${nodeUrl}${SEALED_PATH}`, {
+    method: 'POST',
+    headers: { 'content-type': SEALED_CONTENT_TYPE },
+    body: envelope,
+  });
+  if (sealed.headers.get('content-type') !== SEALED_CONTENT_TYPE) throw await envelopeRefusal(sealed);
+  const response = await openResponse(sealed, old.responseKey, header, requestId);
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    throw new Error(`The node refused to renew in the session: ${response.status}`);
+  }
+  return sessionFrom(noise, await readAtMost(response, MAX_HANDSHAKE_REPLY), sentAt);
 }
 
 /**

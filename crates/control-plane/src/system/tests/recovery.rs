@@ -891,7 +891,7 @@ fn backup_keys_are_set_by_whoever_upgrades_the_apps() {
     );
     assert_eq!(m.state.recovery.backup_keys["account:alice"].set_at, 5);
     // Bob's passkey sets neither alice's key nor the organization's, where
-    // he is a member without MANAGE_APPLICATION.
+    // he is a member without MANAGE_PACKAGE.
     let c = consent(&mut bob, "account:alice", "__set_backup_key", &args);
     assert_eq!(
         refused(
@@ -1138,7 +1138,7 @@ fn a_removed_member_no_longer_sets_the_organizations_backup_key() {
 }
 
 /// Regression: an organization's backup key, which every app of it is
-/// backed up to in full, was set by any member holding `MANAGE_APPLICATION`
+/// backed up to in full, was set by any member holding `MANAGE_PACKAGE`
 /// organization-wide, though only its owner and admins upgrade its apps. It is
 /// set only by those who approve its upgrades.
 #[test]
@@ -1164,7 +1164,7 @@ fn an_organizations_backup_key_is_set_by_its_owner_and_admins() {
             .get_mut("org")
             .unwrap()
             .capabilities
-            .insert("bob".into(), caps::MANAGE_APPLICATION);
+            .insert("bob".into(), caps::MANAGE_PACKAGE);
         assert!(m.state.manages_apps_self("org", "bob", None));
         assert!(!m.state.approves_upgrades("org", "bob"));
     };

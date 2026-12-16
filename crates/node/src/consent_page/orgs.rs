@@ -332,7 +332,7 @@ pub(super) fn cap_words(bits: u32) -> Vec<String> {
         (caps::INVITE_MEMBERS, "invite people"),
         (caps::JOIN_OPEN_TEAMS, "join open teams"),
         (caps::MANAGE_MEMBERS, "manage members"),
-        (caps::MANAGE_APPLICATION, "upgrade and manage apps"),
+        (caps::MANAGE_PACKAGE, "upgrade and manage apps"),
         (caps::CREATE_TEAM, "create teams"),
         (caps::DELETE_TEAM, "delete teams"),
         (caps::MANAGE_VISIBILITY, "change who sees a team"),
@@ -1126,7 +1126,7 @@ fn capabilities(
             "A default counts for whoever has no capabilities of their own set there.".to_owned(),
         );
     }
-    let strong = gains & (caps::MANAGE_MEMBERS | caps::MANAGE_APPLICATION | caps::APPROVE_RELEASES);
+    let strong = gains & (caps::MANAGE_MEMBERS | caps::MANAGE_PACKAGE | caps::APPROVE_RELEASES);
     let attn = if strong == 0 {
         vec![]
     } else {

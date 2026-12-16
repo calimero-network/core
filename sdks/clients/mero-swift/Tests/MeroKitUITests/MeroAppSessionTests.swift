@@ -58,7 +58,7 @@ final class MeroAppSessionTests: XCTestCase {
         let session = makeSession(store: store)
         XCTAssertFalse(session.isSignedIn)
         XCTAssertNil(session.backend)
-        XCTAssertTrue(session.contract is SignedOutContextContract)
+        XCTAssertTrue(session.contract is SignedOutInstanceContract)
 
         await session.signIn()
         XCTAssertNil(session.client.errorMessage)
@@ -67,7 +67,7 @@ final class MeroAppSessionTests: XCTestCase {
         XCTAssertEqual(session.applicationId, Self.package)
         XCTAssertTrue(session.backend is CalimeroAppBackend)
         XCTAssertTrue(session.hasRelay)
-        XCTAssertTrue(session.contract is CloudContextContract)
+        XCTAssertTrue(session.contract is CloudInstanceContract)
         // The observer persists the session asynchronously.
         for _ in 0..<50 where store.load() == nil { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertEqual(store.load()?.session.refreshToken, "rt_s")
@@ -96,17 +96,17 @@ final class MeroAppSessionTests: XCTestCase {
         let session = makeSession()
         await session.signIn()
         let backend = try XCTUnwrap(session.backend)
-        let org = try await backend.foundNamespace(name: "Team").namespaceId
-        let link = try await session.createInvitationLink(namespaceId: org, contextId: "app9")
+        let org = try await backend.foundOrganization(name: "Team").orgId
+        let link = try await session.createInvitationLink(orgId: org, instanceId: "app9")
         XCTAssertTrue(link.hasPrefix("https://links.calimero.network/\(Self.package)/join?invitation="))
         let payload = try XCTUnwrap(OrgInvitation.parse(link, expectedSlug: Self.package))
-        XCTAssertEqual(payload, OrgInvitation(namespaceId: org, token: "inv_\(org)", contextId: "app9", name: "Team"))
+        XCTAssertEqual(payload, OrgInvitation(orgId: org, token: "inv_\(org)", instanceId: "app9", name: "Team"))
         XCTAssertNil(OrgInvitation.parse(link, expectedSlug: "com.other.app"))
         let json = try XCTUnwrap(InviteCodec.decode(token: try payload.encoded()))
         XCTAssertTrue(json.contains(#""invitation":"inv_"#), json)
         XCTAssertNil(
             OrgInvitation.decode(
-                try InviteCodec.encode(["invitation": ["groupId": "x"], "namespaceId": "o"] as JSONValue)))
+                try InviteCodec.encode(["invitation": ["groupId": "x"], "orgId": "o"] as JSONValue)))
 
         let handled = await session.handle(URL(string: link)!)
         XCTAssertTrue(handled)
@@ -114,7 +114,7 @@ final class MeroAppSessionTests: XCTestCase {
         let foreign = await session.handle(URL(string: "https://links.calimero.network/com.other/join?invitation=x")!)
         XCTAssertFalse(foreign)
 
-        XCTAssertEqual(session.pendingOrgInvitation?.namespaceId, org)
+        XCTAssertEqual(session.pendingOrgInvitation?.orgId, org)
         let joined = try await session.redeemPendingInvitation()
         XCTAssertEqual(joined, org)
         XCTAssertNil(session.pendingInvitation)
