@@ -791,8 +791,8 @@ fn unix_now() -> u64 {
 /// Enforce the signed release policy's measurement and TCB-status allowlists
 /// against a verified KMS quote.
 ///
-/// The TCB status list must be `["uptodate"]`, or `uptodate` plus `outofdate`
-/// when the release carries a `tcb_recovery_ack`. Nothing else, ever.
+/// The TCB status list must be `["uptodate"]` or `["uptodate", "outofdate"]`.
+/// Nothing else, ever.
 ///
 /// Defense in depth: the policy parser already refuses empty allowlists, but
 /// they are checked again here so a policy built any other way cannot pass a
