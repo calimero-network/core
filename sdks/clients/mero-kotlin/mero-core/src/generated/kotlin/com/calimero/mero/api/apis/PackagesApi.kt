@@ -723,7 +723,7 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /packages
      * Installed packages
-     * Only the releases the caller may see.  **Who:** signed in (a session or an API key).
+     * Only the releases the caller may see. A private release&#39;s organizations are read from root&#39;s mirror of each organization on every node, one that holds a copy included, so the listing can trail a membership change by the mirror&#39;s lag.  **Who:** signed in (a session or an API key).
      * @param cursor  (optional)
      * @param limit  (optional)
      * @return PackageList
@@ -756,7 +756,7 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /packages
      * Installed packages
-     * Only the releases the caller may see.  **Who:** signed in (a session or an API key).
+     * Only the releases the caller may see. A private release&#39;s organizations are read from root&#39;s mirror of each organization on every node, one that holds a copy included, so the listing can trail a membership change by the mirror&#39;s lag.  **Who:** signed in (a session or an API key).
      * @param cursor  (optional)
      * @param limit  (optional)
      * @return ApiResponse<PackageList?>

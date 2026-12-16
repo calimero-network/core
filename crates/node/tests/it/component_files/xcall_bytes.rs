@@ -91,6 +91,13 @@ fn uses(package: &str) -> Value {
     })
 }
 
+/// [`uses`] whose `peer` lists `takeBytes` to call as the person it serves.
+fn uses_listing(package: &str) -> Value {
+    let mut u = uses(package);
+    u["peer"]["methods"] = json!(["takeBytes"]);
+    u
+}
+
 /// A sender whose release uses the peer, whose release uses a third app, each from a release
 /// that declares `bytes.egress` as asked (the third as the peer), and an app of the sender's
 /// organization and one of another that it does not use. Every app is open to any account.
@@ -103,12 +110,17 @@ async fn world_with(
     peer_declares: bool,
     configure: impl Fn(&mut calimero_node::Config),
 ) -> World {
-    build(sender_declares, peer_declares, false, configure).await
+    build(sender_declares, peer_declares, false, false, configure).await
+}
+
+/// [`world`] whose sender's release lists `takeBytes` of the peer to call as the person.
+async fn listing_world() -> World {
+    build(false, false, false, true, more_fuel).await
 }
 
 /// [`world`] whose peer is the compute fixture, with a job node that serves its runs.
 async fn compute_world() -> World {
-    let mut w = build(true, true, true, more_fuel).await;
+    let mut w = build(true, true, true, false, more_fuel).await;
     let limits = calimero_node::node::ComputeLimits {
         poll: std::time::Duration::from_millis(200),
         ..calimero_node::node::ComputeLimits::default()
@@ -126,6 +138,7 @@ async fn build(
     sender_declares: bool,
     peer_declares: bool,
     compute_peer: bool,
+    listing: bool,
     configure: impl Fn(&mut calimero_node::Config),
 ) -> World {
     let c = Cluster::start_with(3, configure).await;
@@ -145,7 +158,15 @@ async fn build(
     for (package, uses, egress) in [
         (THIRD_PACKAGE, Value::Null, peer_declares),
         (PEER_PACKAGE, third_uses, peer_declares),
-        (SENDER_PACKAGE, uses(PEER_PACKAGE), sender_declares),
+        (
+            SENDER_PACKAGE,
+            if listing {
+                uses_listing(PEER_PACKAGE)
+            } else {
+                uses(PEER_PACKAGE)
+            },
+            sender_declares,
+        ),
     ] {
         let mpk = if compute_peer && package == PEER_PACKAGE {
             let both = common::components("fixture-compute");
@@ -441,6 +462,50 @@ async fn an_app_sends_a_ref_to_an_app_it_uses_and_the_receiver_holds_it_as_its_o
         .await
         .unwrap();
     assert_eq!(w.streamed(&w.peer, &w.id).await, w.bytes);
+}
+
+/// A send-with-bytes of a method the sender's release lists, without the person's grant, is refused at its
+/// delivery: the receiver holds nothing on any node. Granted, it lands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_send_the_person_has_not_granted_is_refused_and_lands_once_granted() {
+    let w = listing_world().await;
+    let _sent = w
+        .send(&w.peer, "takeBytes", std::slice::from_ref(&w.id))
+        .await
+        .unwrap();
+    let dead = eventually(EVENTUALLY, "the dead letter", || async {
+        let x = w
+            .alice
+            .apps()
+            .xcalls(&w.sender, None, None)
+            .await
+            .map(wire)
+            .unwrap();
+        let dead = x["items"].as_array().cloned().unwrap_or_default();
+        if dead.is_empty() {
+            Err(x)
+        } else {
+            Ok(dead)
+        }
+    })
+    .await;
+    let reason = dead[0]["reason"].as_str().unwrap();
+    assert!(reason.starts_with("DELEGATION_REQUIRED"), "{reason}");
+    assert!((0..3).all(|i| !w.holds(i, &w.peer, &w.id)));
+
+    let _granted = {
+        let mut pk = w.alice_pk.lock().await;
+        w.alice
+            .apps()
+            .delegate(&w.sender, &w.peer, Some(&mut *pk))
+            .await
+            .unwrap()
+    };
+    let _sent = w
+        .send(&w.peer, "takeBytes", std::slice::from_ref(&w.id))
+        .await
+        .unwrap();
+    w.until_held(&w.peer, &w.id).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

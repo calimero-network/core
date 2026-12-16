@@ -13,6 +13,7 @@
 //! rule. An uploaded release has no registry to come from, so a majority of
 //! nodes hold it and the rest fetch it from them.
 
+use crate::system::cluster_version::Feature;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -674,11 +675,16 @@ impl Node {
         );
         let services = v.release.services.clone();
         let version = v.release.version.clone();
+        let mut release = v.release;
+        if !self.feature_logged(Feature::DeclaredXcalls) {
+            // An older node drops the methods, so the records would differ between replicas.
+            release.uses.values_mut().for_each(|u| u.methods = None);
+        }
         let _ok = self
             .sys_write(&SystemCmd::InstallPackage {
                 package: v.package.clone(),
                 signer_id: v.signer_id.clone(),
-                release: v.release,
+                release,
             })
             .await?;
         Ok(PackageInstalled {

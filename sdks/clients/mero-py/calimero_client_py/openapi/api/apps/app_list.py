@@ -93,7 +93,9 @@ def sync_detailed(
 ) -> Response[Union[AppList, Error]]:
     """Apps the caller reaches
 
-     The instances the caller reaches; one an `anyone` grant admits is listed only to its owner.
+     The instances the caller reaches; one an `anyone` grant admits is listed only to its owner. On a
+    node without a copy of an organization the listing can trail a membership change by the mirror's
+    lag.
 
     **Who:** signed in (a session or an API key).
 
@@ -135,7 +137,9 @@ def sync(
 ) -> Optional[Union[AppList, Error]]:
     """Apps the caller reaches
 
-     The instances the caller reaches; one an `anyone` grant admits is listed only to its owner.
+     The instances the caller reaches; one an `anyone` grant admits is listed only to its owner. On a
+    node without a copy of an organization the listing can trail a membership change by the mirror's
+    lag.
 
     **Who:** signed in (a session or an API key).
 
@@ -172,7 +176,9 @@ async def asyncio_detailed(
 ) -> Response[Union[AppList, Error]]:
     """Apps the caller reaches
 
-     The instances the caller reaches; one an `anyone` grant admits is listed only to its owner.
+     The instances the caller reaches; one an `anyone` grant admits is listed only to its owner. On a
+    node without a copy of an organization the listing can trail a membership change by the mirror's
+    lag.
 
     **Who:** signed in (a session or an API key).
 
@@ -212,7 +218,9 @@ async def asyncio(
 ) -> Optional[Union[AppList, Error]]:
     """Apps the caller reaches
 
-     The instances the caller reaches; one an `anyone` grant admits is listed only to its owner.
+     The instances the caller reaches; one an `anyone` grant admits is listed only to its owner. On a
+    node without a copy of an organization the listing can trail a membership change by the mirror's
+    lag.
 
     **Who:** signed in (a session or an API key).
 

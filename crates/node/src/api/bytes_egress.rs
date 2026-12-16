@@ -472,7 +472,7 @@ impl Node {
 
     /// [`Node::org_fresh_from`] for a read made now, given up on after `read_wait`: a leader
     /// whose own log is stuck answers no round at all.
-    async fn caught_up_within_read_wait(&self, org: &str) -> bool {
+    pub(crate) async fn caught_up_within_read_wait(&self, org: &str) -> bool {
         let fresh = self.org_fresh_from(None, org);
         tokio::time::timeout(self.config.read_wait, fresh)
             .await
