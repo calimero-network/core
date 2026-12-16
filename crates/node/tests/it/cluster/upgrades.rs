@@ -659,7 +659,7 @@ async fn a_frontend_only_release_is_an_upgrade_of_its_own() {
         .await
         .unwrap();
 
-    // An org app: a member without MANAGE_APPLICATION may not move it, even
+    // An org app: a member without MANAGE_PACKAGE may not move it, even
     // to a release with the same WASM; the owner's org run does.
     let shared = alice
         .apps().create(typed(json!({ "name": "shared", "package": "com.test.fe", "version": "1.0.0", "org": org, "grants": [{ "kind": "org" }] })))

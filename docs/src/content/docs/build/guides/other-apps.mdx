@@ -165,7 +165,7 @@ other app keeps what the call did. Make the call last, or make the other app's m
 safe to have run. A view reads the other app's latest committed state.
 
 The member must admit your app, like any app called by another
-([Cross-app calls](/build/guides/cross-context/#1-admit-the-caller)).
+([Cross-app calls](/build/guides/cross-instance/#1-admit-the-caller)).
 
 ### Serve the instance that created you
 
@@ -277,7 +277,7 @@ A target your app only learns at run time (an id a caller passes, not a referenc
 no vendored ABI. Call it with the raw calls the client is built on, `env::xcall_call`
 and `env::xcall_view` (futures, as the client's) and `env::xcall`, with the method's
 name and its arguments as JSON
-([Cross-app calls](/build/guides/cross-context/)):
+([Cross-app calls](/build/guides/cross-instance/)):
 
 ```rust
 let version: String = env::xcall_call(&app_id, "set", &json!({ "key": key, "value": value })).await?;

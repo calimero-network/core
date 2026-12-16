@@ -10,7 +10,7 @@ fn account_deployer(id: &str) -> super::Deployer {
 /// Where deployments are granted, an account installs a package or
 /// uploads a raw bundle only with a live deployer grant, judged at the
 /// install's own time; an organization's grant reaches only its
-/// `MANAGE_APPLICATION` holders; the operator always installs. Revoking
+/// `MANAGE_PACKAGE` holders; the operator always installs. Revoking
 /// stops new installs and keeps what is installed.
 #[test]
 fn on_a_granted_cluster_only_deployers_install() {
@@ -44,7 +44,7 @@ fn on_a_granted_cluster_only_deployers_install() {
         "the same release again is still an install"
     );
 
-    // An organization's grant: its MANAGE_APPLICATION holders only.
+    // An organization's grant: its MANAGE_PACKAGE holders only.
     let _ok = m
         .run_unproven(grant(Deployer::Org("org".into()), None, OPERATOR))
         .unwrap();
@@ -457,7 +457,7 @@ fn delete_deployment(deployment: &str, actor: &str) -> SystemCmd {
 }
 
 /// An account's deployment is its own; an organization's is its
-/// org-wide `MANAGE_APPLICATION` holders'. Offers name installed
+/// org-wide `MANAGE_PACKAGE` holders'. Offers name installed
 /// releases the manager sees; an instance from a deployment runs exactly
 /// an offered release; a withdraw waits for the deployment's own
 /// instances; an offered release is not uninstalled; a deployment is
@@ -472,7 +472,7 @@ fn deployments_are_their_managers_and_keep_what_they_offer() {
         .unwrap();
     let alice = || Deployer::Account("alice".into());
     let org = || Deployer::Org("org".into());
-    // alice, alone, for herself; carol (MANAGE_APPLICATION) for the org.
+    // alice, alone, for herself; carol (MANAGE_PACKAGE) for the org.
     assert!(m
         .run_unproven(create_deployment("a", alice(), "bob"))
         .is_err());
@@ -2104,7 +2104,7 @@ fn a_deployment_changes_hands_when_its_receiver_accepts() {
     );
 
     // Managing an organization's deployment is not handing it over: carol, who holds
-    // MANAGE_APPLICATION, cannot move it to her own account; an owner or admin can.
+    // MANAGE_PACKAGE, cannot move it to her own account; an owner or admin can.
     let now = at + TRANSFER_TTL_SECS + 1;
     let carol = || Deployer::Account("carol".into());
     let _ok = m.run_unproven(grant(carol())).unwrap();
@@ -2118,7 +2118,7 @@ fn a_deployment_changes_hands_when_its_receiver_accepts() {
     if let Some(o) = m.state.orgs.records.get_mut("org") {
         let _prev = o
             .capabilities
-            .insert("bob".into(), crate::types::caps::MANAGE_APPLICATION);
+            .insert("bob".into(), crate::types::caps::MANAGE_PACKAGE);
     }
     let role = |m: &mut SystemMachine, r: OrgRole| {
         if let Some(o) = m.state.orgs.records.get_mut("org") {

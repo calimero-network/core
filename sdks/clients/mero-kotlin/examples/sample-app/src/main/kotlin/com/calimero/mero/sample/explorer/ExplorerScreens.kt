@@ -97,7 +97,7 @@ import com.calimero.mero.ConsentRequest
 import com.calimero.mero.ConsentScope
 import com.calimero.mero.PasskeyProvider
 import com.calimero.mero.PendingApprovals
-import com.calimero.mero.app.MeroAppBackend
+import com.calimero.mero.app.MeroInstanceBackend
 import com.calimero.mero.app.OrgInvitation
 import com.calimero.mero.compose.ConsentLauncher
 import com.calimero.mero.sample.app.SampleLog
@@ -356,7 +356,7 @@ private fun LoginScreen(
 @Composable
 private fun SignedIn(
     vm: SampleViewModel,
-    backend: MeroAppBackend,
+    backend: MeroInstanceBackend,
     options: ExplorerOptions,
 ) {
     var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
@@ -433,7 +433,7 @@ private fun SignedIn(
 @Suppress("LongMethod", "LongParameterList")
 private fun HomeScreen(
     vm: SampleViewModel,
-    backend: MeroAppBackend,
+    backend: MeroInstanceBackend,
     displayName: String,
     onOpenChat: () -> Unit,
     onOpenSdk: () -> Unit,
@@ -517,7 +517,7 @@ private fun HomeScreen(
 @Composable
 private fun ConnectionCard(
     vm: SampleViewModel,
-    backend: MeroAppBackend,
+    backend: MeroInstanceBackend,
 ) {
     val demo = vm.mode == SignInMode.DEMO
     val node = vm.client?.nodeUrl
@@ -558,7 +558,7 @@ private fun ConnectionCard(
 @Suppress("LongMethod")
 private fun OrganizationsSection(
     vm: SampleViewModel,
-    backend: MeroAppBackend,
+    backend: MeroInstanceBackend,
 ) {
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
@@ -571,9 +571,9 @@ private fun OrganizationsSection(
 
     suspend fun reload() {
         runCatching {
-            val listed = backend.listNamespaces()
+            val listed = backend.listOrganizations()
             orgs = listed.map { it.id to (it.name ?: "Organization") }
-            teams = listed.associate { org -> org.id to backend.listSubgroups(org.id).map { it.name ?: "team" } }
+            teams = listed.associate { org -> org.id to backend.listTeams(org.id).map { it.name ?: "team" } }
         }.onFailure { note = "Couldn't list organizations: ${it.message}" }
     }
     LaunchedEffect(backend, revision) { reload() }
@@ -618,8 +618,8 @@ private fun OrganizationsSection(
                     val name = newOrg.trim()
                     scope.launch {
                         runCatching {
-                            val org = backend.foundNamespace(name).namespaceId
-                            backend.createSubgroup(org, "general", isPublic = true)
+                            val org = backend.foundOrganization(name).orgId
+                            backend.createTeam(org, "general", isPublic = true)
                         }.onSuccess {
                             newOrg = ""
                             note = "Created $name."
@@ -640,7 +640,7 @@ private fun OrganizationsSection(
                         note = "That isn't an invite."
                     } else {
                         scope.launch {
-                            runCatching { backend.joinNamespace(parsed.namespaceId, parsed) }
+                            runCatching { backend.joinOrganization(parsed.orgId, parsed) }
                                 .onSuccess {
                                     invite = ""
                                     note = "Joined ${parsed.name ?: "the organization"}."

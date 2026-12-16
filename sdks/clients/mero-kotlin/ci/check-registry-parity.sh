@@ -45,7 +45,7 @@ EXCLUDED=(
   approveRelease     # refused to an app's own session: approvals go through requestConsent
   approveOutbound    # ditto
   bindPublisher      # a package signing key's job, not a phone's
-  setMemberMetadata  # the chat sets display names through MeroAppBackend.setMemberName
+  setMemberMetadata  # the chat sets display names through MeroInstanceBackend.setMemberName
   uploadBundle       # development-only raw WASM upload
   uploadPackage      # development-only .mpk upload
   opsApps            # operator token only

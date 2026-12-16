@@ -903,7 +903,7 @@ impl Node {
 /// (`details.reason` `notVisible`).
 /// Otherwise `notInstalled`, the same words whether no one installed it or a private release
 /// the caller may not see is installed, so the answer shows nothing of such a release
-/// (<https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/applications.mdx>).
+/// (<https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/packages.mdx>).
 pub(crate) fn version_required(package: &str, frontend_sees: bool) -> ApiError {
     let (reason, message) = if frontend_sees {
         (

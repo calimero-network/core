@@ -3,7 +3,7 @@
 //! verified contents, frontends and declared secrets. Every producer (`meroctl app sign`,
 //! `meroctl-sign`) and consumer (the node's install path) of a package reads it through here.
 //!
-//! Spec: [What a release carries](https://calimero-network.github.io/core/protocol/applications/#what-a-release-carries),
+//! Spec: [What a release carries](https://calimero-network.github.io/core/protocol/packages/#what-a-release-carries),
 //! [Packaging & signing](https://calimero-network.github.io/core/build/packaging-signing/).
 //! Crate guide: [`crates/bundle/AGENTS.md`](https://github.com/calimero-network/core/blob/master/crates/bundle/AGENTS.md).
 //!

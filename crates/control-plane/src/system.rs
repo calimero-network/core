@@ -1791,7 +1791,7 @@ pub struct Deployment {
     pub id: String,
     /// Shown to customers ("acme-labs").
     pub name: String,
-    /// An account, or an organization whose org-wide `MANAGE_APPLICATION`
+    /// An account, or an organization whose org-wide `MANAGE_PACKAGE`
     /// holders manage it.
     pub owner: Deployer,
     /// App name -> the release it offers.
@@ -3872,7 +3872,7 @@ impl SystemState {
     /// Whether `account` may install apps (packages, raw bundles) at `now`,
     /// the install's own time: anyone where deployments are open; where they
     /// are granted, the operator, an account holding a live grant of its own,
-    /// or one holding `MANAGE_APPLICATION` organization-wide in an
+    /// or one holding `MANAGE_PACKAGE` organization-wide in an
     /// organization holding one. Creating instances of a release one sees is
     /// not an install.
     #[must_use]
@@ -3962,7 +3962,7 @@ impl SystemState {
     }
 
     /// Whether `account` acts for `owner`: it is that account, or holds
-    /// `MANAGE_APPLICATION` organization-wide in that organization.
+    /// `MANAGE_PACKAGE` organization-wide in that organization.
     #[must_use]
     pub fn acts_for(&self, owner: &Deployer, account: &str) -> bool {
         match owner {
@@ -4051,7 +4051,7 @@ impl SystemState {
 
     /// Whether `actor` may hand `owner`'s deployment to another owner: the account itself,
     /// or an owner or admin of the organization (more than managing it, which
-    /// `MANAGE_APPLICATION` gives).
+    /// `MANAGE_PACKAGE` gives).
     #[must_use]
     pub fn hands_over(&self, owner: &Deployer, actor: &str) -> bool {
         match owner {
@@ -5155,7 +5155,7 @@ impl SystemState {
 
     /// Whether `account` may upgrade `app`: an owner or admin of the app's organization
     /// ([`Self::approves_upgrades`]), whatever its package declares, and nobody else: not
-    /// the app's creator as a member, a team's lead or a holder of `MANAGE_APPLICATION`,
+    /// the app's creator as a member, a team's lead or a holder of `MANAGE_PACKAGE`,
     /// nor the publisher's organization for an instance elsewhere.
     #[must_use]
     pub fn may_upgrade(&self, app: &AppRecord, account: &str) -> bool {
@@ -5221,7 +5221,7 @@ impl SystemState {
     }
 
     /// Whether `actor`, not `app`'s owner, may change its access to `to`:
-    /// someone who manages the organization's apps (`MANAGE_APPLICATION`,
+    /// someone who manages the organization's apps (`MANAGE_PACKAGE`,
     /// [`Self::manages_apps`]) where the app is now and where it goes, on its
     /// each team its grants name, organization-wide for grants with no team
     /// ([`Self::manages_access`]). Org admins and the owner hold it everywhere, a
@@ -5305,7 +5305,7 @@ impl SystemState {
 /// org-wide `MANAGE_MEMBERS`, which [`Org::may`] falls back to on a team
 /// without a row, opens no restricted team, and nobody below admin grants
 /// themselves or anyone else a capability they lack (such as
-/// `MANAGE_APPLICATION`, which manages the team's apps and their access).
+/// `MANAGE_PACKAGE`, which manages the team's apps and their access).
 ///
 /// # Errors
 ///
@@ -5487,7 +5487,7 @@ pub fn check_team_batch<'a>(
 }
 
 impl SystemState {
-    /// `MANAGE_APPLICATION`: whether `account` may upgrade `org`'s apps
+    /// `MANAGE_PACKAGE`: whether `account` may upgrade `org`'s apps
     /// (on `team`, or org-wide when `None`) and approve its outbound hosts.
     /// The owner, an admin, a team's lead, or a member holding the capability
     /// there; never someone outside the organization or below member.
@@ -5495,7 +5495,7 @@ impl SystemState {
     pub fn manages_apps(&self, org: Option<&Org>, account: &str, team: Option<&str>) -> bool {
         org.is_some_and(|o| {
             o.role(account).is_some_and(|r| r >= OrgRole::Member)
-                && o.may(account, team, crate::types::caps::MANAGE_APPLICATION)
+                && o.may(account, team, crate::types::caps::MANAGE_PACKAGE)
         })
     }
 

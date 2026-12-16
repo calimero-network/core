@@ -5,7 +5,7 @@
 //! hides the difference, and [`BundleManifest::artifacts`] lists every file the signature
 //! covers.
 //!
-//! Spec: [What a release carries](https://calimero-network.github.io/core/protocol/applications/#what-a-release-carries).
+//! Spec: [What a release carries](https://calimero-network.github.io/core/protocol/packages/#what-a-release-carries).
 
 use std::collections::BTreeMap;
 

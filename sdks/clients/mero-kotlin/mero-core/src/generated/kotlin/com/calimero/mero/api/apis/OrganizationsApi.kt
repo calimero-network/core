@@ -1842,7 +1842,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/publishers
      * Bind a package signing key
-     * The key&#39;s signature over the binding proves the organization holds it; then its &#x60;MANAGE_APPLICATION&#x60; holders upgrade the apps of packages that name &#x60;publisher&#x60;. Answers the key&#39;s binding generation now.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * The key&#39;s signature over the binding proves the organization holds it; then its &#x60;MANAGE_PACKAGE&#x60; holders upgrade the apps of packages that name &#x60;publisher&#x60;. Answers the key&#39;s binding generation now.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param publisherBody 
      * @return PublisherBound
@@ -1875,7 +1875,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/publishers
      * Bind a package signing key
-     * The key&#39;s signature over the binding proves the organization holds it; then its &#x60;MANAGE_APPLICATION&#x60; holders upgrade the apps of packages that name &#x60;publisher&#x60;. Answers the key&#39;s binding generation now.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * The key&#39;s signature over the binding proves the organization holds it; then its &#x60;MANAGE_PACKAGE&#x60; holders upgrade the apps of packages that name &#x60;publisher&#x60;. Answers the key&#39;s binding generation now.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param publisherBody 
      * @return ApiResponse<PublisherBound?>
@@ -2153,7 +2153,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/backup-key
      * Set the organization&#39;s backup key
-     * &#x60;publicKey&#x60;: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization&#39;s apps (org-wide &#x60;MANAGE_APPLICATION&#x60;), where owners upgrade apps; replaces the key before. &#x60;412&#x60; first.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * &#x60;publicKey&#x60;: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization&#39;s apps (org-wide &#x60;MANAGE_PACKAGE&#x60;), where owners upgrade apps; replaces the key before. &#x60;412&#x60; first.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param backupKeyBody 
      * @return BackupKeyAnswer
@@ -2186,7 +2186,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/backup-key
      * Set the organization&#39;s backup key
-     * &#x60;publicKey&#x60;: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization&#39;s apps (org-wide &#x60;MANAGE_APPLICATION&#x60;), where owners upgrade apps; replaces the key before. &#x60;412&#x60; first.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * &#x60;publicKey&#x60;: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization&#39;s apps (org-wide &#x60;MANAGE_PACKAGE&#x60;), where owners upgrade apps; replaces the key before. &#x60;412&#x60; first.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param backupKeyBody 
      * @return ApiResponse<BackupKeyAnswer?>

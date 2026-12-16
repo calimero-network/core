@@ -20,7 +20,7 @@ let read = try await client.view(app, "get_messages", [:])                   // 
   whose `committed` is `.no` or `.unknown`.
 - An app's own refusal is `AppError` with `appCode` and `fields`.
 - `callJSON` / `viewJSON` take and return JSON bytes, every number as written
-  (a `u64` beyond 2^53); `CloudContextContract` uses them.
+  (a `u64` beyond 2^53); `CloudInstanceContract` uses them.
 
 ### A byte body
 

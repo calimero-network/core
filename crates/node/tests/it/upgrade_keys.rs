@@ -460,13 +460,13 @@ async fn an_upgrade_keys_proof_is_judged_where_it_applies() {
     assert_ne!(running(&alice, &app).await, next);
 }
 
-/// An upgrade key is an owner's or admin's of the app's organization: a member holding `MANAGE_APPLICATION` may not make
+/// An upgrade key is an owner's or admin's of the app's organization: a member holding `MANAGE_PACKAGE` may not make
 /// one (`403`, before the passkey), an admin may, and the key's upgrades are judged by the
 /// same rule where they are made: once its account is no longer an admin, it upgrades
 /// nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_upgrade_key_is_an_owners_or_admins_of_the_apps_organization() {
-    const MANAGE_APPLICATION: u64 = 1 << 4;
+    const MANAGE_PACKAGE: u64 = 1 << 4;
     let c = Cluster::start(3).await;
     let (alice, mut apk) = signed_up(&c, 0, "alice").await;
     let _org = alice.orgs().create("alice org", None, None).await.unwrap();
@@ -506,13 +506,7 @@ async fn an_upgrade_key_is_an_owners_or_admins_of_the_apps_organization() {
     let bob_id = account_id(&bob).await;
     let _ok = alice
         .orgs()
-        .capabilities(
-            &org,
-            MANAGE_APPLICATION,
-            Some(&bob_id),
-            None,
-            Some(&mut apk),
-        )
+        .capabilities(&org, MANAGE_PACKAGE, Some(&bob_id), None, Some(&mut apk))
         .await
         .unwrap();
     let app = alice

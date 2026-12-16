@@ -83,7 +83,7 @@ Calls, views and events go through any node ([The write path](/protocol/write-pa
 
 | Change | Route | Who |
 | --- | --- | --- |
-| Grants | `POST /apps/{app}/access` | The owner while a member, an admin, or whoever holds `MANAGE_APPLICATION` on each team it admits (before and after; org-wide for grants with no team); a frontend session moves its own package's apps between its channels ([App access](/protocol/organizations/#app-access)) |
+| Grants | `POST /apps/{app}/access` | The owner while a member, an admin, or whoever holds `MANAGE_PACKAGE` on each team it admits (before and after; org-wide for grants with no team); a frontend session moves its own package's apps between its channels ([App access](/protocol/organizations/#app-access)) |
 | Owner | `POST /apps/{app}/transfer { to }` | The owner while a member, or an admin, with a passkey; to a member of the organization ([below](#transferring-an-app)) |
 | Organization | `POST /apps/{app}/move { toOrg, bringMembers? }` | Its manager where it is, as an admin of the target, with a passkey; data stays put ([Moving an app](/protocol/organizations/#moving-an-app)) |
 | Metadata (a title, an icon; at most 16 KiB) | `POST /apps/{app}/metadata` | The owner while a member, or an admin of its organization |

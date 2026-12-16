@@ -6,7 +6,7 @@ export const CAPABILITY_LABELS: ReadonlyArray<{ name: OrgCapability; label: stri
   { name: 'INVITE_MEMBERS', label: 'Invite people' },
   { name: 'JOIN_OPEN_TEAMS', label: 'Join open teams' },
   { name: 'MANAGE_MEMBERS', label: 'Manage team members' },
-  { name: 'MANAGE_APPLICATION', label: 'Upgrade apps' },
+  { name: 'MANAGE_PACKAGE', label: 'Upgrade apps' },
   { name: 'CREATE_TEAM', label: 'Create teams' },
   { name: 'CREATE_CHILD_TEAM', label: 'Create child teams' },
   { name: 'DELETE_TEAM', label: 'Delete teams' },

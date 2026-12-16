@@ -182,10 +182,10 @@ const TOO_MANY_MANAGED: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "too many managed packages; stop managing one first",
 );
-/// An outbound approval by someone without org-wide `MANAGE_APPLICATION`.
-const NEEDS_MANAGE_APPLICATION: Rejection = Rejection::new(
+/// An outbound approval by someone without org-wide `MANAGE_PACKAGE`.
+const NEEDS_MANAGE_PACKAGE: Rejection = Rejection::new(
     RejectionKind::Rejected,
-    "approving outbound hosts needs MANAGE_APPLICATION in the organization",
+    "approving outbound hosts needs MANAGE_PACKAGE in the organization",
 );
 /// Approved prefixes that are not https URL prefixes, or too many.
 const BAD_PREFIXES: Rejection = Rejection::new(
@@ -533,7 +533,7 @@ fn set_release_approval(
 
 /// Approve outbound prefixes for a package's signer, merged into the
 /// approval the scope holds: the party governance names, an org-wide
-/// `MANAGE_APPLICATION` holder for an organization whose egress is on. A package the operator
+/// `MANAGE_PACKAGE` holder for an organization whose egress is on. A package the operator
 /// manages is the operator's alone, at the cluster's scope, whatever governance says.
 fn set_outbound_approval(
     state: &mut SystemState,
@@ -593,7 +593,7 @@ fn set_outbound_approval(
 
 /// The outbound approvals `scope` holds, for an actor who may change them:
 /// the operator's, or an organization's (egress on, an org-wide
-/// `MANAGE_APPLICATION` holder, as one approval covers every app of it).
+/// `MANAGE_PACKAGE` holder, as one approval covers every app of it).
 fn outbound_approvals_of<'s>(
     state: &'s mut SystemState,
     scope: &ReleaseScope,
@@ -606,7 +606,7 @@ fn outbound_approvals_of<'s>(
         }
         ReleaseScope::Org { org } => {
             if !state.manages_apps(state.org_judged(org, judged.get(org)), actor, None) {
-                return Err(NEEDS_MANAGE_APPLICATION);
+                return Err(NEEDS_MANAGE_PACKAGE);
             }
             let organization = state.orgs.records.get_mut(org).ok_or(NO_SUCH_ORG)?;
             Ok(&mut organization.outbound_approvals)

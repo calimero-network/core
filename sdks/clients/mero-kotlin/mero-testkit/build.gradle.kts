@@ -9,7 +9,7 @@ plugins {
 }
 
 // Test-support library — the Android analog of the Swift SDK's `MeroKitTestSupport` target.
-// Ships `InMemoryAppBackend` and `RecordingContextContract`, so an app's view models (and the
+// Ships `InMemoryAppBackend` and `RecordingInstanceContract`, so an app's view models (and the
 // sample app's mock mode) run with no cluster and no passkey. Published as
 // `network.calimero:mero-kotlin-testkit`, for an app's own tests.
 android {

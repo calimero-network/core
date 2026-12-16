@@ -435,7 +435,7 @@ final class CalimeroClientTests: XCTestCase {
                 chunks: [Data(#"{"index":1,"result":\#(args[start..<end]),"events":[]}"#.utf8)])
         }
         node.install()
-        let bound = CloudContextContract(client: client()).bound(to: "a1")
+        let bound = CloudInstanceContract(client: client()).bound(to: "a1")
         let sent = #"{ "max": 18446744073709551615, "at": 1761650000123456789 }"#
         let called = try await bound.execute(method: "stamp", argsJSON: Data(sent.utf8))
         XCTAssertEqual(String(decoding: called, as: UTF8.self), exact)

@@ -1847,11 +1847,11 @@ fn a_restore_is_signed_over_its_backup_and_ends_in_its_own_group() {
 /// the same WASM first.
 #[test]
 fn an_instance_is_upgraded_as_the_release_it_runs_says() {
-    use crate::types::caps::MANAGE_APPLICATION;
+    use crate::types::caps::MANAGE_PACKAGE;
     let (key, signer) = publisher_key(10);
     let mut m = publishing(&signer, "publisher");
     if let Some(o) = m.state.orgs.records.get_mut("pub") {
-        let _prev = o.capabilities.insert("bob".into(), MANAGE_APPLICATION);
+        let _prev = o.capabilities.insert("bob".into(), MANAGE_PACKAGE);
     }
     let _ok = m
         .run_unproven(bind(&key, &signer, ("pub", "pub"), 0, "pam"))
@@ -1902,14 +1902,14 @@ fn an_instance_is_upgraded_as_the_release_it_runs_says() {
 
 /// Only an owner or admin of an app's
 /// organization approves its upgrades, whatever its package declares: not the app's
-/// creator as a member, a team's lead or a member holding `MANAGE_APPLICATION`, nor
+/// creator as a member, a team's lead or a member holding `MANAGE_PACKAGE`, nor
 /// the publisher's organization for an instance elsewhere; a `publisher` package's
 /// instance is its organization's to upgrade, its key bound or not. Judged at apply.
 /// Runs and upgrade keys follow the same rule.
 #[test]
 fn only_an_organizations_owner_and_admins_approve_its_upgrades() {
     use super::NOT_AN_UPGRADE_APPROVER;
-    use crate::types::caps::MANAGE_APPLICATION;
+    use crate::types::caps::MANAGE_PACKAGE;
     let (key, signer) = publisher_key(14);
     let mut m = publishing(&signer, "owner");
     for who in ["eve", "lee", "mia"] {
@@ -1923,7 +1923,7 @@ fn only_an_organizations_owner_and_admins_approve_its_upgrades() {
         ] {
             let _prev = o.members.insert(who.into(), role);
         }
-        let _prev = o.capabilities.insert("mia".into(), MANAGE_APPLICATION);
+        let _prev = o.capabilities.insert("mia".into(), MANAGE_PACKAGE);
         let _prev = o.teams.insert(
             "t".into(),
             serde_json::from_value(json!({

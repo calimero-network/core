@@ -214,7 +214,7 @@ The generated `handle`:
 - `#[app::every("<n>s|m|h")]` is a timer. It implies `allow(system)`. Inside it,
   `env::timer()` gives the tick (`scheduled`, and `previous` when there was one).
 - `#[app::allow(app = "<app id>")]`, or `"*"` for any app, admits
-  [cross-app calls](/build/guides/cross-context/).
+  [cross-app calls](/build/guides/cross-instance/).
 - `#[app::compute(fuel = N, memory_mib = M, wall_secs = S, result = "method")]`
   marks a compute method: no `self`, run on a job node from the app's compute
   component, with `fuel` and `result` required and the memory and wall caps

@@ -29,7 +29,7 @@ PAGES = [
     ("a media type is not an application", "Sent as `application/json` or application/octet-stream.\n", 0),
     ("a secure context is the web's", "Passkeys work only in a secure context.\n", 0),
     ("a code span is not prose", "WIT's `context` interface.\n", 0),
-    ("a link target is not prose", "See [App instance lifecycle](/protocol/context-lifecycle/).\n", 0),
+    ("a link target is not prose", "See [App instance lifecycle](/protocol/instance-lifecycle/).\n", 0),
     ("prose in a code block is not judged", "```rust\n// the context\n```\n", 0),
     ("a retired command is caught", "```sh\nmeroctl namespace create acme\n```\n", 1),
     ("a retired command after a global option", "Run `meroctl --home ./bob group get o t`.\n", 1),

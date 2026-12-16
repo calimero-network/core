@@ -5,8 +5,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.calimero.mero.AppError
 import com.calimero.mero.CalimeroError
-import com.calimero.mero.app.AppContextEvent
-import com.calimero.mero.app.MeroAppBackend
+import com.calimero.mero.app.AppInstanceEvent
+import com.calimero.mero.app.MeroInstanceBackend
 import com.calimero.mero.app.OrgInvitation
 import com.calimero.mero.sample.app.SampleLog
 import kotlinx.coroutines.CancellationException
@@ -68,7 +68,7 @@ data class ChatSpace(
 
 /** A channel: an instance of mero-chat in the space, on a team or org-wide. */
 data class ChatChannel(
-    val contextId: String,
+    val instanceId: String,
     val groupId: String?,
     val name: String,
     val kind: String = "Channel",
@@ -92,12 +92,12 @@ enum class SpacesLoad {
  * A native mero-chat frontend on Calimero 1.0: spaces (organizations), channels (app instances of
  * `com.calimero.chat`, one per team or org-wide), messages (views and calls on the contract),
  * invite and join (an org invite token in a link) — all through the app-facing
- * [MeroAppBackend], so it runs unchanged on mero-testkit's `InMemoryAppBackend` (the debug demo).
+ * [MeroInstanceBackend], so it runs unchanged on mero-testkit's `InMemoryAppBackend` (the debug demo).
  * Mirrors the Swift sample's `ChatService`.
  */
 @Suppress("TooManyFunctions")
 class ChatService(
-    private val backend: MeroAppBackend,
+    private val backend: MeroInstanceBackend,
     displayName: String? = null,
     /** Bumped when the session changes; the Chat tab re-lists spaces then. */
     val revision: StateFlow<Int> = MutableStateFlow(0),
@@ -138,7 +138,7 @@ class ChatService(
     val username: String = displayName?.takeIf { it.isNotEmpty() } ?: "Account ${backend.account.take(ACCOUNT_PREFIX)}"
 
     /** Live events for a channel's app instance. */
-    fun eventStream(channel: ChatChannel): Flow<AppContextEvent> = backend.events(channel.contextId)
+    fun eventStream(channel: ChatChannel): Flow<AppInstanceEvent> = backend.events(channel.instanceId)
 
     /** Nothing to install on 1.0: list the spaces. */
     suspend fun setup() = loadSpaces()
@@ -151,7 +151,7 @@ class ChatService(
     suspend fun loadSpaces() {
         val generation = ++spacesGeneration
         try {
-            val listed = backend.listNamespaces().map { ChatSpace(it.id, it.name ?: "Space", it.applicationId) }
+            val listed = backend.listOrganizations().map { ChatSpace(it.id, it.name ?: "Space", it.applicationId) }
             if (generation != spacesGeneration) return
             spaces = listed
             spacesLoad = SpacesLoad.LOADED
@@ -174,9 +174,9 @@ class ChatService(
     /** Create an organization with an open `general` team and a `general` channel on it. */
     suspend fun createSpace(name: String) {
         run("Creating space $name") {
-            val org = backend.foundNamespace(name).namespaceId
-            val team = backend.createSubgroup(org, "general", isPublic = true)
-            val channel = backend.createContext(team, PACKAGE_NAME, "general", initArgs("general"))
+            val org = backend.foundOrganization(name).orgId
+            val team = backend.createTeam(org, "general", isPublic = true)
+            val channel = backend.createInstance(team, PACKAGE_NAME, "general", initArgs("general"))
             runCatching { write(channel, "set_profile", profileArgs()) }
             say("Created $name")
             loadSpaces()
@@ -189,11 +189,11 @@ class ChatService(
     suspend fun loadChannels(space: ChatSpace) {
         try {
             val onTeams =
-                backend.listSubgroups(space.id).flatMap { team ->
-                    backend.listContextEntries(team.groupId).map { ChatChannel(it.id, team.groupId, it.name ?: team.name ?: "channel") }
+                backend.listTeams(space.id).flatMap { team ->
+                    backend.listInstanceEntries(team.groupId).map { ChatChannel(it.id, team.groupId, it.name ?: team.name ?: "channel") }
                 }
-            val orgWide = backend.listContextEntries(space.id).map { ChatChannel(it.id, space.id, it.name ?: "channel") }
-            channels = (onTeams + orgWide).distinctBy { it.contextId }
+            val orgWide = backend.listInstanceEntries(space.id).map { ChatChannel(it.id, space.id, it.name ?: "channel") }
+            channels = (onTeams + orgWide).distinctBy { it.instanceId }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -207,7 +207,7 @@ class ChatService(
         name: String,
     ) {
         run("Creating #$name") {
-            val channel = backend.createContext(space.id, PACKAGE_NAME, name, initArgs(name))
+            val channel = backend.createInstance(space.id, PACKAGE_NAME, name, initArgs(name))
             runCatching { write(channel, "set_profile", profileArgs()) }
             say("Created #$name")
             loadChannels(space)
@@ -228,9 +228,9 @@ class ChatService(
                     put("offset", 0)
                     put("search_term", JsonNull)
                 }
-            val page = read<ChatMessagePage>(channel.contextId, "get_messages", args)
+            val page = read<ChatMessagePage>(channel.instanceId, "get_messages", args)
             val names =
-                runCatching { read<List<ChatProfile>>(channel.contextId, "get_profiles") }
+                runCatching { read<List<ChatProfile>>(channel.instanceId, "get_profiles") }
                     .getOrNull()
                     .orEmpty()
                     .associate { it.identity to it.username }
@@ -261,7 +261,7 @@ class ChatService(
                     put("files", JsonNull)
                     put("images", JsonNull)
                 }
-            write(channel.contextId, "send_message", args)
+            write(channel.instanceId, "send_message", args)
             sendError = null
             loadMessages(channel)
         } catch (e: CancellationException) {
@@ -299,12 +299,12 @@ class ChatService(
         }
         var joined = false
         run("Joining ${invitation.name ?: "space"}") {
-            backend.joinNamespace(invitation.namespaceId, invitation)
+            backend.joinOrganization(invitation.orgId, invitation)
             joined = true
             loadSpaces()
-            spaces.firstOrNull { it.id == invitation.namespaceId }?.let { space ->
+            spaces.firstOrNull { it.id == invitation.orgId }?.let { space ->
                 loadChannels(space)
-                channels.forEach { runCatching { write(it.contextId, "set_profile", profileArgs()) } }
+                channels.forEach { runCatching { write(it.instanceId, "set_profile", profileArgs()) } }
             }
             say("Joined ${invitation.name ?: "the space"}")
         }
@@ -330,21 +330,21 @@ class ChatService(
 
     /** A read: a view on the app instance. */
     private suspend inline fun <reified T> read(
-        contextId: String,
+        instanceId: String,
         method: String,
         args: JsonObject = JsonObject(emptyMap()),
     ): T {
-        val out: JsonElement = backend.contract.query(contextId, method, args) ?: JsonNull
+        val out: JsonElement = backend.contract.query(instanceId, method, args) ?: JsonNull
         return chatJson.decodeFromJsonElement(out)
     }
 
     /** A write: a call on the app instance. */
     private suspend fun write(
-        contextId: String,
+        instanceId: String,
         method: String,
         args: JsonObject,
     ) {
-        backend.contract.execute(contextId, method, args)
+        backend.contract.execute(instanceId, method, args)
     }
 
     private fun say(
