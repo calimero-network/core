@@ -874,3 +874,54 @@ async fn the_account_page_offers_a_recovery_code_and_a_second_passkey_after_sign
         assert_eq!(me["passkeys"].as_array().map(Vec::len), Some(2), "{me}");
     }
 }
+
+/// The account page finishes only the sign-in ceremony it began: an assertion over a
+/// challenge begun anywhere else is refused there, whatever else the finish names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_account_page_finishes_only_the_sign_in_it_began() {
+    let (c, _alice, _alice_pk, _app_origin, back) = served().await;
+    let made = request(
+        &c,
+        &HandoffKeys::new(),
+        &back,
+        "signUp",
+        json!({ "name": "frank" }),
+    )
+    .await
+    .unwrap();
+    let url = made["url"].as_str().unwrap().to_owned();
+    let mut pk = SoftAuthenticator::new("localhost", &origin(&url));
+    let (code, done) = sign_up_on_page(&Page::new(&url), &mut pk).await;
+    assert_eq!(code, 200, "{done}");
+
+    let keys = HandoffKeys::new();
+    let made = request(&c, &keys, &back, "signIn", json!({}))
+        .await
+        .unwrap();
+    let page = Page::new(made["url"].as_str().unwrap());
+    let (code, ours) = page.post("begin", json!({})).await;
+    assert_eq!(code, 200, "{ours}");
+    // A sign-in begun outside the page, stating the same holder key.
+    let elsewhere = post(
+        &c.client(1),
+        "auth/passkey/login/begin",
+        json!({ "holderKey": keys.holder_public }),
+    )
+    .await
+    .unwrap();
+    let challenge =
+        calimero_identity::from_b64url(elsewhere["options"]["challenge"].as_str().unwrap())
+            .unwrap();
+    let (code, refused) = page
+        .post(
+            "finish",
+            json!({
+                "challengeId": elsewhere["challengeId"],
+                "confirm": { "challengeId": ours["challengeId"] },
+                "assertion": pk.assert(&challenge),
+            }),
+        )
+        .await;
+    assert_eq!(code, 400, "{refused}");
+    assert_eq!(refused["error"], "WRONG_CHALLENGE", "{refused}");
+}

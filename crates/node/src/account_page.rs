@@ -192,15 +192,26 @@ impl AccountRequests {
         open
     }
 
-    /// Keep `req` under a new id, within [`MAX_ACCOUNT_REQUESTS`].
+    /// Keep `req` under a new id, within [`MAX_ACCOUNT_REQUESTS`]. A request needs no session,
+    /// so a full node is never refused by a flood of them: the request closest to lapsing
+    /// makes room, one with a finish under way excepted, as a full pool of anonymous
+    /// ceremonies displaces its oldest.
     fn insert(&self, node_id: u64, req: AccountRequest, now: u64) -> Result<String, ApiError> {
         let mut open = self.open(now);
         if open.len() >= MAX_ACCOUNT_REQUESTS {
-            return Err(ApiError::new(
-                429,
-                "RATE_LIMITED",
-                "too many account requests on this node; try again shortly",
-            ));
+            let oldest = open
+                .iter()
+                .filter(|(_, r)| !r.finishing)
+                .min_by_key(|(_, r)| r.expires_at)
+                .map(|(id, _)| id.clone());
+            let Some(oldest) = oldest else {
+                return Err(ApiError::new(
+                    429,
+                    "RATE_LIMITED",
+                    "too many account requests on this node; try again shortly",
+                ));
+            };
+            let _displaced = open.remove(&oldest);
         }
         let id = format!("{node_id}.{}", b64url(&random::<16>()));
         let _prev = open.insert(id.clone(), req);
@@ -726,8 +737,14 @@ async fn begin(node: &Node, id: &str, body: &[u8]) -> Result<Value, ApiError> {
 async fn finish(node: &Node, id: &str, body: &[u8]) -> Result<Value, ApiError> {
     let body: Value = serde_json::from_slice(body)
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
-    let challenge = body["confirm"]["challengeId"]
-        .as_str()
+    // The challenge the finish below spends: a sign-up's confirmation names its own, a
+    // sign-in reads `challengeId` alone, so the one checked is the one spent.
+    let mode = node.account_requests.get(id, now_secs())?.mode;
+    let confirm = match mode {
+        Mode::SignUp => body["confirm"]["challengeId"].as_str(),
+        Mode::SignIn => None,
+    };
+    let challenge = confirm
         .or_else(|| body["challengeId"].as_str())
         .ok_or_else(|| ApiError::bad_request("BAD_REQUEST", "name the ceremony's challengeId"))?
         .to_owned();
@@ -895,6 +912,50 @@ mod tests {
         assert_eq!(open(ours, "1.other", &sealed), None, "another state");
         let (other, _) = key();
         assert_eq!(open(other, "1.abc", &sealed), None, "another key");
+    }
+
+    fn request(expires_at: u64) -> AccountRequest {
+        AccountRequest {
+            mode: Mode::SignIn,
+            from: AppOrigin {
+                package: "com.example.app".into(),
+                origin: "https://app.example".into(),
+                rp_id: None,
+                registration: String::new(),
+                site: String::new(),
+            },
+            holder: String::new(),
+            seal_key: Vec::new(),
+            return_to: Url::parse("https://app.example/").unwrap(),
+            deployment: None,
+            invite: None,
+            name: String::new(),
+            app_name: None,
+            publisher: None,
+            expires_at,
+            challenge: None,
+            finishing: false,
+            signed_up: None,
+        }
+    }
+
+    /// A node full of account requests (no session makes one) still takes a new one: the
+    /// request closest to lapsing makes room, never one whose finish is under way.
+    #[test]
+    fn a_full_node_takes_a_new_account_request() {
+        let requests = AccountRequests::default();
+        let now = 1_000;
+        let first = requests.insert(1, request(now + 10), now).unwrap();
+        for _ in 1..MAX_ACCOUNT_REQUESTS {
+            let _id = requests.insert(1, request(now + 600), now).unwrap();
+        }
+        let _r = requests.began(&first, "c".into(), now).unwrap();
+        let _r = requests.finish(&first, "c", now).unwrap();
+
+        let fresh = requests.insert(1, request(now + 600), now).unwrap();
+        assert!(requests.get(&fresh, now).is_ok());
+        assert!(requests.get(&first, now).is_ok(), "its finish is under way");
+        assert_eq!(requests.open(now).len(), MAX_ACCOUNT_REQUESTS);
     }
 
     /// A seal key must be a point on P-256, uncompressed.

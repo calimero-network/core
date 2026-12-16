@@ -363,8 +363,9 @@ the account's first passkey is made on the node's own origin.
    package, so one app's page never speaks for another app's deployment
    (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). A sign-up is judged by the cluster's sign-up policy (with `invite`)
    and this node's pace of sign-ups before any page exists. The request is
-   held in this node's memory for ten minutes, at most 1,000 at once, and is
-   used once; the node answers `{ requestId, url, expiresAt }`.
+   held in this node's memory for ten minutes, at most 1,000 at once (a new one
+   displaces the one closest to lapsing, never one finishing, so requests no
+   session made cannot crowd others out), and is used once; the node answers `{ requestId, url, expiresAt }`.
 2. **Page.** `GET /account/{id}`: static HTML compiled into the node, under the
    consent page's headers (hash-only CSP, `connect-src 'self'`,
    `frame-ancestors 'none'`, `no-store`). It shows which app sent the person
