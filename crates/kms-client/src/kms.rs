@@ -811,10 +811,7 @@ fn enforce_attestation_policy(
         &policy.allowed_tcb_statuses,
     )?;
     if !allow_missing_tcb_status {
-        enforce_tcb_list_shape(
-            &policy.allowed_tcb_statuses,
-            policy.tcb_recovery_ack.as_deref(),
-        )?;
+        enforce_tcb_list_shape(&policy.allowed_tcb_statuses)?;
     }
     for (field_name, values) in [
         ("policy.allowed_mrtd", &policy.allowed_mrtd),
@@ -868,15 +865,13 @@ fn enforce_attestation_policy(
     Ok(())
 }
 
-fn enforce_tcb_list_shape(statuses: &[String], ack: Option<&str>) -> Result<()> {
-    let has = |wanted: &str| statuses.iter().any(|s| s == wanted);
+fn enforce_tcb_list_shape(statuses: &[String]) -> Result<()> {
+    let has_uptodate = statuses.iter().any(|s| s == "uptodate");
     let only_known = statuses.iter().all(|s| s == "uptodate" || s == "outofdate");
-    let acknowledged = ack.is_some_and(|ack| !ack.trim().is_empty());
-    let widened = has("outofdate");
-    if !has("uptodate") || !only_known || (widened && !acknowledged) {
+    if !has_uptodate || !only_known {
         bail!(
-            "release policy allows TCB statuses {statuses:?}; only [\"uptodate\"], or with a \
-             tcb_recovery_ack [\"uptodate\", \"outofdate\"], is accepted"
+            "release policy allows TCB statuses {statuses:?}; only [\"uptodate\"] or \
+             [\"uptodate\", \"outofdate\"] is accepted"
         );
     }
     Ok(())
@@ -2298,7 +2293,6 @@ mod tests {
         let body = &verification_result.quote.body;
         KmsAttestationPolicy {
             allowed_tcb_statuses,
-            tcb_recovery_ack: None,
             allowed_mrtd,
             allowed_rtmr0: vec![normalize_attestation_measurement(&body.rtmr0)],
             allowed_rtmr1: vec![normalize_attestation_measurement(&body.rtmr1)],
@@ -2427,98 +2421,66 @@ mod tests {
     #[cfg(feature = "mock-attestation")]
     fn real_uptodate_result_and_policy(
         statuses: &[&str],
-        ack: Option<&str>,
     ) -> (VerificationResult, KmsAttestationPolicy) {
         let mut result = make_mock_verification_result();
         result.tcb_status = Some("UpToDate".to_owned());
         result.tcb_evaluation_data_number = Some(DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER);
         let mrtd = normalize_attestation_measurement(&result.quote.body.mrtd);
-        let mut policy = make_release_policy(
+        let policy = make_release_policy(
             &result,
             statuses.iter().map(|s| (*s).to_owned()).collect(),
             vec![mrtd],
         );
-        policy.tcb_recovery_ack = ack.map(str::to_owned);
         (result, policy)
     }
 
     #[test]
     #[cfg(feature = "mock-attestation")]
-    fn a_release_allowing_only_uptodate_is_accepted() {
-        let (result, policy) = real_uptodate_result_and_policy(&["uptodate"], None);
-        enforce_release_policy(&policy, &result, false)
-            .expect("uptodate alone needs no acknowledgement");
-    }
-
-    #[test]
-    #[cfg(feature = "mock-attestation")]
-    fn a_release_allowing_outofdate_without_acknowledgement_is_refused() {
-        let (result, policy) = real_uptodate_result_and_policy(&["uptodate", "outofdate"], None);
-        let err = enforce_release_policy(&policy, &result, false)
-            .expect_err("a wider list needs the acknowledgement")
-            .to_string();
-        assert!(err.contains("tcb_recovery_ack"), "{err}");
-    }
-
-    #[test]
-    #[cfg(feature = "mock-attestation")]
-    fn a_release_allowing_outofdate_with_acknowledgement_is_accepted() {
-        let (mut result, policy) =
-            real_uptodate_result_and_policy(&["uptodate", "outofdate"], Some("tcb recovery"));
-        enforce_release_policy(&policy, &result, false).expect("acknowledged recovery release");
+    fn a_release_allowing_uptodate_alone_or_with_outofdate_is_accepted() {
+        let (result, policy) = real_uptodate_result_and_policy(&["uptodate"]);
+        enforce_release_policy(&policy, &result, false).expect("uptodate alone");
+        let (mut result, policy) = real_uptodate_result_and_policy(&["uptodate", "outofdate"]);
+        enforce_release_policy(&policy, &result, false).expect("uptodate plus outofdate");
         result.tcb_status = Some("OutOfDate".to_owned());
         enforce_release_policy(&policy, &result, false).expect("and it admits an OutOfDate KMS");
     }
 
     #[test]
-    fn the_tcb_list_shape_needs_uptodate_and_an_ack_for_outofdate() {
+    fn the_tcb_list_is_uptodate_with_or_without_outofdate_and_nothing_else() {
         let list = |statuses: &[&str]| statuses.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-        let ack = Some("tcb recovery");
-        assert!(enforce_tcb_list_shape(&list(&["uptodate"]), None).is_ok());
-        assert!(enforce_tcb_list_shape(&list(&["uptodate", "outofdate"]), ack).is_ok());
-        for (statuses, ack) in [
-            (list(&["uptodate", "outofdate"]), None),
-            (list(&["uptodate", "outofdate"]), Some("  ")),
-            (list(&["uptodate", "outofdate", "revoked"]), ack),
-            (list(&["uptodate", "swhardeningneeded"]), ack),
-            (list(&["outofdate"]), ack),
-            (list(&["outofdate"]), None),
+        assert!(enforce_tcb_list_shape(&list(&["uptodate"])).is_ok());
+        assert!(enforce_tcb_list_shape(&list(&["uptodate", "outofdate"])).is_ok());
+        for statuses in [
+            list(&["uptodate", "outofdate", "revoked"]),
+            list(&["uptodate", "swhardeningneeded"]),
+            list(&["outofdate"]),
+            list(&[]),
         ] {
             assert!(
-                enforce_tcb_list_shape(&statuses, ack).is_err(),
-                "{statuses:?} with {ack:?} must be refused"
+                enforce_tcb_list_shape(&statuses).is_err(),
+                "{statuses:?} must be refused"
             );
         }
     }
 
-    /// An acknowledgement widens the list to `uptodate` plus `outofdate` and
-    /// nothing else: a blank one, a status beyond those two, or a list without
-    /// `uptodate` is refused.
     #[test]
     #[cfg(feature = "mock-attestation")]
-    fn an_acknowledgement_widens_the_list_to_outofdate_only() {
-        for (statuses, ack) in [
-            (vec!["uptodate", "outofdate"], Some("   ")),
-            (
-                vec!["uptodate", "outofdate", "revoked"],
-                Some("tcb recovery"),
-            ),
-            (vec!["uptodate", "swhardeningneeded"], Some("tcb recovery")),
-            (vec!["outofdate"], Some("tcb recovery")),
+    fn a_release_allowing_another_status_or_no_uptodate_is_refused() {
+        for statuses in [
+            vec!["uptodate", "outofdate", "revoked"],
+            vec!["uptodate", "swhardeningneeded"],
+            vec!["outofdate"],
         ] {
-            let (result, policy) = real_uptodate_result_and_policy(&statuses, ack);
+            let (result, policy) = real_uptodate_result_and_policy(&statuses);
             let refused = enforce_release_policy(&policy, &result, false);
-            assert!(
-                refused.is_err(),
-                "{statuses:?} with {ack:?} must be refused"
-            );
+            assert!(refused.is_err(), "{statuses:?} must be refused");
         }
     }
 
     #[test]
     #[cfg(feature = "mock-attestation")]
     fn an_outofdate_kms_is_refused_under_the_default_list() {
-        let (mut result, policy) = real_uptodate_result_and_policy(&["uptodate"], None);
+        let (mut result, policy) = real_uptodate_result_and_policy(&["uptodate"]);
         result.tcb_status = Some("OutOfDate".to_owned());
         let err = enforce_release_policy(&policy, &result, false)
             .expect_err("OutOfDate under uptodate only")
@@ -2675,7 +2637,6 @@ mod tests {
     fn pinning_release_policy() -> KmsAttestationPolicy {
         KmsAttestationPolicy {
             allowed_tcb_statuses: vec!["uptodate".to_owned()],
-            tcb_recovery_ack: None,
             allowed_mrtd: vec!["aa".repeat(48)],
             allowed_rtmr0: vec!["bb".repeat(48)],
             allowed_rtmr1: vec!["cc".repeat(48)],
