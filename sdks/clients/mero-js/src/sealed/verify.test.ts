@@ -286,38 +286,32 @@ describe('createQuoteVerifier policy', () => {
 
 describe('trustedMeasurementsFromReleases', () => {
   // The shape of a mero-tee release's published-mrtds.json, cut to what is read.
-  const release = (
-    tag: string,
-    rtmr3: string,
-    statuses = ['uptodate', 'outofdate'],
-    ack: string | null = statuses.includes('outofdate') ? 'tcb recovery' : null,
-  ): PublishedMrtds => ({
+  const release = (tag: string, rtmr3: string, statuses = ['uptodate', 'outofdate']): PublishedMrtds => ({
     role: 'node',
     tag,
-    ...(ack === null ? {} : { tcb_recovery_ack: ack }),
     profiles: {
       'locked-read-only': { ...IMAGE, rtmr3, allowed_tcb_statuses: statuses },
       debug: { ...IMAGE, rtmr3: 'dd'.repeat(48), allowed_tcb_statuses: statuses },
     },
   });
 
-  it('accepts a release that allows only uptodate, and one that acknowledges a wider list', () => {
+  it('accepts a release that allows uptodate alone or with outofdate', () => {
     const only = trustedMeasurementsFromReleases([release('2.3.78', IMAGE.rtmr3, ['uptodate'])], {
       profile: 'locked-read-only',
     });
     expect(only.allowedTcbStatuses).toEqual(['UpToDate']);
-    const recovery = trustedMeasurementsFromReleases([release('2.3.78', IMAGE.rtmr3, ['uptodate', 'outofdate'], 'tcb recovery')], {
+    const both = trustedMeasurementsFromReleases([release('2.3.78', IMAGE.rtmr3, ['uptodate', 'outofdate'])], {
       profile: 'locked-read-only',
     });
-    expect(recovery.allowedTcbStatuses).toEqual(['UpToDate', 'OutOfDate']);
+    expect(both.allowedTcbStatuses).toEqual(['UpToDate', 'OutOfDate']);
   });
 
-  it('refuses a wider TCB list the release does not acknowledge', () => {
-    expect(() =>
-      trustedMeasurementsFromReleases([release('2.3.78', IMAGE.rtmr3, ['uptodate', 'outofdate'], null)], {
-        profile: 'locked-read-only',
-      }),
-    ).toThrow('tcb_recovery_ack');
+  it('refuses a release that allows another status, or no uptodate', () => {
+    for (const statuses of [['uptodate', 'outofdate', 'revoked'], ['uptodate', 'swhardeningneeded'], ['outofdate']]) {
+      expect(() =>
+        trustedMeasurementsFromReleases([release('2.3.78', IMAGE.rtmr3, statuses)], { profile: 'locked-read-only' }),
+      ).toThrow('only ["uptodate"]');
+    }
   });
 
   it("trusts each release's image of one profile, by all of its measurements", () => {
@@ -388,11 +382,11 @@ describe('trustedMeasurementsFromReleases', () => {
     ).toThrow('not of a node image');
     expect(() =>
       trustedMeasurementsFromReleases([release('2.3.78', IMAGE.rtmr3, ['sometimes'])], { profile: 'locked-read-only' }),
-    ).toThrow('tcb_recovery_ack');
+    ).toThrow('only ["uptodate"]');
     expect(() =>
       trustedMeasurementsFromReleases([release('2.3.78', IMAGE.rtmr3, ['outofdate'])], {
         profile: 'locked-read-only',
       }),
-    ).toThrow('tcb_recovery_ack');
+    ).toThrow('only ["uptodate"]');
   });
 });

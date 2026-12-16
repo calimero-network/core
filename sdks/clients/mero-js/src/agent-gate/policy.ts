@@ -18,7 +18,7 @@ import {
   type DcapVerify,
   type QuoteVerifier,
 } from '../sealed/verify.js';
-import { requireTcbRecoveryAck } from '../sealed/tcb.js';
+import { requireTcbList } from '../sealed/tcb.js';
 
 /** The workflow that signs every mero-kms release, agent allowlists included. */
 export const KMS_RELEASE_SIGNER: Readonly<SignerIdentity> = Object.freeze({
@@ -34,8 +34,6 @@ export interface AgentPolicy {
   /** The mero-kms release it belongs to. */
   version?: string;
   allowed_tcb_statuses: string[];
-  /** A reason, set by an emergency TCB recovery release: the list may add `outofdate`. */
-  tcb_recovery_ack?: string;
   allowed_mrtd: string[];
   allowed_rtmr0: string[];
   allowed_rtmr1: string[];
@@ -154,7 +152,7 @@ export interface AgentQuoteVerifierOptions {
  */
 export function agentQuoteVerifier(policy: AgentPolicy, options: AgentQuoteVerifierOptions): QuoteVerifier {
   checkLists(policy);
-  requireTcbRecoveryAck(policy.allowed_tcb_statuses, policy.tcb_recovery_ack, 'The agent policy');
+  requireTcbList(policy.allowed_tcb_statuses, 'The agent policy');
   return createQuoteVerifier({
     dcapVerify: options.dcapVerify,
     fetchCollateral: options.fetchCollateral,

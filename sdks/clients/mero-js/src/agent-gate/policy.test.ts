@@ -74,12 +74,14 @@ describe('an agent quote verifier', () => {
     await expect(strict(args())).rejects.toThrow('TCB status');
   });
 
-  it('refuses a wider TCB list without the acknowledgement, and accepts it with', () => {
+  it('accepts uptodate with or without outofdate, and refuses another status', () => {
     const p = policy();
     p.allowed_tcb_statuses = ['uptodate', 'outofdate'];
-    expect(() => verifier(p)).toThrow('tcb_recovery_ack');
-    p.tcb_recovery_ack = 'tcb recovery';
     expect(() => verifier(p)).not.toThrow();
+    p.allowed_tcb_statuses = ['uptodate', 'outofdate', 'revoked'];
+    expect(() => verifier(p)).toThrow('only ["uptodate"]');
+    p.allowed_tcb_statuses = ['outofdate'];
+    expect(() => verifier(p)).toThrow('only ["uptodate"]');
   });
 
   it('accepts nothing from an empty list, as the gate’s own verifier', () => {
@@ -91,8 +93,7 @@ describe('an agent quote verifier', () => {
   it('refuses a status no DCAP verifier reports', () => {
     const p = policy();
     p.allowed_tcb_statuses = ['uptodate', 'Fine'];
-    p.tcb_recovery_ack = 'tcb recovery';
-    expect(() => verifier(p)).toThrow('tcb_recovery_ack');
+    expect(() => verifier(p)).toThrow('only ["uptodate"]');
   });
 });
 

@@ -27,8 +27,6 @@ const CURRENT = current as DcapCollateral;
 
 // The quote's collateral source, seen from the library: no test reaches Intel or the mirror.
 const dcapCalls = vi.hoisted(() => ({ getCollateral: [] as unknown[][], getCollateralFromPcs: 0, unbundled: false }));
-// The signed fixture releases predate the TCB recovery acknowledgement; the rule is tested in verify.test.ts.
-vi.mock('../sealed/tcb.js', () => ({ requireTcbRecoveryAck: () => undefined }));
 
 vi.mock('@phala/dcap-qvl', () => ({
   default: undefined,
