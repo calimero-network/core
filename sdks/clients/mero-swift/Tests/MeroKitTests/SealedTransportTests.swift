@@ -194,6 +194,52 @@ final class SealedTransportTests: XCTestCase {
         XCTAssertEqual(node.handshakes, 2)
     }
 
+    func testRenewsASessionFromInsideItWithoutAnotherHandshake() async throws {
+        let node = SealedStandInNode { _ in .ok() }
+        node.install()
+        // A 60 s session is due for renewal as soon as it opens.
+        node.lifetime = 60
+        let sealed = try transport(node)
+        _ = try await sealed.data(for: request("/admin-api/health"))
+        let health = "/admin-api/health"
+        let renew = SealedTransport.renewPath
+        XCTAssertEqual(node.requests.map(\.path), [renew, health])
+        XCTAssertEqual(node.requests[0].method, "POST")
+        XCTAssertTrue(node.requests[0].headers.isEmpty)
+        XCTAssertEqual(node.handshakes, 1)
+
+        node.lifetime = 3600
+        _ = try await sealed.data(for: request(health))
+        _ = try await sealed.data(for: request(health))
+        XCTAssertEqual(node.handshakes, 1)
+        XCTAssertEqual(node.requests.filter { $0.path == renew }.count, 2)
+        XCTAssertEqual(node.requests.count, 5)
+    }
+
+    func testFallsBackToTheAnonymousHandshakeWhenTheRenewalIsRefused() async throws {
+        let node = SealedStandInNode { _ in .ok(#""fine""#) }
+        node.install()
+        node.refusesRenewal = true
+        node.lifetime = 60
+        let sealed = try transport(node)
+        let (body, _) = try await sealed.data(for: request("/admin-api/health"))
+        XCTAssertEqual(String(decoding: body, as: UTF8.self), #""fine""#)
+        XCTAssertEqual(node.requests.map(\.path), [SealedTransport.renewPath, "/admin-api/health"])
+        XCTAssertEqual(node.handshakes, 2)
+    }
+
+    func testFallsBackToTheAnonymousHandshakeWhenTheRenewalReplyIsGarbage() async throws {
+        let node = SealedStandInNode { _ in .ok(#""fine""#) }
+        node.install()
+        node.garbageRenewal = true
+        node.lifetime = 60
+        let sealed = try transport(node)
+        let (body, _) = try await sealed.data(for: request("/admin-api/health"))
+        XCTAssertEqual(String(decoding: body, as: UTF8.self), #""fine""#)
+        XCTAssertEqual(node.requests.map(\.path), [SealedTransport.renewPath, "/admin-api/health"])
+        XCTAssertEqual(node.handshakes, 2)
+    }
+
     func testMarksAResendAfterUnknownSessionWithTheRequestItRepeatsAndAFreshRequestNot() async throws {
         let node = SealedStandInNode { _ in .ok(#""done""#) }
         node.install()
@@ -602,6 +648,8 @@ final class SealedStandInNode: @unchecked Sendable {
     /// Every session's request key, forgotten or not, to check a resend's proof as the node does.
     private var requestKeys: [Data: SymmetricKey] = [:]
     private var forgeNext = false
+    private var _refusesRenewal = false
+    private var _garbageRenewal = false
     private var _lifetime: UInt32 = 3600
     private var _handshakes = 0
     private var _attests = 0
@@ -637,6 +685,18 @@ final class SealedStandInNode: @unchecked Sendable {
     var lifetime: UInt32 {
         get { locked { _lifetime } }
         set { locked { _lifetime = newValue } }
+    }
+
+    /// Answer `POST /sealed/renew` with a 404, as a node from before in-session renewal does.
+    var refusesRenewal: Bool {
+        get { locked { _refusesRenewal } }
+        set { locked { _refusesRenewal = newValue } }
+    }
+
+    /// Answer `POST /sealed/renew` with a 200 whose body is no handshake reply.
+    var garbageRenewal: Bool {
+        get { locked { _garbageRenewal } }
+        set { locked { _garbageRenewal = newValue } }
     }
 
     /// Run the next request, then answer it with a forged `unknown_session`, as a relay can.
@@ -704,11 +764,16 @@ final class SealedStandInNode: @unchecked Sendable {
     }
 
     private func handshake(_ body: Data) throws -> MockURLProtocol.Stub {
+        guard let reply = try accept(body) else { return Self.refusal(409, "stale_transport_key") }
+        locked { _handshakes += 1 }
+        return .init(status: 200, headers: ["Content-Type": SealedTransport.contentType], body: reply)
+    }
+
+    /// The Noise reply to a handshake request body, with its session registered; `nil` for a stale transport key.
+    private func accept(_ body: Data) throws -> Data? {
         let bytes = [UInt8](body)
         let secret = locked { self.secret }
-        guard bytes.count > 33, Data(bytes[1..<33]) == secret.publicKey.rawRepresentation else {
-            return Self.refusal(409, "stale_transport_key")
-        }
+        guard bytes.count > 33, Data(bytes[1..<33]) == secret.publicKey.rawRepresentation else { return nil }
         let message1 = Data(bytes[33...])
         var state = NoiseSymmetricState()
         state.mixHash(SealedTransport.prologue)
@@ -724,13 +789,11 @@ final class SealedStandInNode: @unchecked Sendable {
         let sealed = try state.encryptAndHash(sessionId + BigEndian.u32(lifetime))
         let (requestKey, responseKey) = state.split()
         locked {
-            _handshakes += 1
             requestKeys[sessionId] = SymmetricKey(data: requestKey)
             sessions[sessionId] = SealedStandInKeys(
                 request: SymmetricKey(data: requestKey), response: SymmetricKey(data: responseKey))
         }
-        let reply = Data([2]) + ephemeral.publicKey.rawRepresentation + sealed
-        return .init(status: 200, headers: ["Content-Type": SealedTransport.contentType], body: reply)
+        return Data([2]) + ephemeral.publicKey.rawRepresentation + sealed
     }
 
     private func exchange(_ envelope: Data) throws -> MockURLProtocol.Stub {
@@ -755,7 +818,17 @@ final class SealedStandInNode: @unchecked Sendable {
             method: head["method"]?.stringValue ?? "", path: head["path"]?.stringValue ?? "", headers: headers,
             body: String(decoding: inner.dropFirst(4 + length), as: UTF8.self))
         locked { _requests.append(seen) }
-        let reply = answer(seen)
+        var reply = answer(seen)
+        var chunks = reply.chunks.map { Data($0.utf8) }
+        if seen.path == SealedTransport.renewPath {
+            if refusesRenewal {
+                reply = SealedStandInAnswer(status: 404, headers: [], chunks: [])
+            } else {
+                reply = SealedStandInAnswer(status: 200, headers: [], chunks: [])
+                let accepted = try accept(Data(inner.dropFirst(4 + length))) ?? Data()
+                chunks = [garbageRenewal ? Data("garbage".utf8) : accepted]
+            }
+        }
         let forged: Bool = locked {
             defer { forgeNext = false }
             return forgeNext
@@ -776,7 +849,7 @@ final class SealedStandInNode: @unchecked Sendable {
             "headers": .array(reply.headers.map { .array([.string($0.0), .string($0.1)]) }),
         ])
         try frame(0, Data(replyHead.utf8))
-        for chunk in reply.chunks { try frame(1, Data(chunk.utf8)) }
+        for chunk in chunks { try frame(1, chunk) }
         if !reply.holdOpen { try frame(2, Data()) }
         return .init(
             status: 200, headers: ["Content-Type": SealedTransport.contentType], body: out, holdOpen: reply.holdOpen)

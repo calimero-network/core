@@ -49,49 +49,49 @@ final class MeroAppBackendE2ETests: XCTestCase {
         guard let path = Self.env["MERO_E2E_MPK"], !path.isEmpty else { throw XCTSkip("MERO_E2E_MPK is not set") }
         let alice = try await backend(0, "alice-app", install: try Data(contentsOf: URL(fileURLWithPath: path)))
         let package = alice.packageName
-        let founded = try await alice.foundNamespace(name: "Team Space")
-        let org = founded.namespaceId
-        let spaces = try await alice.listNamespaces()
+        let founded = try await alice.foundOrganization(name: "Team Space")
+        let org = founded.orgId
+        let spaces = try await alice.listOrganizations()
         XCTAssertTrue(spaces.contains { $0.id == org }, "\(spaces)")
 
         // A team's group id: "{org}/{team}".
-        let group = try await alice.createSubgroup(namespaceId: org, name: "general", isPublic: true)
+        let group = try await alice.createTeam(orgId: org, name: "general", isPublic: true)
         XCTAssertTrue(group.hasPrefix("\(org)/"), group)
-        let app = try await alice.createContext(
+        let app = try await alice.createInstance(
             groupId: group, applicationId: package, name: "notes", initArgs: [:])
-        let contexts = try await alice.listContexts(groupId: group)
-        XCTAssertEqual(contexts, [app])
-        let subgroups = try await alice.listSubgroups(namespaceId: org)
-        XCTAssertTrue(subgroups.contains { $0.groupId == group && $0.contextIds.contains(app) }, "\(subgroups)")
+        let instances = try await alice.listInstances(groupId: group)
+        XCTAssertEqual(instances, [app])
+        let teams = try await alice.listTeams(orgId: org)
+        XCTAssertTrue(teams.contains { $0.groupId == group && $0.instanceIds.contains(app) }, "\(teams)")
 
-        _ = try await alice.contract.execute(contextId: app, method: "set", args: ["key": "a", "value": "1"])
-        let value = try await alice.contract.query(contextId: app, method: "get", args: ["key": "a"])
+        _ = try await alice.contract.execute(instanceId: app, method: "set", args: ["key": "a", "value": "1"])
+        let value = try await alice.contract.query(instanceId: app, method: "get", args: ["key": "a"])
         XCTAssertEqual(value, "1")
-        for try await event in alice.events(contextId: app) {
-            XCTAssertEqual(event.contextId, app)
+        for try await event in alice.events(instanceId: app) {
+            XCTAssertEqual(event.instanceId, app)
             XCTAssertFalse(event.kind.isEmpty)
             break
         }
 
-        try await alice.setContextName(groupId: group, contextId: app, name: "Notes")
-        let entries = try await alice.listContextEntries(groupId: group)
+        try await alice.setInstanceName(groupId: group, instanceId: app, name: "Notes")
+        let entries = try await alice.listInstanceEntries(groupId: group)
         XCTAssertEqual(entries.first { $0.id == app }?.name, "Notes")
 
         // Bob joins with an invitation and reaches the team's app.
-        let invitation = try await alice.createInvitation(namespaceId: org)
+        let invitation = try await alice.createInvitation(orgId: org)
         let bob = try await backend(1, "bob-app", package: package)
-        let joined = try await bob.joinNamespace(namespaceId: org, invitation: invitation)
-        XCTAssertEqual(joined.namespaceId, org)
-        let reachable = try await bob.isMember(contextId: app)
+        let joined = try await bob.joinOrganization(orgId: org, invitation: invitation)
+        XCTAssertEqual(joined.orgId, org)
+        let reachable = try await bob.isMember(instanceId: app)
         XCTAssertTrue(reachable)
-        let bobRead = try await bob.contract.query(contextId: app, method: "get", args: ["key": "a"])
+        let bobRead = try await bob.contract.query(instanceId: app, method: "get", args: ["key": "a"])
         XCTAssertEqual(bobRead, "1")
         let members = try await alice.listMembers(groupId: org)
         XCTAssertTrue(members.contains { $0.identity == bob.account }, "\(members)")
 
         try await alice.removeMember(groupId: org, identity: bob.account)
         try? await Task.sleep(nanoseconds: 300_000_000)
-        let after = try await bob.isMember(contextId: app)
+        let after = try await bob.isMember(instanceId: app)
         XCTAssertFalse(after)
     }
 }

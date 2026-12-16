@@ -26,13 +26,15 @@ tests. It is the Android twin of [`calimero-network/swift-sdk`](https://github.c
 > a pull request, or releasing, read core's [RELEASING.md](../../../RELEASING.md) and
 > [sdks/AGENTS.md](../../AGENTS.md).
 
+Works with the Calimero node release it ships with and every later one until the next major release; the single source for that promise is [Compatibility and versioning](https://calimero-network.github.io/core/operate/compatibility/).
+
 ## Modules
 
 | Module | What it is |
 |---|---|
-| `mero-core` | `CalimeroClient` and its typed errors (`AppError`, `ConfirmRequired`, `WrongNode`, `LoginRequired`, `NotFound`, `UnavailableError`, …); attestation (`CloudPolicy`, `fetchAttestedKey`: mock quotes only when allowed, real quotes checked against Sigstore-signed mero-tee releases and Intel's DCAP collateral on the device); the sealed transport (`tee.SealedTransport`); passkeys (`PasskeyProvider`, `SoftPasskey`); approvals and the consent page; `SessionStore`; and the app-facing layer in `app` (`MeroAppBackend`, `ContextContract`, `CalimeroAppBackend`, `OrgInvitation`). Also the mero-agent-gate client (`agentgate`). |
+| `mero-core` | `CalimeroClient` and its typed errors (`AppError`, `ConfirmRequired`, `WrongNode`, `LoginRequired`, `NotFound`, `UnavailableError`, …); attestation (`CloudPolicy`, `fetchAttestedKey`: mock quotes only when allowed, real quotes checked against Sigstore-signed mero-tee releases and Intel's DCAP collateral on the device); the sealed transport (`tee.SealedTransport`); passkeys (`PasskeyProvider`, `SoftPasskey`); approvals and the consent page; `SessionStore`; and the app-facing layer in `app` (`MeroInstanceBackend`, `InstanceContract`, `CalimeroAppBackend`, `OrgInvitation`). Also the mero-agent-gate client (`agentgate`). |
 | `mero-compose` | `MeroAppSession` (a mobile app's signed-in account over `CalimeroAppBackend`), `PlatformPasskey` (Android Credential Manager), `ConsentLauncher` (the node's consent page in a Custom Tab, and `resume` for the App Link it returns to), `MeroTheme`. |
-| `mero-testkit` | `InMemoryAppBackend` and `RecordingContextContract`: test an app's view models with no cluster. |
+| `mero-testkit` | `InMemoryAppBackend` and `RecordingInstanceContract`: test an app's view models with no cluster. |
 | `examples/sample-app` | **Mero Chat** sample in the light Calimero style: Home / Chat / SDK tabs. |
 
 ### The sample app
@@ -130,12 +132,11 @@ val session = MeroAppSession.create(app, "com.example.board", callbackUrl = "boa
 viewModelScope.launch { session.restore() }
 session.signIn(activity)                              // the passkey sheet
 session.passkey = PlatformPasskey(activity)           // approves invites, member changes, leaving (412 step-ups)
-session.backend.collect { backend -> /* MeroAppBackend: orgs, teams, app instances, contract */ }
+session.backend.collect { backend -> /* MeroInstanceBackend: orgs, teams, app instances, contract */ }
 ```
 
-`MeroAppBackend` keeps the 0.x method names apps were written against (`listNamespaces`,
-`createSubgroup`, `createContext`, `joinNamespace`, …), mapped onto organizations, teams and app
-instances; see the [App session guide](https://calimero-network.github.io/core/clients/mero-kotlin/guides/app-session/).
+`MeroInstanceBackend` is organizations, teams and app instances (`listOrganizations`,
+`createTeam`, `createInstance`, `joinOrganization`, …); see the [App session guide](https://calimero-network.github.io/core/clients/mero-kotlin/guides/app-session/).
 
 ### Consent: what an app's session may not do itself
 

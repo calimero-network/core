@@ -27,7 +27,7 @@
 //! origin's: its own rp-id, sessions bound to the package and naming the
 //! origin, removal ending them. Its consent says so
 //! (`{ origin, rpId, served: true }`), so a consent to a plain origin never
-//! makes one served. Design: [Custom domains](https://calimero-network.github.io/core/protocol/applications/#custom-domains).
+//! makes one served. Design: [Custom domains](https://calimero-network.github.io/core/protocol/packages/#custom-domains).
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -319,7 +319,7 @@ impl SystemState {
 
     /// Whether `account` manages `package`'s origins: where its signing key
     /// is bound to a publisher organization, that organization's org-wide
-    /// `MANAGE_APPLICATION` holders; else the account that installed its
+    /// `MANAGE_PACKAGE` holders; else the account that installed its
     /// first release. Never the operator.
     #[must_use]
     pub fn manages_package(&self, package: &str, account: &str) -> bool {
@@ -426,7 +426,7 @@ impl SystemState {
         at: u64,
     ) -> Result<Value, Rejection> {
         if !self.manages_package(&package, &actor) {
-            return Err("only the package's manager registers its origins: its publisher's MANAGE_APPLICATION holders, or whoever installed it first".into());
+            return Err("only the package's manager registers its origins: its publisher's MANAGE_PACKAGE holders, or whoever installed it first".into());
         }
         if registration.is_empty() {
             return Err(NO_REGISTRATION.into());

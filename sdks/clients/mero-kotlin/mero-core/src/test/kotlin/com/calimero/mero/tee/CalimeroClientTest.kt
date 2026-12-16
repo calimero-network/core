@@ -759,14 +759,14 @@ class CalimeroClientTest {
                 })
             val passkey = softPasskey()
             val backend = CalimeroAppBackend(cluster.client(), "com.calimero.chat", "acc-1") { passkey }
-            val subgroups = backend.listSubgroups("org-1")
-            assertEquals("org-1/t1", subgroups.single().groupId)
-            assertEquals(listOf("a1"), subgroups.single().contextIds)
-            assertTrue(subgroups.single().isPublic)
-            assertEquals("a3", backend.createContext("org-1/t1", "com.calimero.chat", "random", JsonObject(emptyMap())))
+            val teams = backend.listTeams("org-1")
+            assertEquals("org-1/t1", teams.single().groupId)
+            assertEquals(listOf("a1"), teams.single().instanceIds)
+            assertTrue(teams.single().isPublic)
+            assertEquals("a3", backend.createInstance("org-1/t1", "com.calimero.chat", "random", JsonObject(emptyMap())))
             val invitation = backend.createInvitation("org-1")
             assertEquals(OrgInvitation("org-1", "inv_abc", name = "Acme"), OrgInvitation.decode(invitation.encoded()))
-            assertEquals("org-1", backend.joinNamespace("org-1", invitation).namespaceId)
+            assertEquals("org-1", backend.joinOrganization("org-1", invitation).orgId)
             assertTrue(!backend.isMember("missing"))
         }
 
@@ -795,12 +795,12 @@ class CalimeroClientTest {
             val consent = RecordingOrgConsent()
             val passkey = softPasskey()
             val backend = CalimeroAppBackend(cluster.client(), "com.calimero.chat", "acc-1", { passkey }, consent)
-            val founded = backend.foundNamespace("Acme")
-            assertEquals("org_consent", founded.namespaceId)
+            val founded = backend.foundOrganization("Acme")
+            assertEquals("org_consent", founded.orgId)
             assertNull(founded.nameError)
             val invitation = backend.createInvitation("org_consent")
             assertEquals("inv_consent", invitation.token)
-            assertEquals("org_joined", backend.joinNamespace("", invitation).namespaceId)
+            assertEquals("org_joined", backend.joinOrganization("", invitation).orgId)
             val to = RecordingOrgConsent.RETURN_TO
             assertEquals(
                 listOf(
@@ -825,14 +825,14 @@ class CalimeroClientTest {
             val cluster = orgNode()
             val backend = CalimeroAppBackend(cluster.client(), "com.calimero.chat", "acc-1", { null }, RecordingOrgConsent(status = "declined"))
             try {
-                backend.foundNamespace("Acme")
+                backend.foundOrganization("Acme")
                 fail("a decline founds nothing")
             } catch (e: OrgConsentNotApproved) {
                 assertEquals(OrgConsentNotApproved("createOrg", "declined"), e)
                 assertEquals("Declined. Nothing was changed.", e.message)
             }
             try {
-                backend.joinNamespace("org-1", OrgInvitation("org-1", "inv_x"))
+                backend.joinOrganization("org-1", OrgInvitation("org-1", "inv_x"))
                 fail("a decline joins nothing")
             } catch (e: OrgConsentNotApproved) {
                 assertEquals("acceptInvite", e.kind)
@@ -845,8 +845,8 @@ class CalimeroClientTest {
         runBlocking {
             val cluster = Cluster({ _, _ -> refused(403, "FORBIDDEN") })
             val backend = CalimeroAppBackend(cluster.client(), "com.calimero.chat", "acc-1", { null }, RecordingOrgConsent())
-            val founded = backend.foundNamespace("Acme")
-            assertEquals("org_consent", founded.namespaceId)
+            val founded = backend.foundOrganization("Acme")
+            assertEquals("org_consent", founded.orgId)
             assertEquals("the workspace name could not be saved", founded.nameError)
         }
 
@@ -863,7 +863,7 @@ class CalimeroClientTest {
                 assertEquals("Declined. Nothing was changed.", e.message)
             }
             try {
-                backend.joinNamespace("org_consent", OrgInvitation("org_consent", "inv_org_consent"))
+                backend.joinOrganization("org_consent", OrgInvitation("org_consent", "inv_org_consent"))
                 fail("a declined join joins nothing")
             } catch (e: OrgConsentNotApproved) {
                 assertEquals("acceptInvite", e.kind)
@@ -876,7 +876,7 @@ class CalimeroClientTest {
         runBlocking {
             val backend = CalimeroAppBackend(orgNode().client(), "com.calimero.chat", "acc-1", { null }, RecordingOrgConsent(status = "pending"))
             try {
-                backend.foundNamespace("Acme")
+                backend.foundOrganization("Acme")
                 fail("an undecided request founds nothing")
             } catch (e: OrgConsentNotApproved) {
                 assertEquals("pending", e.status)
@@ -889,7 +889,7 @@ class CalimeroClientTest {
         runBlocking {
             val backend = CalimeroAppBackend(orgNode().client(), "com.calimero.chat", "acc-1", { null }, RecordingOrgConsent(outcome = "null"))
             try {
-                backend.foundNamespace("Acme")
+                backend.foundOrganization("Acme")
                 fail("an approved createOrg without an org id")
             } catch (e: OrgConsentNotApproved) {
                 fail("not a decline: $e")
@@ -907,30 +907,30 @@ class CalimeroClientTest {
             val backend = CalimeroAppBackend(cluster.client(), "com.calimero.chat", FakeOrgCluster.ME, { null }, consent)
 
             // Create a workspace: on the consent page, with Chat's app team.
-            val org = backend.foundNamespace("Acme").namespaceId
+            val org = backend.foundOrganization("Acme").orgId
             val appTeam = consent.appTeams.getValue(org)
-            assertEquals(listOf("Acme"), backend.listNamespaces().map { it.name })
+            assertEquals(listOf("Acme"), backend.listOrganizations().map { it.name })
 
             // #general: an open channel reaches the app team.
-            val general = backend.createContext(org, "", "general", JsonObject(emptyMap()))
+            val general = backend.createInstance(org, "", "general", JsonObject(emptyMap()))
             val created =
                 cluster.nodes[0]
                     .requests
                     .last { path(it.first) == "/apps" }
                     .second
             assertTrue(created, created.contains(""""grants":[{"kind":"team","team":"$appTeam"}]"""))
-            assertEquals(listOf(general), backend.listContexts(org))
-            assertEquals("the app team is not a channel", emptyList<Any>(), backend.listSubgroups(org))
+            assertEquals(listOf(general), backend.listInstances(org))
+            assertEquals("the app team is not a channel", emptyList<Any>(), backend.listTeams(org))
 
             // A private channel: its team is made under the app team.
-            val secret = backend.createSubgroup(org, "secret", isPublic = false)
+            val secret = backend.createTeam(org, "secret", isPublic = false)
             val secretTeam = secret.substringAfter('/')
             assertEquals(appTeam, fake.teams.getValue(secretTeam).parent)
-            val inSecret = backend.createContext(secret, "", "secret", JsonObject(emptyMap()))
-            val subgroups = backend.listSubgroups(org)
-            assertEquals(listOf(secret), subgroups.map { it.groupId })
-            assertEquals(listOf(inSecret), subgroups.single().contextIds)
-            assertEquals(listOf(general), backend.listContexts(org))
+            val inSecret = backend.createInstance(secret, "", "secret", JsonObject(emptyMap()))
+            val teams = backend.listTeams(org)
+            assertEquals(listOf(secret), teams.map { it.groupId })
+            assertEquals(listOf(inSecret), teams.single().instanceIds)
+            assertEquals(listOf(general), backend.listInstances(org))
 
             // Invite: on the consent page, naming the app team, so the invitee has Chat.
             val invitation = backend.createInvitation(org)
@@ -938,7 +938,7 @@ class CalimeroClientTest {
             assertEquals(listOf(appTeam), fake.inviteTeams[invitation.token])
 
             // Join: on the consent page.
-            assertEquals(org, backend.joinNamespace("", invitation).namespaceId)
+            assertEquals(org, backend.joinOrganization("", invitation).orgId)
 
             assertEquals(listOf("createOrg", "createInvite", "acceptInvite"), consent.kinds)
             assertEquals(emptyList<String>(), fake.refused)
@@ -950,13 +950,13 @@ class CalimeroClientTest {
             val fake = FakeOrgCluster().apply { boundPackage = "com.calimero.chat" }
             val backend = CalimeroAppBackend(Cluster(fake.node).client(), "com.calimero.chat", FakeOrgCluster.ME)
             try {
-                backend.foundNamespace("Acme")
+                backend.foundOrganization("Acme")
                 fail("POST /orgs is refused to a package-bound session")
             } catch (_: com.calimero.mero.CalimeroError) {
             }
             val org = fake.consentOrg("Legacy", "com.calimero.other").first
             try {
-                backend.createSubgroup(org, "x", isPublic = false)
+                backend.createTeam(org, "x", isPublic = false)
                 fail("a team outside the package's app team is refused")
             } catch (_: com.calimero.mero.CalimeroError) {
             }
@@ -970,8 +970,8 @@ class CalimeroClientTest {
             val cluster = Cluster(fake.node)
             val passkey = softPasskey()
             val backend = CalimeroAppBackend(cluster.client(), "com.calimero.chat", FakeOrgCluster.ME) { passkey }
-            val org = backend.foundNamespace("Acme").namespaceId
-            backend.createContext(org, "", "general", JsonObject(emptyMap()))
+            val org = backend.foundOrganization("Acme").orgId
+            backend.createInstance(org, "", "general", JsonObject(emptyMap()))
             val created =
                 cluster.nodes[0]
                     .requests
@@ -980,7 +980,7 @@ class CalimeroClientTest {
             assertTrue(created, created.contains(""""grants":[{"kind":"org"}]"""))
             val token = backend.createInvitation(org).token
             assertEquals(emptyList<String>(), fake.inviteTeams[token])
-            val team = backend.createSubgroup(org, "t", isPublic = true)
+            val team = backend.createTeam(org, "t", isPublic = true)
             assertNull(fake.teams.getValue(team.substringAfter('/')).parent)
         }
 
@@ -1086,7 +1086,7 @@ class CalimeroClientTest {
             val left = ServedPageConsent(cluster.client(), "https://x.apps.calimero.network", "mero-chat://consent", { _, _ -> throw WebAuthenticationCancelled() }, cluster.net.client)
             val backend = CalimeroAppBackend(cluster.client(), "com.calimero.chat", "acc-1", { null }, left)
             try {
-                backend.foundNamespace("Acme")
+                backend.foundOrganization("Acme")
                 fail("an undecided request founds nothing")
             } catch (e: OrgConsentNotApproved) {
                 assertEquals(OrgConsentNotApproved("createOrg", "pending"), e)
@@ -1263,13 +1263,13 @@ class CalimeroClientTest {
             // The app layer without a passkey: nothing is sent.
             val sentBefore = cluster.nodes[0].requests.size
             try {
-                CalimeroAppBackend(client, "com.calimero.chat", "acc-1").leaveNamespace("org-1")
+                CalimeroAppBackend(client, "com.calimero.chat", "acc-1").leaveOrganization("org-1")
                 fail("expected PasskeyRequired")
             } catch (e: PasskeyRequired) {
-                assertEquals("leaveNamespace", e.method)
+                assertEquals("leaveOrganization", e.method)
             }
             assertEquals(sentBefore, cluster.nodes[0].requests.size)
-            CalimeroAppBackend(client, "com.calimero.chat", "acc-1") { passkey }.leaveNamespace("org-1")
+            CalimeroAppBackend(client, "com.calimero.chat", "acc-1") { passkey }.leaveOrganization("org-1")
             assertTrue(
                 Json
                     .parseToJsonElement(

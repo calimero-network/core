@@ -383,11 +383,12 @@ async fn managed_deployment(node: &Node, p: &Principal, id: &str) -> Result<Depl
     node.sys(|s| {
         let d = s
             .deployments
-            .records.get(id)
+            .records
+            .get(id)
             .ok_or_else(|| ApiError::not_found("no such deployment"))?;
         if !s.acts_for_with(&d.owner, account, &judged) {
             return Err(ApiError::forbidden(
-                "only the deployment's owner, or MANAGE_APPLICATION in its organization, manages it",
+                "only the deployment's owner, or MANAGE_PACKAGE in its organization, manages it",
             ));
         }
         Ok(d.clone())
@@ -656,7 +657,7 @@ pub(super) struct CustomerApp {
 }
 
 /// Create a deployment of `owner` (the caller's own account, or an
-/// organization where it holds `MANAGE_APPLICATION` org-wide), with a passkey
+/// organization where it holds `MANAGE_PACKAGE` org-wide), with a passkey
 /// assertion over `cluster / __create_deployment / { name, owner }` (a `412`
 /// asks for it). Its id comes from that consent ([`deployment_id`]).
 async fn deployment_create(
@@ -674,7 +675,7 @@ async fn deployment_create(
     let judged = crate::system::SystemState::judged_orgs(standings.clone());
     if !node.sys(|s| s.acts_for_with(&body.owner, &account, &judged)) {
         return Err(ApiError::forbidden(
-            "a deployment is created by its owner account, or by MANAGE_APPLICATION in its organization",
+            "a deployment is created by its owner account, or by MANAGE_PACKAGE in its organization",
         ));
     }
     node.refuse_undeployable(&account).await?;
@@ -907,7 +908,7 @@ async fn deployment_transfer_accept(
             .ok_or_else(|| ApiError::not_found("no such deployment"))?;
         if !s.acts_for_with(&body.to, &account, &judged) {
             return Err(ApiError::forbidden(
-                "a deployment is accepted by the account it is offered to, or by MANAGE_APPLICATION in that organization",
+                "a deployment is accepted by the account it is offered to, or by MANAGE_PACKAGE in that organization",
             ));
         }
         let t = d
@@ -1012,7 +1013,7 @@ async fn deployment_transfer_cancel(
 }
 
 /// The deployments the caller manages: its own account's, and those of the
-/// organizations where it holds `MANAGE_APPLICATION` org-wide; and, in `offered`, those
+/// organizations where it holds `MANAGE_PACKAGE` org-wide; and, in `offered`, those
 /// offered to an owner it acts for, waiting for its acceptance.
 async fn deployment_list(
     State(node): State<Arc<Node>>,

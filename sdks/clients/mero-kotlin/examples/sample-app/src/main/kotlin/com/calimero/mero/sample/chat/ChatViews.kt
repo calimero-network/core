@@ -442,8 +442,8 @@ private fun ChannelScreen(
     val scope = rememberCoroutineScope()
     var draft by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
-    // Live updates over SSE — reload messages on each node event for this context (no polling).
-    LaunchedEffect(channel.contextId) {
+    // Live updates over SSE — reload messages on each node event for this instance (no polling).
+    LaunchedEffect(channel.instanceId) {
         service.loadMessages(channel)
         runCatching { service.eventStream(channel).collect { service.loadMessages(channel) } }
     }

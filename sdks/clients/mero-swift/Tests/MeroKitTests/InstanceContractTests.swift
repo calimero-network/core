@@ -3,14 +3,14 @@ import MeroKit
 import MeroKitTestSupport
 import XCTest
 
-final class ContextContractTests: XCTestCase {
-    private let context = String(repeating: "11", count: 32)
+final class InstanceContractTests: XCTestCase {
+    private let instance = String(repeating: "11", count: 32)
 
-    func testBoundContractCallsItsContextWithTheDecodedArgs() async throws {
-        let contract = RecordingContextContract { call in
+    func testBoundContractCallsItsInstanceWithTheDecodedArgs() async throws {
+        let contract = RecordingInstanceContract { call in
             call.method == "get_post" ? ["id": "p1", "likes": 3] : nil
         }
-        let bound = contract.bound(to: context)
+        let bound = contract.bound(to: instance)
 
         let read = try await bound.query(method: "get_post", argsJSON: Data(#"{"id":"p1"}"#.utf8))
         let wrote = try await bound.execute(method: "like", argsJSON: Data(#"{"id":"p1","up":true}"#.utf8))
@@ -21,25 +21,25 @@ final class ContextContractTests: XCTestCase {
             contract.calls,
             [
                 RecordedContractCall(
-                    path: .query, contextId: context, method: "get_post", args: ["id": "p1"],
+                    path: .query, instanceId: instance, method: "get_post", args: ["id": "p1"],
                     argsJSON: Data(#"{"id":"p1"}"#.utf8)),
                 RecordedContractCall(
-                    path: .execute, contextId: context, method: "like", args: ["id": "p1", "up": true],
+                    path: .execute, instanceId: instance, method: "like", args: ["id": "p1", "up": true],
                     argsJSON: Data(#"{"id":"p1","up":true}"#.utf8)),
             ])
     }
 
     func testBoundContractReadsEmptyArgsAsAnEmptyObject() async throws {
-        let contract = RecordingContextContract()
-        _ = try await contract.bound(to: context).query(method: "list", argsJSON: Data())
-        _ = try await contract.bound(to: context).query(method: "list", argsJSON: Data(" \n".utf8))
+        let contract = RecordingInstanceContract()
+        _ = try await contract.bound(to: instance).query(method: "list", argsJSON: Data())
+        _ = try await contract.bound(to: instance).query(method: "list", argsJSON: Data(" \n".utf8))
         XCTAssertEqual(contract.calls.map(\.args), [[:], [:]])
     }
 
     func testBoundContractRefusesArgsThatAreNotJSONBeforeCalling() async {
-        let contract = RecordingContextContract()
+        let contract = RecordingInstanceContract()
         do {
-            _ = try await contract.bound(to: context).execute(method: "post", argsJSON: Data("{nope".utf8))
+            _ = try await contract.bound(to: instance).execute(method: "post", argsJSON: Data("{nope".utf8))
             XCTFail("expected a refusal")
         } catch AccountError.invalidInput(let message) {
             XCTAssertTrue(message.contains("argsJSON"), message)
@@ -50,11 +50,11 @@ final class ContextContractTests: XCTestCase {
     }
 
     func testBoundContractPassesTheContractsFailureThrough() async {
-        let contract = RecordingContextContract { _ in
+        let contract = RecordingInstanceContract { _ in
             throw AppError("the app refused the call", details: ["code": "Forbidden"])
         }
         do {
-            _ = try await contract.bound(to: context).execute(method: "post", argsJSON: Data("{}".utf8))
+            _ = try await contract.bound(to: instance).execute(method: "post", argsJSON: Data("{}".utf8))
             XCTFail("expected the refusal")
         } catch let error as AppError {
             XCTAssertEqual(error.appCode, "Forbidden")
@@ -68,9 +68,11 @@ final class ContextContractTests: XCTestCase {
         for call in [RecordedContractCall.Path.query, .execute] {
             do {
                 if call == .query {
-                    _ = try await SignedOutContextContract().query(contextId: context, method: "get_feed", args: [:])
+                    _ = try await SignedOutInstanceContract().query(
+                        instanceId: instance, method: "get_feed", args: [:])
                 } else {
-                    _ = try await SignedOutContextContract().execute(contextId: context, method: "get_feed", args: [:])
+                    _ = try await SignedOutInstanceContract().execute(
+                        instanceId: instance, method: "get_feed", args: [:])
                 }
                 XCTFail("expected SignedOutError")
             } catch let error as SignedOutError {

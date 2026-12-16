@@ -80,6 +80,14 @@ class Check(unittest.TestCase):
         self.assertEqual(compat.check(dict(after, version="2.0.0"), "1.0.0", "2.0.0"), [])
         self.assertTrue(compat.check(dict(after, version="3.0.0"), "1.0.0", "3.0.0"))
 
+    def test_a_hard_cutover_after_the_baseline_is_refused_on_a_minor_or_patch(self):
+        cut = {"since": "1.0.1-rc.2", "kind": "hard-cutover", "ref": "core#1", "why": "z"}
+        for version in ("1.0.1", "1.1.0"):
+            line = data(baseline="1.0.0", version=version, upgrade_from=[], breaks=[cut])
+            problems = compat.check(line, "hard-cutover: 1 why", version)
+            self.assertTrue(any("moves the major once" in p for p in problems), (version, problems))
+        self.assertEqual(compat.check(data(baseline="1.0.0", version="2.0.0", upgrade_from=[], breaks=[cut]), "hard-cutover: 1 why", "2.0.0"), [])
+
     def test_no_break_no_major(self):
         quiet = data(baseline="1.0.0", version="2.0.0", upgrade_from=["1.0.0"])
         self.assertEqual(compat.part(quiet), "minor or patch")
@@ -90,6 +98,63 @@ class Check(unittest.TestCase):
         dep = data(baseline="1.0.0", version="1.1.0", upgrade_from=["1.0.0"], breaks=[
             {"since": "1.1.0-rc.50", "kind": "deprecation", "ref": "", "why": "w"}])
         self.assertEqual(compat.check(dep, "1.0.0", "1.1.0"), [])
+
+
+class CutoverPin(unittest.TestCase):
+    def test_a_cutover_pin_is_free_before_the_baseline(self):
+        self.assertEqual(compat.cutover_pin_problems(data(), ""), [])
+
+    def test_after_the_baseline_only_a_line_moving_the_major_may_pin_one(self):
+        cut = {"since": "1.1.0-rc.1", "kind": "hard-cutover", "ref": "core#1", "why": "z"}
+        self.assertTrue(compat.cutover_pin_problems(data(baseline="1.0.0", version="1.1.0"), ""))
+        self.assertEqual(compat.cutover_pin_problems(data(baseline="1.0.0", version="2.0.0", breaks=[cut]), ""), [])
+
+
+class PublishedCutoverPin(unittest.TestCase):
+    def test_a_cutover_pin_fails_once_the_release_carrying_it_is_published(self):
+        d = data(breaks=[dict(BASE["breaks"][0], since="1.0.0-rc.47")])
+        self.assertEqual(compat.cutover_pin_problems(d, "1.0.0-rc.46"), [])
+        self.assertEqual(compat.cutover_pin_problems(d, ""), [])
+        self.assertTrue(compat.cutover_pin_problems(d, "1.0.0-rc.47"))
+        self.assertTrue(compat.cutover_pin_problems(d, "1.0.0"))
+
+
+    def test_the_newest_cutover_is_by_version_not_by_position(self):
+        late = dict(BASE["breaks"][0], since="1.0.0-rc.47")
+        early = dict(BASE["breaks"][0], since="1.0.0-rc.40")
+        self.assertEqual(compat.cutover_pin_problems(data(breaks=[late, early]), "1.0.0-rc.45"), [])
+
+
+class BaselineUnset(unittest.TestCase):
+    def test_a_published_1_0_0_with_no_baseline_is_refused(self):
+        self.assertTrue(compat.baseline_unset_problems(data(), "1.0.0"))
+        self.assertTrue(compat.baseline_unset_problems(data(), "1.2.0"))
+
+    def test_a_release_candidate_or_a_set_baseline_is_fine(self):
+        self.assertEqual(compat.baseline_unset_problems(data(), "1.0.0-rc.46"), [])
+        self.assertEqual(compat.baseline_unset_problems(data(), ""), [])
+        self.assertEqual(compat.baseline_unset_problems(data(baseline="1.0.0"), "1.0.1"), [])
+
+    def test_a_baseline_behind_the_newest_major_is_refused(self):
+        self.assertTrue(compat.baseline_unset_problems(data(baseline="1.0.0"), "2.0.0"))
+        self.assertTrue(compat.baseline_unset_problems(data(baseline="1.0.0"), "3.1.0"))
+        self.assertEqual(compat.baseline_unset_problems(data(baseline="1.0.0"), "1.9.0"), [])
+        self.assertEqual(compat.baseline_unset_problems(data(baseline="2.0.0"), "2.0.0"), [])
+
+    def test_a_failed_lookup_is_a_problem_not_an_empty_answer(self):
+        self.assertTrue(compat.baseline_unset_problems(data(), None))
+        self.assertEqual(compat.baseline_unset_problems(data(), ""), [])
+
+    def test_the_subcommand_warns_unless_fatal(self):
+        import yaml
+
+        path = Path(tempfile.mkstemp(suffix=".yaml")[1])
+        path.write_text(yaml.safe_dump(BASE))
+        self.assertEqual(compat.main(["--compat", str(path), "baseline", "--newest", "1.0.0"]), 0)
+        self.assertEqual(compat.main(["--compat", str(path), "baseline", "--newest", "1.0.0", "--fatal"]), 1)
+        self.assertEqual(compat.main(["--compat", str(path), "baseline", "--newest", "1.0.0-rc.9", "--fatal"]), 0)
+        self.assertEqual(compat.main(["--compat", str(path), "baseline", "--fatal"]), 1)
+        self.assertEqual(compat.main(["--compat", str(path), "baseline"]), 0)
 
 
 class Crossed(unittest.TestCase):
@@ -123,6 +188,22 @@ class Load(unittest.TestCase):
         bad = dict(BASE, breaks=list(reversed(BASE["breaks"])))
         with self.assertRaises(compat.CompatError):
             compat.load(self.write(yaml.safe_dump(bad)))
+
+    def test_cutover_pin_exits_1_once_a_baseline_is_set(self):
+        import yaml
+
+        free = str(self.write(yaml.safe_dump(BASE)))
+        held = str(self.write(yaml.safe_dump(dict(BASE, baseline="1.0.0", version="1.1.0"))))
+        self.assertEqual(compat.main(["--compat", free, "cutover-pin"]), 0)
+        self.assertEqual(compat.main(["--compat", held, "cutover-pin"]), 1)
+
+    def test_a_published_cutover_pin_warns_unless_published_fatal(self):
+        import yaml
+
+        published = str(self.write(yaml.safe_dump(dict(BASE, breaks=[dict(BASE["breaks"][0], since="1.0.0-rc.47")]))))
+        args = ["--compat", published, "cutover-pin", "--newest", "1.0.0-rc.47"]
+        self.assertEqual(compat.main(args), 0)
+        self.assertEqual(compat.main(args + ["--published-fatal"]), 1)
 
     def test_cutovers_exit_4_on_a_flag_day(self):
         import yaml

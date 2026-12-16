@@ -12,7 +12,7 @@ import com.calimero.mero.CalimeroClientOptions
 import com.calimero.mero.CloudPolicy
 import com.calimero.mero.PasskeyProvider
 import com.calimero.mero.SoftPasskey
-import com.calimero.mero.app.MeroAppBackend
+import com.calimero.mero.app.MeroInstanceBackend
 import com.calimero.mero.compose.MeroAppSession
 import com.calimero.mero.sample.chat.ChatService
 import com.calimero.mero.sample.mock.MockBackend
@@ -61,7 +61,7 @@ class SampleViewModel(
         private set
 
     /** What the screens run on: the session's backend, or the demo's. */
-    var backend by mutableStateOf<MeroAppBackend?>(null)
+    var backend by mutableStateOf<MeroInstanceBackend?>(null)
         private set
     var busy by mutableStateOf(false)
         private set

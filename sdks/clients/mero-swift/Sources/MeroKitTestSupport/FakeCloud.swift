@@ -196,7 +196,7 @@ public final class FakeCloud: @unchecked Sendable {
                     }),
                 "apps": .array(
                     apps.filter { $0.value.team == team }.sorted { $0.key < $1.key }.map {
-                        ["appId": .string($0.key), "name": .string($0.value.name), "contextId": .string($0.key)]
+                        ["appId": .string($0.key), "name": .string($0.value.name), "instanceId": .string($0.key)]
                     }),
             ])
         case on("POST", "orgs/*/invites") != nil:
@@ -219,7 +219,7 @@ public final class FakeCloud: @unchecked Sendable {
                 grant?["kind"] == "team" ? grant?["team"]?.stringValue : nil, body["package"]?.stringValue ?? ""
             )
             return .json([
-                "appId": .string(app), "contextId": .string(app), "group": 1, "replicas": [1], "compute": false,
+                "appId": .string(app), "instanceId": .string(app), "group": 1, "replicas": [1], "compute": false,
                 "links": [:],
             ])
         case on("GET", "apps") != nil:

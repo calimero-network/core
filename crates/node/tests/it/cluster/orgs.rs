@@ -55,12 +55,12 @@ async fn an_owner_opening_their_own_invite_leaves_it_for_the_invitee() {
 /// Member capabilities: a member who is not an admin creates apps in the
 /// organization only with `CREATE_APP` and invites only with `INVITE_MEMBERS`.
 /// Upgrading an org app is the organization's owner's and admins' alone:
-/// `MANAGE_APPLICATION` does not give it, nor does creating the app; an admin upgrades with their own passkey.
+/// `MANAGE_PACKAGE` does not give it, nor does creating the app; an admin upgrades with their own passkey.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_member_needs_the_capability_to_create_apps_or_invite() {
     const CREATE_APP: u32 = 1 << 0;
     const INVITE_MEMBERS: u32 = 1 << 1;
-    const MANAGE_APPLICATION: u32 = 1 << 4;
+    const MANAGE_PACKAGE: u32 = 1 << 4;
     let c = Cluster::start(3).await;
     let (alice, mut a) = signed_up(&c, 0, "alice").await;
     let (bob, mut bob_pk) = signed_up(&c, 1, "bob").await;
@@ -120,7 +120,7 @@ async fn a_member_needs_the_capability_to_create_apps_or_invite() {
         .orgs()
         .capabilities(
             &org,
-            u64::from(CREATE_APP | INVITE_MEMBERS | MANAGE_APPLICATION),
+            u64::from(CREATE_APP | INVITE_MEMBERS | MANAGE_PACKAGE),
             Some(&bob_id),
             None,
             Some(&mut a),
@@ -141,7 +141,7 @@ async fn a_member_needs_the_capability_to_create_apps_or_invite() {
             .unwrap_err(),
         "above your own role",
     );
-    // Another's org app: only with MANAGE_APPLICATION.
+    // Another's org app: only with MANAGE_PACKAGE.
     let alices = alice
         .apps()
         .create(in_org("a"))
@@ -176,14 +176,14 @@ async fn a_member_needs_the_capability_to_create_apps_or_invite() {
         .orgs()
         .capabilities(
             &org,
-            u64::from(MANAGE_APPLICATION),
+            u64::from(MANAGE_PACKAGE),
             Some(&bob_id),
             None,
             Some(&mut a),
         )
         .await
         .unwrap();
-    // Neither MANAGE_APPLICATION nor having created the app lets a member upgrade.
+    // Neither MANAGE_PACKAGE nor having created the app lets a member upgrade.
     for app in [&alices, &bobs.app_id] {
         let e = bob
             .apps()

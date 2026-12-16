@@ -5,6 +5,7 @@ import { SymmetricState, dh, initiate, x25519KeyPair, type X25519KeyPair } from 
 import {
   HANDSHAKE_COOKIE_HEADER,
   HANDSHAKE_PATH,
+  RENEW_PATH,
   RESEND_OF_HEADER,
   SEALED_CONTENT_TYPE,
   SEALED_PATH,
@@ -142,7 +143,7 @@ interface Answer {
   status: number;
   headers: Array<[string, string]>;
   /** Body pieces, each sent as its own frame, `delayMs` apart. */
-  chunks: string[];
+  chunks: Array<string | Uint8Array>;
   delayMs?: number;
 }
 
@@ -159,6 +160,11 @@ class StandInNode {
   private requestKeys = new Map<string, CryptoKey>();
   /** Run the next request, then answer it with a forged `unknown_session`, as a relay can. */
   forgeUnknownSessionOnce = false;
+  /** In-session renewals served; with `oldNode` set, /sealed/renew is an unknown route (404). */
+  renewals = 0;
+  oldNode = false;
+  /** Answer /sealed/renew with 200 and a body that is no handshake reply. */
+  garbageRenewal = false;
 
   private constructor(
     private transport: X25519KeyPair,
@@ -194,6 +200,11 @@ class StandInNode {
       return refusal(409, 'stale_transport_key');
     }
     this.handshakes += 1;
+    return new Response(await this.open(body), { headers: { 'content-type': SEALED_CONTENT_TYPE } });
+  }
+
+  /** Run the NK responder over a handshake request body and register the session: `0x02 || message 2`. */
+  private async open(body: Uint8Array): Promise<Uint8Array> {
     const message1 = body.slice(33);
     const state = await SymmetricState.initialize();
     await state.mixHash(PROLOGUE);
@@ -214,9 +225,7 @@ class StandInNode {
       requestKey: await crypto.subtle.importKey('raw', requestKey, 'AES-GCM', false, ['decrypt']),
       responseKey: await crypto.subtle.importKey('raw', responseKey, 'AES-GCM', false, ['encrypt']),
     });
-    return new Response(concat(new Uint8Array([2]), message2), {
-      headers: { 'content-type': SEALED_CONTENT_TYPE },
-    });
+    return concat(new Uint8Array([2]), message2);
   }
 
   private async exchange(envelope: Uint8Array): Promise<Response> {
@@ -236,7 +245,13 @@ class StandInNode {
     const head = JSON.parse(new TextDecoder().decode(inner.slice(4, 4 + len))) as RequestHead;
     const body = new TextDecoder().decode(inner.slice(4 + len));
     this.requests.push({ head, body });
-    const reply = this.answer(head, body);
+    let reply: Answer;
+    if (head.path === '/sealed/renew' && !this.oldNode) {
+      this.renewals += 1;
+      reply = { status: 200, headers: [], chunks: [this.garbageRenewal ? 'garbage' : await this.open(inner.slice(4 + len))] };
+    } else {
+      reply = this.answer(head, body);
+    }
     if (this.forgeUnknownSessionOnce) {
       this.forgeUnknownSessionOnce = false;
       return refusal(409, 'unknown_session');
@@ -261,7 +276,7 @@ class StandInNode {
         controller.enqueue(await frame(0, encode(JSON.stringify({ status: reply.status, headers: reply.headers }))));
         for (const chunk of reply.chunks) {
           if (reply.delayMs) await new Promise((resolve) => setTimeout(resolve, reply.delayMs));
-          controller.enqueue(await frame(1, encode(chunk)));
+          controller.enqueue(await frame(1, typeof chunk === 'string' ? encode(chunk) : chunk));
         }
         controller.enqueue(await frame(2, new Uint8Array()));
         controller.close();
@@ -397,6 +412,82 @@ describe('createSealedFetch', () => {
     } finally {
       clock.mockRestore();
     }
+  });
+
+  it('renews inside the session, sealed, without a second anonymous handshake', async () => {
+    const node = await StandInNode.start(() => ok('"fine"'));
+    const sealedFetch = createSealedFetch({ baseUrl, transportPublicKey: node.transportKey, fetch: node.fetch as never });
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      await sealedFetch(`${baseUrl}/admin-api/health`);
+      clock.mockReturnValue(start + 3600_000 - 30_000);
+      const response = await sealedFetch(`${baseUrl}/admin-api/health`);
+      expect(await response.json()).toBe('fine');
+      await sealedFetch(`${baseUrl}/admin-api/health`);
+    } finally {
+      clock.mockRestore();
+    }
+    expect(node.handshakes).toBe(1);
+    expect(node.renewals).toBe(1);
+    const renewal = node.requests.find((r) => r.head.path === '/sealed/renew');
+    expect(renewal?.head).toEqual({ method: 'POST', path: '/sealed/renew', headers: [] });
+    expect(node.fetch.mock.calls.map(([url]) => url)).not.toContain(`${baseUrl}${RENEW_PATH}`);
+    expect(node.requests.filter((r) => r.head.path !== '/sealed/renew')).toHaveLength(3);
+  });
+
+  it('falls back to the anonymous handshake when the node does not renew in the session', async () => {
+    const node = await StandInNode.start((head) =>
+      head.path === '/sealed/renew' ? { status: 404, headers: [], chunks: ['{}'] } : ok('"fine"'),
+    );
+    node.oldNode = true;
+    const sealedFetch = createSealedFetch({ baseUrl, transportPublicKey: node.transportKey, fetch: node.fetch as never });
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      await sealedFetch(`${baseUrl}/admin-api/health`);
+      clock.mockReturnValue(start + 3600_000 - 30_000);
+      const response = await sealedFetch(`${baseUrl}/admin-api/health`);
+      expect(await response.json()).toBe('fine');
+    } finally {
+      clock.mockRestore();
+    }
+    expect(node.renewals).toBe(0);
+    expect(node.handshakes).toBe(2);
+  });
+
+  it('falls back to the anonymous handshake when the renewal reply is not a handshake reply', async () => {
+    const node = await StandInNode.start(() => ok('"fine"'));
+    node.garbageRenewal = true;
+    const sealedFetch = createSealedFetch({ baseUrl, transportPublicKey: node.transportKey, fetch: node.fetch as never });
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      await sealedFetch(`${baseUrl}/admin-api/health`);
+      clock.mockReturnValue(start + 3600_000 - 30_000);
+      const response = await sealedFetch(`${baseUrl}/admin-api/health`);
+      expect(await response.json()).toBe('fine');
+    } finally {
+      clock.mockRestore();
+    }
+    expect(node.renewals).toBe(1);
+    expect(node.handshakes).toBe(2);
+  });
+
+  it('goes straight to the anonymous handshake when the session is already expired', async () => {
+    const node = await StandInNode.start(() => ok());
+    const sealedFetch = createSealedFetch({ baseUrl, transportPublicKey: node.transportKey, fetch: node.fetch as never });
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      await sealedFetch(`${baseUrl}/admin-api/health`);
+      clock.mockReturnValue(start + 3600_000 + 1);
+      await sealedFetch(`${baseUrl}/admin-api/health`);
+    } finally {
+      clock.mockRestore();
+    }
+    expect(node.renewals).toBe(0);
+    expect(node.handshakes).toBe(2);
   });
 
   it('attests again, through the caller, when the node restarted', async () => {

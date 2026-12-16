@@ -25,7 +25,9 @@ Both paths are served by nodes from core 1.0.0-rc.25 on. An older node
 answers the handshake with a refusal (`404`, say), which is reported as a
 `SealedTransportError`; no other path is tried.
 
-A session is renewed a minute before it lapses, reopened when the node forgot
+A session is renewed a minute before it lapses, first from inside itself (a sealed
+`/sealed/renew` request on the node's own renewal budget; a refusal, or an older node, falls
+back to a handshake), reopened when the node forgot
 it (`unknown_session`), and the node is attested again when it restarted
 (`stale_transport_key`). A request the node answered `unknown_session` is sent
 again once, marked `x-calimero-sealed-resend-of`, so the node runs it only if

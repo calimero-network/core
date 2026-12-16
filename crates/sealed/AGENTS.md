@@ -26,6 +26,50 @@ The sealed transport (wire format v2) between clients and the node.
   to NK. Peers only: clients stay on NK, so mero-js is unaffected. Tests:
   `an_identified_session_names_its_caller`,
   `an_identified_handshake_with_another_nodes_key_is_refused`.
+- **Renewal inside the session** (`server::renew`, `session::Sessions::renew`,
+  `client::SealedTransport::renew_in`): a session near its end renews with a
+  fresh NK handshake sent as a sealed request to the inner route `/sealed/renew`
+  (`RENEW_PATH`), body the handshake request body, answered inside the old
+  session with the handshake reply. The new keys come from that handshake alone
+  (new client ephemeral, DH with the node's static key, ephemeral-ephemeral):
+  nothing of the old session's keys goes in.
+  - **Budget**: its own bucket, `RENEWAL_SHARE` (half) of the anonymous handshake
+    rate and burst, so `--sealed-handshakes-per-second` sets both; never the
+    anonymous bucket. The body's version, length and transport key, and the
+    session's eligibility, are checked before anything is spent (all cheap); then
+    one lock claims the session's renewal and charges the bucket, so racing
+    renewals of one session spend one token; only then does the one Diffie-Hellman
+    run (a low-order ephemeral key is refused there). A refusal for want of budget
+    gives the claim back; a handshake that then fails to open does not, so one
+    session cannot drain the bucket or repeat the Diffie-Hellman.
+    A stranger with no live session is refused in the clear before any work.
+  - **Once, and late**: each session renews once (`already_renewed`), only in its
+    last `RENEW_WINDOW` (`renewal_too_early`), and a peer's identified session never
+    (`not_renewable`). A renewal request is an ordinary sealed request: its id is
+    admitted once, so a replay is refused `replayed_request`.
+  - **The old session** is not shortened: it answers until its own end, at most
+    `RENEW_WINDOW` later, as after any handshake. Ending it when the new one is
+    first used would need the node to know which session followed which.
+    Resends that name it are judged as before (`Sessions::gone` keeps its
+    original end).
+  - **Fallback**: refusals travel sealed inside the session, counted in the
+    refusals metric (`SealedMetrics::renewals` counts renewals, not handshakes).
+    A client falls back to `/sealed/handshake` on any refusal, failure or
+    unreadable reply, and a node of an earlier release answers the unknown inner
+    route `404`, so the halves interoperate both ways. A reply lost on the way
+    costs the client a fallback handshake, and the node a session that is never
+    used. A client tries once per session, and not on `unknown_session` or after
+    the session's end.
+  - **Anonymity**: the promise is that the node never learns who you are. The
+    handshake stays NK, so the client proves no identity and has no static key.
+    Linking a renewal to the session it came from is accepted: the node can tell
+    that a renewed session continues the old one, because the renewal arrives
+    inside the old session. It records and logs no link between the two ids: the
+    only trace is the in-memory `renewed` flag on the old session, which dies
+    with it. To the operator outside the TD a renewal is an ordinary
+    `POST /sealed` (its size is the one thing an observer can see, as for any
+    request).
+  Tests: `renewal_tests::*`, `session::tests::a_renewed_session_lives_to_its_own_end`.
 - **Session on the request**: `intercept` puts the session an opened request
   came in on it as a `SealedSession` extension, set last like `PeerKey`, and on
   no plain request; the node keys per-client limits on it (anonymous passkey

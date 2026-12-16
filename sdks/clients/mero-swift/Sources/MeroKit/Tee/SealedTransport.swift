@@ -14,6 +14,8 @@ import FoundationNetworking
 //     request   POST /sealed/handshake      0x02 ‖ transport_pk ‖ Noise message 1
 //     response  0x02 ‖ Noise message 2 (payload = session_id(16) ‖ lifetime secs, u32 BE)
 //     keys      (req key, resp key) = Split()
+//   renewal     a sealed POST /sealed/renew whose body is a handshake request body;
+//               the reply body is the handshake reply. Any failure falls back to the handshake.
 //   exchange    POST /sealed
 //     header    0x02 ‖ session_id(16) ‖ request_id (u64 BE; from 1, each used once)
 //     request   header ‖ AES-256-GCM(req key, nonce = request_id ‖ 0u32, aad = header, inner)
@@ -112,6 +114,8 @@ public actor SealedTransport {
     /// A loaded node answers a cookieless handshake 503 with this header; the same handshake is resent carrying it.
     static let handshakeCookieHeader = "x-calimero-handshake-cookie"
     static let maxHandshakeCookieLength = 96
+    /// Where a session is renewed from inside itself: a sealed request carrying a handshake body.
+    static let renewPath = "/sealed/renew"
     /// Where sealed requests are posted (nodes from 1.0.0-rc.25 on). (== mero-js `SEALED_PATH`.)
     public static let sealedPath = "/sealed"
     /// Content type of every sealed body. (== mero-js `SEALED_CONTENT_TYPE`.)
@@ -286,18 +290,19 @@ public actor SealedTransport {
         }
         let open = try await awaitSession(current)
         if Date() < open.0.renewAt { return open }
-        return try await awaitSession(renew(stale: open.1))
+        return try await awaitSession(renew(stale: open.1, via: Date() < open.0.expires ? open.0 : nil))
     }
 
     /// Replace the session only if it is still the one found stale, so
     /// concurrent requests that all find it stale open one new session between them.
-    private func renew(stale: Int?) -> (Task<SealedSession, Error>, Int) {
+    /// `via` is a session still alive to renew from inside; without it, or if that fails, a handshake opens one.
+    private func renew(stale: Int?, via: SealedSession? = nil) -> (Task<SealedSession, Error>, Int) {
         if let task = sessionTask, let generation = sessionGeneration, generation != stale {
             return (task, generation)
         }
         generations += 1
         let generation = generations
-        let task = Task { try await self.openSession() }
+        let task = Task { try await self.openSession(via: via) }
         sessionTask = task
         sessionGeneration = generation
         return (task, generation)
@@ -315,7 +320,8 @@ public actor SealedTransport {
         }
     }
 
-    private func openSession() async throws -> SealedSession {
+    private func openSession(via: SealedSession? = nil) async throws -> SealedSession {
+        if let via, let renewed = try? await renewIn(via) { return renewed }
         do {
             return try await Self.handshake(carrier, nodeURL: nodeURL, key: try await checkedKey(), sleep: sleep)
         } catch is StaleTransportKeyError {
@@ -323,6 +329,22 @@ public actor SealedTransport {
             transportKey = Task { try await attest() }
             return try await Self.handshake(carrier, nodeURL: nodeURL, key: try await checkedKey(), sleep: sleep)
         }
+    }
+
+    /// A fresh handshake carried as a sealed request in `session`; the new keys come only from it.
+    private func renewIn(_ session: SealedSession) async throws -> SealedSession {
+        let key = try await checkedKey()
+        let noise = try NoiseInitiator(remoteStatic: key, prologue: Self.prologue)
+        let sent = Date()
+        let head = SealedRequestHead(method: "POST", path: Self.renewPath, headers: [])
+        let sealed = try Self.sealRequest(session, head: head, body: Data([Self.version]) + key + noise.message1)
+        let response = try await Self.exchange(carrier, nodeURL: nodeURL, session: session, sealed: sealed)
+        guard response.status == 200 else { throw TeeTrustError("The renewal was refused") }
+        let reply = try await response.data()
+        guard reply.count <= Self.maxHandshakeReply else {
+            throw TeeTrustError("The handshake reply is malformed: it is too long")
+        }
+        return try Self.sessionFrom(noise, reply: reply, sent: sent)
     }
 
     private func checkedKey() async throws -> Data {

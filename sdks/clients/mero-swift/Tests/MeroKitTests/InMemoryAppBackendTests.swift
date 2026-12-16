@@ -8,58 +8,58 @@ import XCTest
 final class InMemoryAppBackendTests: XCTestCase {
     func testFoundingThenCreatingFillsTheListings() async throws {
         let backend = InMemoryAppBackend()
-        let founded = try await backend.foundNamespace(name: "Team")
-        let group = try await backend.createSubgroup(namespaceId: founded.namespaceId, name: "general", isPublic: true)
-        let context = try await backend.createContext(
+        let founded = try await backend.foundOrganization(name: "Team")
+        let group = try await backend.createTeam(orgId: founded.orgId, name: "general", isPublic: true)
+        let instance = try await backend.createInstance(
             groupId: group, applicationId: backend.applicationId, name: "general", initArgs: ["name": "general"])
 
-        let namespaces = try await backend.listNamespaces()
-        XCTAssertEqual(namespaces.map(\.id), [founded.namespaceId])
-        XCTAssertEqual(namespaces.first?.name, "Team")
-        XCTAssertEqual(founded.namespaceId.count, 64)
+        let organizations = try await backend.listOrganizations()
+        XCTAssertEqual(organizations.map(\.id), [founded.orgId])
+        XCTAssertEqual(organizations.first?.name, "Team")
+        XCTAssertEqual(founded.orgId.count, 64)
         XCTAssertTrue(founded.haEnabled)
-        let subgroups = try await backend.listSubgroups(namespaceId: founded.namespaceId)
-        XCTAssertEqual(subgroups, [AppSubgroup(groupId: group, name: "general", contextIds: [context])])
-        let inGroup = try await backend.listContexts(groupId: group)
-        XCTAssertEqual(inGroup, [context])
-        let member = try await backend.isMember(contextId: context)
+        let teams = try await backend.listTeams(orgId: founded.orgId)
+        XCTAssertEqual(teams, [Team(groupId: group, name: "general", instanceIds: [instance])])
+        let inGroup = try await backend.listInstances(groupId: group)
+        XCTAssertEqual(inGroup, [instance])
+        let member = try await backend.isMember(instanceId: instance)
         XCTAssertTrue(member, "the creator is a member of what it creates")
-        XCTAssertEqual(backend.publicSubgroups, [group])
-        XCTAssertEqual(backend.initArgs[context], ["name": "general"])
+        XCTAssertEqual(backend.publicTeams, [group])
+        XCTAssertEqual(backend.initArgs[instance], ["name": "general"])
         XCTAssertEqual(
             backend.log,
             [
-                "foundNamespace Team", "createSubgroup \(founded.namespaceId) general open",
-                "createContext \(group) \(backend.applicationId) general", "listNamespaces",
-                "listSubgroups \(founded.namespaceId)", "listContexts \(group)", "isMember \(context)",
+                "foundOrganization Team", "createTeam \(founded.orgId) general open",
+                "createInstance \(group) \(backend.applicationId) general", "listOrganizations",
+                "listTeams \(founded.orgId)", "listInstances \(group)", "isMember \(instance)",
             ])
     }
 
     func testJoiningGivesARelaylessAccountItsRelay() async throws {
         let backend = InMemoryAppBackend()
         backend.hasRelay = false
-        let namespace = String(repeating: "7d", count: 32)
+        let organization = String(repeating: "7d", count: 32)
         do {
-            _ = try await backend.contract.query(contextId: "c", method: "get", args: [:])
+            _ = try await backend.contract.query(instanceId: "c", method: "get", args: [:])
             XCTFail("a relayless contract refuses")
         } catch is SignedOutError {}
 
-        let invitation = InMemoryAppBackend.invitation(namespaceId: namespace)
-        let joined = try await backend.joinNamespace(namespaceId: namespace, invitation: invitation)
+        let invitation = InMemoryAppBackend.invitation(orgId: organization)
+        let joined = try await backend.joinOrganization(orgId: organization, invitation: invitation)
 
         XCTAssertTrue(joined.published)
         XCTAssertEqual(joined.relayURL, "https://relay.test")
         XCTAssertTrue(backend.hasRelay)
-        let ids = try await backend.listNamespaces().map(\.id)
-        XCTAssertEqual(ids, [namespace])
-        XCTAssertEqual(invitation.namespaceId, namespace)
+        let ids = try await backend.listOrganizations().map(\.id)
+        XCTAssertEqual(ids, [organization])
+        XCTAssertEqual(invitation.orgId, organization)
     }
 
-    func testJoiningAContextMakesTheAccountAMember() async throws {
+    func testJoiningAnInstanceMakesTheAccountAMember() async throws {
         let backend = InMemoryAppBackend()
-        let before = try await backend.isMember(contextId: "ctx")
-        try await backend.joinContext(contextId: "ctx")
-        let after = try await backend.isMember(contextId: "ctx")
+        let before = try await backend.isMember(instanceId: "ctx")
+        try await backend.joinInstance(instanceId: "ctx")
+        let after = try await backend.isMember(instanceId: "ctx")
         XCTAssertFalse(before)
         XCTAssertTrue(after)
     }
@@ -68,31 +68,31 @@ final class InMemoryAppBackendTests: XCTestCase {
         let backend = InMemoryAppBackend()
         backend.failure = URLError(.notConnectedToInternet)
         do {
-            _ = try await backend.listNamespaces()
+            _ = try await backend.listOrganizations()
             XCTFail("expected the failure")
         } catch {
             XCTAssertEqual((error as? URLError)?.code, .notConnectedToInternet)
         }
-        XCTAssertEqual(backend.log, ["listNamespaces"])
+        XCTAssertEqual(backend.log, ["listOrganizations"])
     }
 
-    func testEmittedEventsReachTheirContextsStreamOnly() async throws {
+    func testEmittedEventsReachTheirInstancesStreamOnly() async throws {
         let backend = InMemoryAppBackend()
-        let stream = backend.events(contextId: "a")
-        backend.emit(AppContextEvent(contextId: "b", kind: "StateMutation"))
-        backend.emit(AppContextEvent(contextId: "a", kind: "StateMutation"))
+        let stream = backend.events(instanceId: "a")
+        backend.emit(AppInstanceEvent(instanceId: "b", kind: "StateMutation"))
+        backend.emit(AppInstanceEvent(instanceId: "a", kind: "StateMutation"))
         backend.finishEvents()
 
-        var seen: [AppContextEvent] = []
+        var seen: [AppInstanceEvent] = []
         for try await event in stream { seen.append(event) }
-        XCTAssertEqual(seen, [AppContextEvent(contextId: "a", kind: "StateMutation")])
+        XCTAssertEqual(seen, [AppInstanceEvent(instanceId: "a", kind: "StateMutation")])
     }
 
     func testNoStreamWithoutASubscription() async throws {
         let backend = InMemoryAppBackend()
         backend.canSubscribe = false
         var count = 0
-        for try await _ in backend.events(contextId: "a") { count += 1 }
+        for try await _ in backend.events(instanceId: "a") { count += 1 }
         XCTAssertEqual(count, 0)
     }
 }

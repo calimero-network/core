@@ -1,19 +1,19 @@
 package com.calimero.mero.testkit
 
-import com.calimero.mero.app.AppContextEntry
-import com.calimero.mero.app.AppContextEvent
-import com.calimero.mero.app.AppFoundedNamespace
-import com.calimero.mero.app.AppJoinedNamespace
+import com.calimero.mero.app.AppFoundedOrganization
+import com.calimero.mero.app.AppInstanceEntry
+import com.calimero.mero.app.AppInstanceEvent
+import com.calimero.mero.app.AppJoinedOrganization
 import com.calimero.mero.app.AppMember
 import com.calimero.mero.app.AppMetadata
-import com.calimero.mero.app.AppNamespace
-import com.calimero.mero.app.AppSubgroup
-import com.calimero.mero.app.ContextContract
 import com.calimero.mero.app.GovernanceMemberRole
-import com.calimero.mero.app.MeroAppBackend
+import com.calimero.mero.app.InstanceContract
+import com.calimero.mero.app.MeroInstanceBackend
 import com.calimero.mero.app.OrgInvitation
-import com.calimero.mero.app.SignedOutContextContract
+import com.calimero.mero.app.Organization
 import com.calimero.mero.app.SignedOutException
+import com.calimero.mero.app.SignedOutInstanceContract
+import com.calimero.mero.app.Team
 import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -24,12 +24,12 @@ import kotlinx.serialization.json.JsonNull
 
 // In-memory stand-ins for an app's signed-in session, so an app's view models are unit-testable
 // with no cluster and no passkey. (Swift MeroKitTestSupport `InMemoryAppBackend` /
-// `RecordingContextContract`.)
+// `RecordingInstanceContract`.)
 
-/** One contract call a [RecordingContextContract] saw. */
+/** One contract call a [RecordingInstanceContract] saw. */
 data class RecordedContractCall(
     val path: Path,
-    val contextId: String,
+    val instanceId: String,
     val method: String,
     val args: JsonElement,
 ) {
@@ -37,12 +37,12 @@ data class RecordedContractCall(
 }
 
 /**
- * A [ContextContract] that records every call and answers from [handler] (`null` by default).
+ * A [InstanceContract] that records every call and answers from [handler] (`null` by default).
  * Script the app's contract in the handler, by method.
  */
-class RecordingContextContract(
+class RecordingInstanceContract(
     @Volatile var handler: (RecordedContractCall) -> JsonElement? = { JsonNull },
-) : ContextContract {
+) : InstanceContract {
     private val recorded = mutableListOf<RecordedContractCall>()
 
     /** Every call so far, in order. */
@@ -54,16 +54,16 @@ class RecordingContextContract(
     fun reset() = synchronized(recorded) { recorded.clear() }
 
     override suspend fun query(
-        contextId: String,
+        instanceId: String,
         method: String,
         args: JsonElement,
-    ): JsonElement? = record(RecordedContractCall(RecordedContractCall.Path.QUERY, contextId, method, args))
+    ): JsonElement? = record(RecordedContractCall(RecordedContractCall.Path.QUERY, instanceId, method, args))
 
     override suspend fun execute(
-        contextId: String,
+        instanceId: String,
         method: String,
         args: JsonElement,
-    ): JsonElement? = record(RecordedContractCall(RecordedContractCall.Path.EXECUTE, contextId, method, args))
+    ): JsonElement? = record(RecordedContractCall(RecordedContractCall.Path.EXECUTE, instanceId, method, args))
 
     private fun record(call: RecordedContractCall): JsonElement? {
         synchronized(recorded) { recorded += call }
@@ -72,240 +72,240 @@ class RecordingContextContract(
 }
 
 /**
- * A [MeroAppBackend] that keeps its namespaces, subgroups, contexts and memberships in memory,
- * and whose contract is a [RecordingContextContract].
+ * A [MeroInstanceBackend] that keeps its organizations, teams, instances and memberships in memory,
+ * and whose contract is a [RecordingInstanceContract].
  *
- * It behaves like a Calimero 1.0 cluster as far as a view model can tell: founding adds a namespace, creating a
- * subgroup or a context adds it (the creator is a member of a context it creates), joining a
- * context makes the account a member, and redeeming an invitation adds the namespace. Names and members behave the same way: the founder or creator
- * of a group is its `Admin`, a joiner a `Member`; leaving or deleting takes the contexts with it. Seed state with [namespaces],
- * [subgroups], [members], [contextNames] and [groupMembers]; make every
+ * It behaves like a Calimero 1.0 cluster as far as a view model can tell: founding adds an organization, creating a
+ * team or an instance adds it (the creator is a member of an instance it creates), joining a
+ * instance makes the account a member, and redeeming an invitation adds the organization. Names and members behave the same way: the founder or creator
+ * of a group is its `Admin`, a joiner a `Member`; leaving or deleting takes the instances with it. Seed state with [organizations],
+ * [teams], [members], [instanceNames] and [groupMembers]; make every
  * admin-side call fail with [failure]; push live events with [emit] (to streams being collected:
  * [subscriberCount] says how many). [log] lists what was asked, in order.
  */
 @Suppress("TooManyFunctions")
 class InMemoryAppBackend(
     override val account: String = "ab".repeat(32),
-    val recording: RecordingContextContract = RecordingContextContract(),
-) : MeroAppBackend {
+    val recording: RecordingInstanceContract = RecordingInstanceContract(),
+) : MeroInstanceBackend {
     private val lock = Any()
     private var next = 0
-    private val streams = mutableListOf<Pair<String, SendChannel<AppContextEvent>>>()
+    private val streams = mutableListOf<Pair<String, SendChannel<AppInstanceEvent>>>()
     private val asked = mutableListOf<String>()
-    private val subgroupsCreatedOpen = mutableSetOf<String>()
-    private val contextInitArgs = mutableMapOf<String, JsonElement>()
+    private val teamsCreatedOpen = mutableSetOf<String>()
+    private val instanceInitArgs = mutableMapOf<String, JsonElement>()
     private val groupData = mutableMapOf<String, Map<String, String>>()
 
     @Volatile override var hasRelay: Boolean = true
 
     @Volatile override var canSubscribe: Boolean = true
 
-    /** The application a founded or joined namespace runs. */
+    /** The application a founded or joined organization runs. */
     @Volatile var applicationId: String = "ap".repeat(32)
 
     /** Thrown by every call but [events] and the contract while set. */
     @Volatile var failure: Throwable? = null
 
-    /** What [foundNamespace] reports about hosting. */
+    /** What [foundOrganization] reports about hosting. */
     @Volatile var haEnabled: Boolean = true
 
-    /** The node [joinNamespace] reports. */
+    /** The node [joinOrganization] reports. */
     @Volatile var joinRelayUrl: String = "https://relay.test"
 
-    /** The namespaces the account is in. */
-    var namespaces: List<AppNamespace> = emptyList()
+    /** The organizations the account is in. */
+    var organizations: List<Organization> = emptyList()
         get() = synchronized(lock) { field }
         set(value) = synchronized(lock) { field = value }
 
-    /** Subgroups by namespace id. */
-    var subgroups: Map<String, List<AppSubgroup>> = emptyMap()
+    /** Teams by organization id. */
+    var teams: Map<String, List<Team>> = emptyMap()
         get() = synchronized(lock) { field }
         set(value) = synchronized(lock) { field = value }
 
-    /** Contexts directly in a group that is not a listed subgroup (a namespace's root), by group id. */
-    var rootContexts: Map<String, List<String>> = emptyMap()
+    /** Instances directly in a group that is not a listed team (an organization's root), by group id. */
+    var rootInstances: Map<String, List<String>> = emptyMap()
         get() = synchronized(lock) { field }
         set(value) = synchronized(lock) { field = value }
 
-    /** The contexts the account is a member of. */
+    /** The instances the account is a member of. */
     var members: Set<String> = emptySet()
         get() = synchronized(lock) { field }
         set(value) = synchronized(lock) { field = value }
 
-    /** Context names (context metadata), by context id. */
-    var contextNames: Map<String, String> = emptyMap()
+    /** Instance names (instance metadata), by instance id. */
+    var instanceNames: Map<String, String> = emptyMap()
         get() = synchronized(lock) { field }
         set(value) = synchronized(lock) { field = value }
 
-    /** The members of each namespace and subgroup, by group id. */
+    /** The members of each organization and team, by group id. */
     var groupMembers: Map<String, List<AppMember>> = emptyMap()
         get() = synchronized(lock) { field }
         set(value) = synchronized(lock) { field = value }
 
-    /** The subgroups created open. */
-    val publicSubgroups: Set<String> get() = synchronized(lock) { subgroupsCreatedOpen.toSet() }
+    /** The teams created open. */
+    val publicTeams: Set<String> get() = synchronized(lock) { teamsCreatedOpen.toSet() }
 
-    /** The `initArgs` each created context was given, by context id. */
-    val initArgs: Map<String, JsonElement> get() = synchronized(lock) { contextInitArgs.toMap() }
+    /** The `initArgs` each created instance was given, by instance id. */
+    val initArgs: Map<String, JsonElement> get() = synchronized(lock) { instanceInitArgs.toMap() }
 
-    /** What was asked, in order: `"foundNamespace Team"`, `"joinContext <id>"`, ... */
+    /** What was asked, in order: `"foundOrganization Team"`, `"joinInstance <id>"`, ... */
     val log: List<String> get() = synchronized(lock) { asked.toList() }
 
     /** How many [events] streams are being collected. */
     val subscriberCount: Int get() = synchronized(lock) { streams.size }
 
-    /** [recording], or [SignedOutContextContract] while [hasRelay] is false. */
-    override val contract: ContextContract get() = if (hasRelay) recording else SignedOutContextContract
+    /** [recording], or [SignedOutInstanceContract] while [hasRelay] is false. */
+    override val contract: InstanceContract get() = if (hasRelay) recording else SignedOutInstanceContract
 
-    // ---- MeroAppBackend ------------------------------------------------------------------
+    // ---- MeroInstanceBackend ------------------------------------------------------------------
 
-    override suspend fun listNamespaces(): List<AppNamespace> = step("listNamespaces") { namespaces }
+    override suspend fun listOrganizations(): List<Organization> = step("listOrganizations") { organizations }
 
-    override suspend fun listSubgroups(namespaceId: String): List<AppSubgroup> = step("listSubgroups $namespaceId") { subgroups[namespaceId].orEmpty() }
+    override suspend fun listTeams(orgId: String): List<Team> = step("listTeams $orgId") { teams[orgId].orEmpty() }
 
-    override suspend fun listContexts(groupId: String): List<String> = step("listContexts $groupId") { contextsIn(groupId) }
+    override suspend fun listInstances(groupId: String): List<String> = step("listInstances $groupId") { instancesIn(groupId) }
 
-    override suspend fun isMember(contextId: String): Boolean = step("isMember $contextId") { contextId in members }
+    override suspend fun isMember(instanceId: String): Boolean = step("isMember $instanceId") { instanceId in members }
 
-    override suspend fun joinContext(contextId: String) = step("joinContext $contextId") { members = members + contextId }
+    override suspend fun joinInstance(instanceId: String) = step("joinInstance $instanceId") { members = members + instanceId }
 
-    override suspend fun foundNamespace(name: String): AppFoundedNamespace =
-        step("foundNamespace $name") {
-            if (!hasRelay) throw SignedOutException("foundNamespace")
+    override suspend fun foundOrganization(name: String): AppFoundedOrganization =
+        step("foundOrganization $name") {
+            if (!hasRelay) throw SignedOutException("foundOrganization")
             val id = mint("aa")
-            namespaces = namespaces + AppNamespace(id, name, applicationId, memberCount = 1)
+            organizations = organizations + Organization(id, name, applicationId, memberCount = 1)
             groupMembers = groupMembers + (id to listOf(AppMember(account, GovernanceMemberRole.Admin.name)))
-            AppFoundedNamespace(id, haEnabled, if (haEnabled) null else "not hosted (fake)")
+            AppFoundedOrganization(id, haEnabled, if (haEnabled) null else "not hosted (fake)")
         }
 
-    override suspend fun createSubgroup(
-        namespaceId: String,
+    override suspend fun createTeam(
+        orgId: String,
         name: String,
         isPublic: Boolean,
     ): String =
-        step("createSubgroup $namespaceId $name ${if (isPublic) "open" else "restricted"}") {
+        step("createTeam $orgId $name ${if (isPublic) "open" else "restricted"}") {
             val id = mint("bb")
-            subgroups = subgroups + (namespaceId to subgroups[namespaceId].orEmpty() + AppSubgroup(id, name, emptyList(), isPublic))
-            if (isPublic) subgroupsCreatedOpen += id
+            teams = teams + (orgId to teams[orgId].orEmpty() + Team(id, name, emptyList(), isPublic))
+            if (isPublic) teamsCreatedOpen += id
             groupMembers = groupMembers + (id to listOf(AppMember(account, GovernanceMemberRole.Admin.name)))
             id
         }
 
-    override suspend fun createContext(
+    override suspend fun createInstance(
         groupId: String,
         applicationId: String,
         name: String,
         initArgs: JsonElement,
     ): String =
-        step("createContext $groupId $applicationId $name") {
+        step("createInstance $groupId $applicationId $name") {
             val id = mint("cc")
             var placed = false
-            subgroups =
-                subgroups.mapValues { (_, list) ->
-                    list.map { if (it.groupId == groupId) it.copy(contextIds = it.contextIds + id).also { placed = true } else it }
+            teams =
+                teams.mapValues { (_, list) ->
+                    list.map { if (it.groupId == groupId) it.copy(instanceIds = it.instanceIds + id).also { placed = true } else it }
                 }
-            if (!placed) rootContexts = rootContexts + (groupId to rootContexts[groupId].orEmpty() + id)
+            if (!placed) rootInstances = rootInstances + (groupId to rootInstances[groupId].orEmpty() + id)
             members = members + id
-            contextInitArgs[id] = initArgs
-            contextNames = contextNames + (id to name)
+            instanceInitArgs[id] = initArgs
+            instanceNames = instanceNames + (id to name)
             id
         }
 
-    override suspend fun createInvitation(namespaceId: String): OrgInvitation = step("createInvitation $namespaceId") { invitation(namespaceId) }
+    override suspend fun createInvitation(orgId: String): OrgInvitation = step("createInvitation $orgId") { invitation(orgId) }
 
-    override suspend fun joinNamespace(
-        namespaceId: String,
+    override suspend fun joinOrganization(
+        orgId: String,
         invitation: OrgInvitation,
-    ): AppJoinedNamespace =
-        step("joinNamespace $namespaceId") {
-            if (namespaces.none { it.id == namespaceId }) namespaces = namespaces + AppNamespace(namespaceId, null, applicationId)
-            if (groupMembers[namespaceId].orEmpty().none { it.identity == account }) {
-                groupMembers = groupMembers + (namespaceId to groupMembers[namespaceId].orEmpty() + AppMember(account, GovernanceMemberRole.Member.name))
+    ): AppJoinedOrganization =
+        step("joinOrganization $orgId") {
+            if (organizations.none { it.id == orgId }) organizations = organizations + Organization(orgId, null, applicationId)
+            if (groupMembers[orgId].orEmpty().none { it.identity == account }) {
+                groupMembers = groupMembers + (orgId to groupMembers[orgId].orEmpty() + AppMember(account, GovernanceMemberRole.Member.name))
             }
             hasRelay = true
-            AppJoinedNamespace(namespaceId, published = true, relayUrl = joinRelayUrl)
+            AppJoinedOrganization(orgId, published = true, relayUrl = joinRelayUrl)
         }
 
     // ---- names ---------------------------------------------------------------------------
 
-    override suspend fun listContextEntries(groupId: String): List<AppContextEntry> =
-        step("listContextEntries $groupId") { contextsIn(groupId).map { AppContextEntry(it, contextNames[it]) } }
+    override suspend fun listInstanceEntries(groupId: String): List<AppInstanceEntry> =
+        step("listInstanceEntries $groupId") { instancesIn(groupId).map { AppInstanceEntry(it, instanceNames[it]) } }
 
     /** Null for a group this backend does not know. */
     override suspend fun groupMetadata(groupId: String): AppMetadata? =
         step("groupMetadata $groupId") {
-            val namespace = namespaces.firstOrNull { it.id == groupId }
-            val subgroup = subgroups.values.flatten().firstOrNull { it.groupId == groupId }
+            val organization = organizations.firstOrNull { it.id == groupId }
+            val team = teams.values.flatten().firstOrNull { it.groupId == groupId }
             when {
-                namespace != null -> AppMetadata(namespace.name, groupData[groupId].orEmpty())
-                subgroup != null -> AppMetadata(subgroup.name, groupData[groupId].orEmpty())
+                organization != null -> AppMetadata(organization.name, groupData[groupId].orEmpty())
+                team != null -> AppMetadata(team.name, groupData[groupId].orEmpty())
                 else -> null
             }
         }
 
-    override suspend fun contextMetadata(
+    override suspend fun instanceMetadata(
         groupId: String,
-        contextId: String,
-    ): AppMetadata? = step("contextMetadata $groupId $contextId") { contextNames[contextId]?.let { AppMetadata(it) } }
+        instanceId: String,
+    ): AppMetadata? = step("instanceMetadata $groupId $instanceId") { instanceNames[instanceId]?.let { AppMetadata(it) } }
 
-    /** Renames the namespace or subgroup in the listings; throws [IllegalArgumentException] for an unknown group. */
+    /** Renames the organization or team in the listings; throws [IllegalArgumentException] for an unknown group. */
     override suspend fun setGroupName(
         groupId: String,
         name: String,
     ) = step("setGroupName $groupId $name") {
-        val inNamespaces = namespaces.any { it.id == groupId }
-        val inSubgroups = subgroups.values.flatten().any { it.groupId == groupId }
-        require(inNamespaces || inSubgroups) { "no group $groupId" }
-        namespaces = namespaces.map { if (it.id == groupId) it.copy(name = name) else it }
-        subgroups = subgroups.mapValues { (_, list) -> list.map { if (it.groupId == groupId) it.copy(name = name) else it } }
+        val inOrganizations = organizations.any { it.id == groupId }
+        val inTeams = teams.values.flatten().any { it.groupId == groupId }
+        require(inOrganizations || inTeams) { "no group $groupId" }
+        organizations = organizations.map { if (it.id == groupId) it.copy(name = name) else it }
+        teams = teams.mapValues { (_, list) -> list.map { if (it.groupId == groupId) it.copy(name = name) else it } }
     }
 
-    override suspend fun setContextName(
+    override suspend fun setInstanceName(
         groupId: String,
-        contextId: String,
+        instanceId: String,
         name: String,
-    ) = step("setContextName $groupId $contextId $name") { contextNames = contextNames + (contextId to name) }
+    ) = step("setInstanceName $groupId $instanceId $name") { instanceNames = instanceNames + (instanceId to name) }
 
     // ---- leaving and deleting ------------------------------------------------------------
 
-    /** Drops the namespace, its subgroups and the account's contexts in them. */
-    override suspend fun leaveNamespace(namespaceId: String) =
-        step("leaveNamespace $namespaceId") {
-            namespaces = namespaces.filter { it.id != namespaceId }
-            subgroups[namespaceId].orEmpty().forEach { subgroup ->
-                members = members - subgroup.contextIds.toSet()
-                dropMember(account, subgroup.groupId)
+    /** Drops the organization, its teams and the account's instances in them. */
+    override suspend fun leaveOrganization(orgId: String) =
+        step("leaveOrganization $orgId") {
+            organizations = organizations.filter { it.id != orgId }
+            teams[orgId].orEmpty().forEach { team ->
+                members = members - team.instanceIds.toSet()
+                dropMember(account, team.groupId)
             }
-            members = members - rootContexts[namespaceId].orEmpty().toSet()
-            subgroups = subgroups - namespaceId
-            dropMember(account, namespaceId)
+            members = members - rootInstances[orgId].orEmpty().toSet()
+            teams = teams - orgId
+            dropMember(account, orgId)
         }
 
-    /** The subgroup stays listed (it may be open); the account is no longer in it or its contexts. */
-    override suspend fun leaveSubgroup(groupId: String) =
-        step("leaveSubgroup $groupId") {
-            members = members - contextsIn(groupId).toSet()
+    /** The team stays listed (it may be open); the account is no longer in it or its instances. */
+    override suspend fun leaveTeam(groupId: String) =
+        step("leaveTeam $groupId") {
+            members = members - instancesIn(groupId).toSet()
             dropMember(account, groupId)
         }
 
-    override suspend fun deleteSubgroup(groupId: String) =
-        step("deleteSubgroup $groupId") {
-            members = members - contextsIn(groupId).toSet()
-            subgroups = subgroups.mapValues { (_, list) -> list.filter { it.groupId != groupId } }
+    override suspend fun deleteTeam(groupId: String) =
+        step("deleteTeam $groupId") {
+            members = members - instancesIn(groupId).toSet()
+            teams = teams.mapValues { (_, list) -> list.filter { it.groupId != groupId } }
             groupMembers = groupMembers - groupId
-            subgroupsCreatedOpen -= groupId
+            teamsCreatedOpen -= groupId
         }
 
-    override suspend fun removeContext(
+    override suspend fun removeInstance(
         groupId: String,
-        contextId: String,
-    ) = step("removeContext $groupId $contextId") {
-        subgroups =
-            subgroups.mapValues { (_, list) ->
-                list.map { if (it.groupId == groupId) it.copy(contextIds = it.contextIds - contextId) else it }
+        instanceId: String,
+    ) = step("removeInstance $groupId $instanceId") {
+        teams =
+            teams.mapValues { (_, list) ->
+                list.map { if (it.groupId == groupId) it.copy(instanceIds = it.instanceIds - instanceId) else it }
             }
-        rootContexts[groupId]?.let { rootContexts = rootContexts + (groupId to it - contextId) }
-        members = members - contextId
+        rootInstances[groupId]?.let { rootInstances = rootInstances + (groupId to it - instanceId) }
+        members = members - instanceId
     }
 
     // ---- members -------------------------------------------------------------------------
@@ -342,10 +342,10 @@ class InMemoryAppBackend(
         groupMembers = groupMembers + (groupId to updated)
     }
 
-    override fun events(contextId: String): Flow<AppContextEvent> {
+    override fun events(instanceId: String): Flow<AppInstanceEvent> {
         if (!canSubscribe) return emptyFlow()
         return callbackFlow {
-            val entry = contextId to channel
+            val entry = instanceId to channel
             synchronized(lock) { streams += entry }
             awaitClose { synchronized(lock) { streams -= entry } }
         }
@@ -353,9 +353,9 @@ class InMemoryAppBackend(
 
     // ---- driving it ----------------------------------------------------------------------
 
-    /** Deliver [event] to every [events] stream being collected for its context. */
-    fun emit(event: AppContextEvent) {
-        val targets = synchronized(lock) { streams.filter { it.first == event.contextId }.map { it.second } }
+    /** Deliver [event] to every [events] stream being collected for its instance. */
+    fun emit(event: AppInstanceEvent) {
+        val targets = synchronized(lock) { streams.filter { it.first == event.instanceId }.map { it.second } }
         targets.forEach { it.trySend(event) }
     }
 
@@ -367,11 +367,11 @@ class InMemoryAppBackend(
 
     // ---- plumbing --------------------------------------------------------------------------
 
-    private fun contextsIn(groupId: String): List<String> =
-        subgroups.values
+    private fun instancesIn(groupId: String): List<String> =
+        teams.values
             .flatten()
             .firstOrNull { it.groupId == groupId }
-            ?.contextIds ?: rootContexts[groupId].orEmpty()
+            ?.instanceIds ?: rootInstances[groupId].orEmpty()
 
     private fun dropMember(
         identity: String,
@@ -400,7 +400,7 @@ class InMemoryAppBackend(
         private const val HEX_RADIX = 16
         private const val ID_LENGTH = 64
 
-        /** An invite to [namespaceId] shaped like a real one (its token is made up). */
-        fun invitation(namespaceId: String): OrgInvitation = OrgInvitation(namespaceId, "inv_fake-$namespaceId")
+        /** An invite to [orgId] shaped like a real one (its token is made up). */
+        fun invitation(orgId: String): OrgInvitation = OrgInvitation(orgId, "inv_fake-$orgId")
     }
 }

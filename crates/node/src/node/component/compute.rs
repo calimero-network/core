@@ -1141,7 +1141,7 @@ impl Drive<'_> {
         let _fresh = self.node.sys_fresh().await;
         let Some(payer) = self
             .node
-            .sys(|s| s.apps.records.get(app_id).map(crate::usage::payer))
+            .sys(|s| s.apps.records.get(app_id).map(|a| s.quota_payer(a)))
         else {
             return Acquired::Waiting;
         };

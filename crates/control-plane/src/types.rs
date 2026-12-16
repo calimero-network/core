@@ -1246,7 +1246,10 @@ pub mod caps {
     /// Inherited into open teams; denying it keeps a member out of them.
     pub const JOIN_OPEN_TEAMS: u32 = 1 << 2;
     pub const MANAGE_MEMBERS: u32 = 1 << 3;
-    pub const MANAGE_APPLICATION: u32 = 1 << 4;
+    pub const MANAGE_PACKAGE: u32 = 1 << 4;
+    /// The capability's name before the glossary's: the same bit.
+    #[deprecated(note = "renamed MANAGE_PACKAGE")]
+    pub const MANAGE_APPLICATION: u32 = MANAGE_PACKAGE;
     /// Create a top-level team without being an admin.
     pub const CREATE_TEAM: u32 = 1 << 5;
     /// Delete a team (and what it holds) without being an admin.
@@ -1267,6 +1270,8 @@ pub mod caps {
     /// What a member holds unless an admin says otherwise.
     pub const DEFAULT: u32 = JOIN_OPEN_TEAMS;
 }
+
+const _: () = assert!(caps::MANAGE_PACKAGE == 1 << 4);
 
 /// A member's standing in one team (a direct row).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,5 +1,5 @@
 //! The Kotlin client over kotlin-sdk's mero-core: one `suspend fun` per method, sent through
-//! `CalimeroClient.apps.method` or a `ContextContractCalling`, the app's events and errors as
+//! `CalimeroClient.apps.method` or a `InstanceContractCalling`, the app's events and errors as
 //! sealed interfaces, every value through a kotlinx.serialization serializer that writes the
 //! ABI's JSON form (u64/i64 decimal strings, bytes base64url).
 //!
@@ -73,8 +73,8 @@ const RESERVED_TYPES: &[&str] = &[
     "ByteArray",
     "CalimeroClient",
     "Char",
-    "CloudContextContract",
-    "ContextContractCalling",
+    "CloudInstanceContract",
+    "InstanceContractCalling",
     "Decoder",
     "Double",
     "Encoder",
@@ -100,7 +100,7 @@ const RESERVED_TYPES: &[&str] = &[
     "Long",
     "Map",
     "MapSerializer",
-    "MeroAppBackend",
+    "MeroInstanceBackend",
     "Nothing",
     "Pair",
     "PasskeyProvider",
@@ -181,9 +181,9 @@ const IMPORTS: &str = "import com.calimero.mero.AppError
 import com.calimero.mero.CalimeroClient
 import com.calimero.mero.PasskeyProvider
 import com.calimero.mero.api.models.AppMethodRequest
-import com.calimero.mero.app.CloudContextContract
-import com.calimero.mero.app.ContextContractCalling
-import com.calimero.mero.app.MeroAppBackend
+import com.calimero.mero.app.CloudInstanceContract
+import com.calimero.mero.app.InstanceContractCalling
+import com.calimero.mero.app.MeroInstanceBackend
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.KSerializer
@@ -1313,7 +1313,7 @@ pub(super) fn module(abi: &AppAbi, class: &str, package: &str, plugin: bool) -> 
     let mut nested = String::new();
     let _ = writeln!(
         nested,
-        "\n    /** An event of the app, as [{stream}] and `MeroAppBackend.events` carry it. */\n    sealed interface Event {{"
+        "\n    /** An event of the app, as [{stream}] and `MeroInstanceBackend.events` carry it. */\n    sealed interface Event {{"
     );
     kt.variant_classes(&mut nested, "Event", "event", &event_variants);
     let _ = writeln!(
@@ -1414,7 +1414,7 @@ pub(super) fn module(abi: &AppAbi, class: &str, package: &str, plugin: bool) -> 
     let _ = writeln!(out, "// {}", super::provenance(abi));
     let _ = writeln!(
         out,
-        "// A thin typed layer over kotlin-sdk's mero-core: each method calls `CalimeroClient.apps.method`\n// (`POST /apps/{{app}}/methods/{{name}}`) or a `ContextContractCalling`, so it travels the sealed\n// channel with the SDK's retries. u64 and i64 are decimal strings and bytes base64url on the wire;\n// here they are `ULong`, `Long` and `ByteArray`.\n"
+        "// A thin typed layer over kotlin-sdk's mero-core: each method calls `CalimeroClient.apps.method`\n// (`POST /apps/{{app}}/methods/{{name}}`) or a `InstanceContractCalling`, so it travels the sealed\n// channel with the SDK's retries. u64 and i64 are decimal strings and bytes base64url on the wire;\n// here they are `ULong`, `Long` and `ByteArray`.\n"
     );
     let _ = writeln!(out, "package {package}\n");
     if abi
@@ -1436,24 +1436,24 @@ pub(super) fn module(abi: &AppAbi, class: &str, package: &str, plugin: bool) -> 
  * The app's methods.
  *
  * Over a signed-in [CalimeroClient] every method runs, with idempotency keys, stale views, passkey
- * step-ups and [{stream}]. Over a [ContextContractCalling] (`MeroAppBackend.contract.bound(app)`, or a
+ * step-ups and [{stream}]. Over a [InstanceContractCalling] (`MeroInstanceBackend.contract.bound(app)`, or a
  * double in a test) a view is `query` and a call `execute`: the contract reads strongly and makes its
  * own idempotency key, so `confirm` methods, [{stream}] and an `idempotencyKey` throw
  * [UnsupportedOperationException]. A refusal throws [AppError]; [Refusal.from] types it.
  */
 class {class} private constructor(
-    private val contract: ContextContractCalling,
+    private val contract: InstanceContractCalling,
     private val client: CalimeroClient?,
     private val app: String,
 ) {{
     /** Every method, as the account [client] signs in, in the app instance [app]. */
-    constructor(client: CalimeroClient, app: String) : this(CloudContextContract(client).bound(app), client, app)
+    constructor(client: CalimeroClient, app: String) : this(CloudInstanceContract(client).bound(app), client, app)
 
     /** Calls and views through [contract]. */
-    constructor(contract: ContextContractCalling) : this(contract, null, \"\")
+    constructor(contract: InstanceContractCalling) : this(contract, null, \"\")
 
     /** Calls and views through [backend]'s contract in the app instance [app]. */
-    constructor(backend: MeroAppBackend, app: String) : this(backend.contract.bound(app))"
+    constructor(backend: MeroInstanceBackend, app: String) : this(backend.contract.bound(app))"
     );
     out.push_str(&body);
     let _ = writeln!(

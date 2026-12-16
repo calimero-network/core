@@ -135,7 +135,7 @@ public enum ConsentLauncher {
 }
 
 /// A Calimero app's signed-in account on a Calimero 1.0 cluster: passkey
-/// sign-in (``MeroClient``), and the ``MeroAppBackend`` built over it
+/// sign-in (``MeroClient``), and the ``MeroInstanceBackend`` built over it
 /// (``CalimeroAppBackend``). Keep one for the app's life (a `@StateObject` at
 /// the root). (== Kotlin `com.calimero.mero.compose.MeroAppSession`.)
 ///
@@ -149,7 +149,7 @@ public enum ConsentLauncher {
 /// ```
 ///
 /// Screens read ``backend`` (and re-read when ``revision`` moves); view
-/// models take it as `any MeroAppBackend`, so a test hands them
+/// models take it as `any MeroInstanceBackend`, so a test hands them
 /// `MeroKitTestSupport`'s `InMemoryAppBackend`. A generated contract client
 /// calls `session.contract.bound(to: appId)`.
 @MainActor
@@ -160,7 +160,7 @@ public final class MeroAppSession: ObservableObject {
     public let options: MeroAppSessionOptions
 
     /// The signed-in account's backend, or `nil` when signed out.
-    @Published public private(set) var backend: (any MeroAppBackend)?
+    @Published public private(set) var backend: (any MeroInstanceBackend)?
     /// Bumped whenever ``backend`` is rebuilt, so screens re-read.
     @Published public private(set) var revision = 0
     /// ``restore()`` is running.
@@ -225,10 +225,10 @@ public final class MeroAppSession: ObservableObject {
     public var applicationId: String? { client.config.packageName }
     /// True once signed in: a node serves every account on 1.0.
     public var hasRelay: Bool { backend?.hasRelay ?? false }
-    /// Whether ``MeroAppBackend/events(contextId:)`` streams.
+    /// Whether ``MeroInstanceBackend/events(instanceId:)`` streams.
     public var canSubscribe: Bool { backend?.canSubscribe ?? false }
-    /// The contract in any app instance: ``SignedOutContextContract`` while signed out.
-    public var contract: any ContextContract { backend?.contract ?? SignedOutContextContract() }
+    /// The contract in any app instance: ``SignedOutInstanceContract`` while signed out.
+    public var contract: any InstanceContract { backend?.contract ?? SignedOutInstanceContract() }
 
     // MARK: - Sign-in
 
@@ -307,18 +307,18 @@ public final class MeroAppSession: ObservableObject {
         pendingInvitation = nil
     }
 
-    /// ``pendingInvitation`` decoded, or `nil` (not one, another app's, or a 0.x payload).
+    /// ``pendingInvitation`` decoded, or `nil` (not one, or another app's).
     public var pendingOrgInvitation: OrgInvitation? {
         pendingInvitation.flatMap { OrgInvitation.parse($0, expectedSlug: client.config.packageName) }
     }
 
-    /// A shareable invitation link to `namespaceId` (an org): an invite token
+    /// A shareable invitation link to `orgId` (an org): an invite token
     /// minted on the node, as ``OrgInvitation/link(slug:host:)`` spells it.
-    public func createInvitationLink(namespaceId: String, contextId: String? = nil) async throws -> String {
+    public func createInvitationLink(orgId: String, instanceId: String? = nil) async throws -> String {
         guard let backend else { throw SignedOutError(method: "createInvitationLink") }
-        let minted = try await backend.createInvitation(namespaceId: namespaceId)
+        let minted = try await backend.createInvitation(orgId: orgId)
         return try OrgInvitation(
-            namespaceId: minted.namespaceId, token: minted.token, contextId: contextId ?? minted.contextId,
+            orgId: minted.orgId, token: minted.token, instanceId: instanceId ?? minted.instanceId,
             name: minted.name
         ).link(slug: client.config.packageName ?? "")
     }
@@ -329,14 +329,14 @@ public final class MeroAppSession: ObservableObject {
     public func redeemPendingInvitation() async throws -> String? {
         guard let backend else { throw SignedOutError(method: "redeemPendingInvitation") }
         guard let invitation = pendingOrgInvitation else { return nil }
-        let joined = try await backend.joinNamespace(namespaceId: invitation.namespaceId, invitation: invitation)
+        let joined = try await backend.joinOrganization(orgId: invitation.orgId, invitation: invitation)
         dismissPendingInvitation()
-        await didJoinNamespace()
-        return joined.namespaceId
+        await didJoinOrganization()
+        return joined.orgId
     }
 
     /// After redeeming an invitation: re-read what the account sees.
-    public func didJoinNamespace() async {
+    public func didJoinOrganization() async {
         revision += 1
     }
 

@@ -242,7 +242,7 @@ async fn app_team(c: &Client, org: &str, package: &str) -> Value {
 }
 
 /// An app's access is changed by its owner, an organization admin, or
-/// whoever manages its team's apps (`MANAGE_APPLICATION` there, a lead) and,
+/// whoever manages its team's apps (`MANAGE_PACKAGE` there, a lead) and,
 /// for another team, that team's too; organization-wide access needs it
 /// organization-wide. A plain member never.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -293,7 +293,7 @@ async fn an_admin_and_the_apps_team_manager_change_its_access_not_only_its_owner
     // A plain member is refused; an admin (not the app's owner) is not.
     refused(
         &carol.apps().access(&app, access(&t1)).await.unwrap_err(),
-        "MANAGE_APPLICATION",
+        "MANAGE_PACKAGE",
     );
     let _ok = alice.apps().access(&app, access(&t1)).await.unwrap();
 
@@ -312,7 +312,7 @@ async fn an_admin_and_the_apps_team_manager_change_its_access_not_only_its_owner
         .unwrap();
     refused(
         &carol.apps().access(&app, access(&t2)).await.unwrap_err(),
-        "MANAGE_APPLICATION",
+        "MANAGE_PACKAGE",
     );
     refused(
         &carol
@@ -320,7 +320,7 @@ async fn an_admin_and_the_apps_team_manager_change_its_access_not_only_its_owner
             .access(&app, vec![typed(json!({ "kind": "org" }))])
             .await
             .unwrap_err(),
-        "MANAGE_APPLICATION",
+        "MANAGE_PACKAGE",
     );
     let _ok = alice
         .orgs()

@@ -11,54 +11,54 @@ import kotlinx.serialization.json.JsonObject
 // (`POST /apps/{app}/views`), a write a call (`POST /apps/{app}/intents`), both sealed to the
 // attested node. Every app makes the same two calls; only the method names differ, and those
 // belong to the app (or to the client mero-devtools-js generates for it, over
-// [ContextContractCalling]).
+// [InstanceContractCalling]).
 
 /**
- * The two ways an app reaches the contract in an app instance. (Swift `MeroKit.ContextContract`.)
+ * The two ways an app reaches the contract in an app instance. (Swift `MeroKit.InstanceContract`.)
  *
- * [CloudContextContract] is the real one; [SignedOutContextContract] stands in while no one is
+ * [CloudInstanceContract] is the real one; [SignedOutInstanceContract] stands in while no one is
  * signed in. [bound] fixes the app instance, for a generated client.
  */
-interface ContextContract {
+interface InstanceContract {
     /** Run a view (`#[app::view]`): the method's return value. */
     suspend fun query(
-        contextId: String,
+        instanceId: String,
         method: String,
         args: JsonElement,
     ): JsonElement?
 
     /** Run a mutation: the method's return value. */
     suspend fun execute(
-        contextId: String,
+        instanceId: String,
         method: String,
         args: JsonElement,
     ): JsonElement?
 
-    /** This contract with [contextId] fixed: what a generated client calls. */
-    fun bound(contextId: String): BoundContextContract = BoundContextContract(this, contextId)
+    /** This contract with [instanceId] fixed: what a generated client calls. */
+    fun bound(instanceId: String): BoundInstanceContract = BoundInstanceContract(this, instanceId)
 }
 
 /**
- * [ContextContract] over a signed-in [CalimeroClient]. (Swift `CloudContextContract`.)
+ * [InstanceContract] over a signed-in [CalimeroClient]. (Swift `CloudInstanceContract`.)
  *
  * - `query` is [CalimeroClient.view] (strong consistency): its `result`.
  * - `execute` is [CalimeroClient.call] (an idempotency key per call, retried on `503`): its
  *   `result`. An app's refusal throws [com.calimero.mero.AppError].
  */
-class CloudContextContract(
+class CloudInstanceContract(
     val client: CalimeroClient,
-) : ContextContract {
+) : InstanceContract {
     override suspend fun query(
-        contextId: String,
+        instanceId: String,
         method: String,
         args: JsonElement,
-    ): JsonElement? = client.view(contextId, method, args).result.takeUnless { it is JsonNull }
+    ): JsonElement? = client.view(instanceId, method, args).result.takeUnless { it is JsonNull }
 
     override suspend fun execute(
-        contextId: String,
+        instanceId: String,
         method: String,
         args: JsonElement,
-    ): JsonElement? = client.call(contextId, method, args).result.takeUnless { it is JsonNull }
+    ): JsonElement? = client.call(instanceId, method, args).result.takeUnless { it is JsonNull }
 }
 
 /** No one is signed in: there is no account to call the contract as. */
@@ -78,27 +78,27 @@ class PasskeyRequired(
 ) : IllegalStateException("$method needs a passkey approval; give the backend a passkey")
 
 /** The contract while no one is signed in: every call throws [SignedOutException], naming the method. */
-object SignedOutContextContract : ContextContract {
+object SignedOutInstanceContract : InstanceContract {
     override suspend fun query(
-        contextId: String,
+        instanceId: String,
         method: String,
         args: JsonElement,
     ): JsonElement? = throw SignedOutException(method)
 
     override suspend fun execute(
-        contextId: String,
+        instanceId: String,
         method: String,
         args: JsonElement,
     ): JsonElement? = throw SignedOutException(method)
 }
 
 /**
- * One context's contract, in the shape a generated client calls: JSON in, JSON out, as strings.
- * (Swift `ContextContractCalling`, which takes and returns UTF-8 `Data`.)
+ * One instance's contract, in the shape a generated client calls: JSON in, JSON out, as strings.
+ * (Swift `InstanceContractCalling`, which takes and returns UTF-8 `Data`.)
  *
- * [BoundContextContract] is the SDK's; [ContextContract.bound] makes one.
+ * [BoundInstanceContract] is the SDK's; [InstanceContract.bound] makes one.
  */
-interface ContextContractCalling {
+interface InstanceContractCalling {
     /** Run a view: [argsJson] is the argument object; the result is the method's return value as JSON (`null` when it returns nothing). */
     suspend fun query(
         method: String,
@@ -113,24 +113,24 @@ interface ContextContractCalling {
 }
 
 /**
- * A [ContextContract] with its context fixed. (Swift `BoundContextContract`.)
+ * A [InstanceContract] with its instance fixed. (Swift `BoundInstanceContract`.)
  *
  * Blank [argsJson][query] is read as `{}`, and anything that is not JSON is refused
  * ([IllegalArgumentException]) before a request is made.
  */
-class BoundContextContract(
-    val contract: ContextContract,
-    val contextId: String,
-) : ContextContractCalling {
+class BoundInstanceContract(
+    val contract: InstanceContract,
+    val instanceId: String,
+) : InstanceContractCalling {
     override suspend fun query(
         method: String,
         argsJson: String,
-    ): String = encode(contract.query(contextId, method, args(argsJson)))
+    ): String = encode(contract.query(instanceId, method, args(argsJson)))
 
     override suspend fun execute(
         method: String,
         argsJson: String,
-    ): String = encode(contract.execute(contextId, method, args(argsJson)))
+    ): String = encode(contract.execute(instanceId, method, args(argsJson)))
 
     private fun encode(result: JsonElement?): String = (result ?: JsonNull).toString()
 
@@ -143,3 +143,18 @@ class BoundContextContract(
         }
     }
 }
+
+@Deprecated("renamed InstanceContract", ReplaceWith("InstanceContract"))
+typealias ContextContract = InstanceContract
+
+@Deprecated("renamed CloudInstanceContract", ReplaceWith("CloudInstanceContract"))
+typealias CloudContextContract = CloudInstanceContract
+
+@Deprecated("renamed BoundInstanceContract", ReplaceWith("BoundInstanceContract"))
+typealias BoundContextContract = BoundInstanceContract
+
+@Deprecated("renamed InstanceContractCalling", ReplaceWith("InstanceContractCalling"))
+typealias ContextContractCalling = InstanceContractCalling
+
+@Deprecated("renamed SignedOutInstanceContract", ReplaceWith("SignedOutInstanceContract"))
+val SignedOutContextContract: InstanceContract = SignedOutInstanceContract

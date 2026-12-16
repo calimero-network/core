@@ -20,7 +20,7 @@ use crate::env::{to_json, DevPasskey, Env};
 #[derive(Debug, Subcommand)]
 pub enum DeploymentCmd {
     /// The deployments this account manages: its own, and those of the
-    /// organizations where it holds `MANAGE_APPLICATION`; and in `offered`,
+    /// organizations where it holds `MANAGE_PACKAGE`; and in `offered`,
     /// those offered to it, waiting for `deployment accept`.
     #[command(alias = "ls")]
     List,
@@ -31,7 +31,7 @@ pub enum DeploymentCmd {
         deployment: String,
     },
     /// Create a deployment, owned by this account or by an organization
-    /// where it holds `MANAGE_APPLICATION` and which holds a recovery key
+    /// where it holds `MANAGE_PACKAGE` and which holds a recovery key
     /// (`POST /orgs/{org}/recovery`). Approved with a passkey.
     Create {
         /// The name customers see.
@@ -62,7 +62,7 @@ pub enum DeploymentCmd {
         dev_passkey: Option<PathBuf>,
     },
     /// Accept a deployment offered to this account (`--to account`) or to an
-    /// organization where it holds `MANAGE_APPLICATION` and which holds a
+    /// organization where it holds `MANAGE_PACKAGE` and which holds a
     /// recovery key. Approved with a passkey.
     Accept {
         /// The deployment's id (`deployment list` shows those offered).

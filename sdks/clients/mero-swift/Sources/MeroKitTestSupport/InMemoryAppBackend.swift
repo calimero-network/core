@@ -3,9 +3,9 @@ import MeroKit
 
 // In-memory stand-ins for an app's delegated session, so an app's view models
 // are unit-testable with no relay, no cloud and no wallet. (== Kotlin
-// mero-testkit `InMemoryAppBackend` / `RecordingContextContract`.)
+// mero-testkit `InMemoryAppBackend` / `RecordingInstanceContract`.)
 
-/// One contract call a ``RecordingContextContract`` saw.
+/// One contract call a ``RecordingInstanceContract`` saw.
 public struct RecordedContractCall: Equatable, Sendable {
     public enum Path: String, Sendable {
         case query
@@ -13,33 +13,33 @@ public struct RecordedContractCall: Equatable, Sendable {
     }
 
     public let path: Path
-    public let contextId: String
+    public let instanceId: String
     public let method: String
     /// The arguments as a ``JSONValue``: an integer beyond 2^53 has lost
     /// digits here; ``argsJSON`` has them all.
     public let args: JSONValue
     /// The arguments exactly as sent, for a call made with JSON bytes
-    /// (``ContextContract/query(contextId:method:argsJSON:)``, as a
-    /// ``BoundContextContract`` makes it); `nil` for a ``JSONValue`` call.
+    /// (``InstanceContract/query(instanceId:method:argsJSON:)``, as a
+    /// ``BoundInstanceContract`` makes it); `nil` for a ``JSONValue`` call.
     public let argsJSON: Data?
 
-    public init(path: Path, contextId: String, method: String, args: JSONValue, argsJSON: Data? = nil) {
+    public init(path: Path, instanceId: String, method: String, args: JSONValue, argsJSON: Data? = nil) {
         self.path = path
-        self.contextId = contextId
+        self.instanceId = instanceId
         self.method = method
         self.args = args
         self.argsJSON = argsJSON
     }
 }
 
-/// A ``ContextContract`` that records every call and answers from a handler
+/// A ``InstanceContract`` that records every call and answers from a handler
 /// (`null` by default). Script the app's contract in the handler, by method.
 ///
-/// A call with JSON bytes (what a ``BoundContextContract`` makes) is recorded
+/// A call with JSON bytes (what a ``BoundInstanceContract`` makes) is recorded
 /// with its exact bytes (``RecordedContractCall/argsJSON``) and answered by
 /// the raw handler when one is set (``setRawHandler(_:)``), byte for byte;
 /// else by the handler, through ``JSONValue``.
-public final class RecordingContextContract: ContextContract, @unchecked Sendable {
+public final class RecordingInstanceContract: InstanceContract, @unchecked Sendable {
     public typealias Handler = @Sendable (RecordedContractCall) throws -> JSONValue?
     /// Answers a byte-level call with the return value's JSON, or `nil` to
     /// leave it to the ``Handler``.
@@ -85,28 +85,28 @@ public final class RecordingContextContract: ContextContract, @unchecked Sendabl
         recorded.removeAll()
     }
 
-    public func query(contextId: String, method: String, args: JSONValue) async throws -> JSONValue? {
-        try record(RecordedContractCall(path: .query, contextId: contextId, method: method, args: args))
+    public func query(instanceId: String, method: String, args: JSONValue) async throws -> JSONValue? {
+        try record(RecordedContractCall(path: .query, instanceId: instanceId, method: method, args: args))
     }
 
-    public func execute(contextId: String, method: String, args: JSONValue) async throws -> JSONValue? {
-        try record(RecordedContractCall(path: .execute, contextId: contextId, method: method, args: args))
+    public func execute(instanceId: String, method: String, args: JSONValue) async throws -> JSONValue? {
+        try record(RecordedContractCall(path: .execute, instanceId: instanceId, method: method, args: args))
     }
 
-    public func query(contextId: String, method: String, argsJSON: Data) async throws -> Data {
-        try recordRaw(.query, contextId, method, argsJSON)
+    public func query(instanceId: String, method: String, argsJSON: Data) async throws -> Data {
+        try recordRaw(.query, instanceId, method, argsJSON)
     }
 
-    public func execute(contextId: String, method: String, argsJSON: Data) async throws -> Data {
-        try recordRaw(.execute, contextId, method, argsJSON)
+    public func execute(instanceId: String, method: String, argsJSON: Data) async throws -> Data {
+        try recordRaw(.execute, instanceId, method, argsJSON)
     }
 
     private func recordRaw(
-        _ path: RecordedContractCall.Path, _ contextId: String, _ method: String, _ argsJSON: Data
+        _ path: RecordedContractCall.Path, _ instanceId: String, _ method: String, _ argsJSON: Data
     ) throws -> Data {
         let args = (try? JSONDecoder().decode(JSONValue.self, from: argsJSON)) ?? .null
         let call = RecordedContractCall(
-            path: path, contextId: contextId, method: method, args: args, argsJSON: argsJSON)
+            path: path, instanceId: instanceId, method: method, args: args, argsJSON: argsJSON)
         lock.lock()
         recorded.append(call)
         let raw = rawHandler
@@ -125,21 +125,21 @@ public final class RecordingContextContract: ContextContract, @unchecked Sendabl
     }
 }
 
-/// A ``MeroAppBackend`` that keeps its namespaces, subgroups, contexts and
-/// memberships in memory, and whose contract is a ``RecordingContextContract``.
+/// A ``MeroInstanceBackend`` that keeps its organizations, teams, instances and
+/// memberships in memory, and whose contract is a ``RecordingInstanceContract``.
 ///
 /// It behaves like the relay as far as a view model can tell: founding adds a
-/// namespace, creating a subgroup or a context adds it (the creator is a
-/// member of a context it creates), joining a context makes the account a
-/// member, and redeeming an invitation adds the namespace and gives a
+/// organization, creating a team or an instance adds it (the creator is a
+/// member of an instance it creates), joining an instance makes the account a
+/// member, and redeeming an invitation adds the organization and gives a
 /// relayless account its relay. Names and members behave the same way:
 /// the founder or creator of a group is its `Admin`, a joiner a `Member`;
-/// leaving or deleting takes the contexts with it. Seed state with the `namespaces`,
-/// `subgroups`, `members`, `contextNames` and `groupMembers` properties; make every admin-side call fail with ``failure``;
+/// leaving or deleting takes the instances with it. Seed state with the `organizations`,
+/// `teams`, `members`, `instanceNames` and `groupMembers` properties; make every admin-side call fail with ``failure``;
 /// push live events with ``emit(_:)``. ``log`` lists what was asked, in order.
-public final class InMemoryAppBackend: MeroAppBackend, @unchecked Sendable {
+public final class InMemoryAppBackend: MeroInstanceBackend, @unchecked Sendable {
     public let account: String
-    public let recording: RecordingContextContract
+    public let recording: RecordingInstanceContract
 
     private let lock = NSLock()
     private var state = State()
@@ -151,25 +151,25 @@ public final class InMemoryAppBackend: MeroAppBackend, @unchecked Sendable {
         var failure: Error?
         var haEnabled = true
         var joinRelayURL = "https://relay.test"
-        var namespaces: [AppNamespace] = []
-        var subgroups: [String: [AppSubgroup]] = [:]
-        var rootContexts: [String: [String]] = [:]
+        var organizations: [Organization] = []
+        var teams: [String: [Team]] = [:]
+        var rootInstances: [String: [String]] = [:]
         var members: Set<String> = []
-        var publicSubgroups: Set<String> = []
+        var publicTeams: Set<String> = []
         var initArgs: [String: JSONValue] = [:]
-        var contextNames: [String: String] = [:]
+        var instanceNames: [String: String] = [:]
         var groupData: [String: [String: String]] = [:]
         var groupMembers: [String: [AppMember]] = [:]
         var log: [String] = []
         var next = 0
         var streams:
-            [UUID: (contextId: String, continuation: AsyncThrowingStream<AppContextEvent, Error>.Continuation)] =
+            [UUID: (instanceId: String, continuation: AsyncThrowingStream<AppInstanceEvent, Error>.Continuation)] =
                 [:]
     }
 
     public init(
         account: String = String(repeating: "ab", count: 32),
-        contract: RecordingContextContract = RecordingContextContract()
+        contract: RecordingInstanceContract = RecordingInstanceContract()
     ) {
         self.account = account
         self.recording = contract
@@ -177,8 +177,8 @@ public final class InMemoryAppBackend: MeroAppBackend, @unchecked Sendable {
 
     // MARK: Scripted state
 
-    /// The contract: ``recording``, or ``SignedOutContextContract`` while ``hasRelay`` is false.
-    public var contract: any ContextContract { hasRelay ? recording : SignedOutContextContract() }
+    /// The contract: ``recording``, or ``SignedOutInstanceContract`` while ``hasRelay`` is false.
+    public var contract: any InstanceContract { hasRelay ? recording : SignedOutInstanceContract() }
     public var hasRelay: Bool {
         get { read { $0.hasRelay } }
         set { write { $0.hasRelay = newValue } }
@@ -187,154 +187,154 @@ public final class InMemoryAppBackend: MeroAppBackend, @unchecked Sendable {
         get { read { $0.canSubscribe } }
         set { write { $0.canSubscribe = newValue } }
     }
-    /// The application a founded or joined namespace runs.
+    /// The application a founded or joined organization runs.
     public var applicationId: String {
         get { read { $0.applicationId } }
         set { write { $0.applicationId = newValue } }
     }
-    /// Thrown by every call but ``events(contextId:)`` and the contract while set.
+    /// Thrown by every call but ``events(instanceId:)`` and the contract while set.
     public var failure: Error? {
         get { read { $0.failure } }
         set { write { $0.failure = newValue } }
     }
-    /// What ``foundNamespace(name:)`` reports about hosting.
+    /// What ``foundOrganization(name:)`` reports about hosting.
     public var haEnabled: Bool {
         get { read { $0.haEnabled } }
         set { write { $0.haEnabled = newValue } }
     }
-    /// The relay ``joinNamespace(namespaceId:invitation:)`` reports.
+    /// The relay ``joinOrganization(orgId:invitation:)`` reports.
     public var joinRelayURL: String {
         get { read { $0.joinRelayURL } }
         set { write { $0.joinRelayURL = newValue } }
     }
-    public var namespaces: [AppNamespace] {
-        get { read { $0.namespaces } }
-        set { write { $0.namespaces = newValue } }
+    public var organizations: [Organization] {
+        get { read { $0.organizations } }
+        set { write { $0.organizations = newValue } }
     }
-    /// Subgroups by namespace id.
-    public var subgroups: [String: [AppSubgroup]] {
-        get { read { $0.subgroups } }
-        set { write { $0.subgroups = newValue } }
+    /// Teams by organization id.
+    public var teams: [String: [Team]] {
+        get { read { $0.teams } }
+        set { write { $0.teams = newValue } }
     }
-    /// Contexts directly in a group that is not a listed subgroup (a namespace's root), by group id.
-    public var rootContexts: [String: [String]] {
-        get { read { $0.rootContexts } }
-        set { write { $0.rootContexts = newValue } }
+    /// Instances directly in a group that is not a listed team (an organization's root), by group id.
+    public var rootInstances: [String: [String]] {
+        get { read { $0.rootInstances } }
+        set { write { $0.rootInstances = newValue } }
     }
-    /// The contexts the account is a member of.
+    /// The instances the account is a member of.
     public var members: Set<String> {
         get { read { $0.members } }
         set { write { $0.members = newValue } }
     }
-    /// The subgroups created open.
-    public var publicSubgroups: Set<String> { read { $0.publicSubgroups } }
-    /// The `initArgs` each created context was given, by context id.
+    /// The teams created open.
+    public var publicTeams: Set<String> { read { $0.publicTeams } }
+    /// The `initArgs` each created instance was given, by instance id.
     public var initArgs: [String: JSONValue] { read { $0.initArgs } }
-    /// Context names (context metadata), by context id.
-    public var contextNames: [String: String] {
-        get { read { $0.contextNames } }
-        set { write { $0.contextNames = newValue } }
+    /// Instance names (instance metadata), by instance id.
+    public var instanceNames: [String: String] {
+        get { read { $0.instanceNames } }
+        set { write { $0.instanceNames = newValue } }
     }
-    /// The members of each namespace and subgroup, by group id.
+    /// The members of each organization and team, by group id.
     public var groupMembers: [String: [AppMember]] {
         get { read { $0.groupMembers } }
         set { write { $0.groupMembers = newValue } }
     }
-    /// What was asked, in order: `"foundNamespace Team"`, `"joinContext <id>"`, ...
+    /// What was asked, in order: `"foundOrganization Team"`, `"joinInstance <id>"`, ...
     public var log: [String] { read { $0.log } }
 
-    // MARK: MeroAppBackend
+    // MARK: MeroInstanceBackend
 
-    public func listNamespaces() async throws -> [AppNamespace] {
-        try step("listNamespaces") { $0.namespaces }
+    public func listOrganizations() async throws -> [Organization] {
+        try step("listOrganizations") { $0.organizations }
     }
 
-    public func listSubgroups(namespaceId: String) async throws -> [AppSubgroup] {
-        try step("listSubgroups \(namespaceId)") { $0.subgroups[namespaceId] ?? [] }
+    public func listTeams(orgId: String) async throws -> [Team] {
+        try step("listTeams \(orgId)") { $0.teams[orgId] ?? [] }
     }
 
-    public func listContexts(groupId: String) async throws -> [String] {
-        try step("listContexts \(groupId)") { Self.contexts(in: groupId, $0) }
+    public func listInstances(groupId: String) async throws -> [String] {
+        try step("listInstances \(groupId)") { Self.instances(in: groupId, $0) }
     }
 
-    public func isMember(contextId: String) async throws -> Bool {
-        try step("isMember \(contextId)") { $0.members.contains(contextId) }
+    public func isMember(instanceId: String) async throws -> Bool {
+        try step("isMember \(instanceId)") { $0.members.contains(instanceId) }
     }
 
-    public func joinContext(contextId: String) async throws {
-        try step("joinContext \(contextId)") { _ = $0.members.insert(contextId) }
+    public func joinInstance(instanceId: String) async throws {
+        try step("joinInstance \(instanceId)") { _ = $0.members.insert(instanceId) }
     }
 
-    public func foundNamespace(name: String) async throws -> AppFoundedNamespace {
-        try step("foundNamespace \(name)") { state in
-            guard state.hasRelay else { throw SignedOutError(method: "foundNamespace") }
+    public func foundOrganization(name: String) async throws -> AppFoundedOrganization {
+        try step("foundOrganization \(name)") { state in
+            guard state.hasRelay else { throw SignedOutError(method: "foundOrganization") }
             let id = Self.mint("aa", &state.next)
-            state.namespaces.append(
-                AppNamespace(id: id, name: name, applicationId: state.applicationId, memberCount: 1))
+            state.organizations.append(
+                Organization(id: id, name: name, applicationId: state.applicationId, memberCount: 1))
             state.groupMembers[id] = [AppMember(identity: account, role: GovernanceMemberRole.admin.rawValue)]
-            return AppFoundedNamespace(
-                namespaceId: id, haEnabled: state.haEnabled, haError: state.haEnabled ? nil : "not hosted (fake)")
+            return AppFoundedOrganization(
+                orgId: id, haEnabled: state.haEnabled, haError: state.haEnabled ? nil : "not hosted (fake)")
         }
     }
 
-    public func createSubgroup(namespaceId: String, name: String, isPublic: Bool) async throws -> String {
-        try step("createSubgroup \(namespaceId) \(name) \(isPublic ? "open" : "restricted")") { state in
+    public func createTeam(orgId: String, name: String, isPublic: Bool) async throws -> String {
+        try step("createTeam \(orgId) \(name) \(isPublic ? "open" : "restricted")") { state in
             let id = Self.mint("bb", &state.next)
-            state.subgroups[namespaceId, default: []].append(AppSubgroup(groupId: id, name: name, contextIds: []))
-            if isPublic { state.publicSubgroups.insert(id) }
+            state.teams[orgId, default: []].append(Team(groupId: id, name: name, instanceIds: []))
+            if isPublic { state.publicTeams.insert(id) }
             state.groupMembers[id] = [AppMember(identity: account, role: GovernanceMemberRole.admin.rawValue)]
             return id
         }
     }
 
-    /// A service's instance (``MeroAppBackend/createServiceContext(groupId:applicationId:service:name:initArgs:)``)
+    /// A service's instance (``MeroInstanceBackend/createServiceInstance(groupId:applicationId:service:name:initArgs:)``)
     /// is logged with `applicationId` `package#service`.
-    public func createContext(
+    public func createInstance(
         groupId: String, applicationId: String, name: String, initArgs: JSONValue
     ) async throws -> String {
-        try step("createContext \(groupId) \(applicationId) \(name)") { state in
+        try step("createInstance \(groupId) \(applicationId) \(name)") { state in
             let id = Self.mint("cc", &state.next)
             var placed = false
-            for (namespace, list) in state.subgroups {
+            for (organization, list) in state.teams {
                 guard let index = list.firstIndex(where: { $0.groupId == groupId }) else { continue }
                 let old = list[index]
-                state.subgroups[namespace]?[index] = AppSubgroup(
-                    groupId: old.groupId, name: old.name, contextIds: old.contextIds + [id])
+                state.teams[organization]?[index] = Team(
+                    groupId: old.groupId, name: old.name, instanceIds: old.instanceIds + [id])
                 placed = true
             }
-            if !placed { state.rootContexts[groupId, default: []].append(id) }
+            if !placed { state.rootInstances[groupId, default: []].append(id) }
             state.members.insert(id)
             state.initArgs[id] = initArgs
-            state.contextNames[id] = name
+            state.instanceNames[id] = name
             return id
         }
     }
 
-    public func createInvitation(namespaceId: String) async throws -> OrgInvitation {
-        try step("createInvitation \(namespaceId)") { _ in Self.invitation(namespaceId: namespaceId) }
+    public func createInvitation(orgId: String) async throws -> OrgInvitation {
+        try step("createInvitation \(orgId)") { _ in Self.invitation(orgId: orgId) }
     }
 
-    public func joinNamespace(
-        namespaceId: String, invitation: OrgInvitation
-    ) async throws -> AppJoinedNamespace {
-        try step("joinNamespace \(namespaceId)") { state in
-            if !state.namespaces.contains(where: { $0.id == namespaceId }) {
-                state.namespaces.append(AppNamespace(id: namespaceId, name: nil, applicationId: state.applicationId))
+    public func joinOrganization(
+        orgId: String, invitation: OrgInvitation
+    ) async throws -> AppJoinedOrganization {
+        try step("joinOrganization \(orgId)") { state in
+            if !state.organizations.contains(where: { $0.id == orgId }) {
+                state.organizations.append(Organization(id: orgId, name: nil, applicationId: state.applicationId))
             }
-            if !(state.groupMembers[namespaceId] ?? []).contains(where: { $0.identity == account }) {
-                state.groupMembers[namespaceId, default: []].append(
+            if !(state.groupMembers[orgId] ?? []).contains(where: { $0.identity == account }) {
+                state.groupMembers[orgId, default: []].append(
                     AppMember(identity: account, role: GovernanceMemberRole.member.rawValue))
             }
             state.hasRelay = true
-            return AppJoinedNamespace(namespaceId: namespaceId, published: true, nodeURL: state.joinRelayURL)
+            return AppJoinedOrganization(orgId: orgId, published: true, nodeURL: state.joinRelayURL)
         }
     }
 
     // MARK: Names
 
-    public func listContextEntries(groupId: String) async throws -> [AppContextEntry] {
-        try step("listContextEntries \(groupId)") { state in
-            Self.contexts(in: groupId, state).map { AppContextEntry(id: $0, name: state.contextNames[$0]) }
+    public func listInstanceEntries(groupId: String) async throws -> [AppInstanceEntry] {
+        try step("listInstanceEntries \(groupId)") { state in
+            Self.instances(in: groupId, state).map { AppInstanceEntry(id: $0, name: state.instanceNames[$0]) }
         }
     }
 
@@ -346,81 +346,81 @@ public final class InMemoryAppBackend: MeroAppBackend, @unchecked Sendable {
         }
     }
 
-    public func contextMetadata(groupId: String, contextId: String) async throws -> AppMetadata? {
-        try step("contextMetadata \(groupId) \(contextId)") { state in
-            state.contextNames[contextId].map { AppMetadata(name: $0) }
+    public func instanceMetadata(groupId: String, instanceId: String) async throws -> AppMetadata? {
+        try step("instanceMetadata \(groupId) \(instanceId)") { state in
+            state.instanceNames[instanceId].map { AppMetadata(name: $0) }
         }
     }
 
-    /// Renames the namespace or subgroup in the listings; throws for an unknown group.
+    /// Renames the organization or team in the listings; throws for an unknown group.
     public func setGroupName(groupId: String, name: String) async throws {
         try step("setGroupName \(groupId) \(name)") { state in
-            if let index = state.namespaces.firstIndex(where: { $0.id == groupId }) {
-                let old = state.namespaces[index]
-                state.namespaces[index] = AppNamespace(
+            if let index = state.organizations.firstIndex(where: { $0.id == groupId }) {
+                let old = state.organizations[index]
+                state.organizations[index] = Organization(
                     id: old.id, name: name, applicationId: old.applicationId, memberCount: old.memberCount)
                 return
             }
-            for (namespace, list) in state.subgroups {
+            for (organization, list) in state.teams {
                 guard let index = list.firstIndex(where: { $0.groupId == groupId }) else { continue }
-                state.subgroups[namespace]?[index] = AppSubgroup(
-                    groupId: groupId, name: name, contextIds: list[index].contextIds)
+                state.teams[organization]?[index] = Team(
+                    groupId: groupId, name: name, instanceIds: list[index].instanceIds)
                 return
             }
             throw AccountError.invalidInput("no group \(groupId)")
         }
     }
 
-    public func setContextName(groupId: String, contextId: String, name: String) async throws {
-        try step("setContextName \(groupId) \(contextId) \(name)") { $0.contextNames[contextId] = name }
+    public func setInstanceName(groupId: String, instanceId: String, name: String) async throws {
+        try step("setInstanceName \(groupId) \(instanceId) \(name)") { $0.instanceNames[instanceId] = name }
     }
 
     // MARK: Leaving and deleting
 
-    /// Drops the namespace, its subgroups and the account's contexts in them.
-    public func leaveNamespace(namespaceId: String) async throws {
-        try step("leaveNamespace \(namespaceId)") { state in
-            state.namespaces.removeAll { $0.id == namespaceId }
-            for subgroup in state.subgroups[namespaceId] ?? [] {
-                state.members.subtract(subgroup.contextIds)
-                Self.dropMember(account, from: subgroup.groupId, &state)
+    /// Drops the organization, its teams and the account's instances in them.
+    public func leaveOrganization(orgId: String) async throws {
+        try step("leaveOrganization \(orgId)") { state in
+            state.organizations.removeAll { $0.id == orgId }
+            for team in state.teams[orgId] ?? [] {
+                state.members.subtract(team.instanceIds)
+                Self.dropMember(account, from: team.groupId, &state)
             }
-            state.members.subtract(state.rootContexts[namespaceId] ?? [])
-            state.subgroups[namespaceId] = nil
-            Self.dropMember(account, from: namespaceId, &state)
+            state.members.subtract(state.rootInstances[orgId] ?? [])
+            state.teams[orgId] = nil
+            Self.dropMember(account, from: orgId, &state)
         }
     }
 
-    /// The subgroup stays listed (it may be open); the account is no longer
-    /// in it or its contexts.
-    public func leaveSubgroup(groupId: String) async throws {
-        try step("leaveSubgroup \(groupId)") { state in
-            state.members.subtract(Self.contexts(in: groupId, state))
+    /// The team stays listed (it may be open); the account is no longer
+    /// in it or its instances.
+    public func leaveTeam(groupId: String) async throws {
+        try step("leaveTeam \(groupId)") { state in
+            state.members.subtract(Self.instances(in: groupId, state))
             Self.dropMember(account, from: groupId, &state)
         }
     }
 
-    public func deleteSubgroup(groupId: String) async throws {
-        try step("deleteSubgroup \(groupId)") { state in
-            state.members.subtract(Self.contexts(in: groupId, state))
-            for namespace in state.subgroups.keys {
-                state.subgroups[namespace]?.removeAll { $0.groupId == groupId }
+    public func deleteTeam(groupId: String) async throws {
+        try step("deleteTeam \(groupId)") { state in
+            state.members.subtract(Self.instances(in: groupId, state))
+            for organization in state.teams.keys {
+                state.teams[organization]?.removeAll { $0.groupId == groupId }
             }
             state.groupMembers[groupId] = nil
-            state.publicSubgroups.remove(groupId)
+            state.publicTeams.remove(groupId)
         }
     }
 
-    public func removeContext(groupId: String, contextId: String) async throws {
-        try step("removeContext \(groupId) \(contextId)") { state in
-            for (namespace, list) in state.subgroups {
+    public func removeInstance(groupId: String, instanceId: String) async throws {
+        try step("removeInstance \(groupId) \(instanceId)") { state in
+            for (organization, list) in state.teams {
                 guard let index = list.firstIndex(where: { $0.groupId == groupId }) else { continue }
                 let old = list[index]
-                state.subgroups[namespace]?[index] = AppSubgroup(
-                    groupId: groupId, name: old.name, contextIds: old.contextIds.filter { $0 != contextId })
+                state.teams[organization]?[index] = Team(
+                    groupId: groupId, name: old.name, instanceIds: old.instanceIds.filter { $0 != instanceId })
             }
-            state.rootContexts[groupId]?.removeAll { $0 == contextId }
-            state.members.remove(contextId)
+            state.rootInstances[groupId]?.removeAll { $0 == instanceId }
+            state.members.remove(instanceId)
         }
     }
 
@@ -458,20 +458,20 @@ public final class InMemoryAppBackend: MeroAppBackend, @unchecked Sendable {
 
     // MARK: Events
 
-    public func events(contextId: String) -> AsyncThrowingStream<AppContextEvent, Error> {
+    public func events(instanceId: String) -> AsyncThrowingStream<AppInstanceEvent, Error> {
         guard canSubscribe else { return AsyncThrowingStream { $0.finish() } }
         let id = UUID()
         return AsyncThrowingStream { continuation in
-            write { $0.streams[id] = (contextId, continuation) }
+            write { $0.streams[id] = (instanceId, continuation) }
             continuation.onTermination = { [weak self] _ in self?.write { $0.streams[id] = nil } }
         }
     }
 
     // MARK: Driving it
 
-    /// Deliver `event` to every open ``events(contextId:)`` stream for its context.
-    public func emit(_ event: AppContextEvent) {
-        let targets = read { $0.streams.values.filter { $0.contextId == event.contextId }.map(\.continuation) }
+    /// Deliver `event` to every open ``events(instanceId:)`` stream for its instance.
+    public func emit(_ event: AppInstanceEvent) {
+        let targets = read { $0.streams.values.filter { $0.instanceId == event.instanceId }.map(\.continuation) }
         for continuation in targets { continuation.yield(event) }
     }
 
@@ -481,9 +481,9 @@ public final class InMemoryAppBackend: MeroAppBackend, @unchecked Sendable {
         for continuation in targets { continuation.finish(throwing: error) }
     }
 
-    /// An invitation to `namespaceId` shaped like a real one (`inv_…`).
-    public static func invitation(namespaceId: String) -> OrgInvitation {
-        OrgInvitation(namespaceId: namespaceId, token: "inv_" + String(namespaceId.prefix(16)))
+    /// An invitation to `orgId` shaped like a real one (`inv_…`).
+    public static func invitation(orgId: String) -> OrgInvitation {
+        OrgInvitation(orgId: orgId, token: "inv_" + String(orgId.prefix(16)))
     }
 
     // MARK: Plumbing
@@ -494,16 +494,16 @@ public final class InMemoryAppBackend: MeroAppBackend, @unchecked Sendable {
         return prefix + String(repeating: "0", count: 64 - prefix.count - digits.count) + digits
     }
 
-    private static func contexts(in groupId: String, _ state: State) -> [String] {
-        for list in state.subgroups.values {
-            if let found = list.first(where: { $0.groupId == groupId }) { return found.contextIds }
+    private static func instances(in groupId: String, _ state: State) -> [String] {
+        for list in state.teams.values {
+            if let found = list.first(where: { $0.groupId == groupId }) { return found.instanceIds }
         }
-        return state.rootContexts[groupId] ?? []
+        return state.rootInstances[groupId] ?? []
     }
 
     private static func groupName(_ groupId: String, _ state: State) -> String?? {
-        if let namespace = state.namespaces.first(where: { $0.id == groupId }) { return .some(namespace.name) }
-        for list in state.subgroups.values {
+        if let organization = state.organizations.first(where: { $0.id == groupId }) { return .some(organization.name) }
+        for list in state.teams.values {
             if let found = list.first(where: { $0.groupId == groupId }) { return .some(found.name) }
         }
         return nil

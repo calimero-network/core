@@ -144,20 +144,20 @@ class ClusterAppTest {
             alice.packages.upload(body = signedMpk(PKG, "1.0.0", variant(Cluster.kvRaw, "backend${Cluster.run}"), Publisher()))
 
             val asAlice = CalimeroAppBackend(alice, PKG, aliceId) { alicePk }
-            val org = asAlice.foundNamespace("Workspace").namespaceId
-            assertTrue(asAlice.listNamespaces().any { it.id == org })
-            val general = asAlice.createSubgroup(org, "general", isPublic = true)
-            assertTrue(asAlice.listSubgroups(org).any { it.groupId == general })
-            val channel = asAlice.createContext(general, PKG, "chat", buildJsonObject {})
-            assertEquals(listOf(channel), asAlice.listContexts(general))
+            val org = asAlice.foundOrganization("Workspace").orgId
+            assertTrue(asAlice.listOrganizations().any { it.id == org })
+            val general = asAlice.createTeam(org, "general", isPublic = true)
+            assertTrue(asAlice.listTeams(org).any { it.groupId == general })
+            val channel = asAlice.createInstance(general, PKG, "chat", buildJsonObject {})
+            assertEquals(listOf(channel), asAlice.listInstances(general))
             asAlice.contract.execute(channel, "set", kv("a", "1"))
             assertEquals(JsonPrimitive("1"), asAlice.contract.query(channel, "get", kv("a")))
 
             // Bob joins by invitation, reaches the open team's channel, and is named.
             val invitation = asAlice.createInvitation(org)
             val asBob = CalimeroAppBackend(bob, PKG, bobId) { bobPk }
-            assertEquals(org, asBob.joinNamespace(org, OrgInvitation(org, invitation.token)).namespaceId)
-            assertTrue(asBob.listNamespaces().any { it.id == org })
+            assertEquals(org, asBob.joinOrganization(org, OrgInvitation(org, invitation.token)).orgId)
+            assertTrue(asBob.listOrganizations().any { it.id == org })
             delay(300)
             assertTrue(asBob.isMember(channel))
             asBob.setMemberName(org, "Bob")
@@ -166,8 +166,8 @@ class ClusterAppTest {
             // Names, events (resumed by id).
             asAlice.setGroupName(general, "General")
             assertEquals("General", asAlice.groupMetadata(general)?.name)
-            asAlice.setContextName(general, channel, "Chat")
-            assertEquals("Chat", asAlice.contextMetadata(general, channel)?.name)
+            asAlice.setInstanceName(general, channel, "Chat")
+            assertEquals("Chat", asAlice.instanceMetadata(general, channel)?.name)
             asAlice.contract.execute(channel, "set", kv("b", "2"))
             val seen = withTimeout(10_000) { asBob.events(channel).take(2).toList() }
             assertEquals(2, seen.size)
@@ -180,13 +180,13 @@ class ClusterAppTest {
             assertEquals("ReadOnly", asAlice.listMembers(org).first { it.identity == bobId }.role)
             asAlice.removeMember(org, bobId)
             delay(300)
-            assertTrue(asBob.listNamespaces().none { it.id == org })
+            assertTrue(asBob.listOrganizations().none { it.id == org })
             refused<NotFound> { bob.view(channel, "get", kv("a")) }
 
             // A team holding an app goes with the owner's passkey; the backend gives it.
-            asAlice.deleteSubgroup(general)
+            asAlice.deleteTeam(general)
             delay(300)
-            assertTrue(asAlice.listSubgroups(org).none { it.groupId == general })
+            assertTrue(asAlice.listTeams(org).none { it.groupId == general })
         }
 
     @Test

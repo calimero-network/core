@@ -261,7 +261,7 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 | Passkeys, recovery, origins | [identities](../../docs/src/content/docs/protocol/identities.mdx) | `api/passkeys.rs`, `origins.rs` |
 | Governance, approvals, deployers | [governance](../../docs/src/content/docs/protocol/governance.mdx) | control plane's `system/approvals.rs`, `system/deployments.rs` |
 | Orgs, teams, grants, guests, links | [organizations](../../docs/src/content/docs/protocol/organizations.mdx) | control plane's `system/orgs.rs`, `api/public_links.rs` |
-| Packages, instances, deployments, units | [applications](../../docs/src/content/docs/protocol/applications.mdx) | `packages.rs`, `api/apps.rs` |
+| Packages, instances, deployments, units | [packages](../../docs/src/content/docs/protocol/packages.mdx) | `packages.rs`, `api/apps.rs` |
 | Upgrades, cluster version, policies, undo | [upgrades](../../docs/src/content/docs/protocol/upgrades.mdx) | control plane's `system/updates.rs`, `node/auto_updates.rs` |
 | The consent page | [consent page](../../docs/src/content/docs/protocol/consent-page.mdx) | `consent_page.rs` |
 | Component runs, actions, outbound | [execution](../../docs/src/content/docs/protocol/execution.mdx) | `node/component.rs`, `component/action.rs`, `action_streams.rs` |

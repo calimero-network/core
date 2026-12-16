@@ -204,7 +204,7 @@ meroctl --ops-token "$OPS_TOKEN" --operator-key-file operator.key \
 meroctl --ops-token "$OPS_TOKEN" ops backup-key     # check: { holder, key, apps }
 ```
 
-Where owners upgrade apps, each organization's `MANAGE_APPLICATION` holders
+Where owners upgrade apps, each organization's `MANAGE_PACKAGE` holders
 set its key with a passkey (`POST /orgs/{org}/backup-key`; a person's own
 apps are in an organization like any other). Recovery itself is in the
 runbooks: [Restore an app](/operate/runbooks/#restore-an-app),

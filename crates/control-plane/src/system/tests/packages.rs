@@ -979,16 +979,12 @@ fn a_packages_instances_are_upgraded_by_their_organization_whatever_it_declares(
 /// WASM does not take it over.
 #[test]
 fn a_wasm_of_one_package_gives_another_no_authority() {
-    use crate::types::caps::MANAGE_APPLICATION;
+    use crate::types::caps::MANAGE_PACKAGE;
     let (key, signer) = publisher_key(11);
     let (evil_key, evil_signer) = publisher_key(12);
     let mut m = publishing(&signer, "owner");
     let _ok = m.run_unproven(account("eve")).unwrap();
-    let mut o = org(
-        &[("eve", "owner")],
-        &[("eve", MANAGE_APPLICATION)],
-        &["0.1.0"],
-    );
+    let mut o = org(&[("eve", "owner")], &[("eve", MANAGE_PACKAGE)], &["0.1.0"]);
     o.org_id = "evil".into();
     let _prev = m.state.orgs.records.insert("evil".into(), o);
     let _ok = m

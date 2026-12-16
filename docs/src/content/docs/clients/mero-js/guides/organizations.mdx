@@ -151,7 +151,7 @@ await client.orgs.capabilities({ org, capabilities: ORG_CAPABILITIES.JOIN_OPEN_T
 | `INVITE_MEMBERS` | 2 | mint invites |
 | `JOIN_OPEN_TEAMS` | 4 | be in open teams (the default) |
 | `MANAGE_MEMBERS` | 8 | add and remove a team's members |
-| `MANAGE_APPLICATION` | 16 | upgrade the org's apps, start upgrade runs, approve outbound hosts |
+| `MANAGE_PACKAGE` | 16 | upgrade the org's apps, start upgrade runs, approve outbound hosts |
 | `CREATE_TEAM` | 32 | create a top-level team |
 | `DELETE_TEAM` | 64 | delete a team |
 | `MANAGE_VISIBILITY` | 128 | change who may join a team (open or invite-only) |
@@ -173,7 +173,7 @@ console.log(run.items); // [{ app, status: 'pending' | 'done' | 'failed', error?
 if (run.items.some((i) => i.status === 'failed')) await client.orgs.upgradeRetry({ org, run: run.runId }, { confirm: passkeyConfirm(passkey) }); // a new run
 ```
 
-The org's owner, or a member holding `MANAGE_APPLICATION` org-wide, starts one.
+The org's owner, or a member holding `MANAGE_PACKAGE` org-wide, starts one.
 
 ## Approvals
 
@@ -230,7 +230,7 @@ await client.orgs.publisher({ org, signerId, publicKey, signature }, { confirm: 
 ```
 
 A package whose manifest declares `upgrades: "publisher"` is then upgraded by
-the publisher's `MANAGE_APPLICATION` holders, every instance at once:
+the publisher's `MANAGE_PACKAGE` holders, every instance at once:
 
 ```ts
 const run = await client.orgs.publisherUpgrade({ org, package: 'com.example.kv', version: '1.2.0' }, { confirm: passkeyConfirm(passkey) });

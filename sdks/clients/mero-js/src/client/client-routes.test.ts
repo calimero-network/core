@@ -25,6 +25,7 @@ import {
   recoveryPublicKey,
   recoverySeedText,
   signRecovery,
+  type OrgCapability,
   type UpgradeRun,
 } from './index.js';
 import type { PasskeyProvider } from '../runtime/passkey.js';
@@ -1075,7 +1076,8 @@ const CORE_DEFINED_CAPABILITIES = ((1 << 9) - 1) | (1 << 10) | (1 << 11);
 
 describe('ORG_CAPABILITIES', () => {
   it('covers exactly the bits core defines, each once', () => {
-    const bits = Object.values(ORG_CAPABILITIES);
+    const { MANAGE_APPLICATION: _alias, ...current } = ORG_CAPABILITIES;
+    const bits = Object.values(current);
     expect(new Set(bits).size).toBe(bits.length);
     expect(bits.reduce((mask, bit) => mask | bit, 0)).toBe(CORE_DEFINED_CAPABILITIES);
   });
@@ -1086,6 +1088,7 @@ describe('ORG_CAPABILITIES', () => {
       INVITE_MEMBERS: 2,
       JOIN_OPEN_TEAMS: 4,
       MANAGE_MEMBERS: 8,
+      MANAGE_PACKAGE: 16,
       MANAGE_APPLICATION: 16,
       CREATE_TEAM: 32,
       DELETE_TEAM: 64,
@@ -1094,6 +1097,15 @@ describe('ORG_CAPABILITIES', () => {
       APPROVE_RELEASES: 1024,
       CREATE_CHILD_TEAM: 2048,
     });
+    expect(orgCapabilities('CREATE_APP', 'MANAGE_PACKAGE')).toBe(17);
+  });
+
+  it('keeps the old name MANAGE_APPLICATION as the same bit', () => {
+    expect(ORG_CAPABILITIES.MANAGE_APPLICATION).toBe(ORG_CAPABILITIES.MANAGE_PACKAGE);
     expect(orgCapabilities('CREATE_APP', 'MANAGE_APPLICATION')).toBe(17);
+  });
+
+  it('throws on a name that is not a capability instead of dropping the bit', () => {
+    expect(() => orgCapabilities('MANAGE_APPLICATIONS' as OrgCapability)).toThrow('unknown capability');
   });
 });

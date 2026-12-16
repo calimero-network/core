@@ -18,7 +18,7 @@ A passkey ceremony from that origin opens a session **bound to the package**:
 it reaches only instances of that package. What it may not do (approve an
 upgrade, create an organization, invite someone), the page asks the node's
 consent page for.
-The protocol is in [Packages & frontends](/protocol/applications/#frontends),
+The protocol is in [Packages & frontends](/protocol/packages/#frontends),
 [Package-bound sessions](/protocol/identities/#package-bound-sessions) and
 [The consent page](/protocol/consent-page/).
 
@@ -297,7 +297,7 @@ covers the client side.
 
 Two kinds of origin can sign people in to a package besides its `{label}.D`
 host, both registered by the package's manager (its publisher organization's
-org-wide `MANAGE_APPLICATION` holders, else the account that installed it
+org-wide `MANAGE_PACKAGE` holders, else the account that installed it
 first) with their passkey:
 
 - A **registered origin** (`https://notes.example.com`): your own hosting

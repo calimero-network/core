@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Protocol
@@ -50,6 +51,12 @@ internal class StandInNode(
 
     /** The session lifetime the handshake reply names, in seconds. */
     @Volatile var lifetimeSecs = 3600
+
+    /** Answer `POST /sealed/renew` with a 404, as a node from before in-session renewal does. */
+    @Volatile var refusesRenewal = false
+
+    /** Answer `POST /sealed/renew` with a 200 whose body is no handshake reply. */
+    @Volatile var garbageRenewal = false
 
     /** Run the next request, then answer it with a forged `unknown_session`, as a relay can. */
     @Volatile var forgeUnknownSessionOnce = false
@@ -115,7 +122,15 @@ internal class StandInNode(
             }
             if (cookie != null && (refuseCookieResend || cookie != challenge)) return busy(request)
         }
+        val reply = accept(body) ?: return refusal(request, 409, "stale_transport_key")
         handshakes += 1
+        return FakeNet.respondBytes(request, 200, reply, SEALED_CONTENT_TYPE)
+    }
+
+    /** The Noise reply to a handshake request body, with its session registered; null for a stale transport key. */
+    @Synchronized
+    private fun accept(body: ByteArray): ByteArray? {
+        if (!body.copyOfRange(1, 33).contentEquals(transport.publicKey)) return null
         val message1 = body.copyOfRange(33, body.size)
         val state = SymmetricState()
         state.mixHash("calimero/sealed-http/v2".encodeToByteArray())
@@ -133,7 +148,7 @@ internal class StandInNode(
         val keys = state.split()
         sessions[Hex.encode(sessionId)] = keys
         requestKeys[Hex.encode(sessionId)] = keys.first
-        return FakeNet.respondBytes(request, 200, concat(byteArrayOf(2), message2), SEALED_CONTENT_TYPE)
+        return concat(byteArrayOf(2), message2)
     }
 
     private fun busy(
@@ -155,7 +170,16 @@ internal class StandInNode(
         val text = String(inner, 4 + len, inner.size - 4 - len)
         requests += head to text
         bodies += inner.copyOfRange(4 + len, inner.size)
-        val reply = answer(head, text)
+        val reply =
+            if (head["path"]?.jsonPrimitive?.content != RENEW_PATH) {
+                answer(head, text)
+            } else if (refusesRenewal) {
+                Answer(404, emptyList(), listOf("{}"))
+            } else if (garbageRenewal) {
+                Answer(200, emptyList(), emptyList(), bytes = listOf("garbage".encodeToByteArray()))
+            } else {
+                Answer(200, emptyList(), emptyList(), bytes = listOf(accept(inner.copyOfRange(4 + len, inner.size)) ?: ByteArray(0)))
+            }
         if (forgeUnknownSessionOnce) {
             forgeUnknownSessionOnce = false
             return refusal(request, 409, "unknown_session")

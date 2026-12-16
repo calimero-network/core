@@ -1,6 +1,6 @@
 //! The Swift client over swift-sdk's MeroKit: one `async throws` method per app method, sent
 //! through `CalimeroClient` (`callJSON`, `callConfirmed`, `viewJSON`) or a
-//! `ContextContractCalling`, the app's events and errors as enums, every value `Codable` in the
+//! `InstanceContractCalling`, the app's events and errors as enums, every value `Codable` in the
 //! ABI's JSON form (u64/i64 decimal strings, bytes base64url).
 //!
 //! An app type with a shape in the ABI's `types` is a nested `Codable, Sendable, Equatable` type:
@@ -92,7 +92,7 @@ const RESERVED_TYPES: &[&str] = &[
     "CharacterSet",
     "Codable",
     "CodingKey",
-    "ContextContractCalling",
+    "InstanceContractCalling",
     "Data",
     "DecimalString",
     "Decodable",
@@ -120,8 +120,8 @@ const RESERVED_TYPES: &[&str] = &[
     "JSONEncoder",
     "JSONValue",
     "Key",
-    "MeroAppBackend",
-    "MeroAppBackendUnsupported",
+    "MeroInstanceBackend",
+    "MeroInstanceBackendUnsupported",
     "MeroKit",
     "Optional",
     "PasskeyProvider",
@@ -296,7 +296,7 @@ const BYTES_SENDERS: &str = r#"
         _ method: String, _ args: Args, data: Data, idempotencyKey: String?, as type: Wire.Type
     ) async throws -> Wire {
         guard case .client(let client, let app) = transport else {
-            throw MeroAppBackendUnsupported(method: method)
+            throw MeroInstanceBackendUnsupported(method: method)
         }
         let value = try JSONDecoder().decode(JSONValue.self, from: Self.json(args))
         let answer = try await client.callWithBody(app: app, method: method, args: value, data: data, idempotencyKey: idempotencyKey)
@@ -305,7 +305,7 @@ const BYTES_SENDERS: &str = r#"
 
     private func invokeStream(_ method: String, _ args: Args, minIndex: Int?) async throws -> StreamedView {
         guard case .client(let client, let app) = transport else {
-            throw MeroAppBackendUnsupported(method: method)
+            throw MeroInstanceBackendUnsupported(method: method)
         }
         let value = try JSONDecoder().decode(JSONValue.self, from: Self.json(args))
         return try await client.viewStream(app: app, method: method, args: value, minIndex: minIndex)
@@ -313,7 +313,7 @@ const BYTES_SENDERS: &str = r#"
 
     private func invokePublicRead(_ method: String, _ args: Args, minIndex: Int?) async throws -> Data {
         guard case .client(let client, let app) = transport else {
-            throw MeroAppBackendUnsupported(method: method)
+            throw MeroInstanceBackendUnsupported(method: method)
         }
         let query = String(decoding: try Self.json(args), as: UTF8.self)
         return try await client.apps.publicViewRead(app: app, method: method, args: query, minIndex: minIndex.map { Int64($0) })
@@ -1400,7 +1400,7 @@ pub(super) fn module(abi: &AppAbi, class: &str) -> String {
     let mut nested = String::new();
     let _ = writeln!(
         nested,
-        "\n    /// An event of the app, as `{stream}` and `MeroAppBackend.events` carry it.\n    public enum Event: Sendable {{"
+        "\n    /// An event of the app, as `{stream}` and `MeroInstanceBackend.events` carry it.\n    public enum Event: Sendable {{"
     );
     sw.cases(&mut nested, "event", &event_variants);
     let _ = writeln!(
@@ -1493,7 +1493,7 @@ pub(super) fn module(abi: &AppAbi, class: &str) -> String {
     let _ = writeln!(out, "// {}", super::provenance(abi));
     let _ = writeln!(
         out,
-        "// A thin typed layer over swift-sdk's MeroKit: each method calls `CalimeroClient` (`callJSON`,\n// `callConfirmed`, `viewJSON`) or a `ContextContractCalling`, so it travels the sealed channel with\n// the SDK's retries. u64 and i64 are decimal strings and bytes base64url on the wire; here they are\n// `UInt64`, `Int64` and `Data`.\n"
+        "// A thin typed layer over swift-sdk's MeroKit: each method calls `CalimeroClient` (`callJSON`,\n// `callConfirmed`, `viewJSON`) or a `InstanceContractCalling`, so it travels the sealed channel with\n// the SDK's retries. u64 and i64 are decimal strings and bytes base64url on the wire; here they are\n// `UInt64`, `Int64` and `Data`.\n"
     );
     let _ = writeln!(out, "import Foundation\nimport MeroKit\n");
     let _ = writeln!(
@@ -1501,10 +1501,10 @@ pub(super) fn module(abi: &AppAbi, class: &str) -> String {
         "/// The app's methods.
 ///
 /// Over a signed-in `CalimeroClient` every method runs, with idempotency keys, stale views, passkey
-/// step-ups and `{stream}`. Over a `ContextContractCalling` (`MeroAppBackend.contract.bound(to:)`, or
+/// step-ups and `{stream}`. Over a `InstanceContractCalling` (`MeroInstanceBackend.contract.bound(to:)`, or
 /// a double in a test) a view is `query` and a call `execute`: the contract reads strongly and makes
 /// its own idempotency key, so `confirm` methods, `{stream}` and an `idempotencyKey` throw
-/// `MeroAppBackendUnsupported`. A refusal throws `AppError`; `Refusal(_:)` types it.
+/// `MeroInstanceBackendUnsupported`. A refusal throws `AppError`; `Refusal(_:)` types it.
 public struct {class}: Sendable {{"
     );
     for (name, text) in &sw.named {
@@ -1523,7 +1523,7 @@ public struct {class}: Sendable {{"
         out,
         "    private enum Transport: Sendable {{
         case client(CalimeroClient, String)
-        case contract(any ContextContractCalling)
+        case contract(any InstanceContractCalling)
     }}
 
     private let transport: Transport
@@ -1534,12 +1534,12 @@ public struct {class}: Sendable {{"
     }}
 
     /// Calls and views through `contract`.
-    public init(contract: any ContextContractCalling) {{
+    public init(contract: any InstanceContractCalling) {{
         transport = .contract(contract)
     }}
 
     /// Calls and views through `backend`'s contract in the app instance `app`.
-    public init(backend: any MeroAppBackend, app: String) {{
+    public init(backend: any MeroInstanceBackend, app: String) {{
         transport = .contract(backend.contract.bound(to: app))
     }}"
     );
@@ -1550,7 +1550,7 @@ public struct {class}: Sendable {{"
     /// The app's events from log index `from`, then live, until the stream is cancelled.
     public func {stream}(from: Int = 0) -> AsyncThrowingStream<EventFrame, Error> {{
         guard case .client(let client, let app) = transport else {{
-            return AsyncThrowingStream {{ $0.finish(throwing: MeroAppBackendUnsupported(method: \"{stream}\")) }}
+            return AsyncThrowingStream {{ $0.finish(throwing: MeroInstanceBackendUnsupported(method: \"{stream}\")) }}
         }}
         let upstream = client.events(app, from: from)
         return AsyncThrowingStream {{ continuation in
@@ -1577,7 +1577,7 @@ public struct {class}: Sendable {{"
             let answer = try await client.callJSON(app, method, argsJSON: argsJSON, idempotencyKey: idempotencyKey)
             return try Self.result(Wire.self, of: answer)
         case .contract(let contract):
-            guard idempotencyKey == nil else {{ throw MeroAppBackendUnsupported(method: method) }}
+            guard idempotencyKey == nil else {{ throw MeroInstanceBackendUnsupported(method: method) }}
             return try JSONDecoder().decode(Wire.self, from: try await contract.execute(method: method, argsJSON: argsJSON))
         }}
     }}
@@ -1599,7 +1599,7 @@ public struct {class}: Sendable {{"
         _ method: String, _ args: Args, passkey: any PasskeyProvider, idempotencyKey: String?, as type: Wire.Type
     ) async throws -> Wire {{
         guard case .client(let client, let app) = transport else {{
-            throw MeroAppBackendUnsupported(method: method)
+            throw MeroInstanceBackendUnsupported(method: method)
         }}
         let value = try JSONDecoder().decode(JSONValue.self, from: Self.json(args))
         let answer = try await client.callConfirmed(app, method, value, passkey: passkey, idempotencyKey: idempotencyKey)
