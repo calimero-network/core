@@ -613,6 +613,10 @@ pub struct ReleaseUse {
     /// The release the app was built against (`calimero.lock`), inside `range`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// The methods of the package this release calls as the person its run serves
+    /// (`BundleUse::methods`); `None` in a record that did not keep them, whose manifest says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub methods: Option<Vec<String>>,
 }
 
 impl From<&calimero_bundle::BundleUse> for ReleaseUse {
@@ -621,8 +625,19 @@ impl From<&calimero_bundle::BundleUse> for ReleaseUse {
             package: u.package.clone(),
             range: u.range.clone(),
             version: u.version.clone(),
+            methods: Some(u.methods.clone()),
         }
     }
+}
+
+/// Whether the release an app runs lists a method of another app's package as called as the
+/// person its run serves ([`SystemState::declaration`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Declaration {
+    Listed,
+    Unlisted,
+    /// The release's record did not keep its methods: only its manifest says.
+    Unrecorded,
 }
 
 /// One release of a package, as its signed manifest describes it.
@@ -5737,6 +5752,35 @@ impl SystemState {
             account,
             self.orgs.records.get(&app.org),
         )
+    }
+
+    /// Whether the release `source` runs lists `method` of `target`'s package under
+    /// `uses.<ref>.methods`. An app with no release, or a target with none, lists nothing.
+    #[must_use]
+    pub fn declaration(&self, source: &AppRecord, target: &AppRecord, method: &str) -> Declaration {
+        let (Some(from), Some(to)) = (self.running_release(source), self.running_release(target))
+        else {
+            return Declaration::Unlisted;
+        };
+        let Some(release) =
+            (self.packages.records.get(&from.package)).and_then(|p| p.versions.get(&from.version))
+        else {
+            return Declaration::Unrecorded;
+        };
+        let mut uses = release.uses.values().filter(|u| u.package == to.package);
+        let mut unrecorded = false;
+        for u in uses.by_ref() {
+            match &u.methods {
+                Some(m) if m.iter().any(|x| x == method) => return Declaration::Listed,
+                Some(_) => {}
+                None => unrecorded = true,
+            }
+        }
+        if unrecorded {
+            Declaration::Unrecorded
+        } else {
+            Declaration::Unlisted
+        }
     }
 
     /// Whether `account` lets `source`'s runs for them call `method` of `target` as them.

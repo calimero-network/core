@@ -274,6 +274,7 @@ fn a_calls_xcalls_do_not_carry_the_budget_its_caller_stated() {
         method: "m".into(),
         args: Value::Null,
         on_behalf_of: None,
+        declared: None,
         budget: None,
         refs: Vec::new(),
     };

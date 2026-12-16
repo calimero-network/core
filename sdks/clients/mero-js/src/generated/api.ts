@@ -13,7 +13,7 @@ export interface paths {
         };
         /**
          * Apps the caller reaches
-         * @description The instances the caller reaches; one an `anyone` grant admits is listed only to its owner.
+         * @description The instances the caller reaches; one an `anyone` grant admits is listed only to its owner. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -180,7 +180,7 @@ export interface paths {
         get?: never;
         /**
          * Let an app call another as you
-         * @description The methods of `target` that the release `app` runs lists for `target`'s package in its signed `uses` (`methods`), with your passkey over exactly those. You must reach both apps, which are in one organization. From then on, when `app` calls one of those methods while serving you, `target` runs it with you as the caller and reads `env::via()` = `app`; without the grant it runs as `app`, and `target` never learns who `app` was serving. A method that needs your passkey confirmation is still refused there. `409 NOTHING_TO_DELEGATE` when the release lists none. A session opened on an app's frontend is refused (`403`): the app asks on the consent page instead (`POST /consent/requests { kind: "delegate" }`).
+         * @description The methods of `target` that the release `app` runs lists for `target`'s package in its signed `uses` (`methods`), with your passkey over exactly those. You must reach both apps, which are in one organization. From then on, when `app` calls one of those methods while serving you, `target` runs it with you as the caller and reads `env::via()` = `app`; without the grant a call of a listed method is refused `DELEGATION_REQUIRED`, never run as `app`; a method not listed runs as `app`. A method that needs your passkey confirmation is still refused there. `409 NOTHING_TO_DELEGATE` when the release lists none. A session opened on an app's frontend is refused (`403`): the app asks on the consent page instead (`POST /consent/requests { kind: "delegate" }`).
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -635,7 +635,7 @@ export interface paths {
         put?: never;
         /**
          * Register a web origin for an instance
-         * @description By whoever manages the instance (its owner or an admin of its organization), with a passkey step-up over `{ origin, rpId }`. A passkey ceremony there opens a session bound to the instance's package that reaches this instance alone; what the account may do in it is the instance's grants'. Answers the origin as registered (the one already there, when the same origin is registered again).
+         * @description By whoever manages the instance (its owner or an admin of its organization), with a passkey step-up over `{ origin, rpId }`. The origin's domain must publish the TXT record `_calimero.{host}` = `calimero-origin=org:{org}`, which the `422 ORIGIN_NOT_PROVEN` names (a `localhost` name needs none; a development node asks for none). A passkey ceremony there opens a session bound to the instance's package that reaches this instance alone; what the account may do in it is the instance's grants'. Answers the origin as registered (the one already there, when the same origin is registered again).
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -1355,7 +1355,7 @@ export interface paths {
         };
         /**
          * The account's own apps
-         * @description The apps the account owns, in any organization (a package-bound session: its package's), with its only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to, its last upgrade, its replicas' releases and `lastWriteAt`.
+         * @description The apps the account owns, in any organization (a package-bound session: its package's), with its only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to, its last upgrade, its replicas' releases and `lastWriteAt`. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag, and an owner or admin of an organization is judged from root's mirror on every node.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -1419,7 +1419,7 @@ export interface paths {
         };
         /**
          * The caller's account
-         * @description The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none; `personal` is always false, kept for older clients), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state.
+         * @description The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none; `personal` is always false, kept for older clients), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state. The listing is read from root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -1823,7 +1823,7 @@ export interface paths {
         put?: never;
         /**
          * Ask the account's owner to approve
-         * @description From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most.
+         * @description From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates page reads root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
          *
          *     **Who:** a passkey session (an API key is refused).
          */
@@ -4053,7 +4053,7 @@ export interface paths {
         put?: never;
         /**
          * Register a frontend origin
-         * @description By whoever manages the package, with a passkey step-up over the change. Answers the origin as registered (the one already there, when the same origin is registered again).
+         * @description By whoever manages the package, with a passkey step-up over the change, once the origin's domain publishes the TXT record `_calimero.{host}` = `calimero-origin=package:{package}` (a `localhost` name needs none; a development node asks for none). Answers the origin as registered (the one already there, when the same origin is registered again).
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -4077,7 +4077,7 @@ export interface paths {
         };
         /**
          * Installed packages
-         * @description Only the releases the caller may see.
+         * @description Only the releases the caller may see. A private release's organizations are read from root's mirror of each organization on every node, one that holds a copy included, so the listing can trail a membership change by the mirror's lag.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -6133,7 +6133,7 @@ export interface components {
             /** Format: int64 */
             next: number;
         };
-        /** @description `details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE`, `503 BYTES_UNAVAILABLE`, `429 TOO_MANY_BODIES` or a `429 RATE_LIMITED` that carries `Retry-After`: the seconds to wait before sending the same request (with the same idempotency key) again. */
+        /** @description `details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE`, `503 BYTES_UNAVAILABLE`, `503 ORIGIN_PROOF_UNAVAILABLE`, `429 TOO_MANY_BODIES` or a `429 RATE_LIMITED` that carries `Retry-After`: the seconds to wait before sending the same request (with the same idempotency key) again. */
         RetryAfter: {
             /** Format: int64 */
             retryAfter: number;
@@ -10380,8 +10380,26 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description `ORIGIN_NOT_PROVEN` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `QUOTA_EXCEEDED` */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `ORIGIN_PROOF_UNAVAILABLE`. `details` of `ORIGIN_PROOF_UNAVAILABLE`: a `RetryAfter`. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -25036,8 +25054,26 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description `ORIGIN_NOT_PROVEN` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `QUOTA_EXCEEDED` */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `ORIGIN_PROOF_UNAVAILABLE`. `details` of `ORIGIN_PROOF_UNAVAILABLE`: a `RetryAfter`. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

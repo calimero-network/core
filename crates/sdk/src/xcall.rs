@@ -48,7 +48,8 @@ pub struct Request {
 }
 
 /// An xcall's raw answer: the target's JSON result, or the failure as
-/// `XcallFailed` (the target's app error as `{code, fields}`, else `{message}`).
+/// `XcallFailed` (the target's app error as `{code, fields}`, else the node's refusal as
+/// `{error, message, details}` or `{message}`).
 pub type Answer = Result<Vec<u8>>;
 
 /// A started synchronous xcall: resolves to `decode` of its answer once the executor has

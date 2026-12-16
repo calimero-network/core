@@ -64,7 +64,8 @@ use crate::component::blobs::{
 use crate::component::job_deliveries::{settle, Backoff, Settled, FILE_GONE, NO_DELIVERY_METHOD};
 use crate::component::jobs::JobChange;
 use crate::component::xcall::{
-    backoff_ms, delivery_refs, share_budget, Outgoing, XcallFrom, DELIVER_BATCH, XCALL_WINDOW_MS,
+    backoff_ms, delivery_refs, share_budget, Outgoing, XcallFrom, DELEGATION_REQUIRED,
+    DELIVER_BATCH, XCALL_WINDOW_MS,
 };
 use crate::component::{
     parse_hex32, utc_day, Applied, CallBody, CallEntry, ComponentCmd, DayUsage, Egressed, FileMark,
@@ -73,6 +74,7 @@ use crate::component::{
 use crate::error::ApiError;
 use crate::metrics::CallPhase;
 use crate::system::cluster_version::Feature;
+use crate::system::Declaration;
 use crate::types::{now_ms, AppRecord, Caller, Executor};
 use crate::usage::{Kind as RunKind, Meter};
 
@@ -1352,6 +1354,7 @@ impl Node {
                 handle,
                 read_only: extras.read_only,
                 person: forward.clone(),
+                ran: prepared.hash.clone(),
                 deadline,
                 ahead: extras.ahead.clone(),
             }) as Arc<dyn calimero_app_host::XcallHost>)
@@ -1427,8 +1430,12 @@ impl Node {
                 outcome.name_app(&owner, &release);
                 // An outbox row names the person its run served, and carries its chain's
                 // budget.
+                let judged = forward.is_some() && self.feature_logged(Feature::DeclaredXcalls);
                 for x in &mut outcome.xcalls {
                     x.on_behalf_of.clone_from(&forward);
+                    if judged {
+                        x.declared = self.declared_by(app_id, &x.app, &x.method, &prepared.hash);
+                    }
                 }
                 share_budget(incoming_budget, &mut outcome.xcalls);
                 outcome.keep_queue = !outcome.xcalls.is_empty();
@@ -3706,8 +3713,9 @@ impl Node {
             key: format!("action:{}", record.id),
             handle: tokio::runtime::Handle::current(),
             read_only: false,
-            // An action serves no one when it runs: its calls name no person.
-            person: None,
+            // An action serves who started it, as the call that started it did.
+            person: served(&record.caller),
+            ran: prepared.hash.clone(),
             deadline,
             ahead: None,
         });
@@ -4018,6 +4026,24 @@ impl Node {
         if target.executor != Executor::Component {
             return Ok(Some("the target app is not a component".into()));
         }
+        // As the person the sending run served, where they granted the source this method
+        // of the target, judged now (a grant taken back since stops it); else as the app.
+        // Judged before any bytes move: a refused message pushes nothing.
+        let (caller, via) = match self
+            .caller_for(
+                source,
+                &target.app_id,
+                &msg.method,
+                msg.on_behalf_of.as_ref(),
+                true,
+                msg.declared,
+            )
+            .await
+        {
+            Ok(caller) => caller,
+            Err(e) if e.status >= 500 => return Err(e.message),
+            Err(e) => return Ok(Some(format!("{}: {}", e.code, e.message))),
+        };
         let resolved =
             g.read_local(|m, _| delivery_refs(&msg.refs, &m.state.component.blobs, source));
         let refs = match resolved {
@@ -4043,15 +4069,6 @@ impl Node {
                 return Err(e.message);
             }
         }
-        // As the person the sending run served, where they granted the source this method
-        // of the target, judged now (a grant taken back since stops it); else as the app.
-        let (caller, via) = self.caller_for(
-            source,
-            &target.app_id,
-            &msg.method,
-            msg.on_behalf_of.as_ref(),
-            true,
-        );
         let req = CallRequest {
             idempotency_key: Some(format!(
                 "{}xcall-{source}-{}",
@@ -4417,9 +4434,11 @@ impl calimero_app_host::ActionHost for NodeAction {
     }
 }
 
-/// The person a run's calls to other apps may run as (`Node::as_person`, with their grant):
-/// its own caller when that is an account or an API key, and none for anyone else. A run
-/// another app called passes no one on: only a person's own grant lets an app act as them.
+/// Whom a run's calls to other apps may run as ([`Node::caller_for`], with their grant): its
+/// own caller when that is an account or an API key. An anonymous caller (public, or a
+/// visitor through a link) is carried too, to be refused what needs a grant it cannot hold.
+/// A run another app called, and the platform's own, pass no one on: only a person's own
+/// grant lets an app act as them.
 fn forwarded(caller: &calimero_app_host::Caller) -> Option<Caller> {
     use calimero_app_host::Caller as H;
     match caller {
@@ -4430,7 +4449,20 @@ fn forwarded(caller: &calimero_app_host::Caller) -> Option<Caller> {
             key: key_id.clone(),
             account: account.clone(),
         }),
-        H::App(_) | H::Public | H::System | H::Visitor { .. } => None,
+        H::Public => Some(Caller::Public),
+        H::Visitor { link, key } => Some(Caller::Visitor {
+            link: link.clone(),
+            key: key.clone(),
+        }),
+        H::App(_) | H::System => None,
+    }
+}
+
+/// [`forwarded`] for the caller an action's record names.
+fn served(caller: &Caller) -> Option<Caller> {
+    match caller {
+        Caller::App { .. } | Caller::System => None,
+        other => Some(other.clone()),
     }
 }
 
@@ -4463,16 +4495,29 @@ impl Node {
 
     /// Whom `source`'s call of `method` on `target` runs as: `person` (and `via` = `source`)
     /// where they granted `source` that method of `target` (`SystemState::delegates`) and
-    /// still reach `target`; else `source` itself, with no person named. A method that needs the person's passkey confirmation
-    /// is refused at the target (`ConfirmRequired`), as for any call without one.
-    fn caller_for(
+    /// still reach `target`; else `source` itself, with no person named. Once the cluster
+    /// version brings [`Feature::DeclaredXcalls`], a run that serves a person and calls a
+    /// method its release lists to call as them (`uses.<ref>.methods`) without that grant is
+    /// refused `DELEGATION_REQUIRED`, never run as the app; below it the call runs as the app,
+    /// whichever node leads. A method that needs the person's passkey confirmation is refused
+    /// at the target (`ConfirmRequired`), as for any call without one.
+    ///
+    /// `declared` is what the release that ran lists, from an outbox row or from the state's
+    /// record of that release's bundle ([`Self::declared_by`]); it needs no fresh state to
+    /// answer "not listed". A listed method, a grant, or a release
+    /// the state cannot tie to the run is judged at a read index (root and the organization's
+    /// tenant group), and a replica that cannot catch up answers `503` rather than refuse or
+    /// run as the person or the app on a stale one.
+    /// See [As the person](https://calimero-network.github.io/core/protocol/xcall/#as-the-person).
+    async fn caller_for(
         &self,
         source: &str,
         target: &str,
         method: &str,
         person: Option<&Caller>,
         write: bool,
-    ) -> (Caller, Option<String>) {
+        declared: Option<bool>,
+    ) -> Result<(Caller, Option<String>), ApiError> {
         let as_app = || {
             (
                 Caller::App {
@@ -4481,29 +4526,157 @@ impl Node {
                 None,
             )
         };
-        let Some(person) = person.filter(|p| p.is_person()) else {
-            return as_app();
+        let Some(person) = person.filter(|p| served(p).is_some()) else {
+            return Ok(as_app());
         };
-        let account = match person {
-            Caller::Account { account } | Caller::ApiKey { account, .. } => account.clone(),
-            _ => return as_app(),
+        let org_id = self.sys(|s| s.apps.records.get(target).map(|t| t.org.clone()));
+        // The grant, the person's reach and the organization, read as of now.
+        let grant = || {
+            let org = org_id.as_deref().and_then(|o| self.org_of(o));
+            match person.account() {
+                // An anonymous caller holds no account, so no grant.
+                None => (false, false),
+                Some(account) => self.sys(|s| {
+                    (
+                        s.delegates(account, source, target, method),
+                        s.apps
+                            .records
+                            .get(target)
+                            .is_some_and(|t| s.may_reach(t, Some(account), org.as_ref()))
+                            && key_reaches(s, person, target, method, write),
+                    )
+                }),
+            }
         };
-        let org = self
-            .sys(|s| s.apps.records.get(target).map(|t| t.org.clone()))
-            .and_then(|o| self.org_of(&o));
-        let granted = self.sys(|s| {
-            s.delegates(&account, source, target, method)
-                && s.apps
-                    .records
-                    .get(target)
-                    .is_some_and(|t| s.may_reach(t, Some(&account), org.as_ref()))
-                && key_reaches(s, person, target, method, write)
-        });
-        if granted {
-            (person.clone(), Some(source.to_owned()))
-        } else {
-            as_app()
+        if !self.feature_logged(Feature::DeclaredXcalls) {
+            let (delegated, reaches) = grant();
+            return Ok(if delegated && reaches {
+                (person.clone(), Some(source.to_owned()))
+            } else {
+                as_app()
+            });
         }
+        // A grant follows the release that runs: a method it does not list is the app's.
+        if declared == Some(false) {
+            return Ok(as_app());
+        }
+        let fresh = match &org_id {
+            Some(id) => self.caught_up_within_read_wait(id).await,
+            None => self.sys_fresh().await,
+        };
+        // Read after the wait, so a grant taken back or a person removed meanwhile is seen.
+        let (delegated, reaches) = grant();
+        let declared = match declared {
+            Some(declared) => declared,
+            None => self.declares(source, target, method).await?,
+        };
+        match verdict(delegated && reaches, declared, fresh) {
+            Verdict::Person => Ok((person.clone(), Some(source.to_owned()))),
+            Verdict::App => Ok(as_app()),
+            Verdict::Stale => Err(ApiError::unavailable(
+                "the system state is not caught up to judge this call",
+            )),
+            Verdict::Refuse => Err(delegation_required(source, target, method, delegated)),
+        }
+    }
+
+    /// What the state alone says of whether the release that ran `source`, on the bundle `ran`,
+    /// lists `method` of `target` (an outbox row records it); `None` where only the manifest
+    /// could, or where the state's release is not the one that ran.
+    fn declared_by(&self, source: &str, target: &str, method: &str, ran: &str) -> Option<bool> {
+        let target = self.canonical_app_id(target);
+        self.sys(|s| declared_in(s, source, &target, method, ran))
+    }
+
+    /// Whether the release that runs `source` lists `method` of `target` to call as the
+    /// person: from its record in the system state, else from its manifest. A manifest that
+    /// cannot be read is an error, never "nothing listed".
+    async fn declares(&self, source: &str, target: &str, method: &str) -> Result<bool, ApiError> {
+        let records = self.sys(|s| {
+            let (from, to) = (
+                s.apps.records.get(source)?.clone(),
+                s.apps.records.get(target)?.clone(),
+            );
+            let declaration = s.declaration(&from, &to, method);
+            Some((from, to, declaration))
+        });
+        match records {
+            None => Ok(false),
+            Some((_, _, Declaration::Listed)) => Ok(true),
+            Some((_, _, Declaration::Unlisted)) => Ok(false),
+            Some((from, to, Declaration::Unrecorded)) => {
+                let listed = crate::api::apps::delegable_methods(self, &from, &to).await;
+                listed_by_manifest(listed, method)
+            }
+        }
+    }
+}
+
+/// The refusal of a listed method the person has not granted, or no longer reaches.
+fn delegation_required(source: &str, target: &str, method: &str, delegated: bool) -> ApiError {
+    let why = if delegated {
+        "the person no longer reaches it, or their key no longer allows it"
+    } else {
+        "the person has not granted it"
+    };
+    ApiError::new(
+        403,
+        DELEGATION_REQUIRED,
+        &format!("{source} calls {method} of {target} as the person it serves, and {why}"),
+    )
+    .with_details(json!({ "target": target, "method": method }))
+}
+
+/// What a person's run calling another app does once the feature is on.
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    Person,
+    App,
+    Stale,
+    Refuse,
+}
+
+/// The call's outcome from its facts: everything but "not listed" is judged on a fresh state,
+/// and a method the release does not list is the app's whatever was granted.
+fn verdict(granted: bool, declared: bool, fresh: bool) -> Verdict {
+    match (granted, declared, fresh) {
+        (_, true, false) => Verdict::Stale,
+        (_, false, false) => Verdict::Stale,
+        (_, false, true) => Verdict::App,
+        (true, true, true) => Verdict::Person,
+        (false, true, true) => Verdict::Refuse,
+    }
+}
+
+/// Whether a manifest read lists `method`; a manifest that cannot be read is an error, never
+/// "nothing listed", so a release the state kept no methods of is not run as the app unjudged.
+fn listed_by_manifest(read: Result<Vec<String>, ApiError>, method: &str) -> Result<bool, ApiError> {
+    read.map(|listed| listed.iter().any(|m| m == method))
+}
+
+/// [`Node::declared_by`] on a state: only a release whose bundle is the one that ran judges.
+fn declared_in(
+    s: &crate::system::SystemState,
+    source: &str,
+    target: &str,
+    method: &str,
+    ran: &str,
+) -> Option<bool> {
+    let (from, to) = (s.apps.records.get(source)?, s.apps.records.get(target)?);
+    let at = s.running_release(from)?;
+    let release = s
+        .packages
+        .records
+        .get(&at.package)?
+        .versions
+        .get(&at.version)?;
+    if !release.app_parts().values().any(|bundle| bundle == ran) {
+        return None;
+    }
+    match s.declaration(from, to, method) {
+        Declaration::Listed => Some(true),
+        Declaration::Unlisted => Some(false),
+        Declaration::Unrecorded => None,
     }
 }
 
@@ -4527,7 +4700,10 @@ fn key_reaches(
         .values()
         .find(|k| &k.key_id == key && &k.account == account)
         .is_some_and(|k| {
-            crate::api::key_scoped_to(k, target) && k.calls(method) && !(write && k.read_only)
+            k.expires_at > crate::types::now_secs()
+                && crate::api::key_scoped_to(k, target)
+                && k.calls(method)
+                && !(write && k.read_only)
         })
 }
 
@@ -4668,6 +4844,8 @@ struct NodeXcall {
     /// The person the run serves: a call or view runs as them where they granted the source
     /// that method of the target (`Node::as_person`).
     person: Option<Caller>,
+    /// The bundle the run executes, which says what its release lists.
+    ran: String,
     /// When the run's wall clock ends: no answer is waited for past it.
     deadline: Instant,
     /// A run built ahead of the log ([`RunExtras::ahead`]): a call sets it and fails.
@@ -4675,12 +4853,17 @@ struct NodeXcall {
 }
 
 /// The node's refusal of a synchronous xcall, for the guest: the target's ABI refusal as
-/// the app error it is (`{code, fields}`), anything else as `{message, error}`.
+/// the app error it is (`{code, fields}`), anything else as `{message, error}`, and a
+/// `DELEGATION_REQUIRED` refusal with its `details` (the others' name nodes and leaders).
 fn refusal_text(e: &ApiError) -> String {
     if e.details.get("code").is_some() {
         return e.details.to_string();
     }
-    json!({ "message": e.message, "error": e.code }).to_string()
+    let mut refusal = json!({ "message": e.message, "error": e.code });
+    if e.code == DELEGATION_REQUIRED {
+        refusal["details"] = (*e.details).clone();
+    }
+    refusal.to_string()
 }
 
 /// Why a read-only member's run may not call another app synchronously.
@@ -4737,17 +4920,21 @@ impl NodeXcall {
         }
         let target = self.target(app)?;
         let args = parse_args(args).map_err(|e| xcall_failure(&e))?;
-        let (caller, via) =
-            self.node
-                .caller_for(&self.source, &target, method, self.person.as_ref(), true);
-        let req = CallRequest {
-            idempotency_key: Some(key.to_owned()),
-            sync_from: Some(self.source.clone()),
-            via,
-            ..CallRequest::new(target, method.to_owned(), args, caller)
-        };
         let node = Arc::clone(&self.node);
+        let (source, person, ran) = (self.source.clone(), self.person.clone(), self.ran.clone());
+        let (method, key) = (method.to_owned(), key.to_owned());
         Ok(Box::pin(async move {
+            let declared = node.declared_by(&source, &target, &method, &ran);
+            let (caller, via) = node
+                .caller_for(&source, &target, &method, person.as_ref(), true, declared)
+                .await
+                .map_err(|e| refusal_text(&e))?;
+            let req = CallRequest {
+                idempotency_key: Some(key),
+                sync_from: Some(source),
+                via,
+                ..CallRequest::new(target, method, args, caller)
+            };
             match node.call_component(&req).await {
                 Ok(a) if a.timeout => Err(xcall_failure("the call timed out")),
                 Ok(a) if a.conflict => Err(xcall_failure("the call raced a leader change")),
@@ -4761,15 +4948,23 @@ impl NodeXcall {
     fn prepare_view(&self, app: &str, method: &str, args: &[u8]) -> Result<XcallFuture, String> {
         let target = self.target(app)?;
         let args = parse_args(args).map_err(|e| xcall_failure(&e))?;
-        let (caller, via) =
-            self.node
-                .caller_for(&self.source, &target, method, self.person.as_ref(), false);
-        let req = ViewRequest {
-            via,
-            ..ViewRequest::new(target, method.to_owned(), args, caller)
-        };
         let node = Arc::clone(&self.node);
+        let (source, person, method, ran) = (
+            self.source.clone(),
+            self.person.clone(),
+            method.to_owned(),
+            self.ran.clone(),
+        );
         Ok(Box::pin(async move {
+            let declared = node.declared_by(&source, &target, &method, &ran);
+            let (caller, via) = node
+                .caller_for(&source, &target, &method, person.as_ref(), false, declared)
+                .await
+                .map_err(|e| refusal_text(&e))?;
+            let req = ViewRequest {
+                via,
+                ..ViewRequest::new(target, method, args, caller)
+            };
             match node.view(&req).await {
                 Ok(a) if a.timeout => Err(xcall_failure("the view timed out")),
                 Ok(a) => answer_bytes(&a.status, &a.result, &a.error),

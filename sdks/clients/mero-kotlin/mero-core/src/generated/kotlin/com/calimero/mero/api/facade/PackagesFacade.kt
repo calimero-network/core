@@ -36,7 +36,7 @@ class PackagesFacade internal constructor(
     /**
      * Register a frontend origin
      *
-     * By whoever manages the package, with a passkey step-up over the change. Answers the origin as registered (the one already there, when the same origin is registered again).
+     * By whoever manages the package, with a passkey step-up over the change, once the origin's domain publishes the TXT record `_calimero.{host}` = `calimero-origin=package:{package}` (a `localhost` name needs none; a development node asks for none). Answers the origin as registered (the one already there, when the same origin is registered again).
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -161,7 +161,7 @@ class PackagesFacade internal constructor(
     /**
      * Installed packages
      *
-     * Only the releases the caller may see.
+     * Only the releases the caller may see. A private release's organizations are read from root's mirror of each organization on every node, one that holds a copy included, so the listing can trail a membership change by the mirror's lag.
      *
      * **Who:** signed in (a session or an API key).
      *

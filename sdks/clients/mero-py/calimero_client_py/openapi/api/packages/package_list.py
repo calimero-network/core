@@ -63,7 +63,9 @@ def sync_detailed(
 ) -> Response[Union[Error, PackageList]]:
     """Installed packages
 
-     Only the releases the caller may see.
+     Only the releases the caller may see. A private release's organizations are read from root's mirror
+    of each organization on every node, one that holds a copy included, so the listing can trail a
+    membership change by the mirror's lag.
 
     **Who:** signed in (a session or an API key).
 
@@ -90,7 +92,9 @@ def sync(
 ) -> Optional[Union[Error, PackageList]]:
     """Installed packages
 
-     Only the releases the caller may see.
+     Only the releases the caller may see. A private release's organizations are read from root's mirror
+    of each organization on every node, one that holds a copy included, so the listing can trail a
+    membership change by the mirror's lag.
 
     **Who:** signed in (a session or an API key).
 
@@ -113,7 +117,9 @@ async def asyncio_detailed(
 ) -> Response[Union[Error, PackageList]]:
     """Installed packages
 
-     Only the releases the caller may see.
+     Only the releases the caller may see. A private release's organizations are read from root's mirror
+    of each organization on every node, one that holds a copy included, so the listing can trail a
+    membership change by the mirror's lag.
 
     **Who:** signed in (a session or an API key).
 
@@ -138,7 +144,9 @@ async def asyncio(
 ) -> Optional[Union[Error, PackageList]]:
     """Installed packages
 
-     Only the releases the caller may see.
+     Only the releases the caller may see. A private release's organizations are read from root's mirror
+    of each organization on every node, one that holds a copy included, so the listing can trail a
+    membership change by the mirror's lag.
 
     **Who:** signed in (a session or an API key).
 

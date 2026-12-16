@@ -57,6 +57,10 @@ pub enum Feature {
     /// A page session's idempotency key (`page:`) takes the retention class of the key it wraps,
     /// for an entry the leader marked (`CallEntry::page_key`): an older node gives it its own.
     PageKeyRetention,
+    /// A release's record keeps the methods it calls as the person (`ReleaseUse::methods`), and
+    /// an outbox row whether its sender's release lists its method (`XcallOut::declared`): an
+    /// older node drops both.
+    DeclaredXcalls,
     /// A deployment's instances count against its owner's per-payer quotas, each customer capped
     /// at its own limit inside the pool, seeded at the crossing with the sum (`quota_payer`). An apply rule.
     DeploymentQuotaPayer,
@@ -74,6 +78,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::DeploymentGrants,
     Feature::CallEgressRows,
     Feature::PageKeyRetention,
+    Feature::DeclaredXcalls,
     Feature::DeploymentQuotaPayer,
 ];
 
@@ -95,6 +100,7 @@ impl Feature {
             Self::DeploymentGrants => "deploymentGrants",
             Self::CallEgressRows => "callEgressRows",
             Self::PageKeyRetention => "pageKeyRetention",
+            Self::DeclaredXcalls => "declaredXcalls",
             Self::DeploymentQuotaPayer => "deploymentQuotaPayer",
             #[cfg(test)]
             Self::Later => "later",
@@ -113,6 +119,7 @@ impl Feature {
             | Self::DeploymentGrants => "1.0.0",
             // Above 1.0.0, which every build before them advertises (`supported`).
             Self::CallEgressRows | Self::PageKeyRetention => "1.0.1",
+            Self::DeclaredXcalls => "1.0.2",
             // Above 1.0.1, which rc.45 and rc.46 already advertise.
             Self::DeploymentQuotaPayer => "1.0.2",
             #[cfg(test)]
@@ -348,6 +355,11 @@ impl SystemCmd {
                 grantee: super::Grantee::Deployment(_),
                 ..
             } => vec![Feature::DeploymentGrants],
+            Self::InstallPackage { release, .. }
+                if release.uses.values().any(|u| u.methods.is_some()) =>
+            {
+                vec![Feature::DeclaredXcalls]
+            }
             _ => Vec::new(),
         }
     }
@@ -375,6 +387,9 @@ mod tests {
     const V1_0: &str = "1.0.0";
     const V1_1: &str = "1.1.0";
     const V1_2: &str = "1.2.0";
+    // The newest cluster version a published release advertises, and the features it knows.
+    const NEWEST_SHIPPED: &str = "1.0.1";
+    const KNOWN_TO_IT: usize = 7;
 
     /// A machine with nodes 1..=`nodes` registered.
     fn registered(nodes: u64) -> SystemMachine {
@@ -428,6 +443,29 @@ mod tests {
             proof: Value::Null,
         };
         assert!(remove.features().is_empty());
+    }
+
+    /// A release that keeps the methods it calls as the person is an entry an older node
+    /// applies without them: it is refused below the version that brings them.
+    #[test]
+    fn installing_a_release_with_methods_needs_declared_xcalls() {
+        let install = |uses: Value| {
+            let release = serde_json::from_value(json!({
+                "version": "1.0.0", "mpk": "", "mpkSize": 0, "source": "upload",
+                "services": {}, "installedBy": "alice", "installedAt": 0, "uses": uses,
+            }))
+            .unwrap();
+            SystemCmd::InstallPackage {
+                package: "p".into(),
+                signer_id: String::new(),
+                release,
+            }
+        };
+        let with = json!({ "cal": { "package": "q", "range": "^1", "methods": ["send"] } });
+        let without = json!({ "cal": { "package": "q", "range": "^1" } });
+        assert_eq!(install(with).features(), vec![Feature::DeclaredXcalls]);
+        assert!(install(without).features().is_empty());
+        assert!(install(json!({})).features().is_empty());
     }
 
     /// A later feature's entry is proposed only after the version that brings it
@@ -648,6 +686,21 @@ mod tests {
         );
         let names: std::collections::BTreeSet<&str> = FEATURES.iter().map(|f| f.name()).collect();
         assert_eq!(names.len(), FEATURES.len());
+    }
+
+    /// A feature the newest published release does not implement is gated above what that
+    /// release advertises: otherwise its nodes log the version and never apply the feature.
+    #[test]
+    fn a_new_feature_needs_more_than_the_newest_shipped_release_advertises() {
+        for f in &FEATURES[KNOWN_TO_IT..] {
+            assert_eq!(
+                compare_versions(f.since(), NEWEST_SHIPPED),
+                std::cmp::Ordering::Greater,
+                "{} is gated at {}, which a shipped release advertises",
+                f.name(),
+                f.since()
+            );
+        }
     }
 
     /// Logging the version that brings `DeploymentQuotaPayer` counts a deployment

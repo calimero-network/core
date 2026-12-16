@@ -342,6 +342,7 @@ async fn a_stolen_token_replayed_where_its_session_is_unknown_ends_the_session()
 /// Spec: <https://calimero-network.github.io/core/protocol/write-path/#forwarded-system-writes-are-read-where-they-were-asked>
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_forwarded_sign_in_refreshes_at_once_on_the_node_it_went_through() {
+    use calimero_node::system::shard;
     let c = Cluster::start_with(3, |cfg| cfg.read_wait = Duration::ZERO).await;
     session_groups_led(&c).await;
     let (_owner, mut pk) = signed_up(&c, 0, "owner").await;
@@ -380,26 +381,31 @@ async fn a_forwarded_sign_in_refreshes_at_once_on_the_node_it_went_through() {
             })
         };
         let client = c.client(i);
-        let signed_in = client.sign_in(&mut pk).await;
-        let refreshed = client.refresh().await;
-        let me = client.auth().me().await;
-        // Whether the sign-in's entry reached a held group here (else it landed on a group
-        // this node leads, and the attempt shows nothing).
-        let hit = tokio::time::timeout(Duration::from_secs(5), &mut releaser)
-            .await
-            .is_ok();
+        let signed_in = client.sign_in(&mut pk).await.unwrap();
+        // The session's group is named by its refresh token: whether the sign-in's entry
+        // reached a held group here is known now (else it landed on a group this node leads,
+        // and the attempt shows nothing).
+        let group = shard::session_group(
+            shard::refresh_shard(&signed_in.refresh_token)
+                .expect("a session token names its shard"),
+        );
+        let hit = held.contains(&group);
+        if hit {
+            let refreshed = client.refresh().await;
+            let me = client.auth().me().await;
+            tokio::time::timeout(Duration::from_secs(5), &mut releaser)
+                .await
+                .expect("the sign-in's entry reached the held group")
+                .unwrap();
+            let _refreshed =
+                refreshed.unwrap_or_else(|e| panic!("attempt {attempt}, node {i}: refresh: {e}"));
+            let _me = me.unwrap_or_else(|e| panic!("attempt {attempt}, node {i}: /me: {e}"));
+            return;
+        }
         releaser.abort();
         for g in &held {
             calimero_log::testing::release_apply(&dir, *g);
         }
-        let _signed_in = signed_in.unwrap();
-        if !hit {
-            continue;
-        }
-        let _refreshed =
-            refreshed.unwrap_or_else(|e| panic!("attempt {attempt}, node {i}: refresh: {e}"));
-        let _me = me.unwrap_or_else(|e| panic!("attempt {attempt}, node {i}: /me: {e}"));
-        return;
     }
     panic!("no sign-in landed on a session group its node does not lead");
 }

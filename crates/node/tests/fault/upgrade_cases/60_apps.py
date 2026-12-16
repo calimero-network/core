@@ -747,3 +747,6 @@ not_covered("Apps", "An action started by a delivered xcall (`env::start_action`
             "stored, and no case seeds one yet (the kv fixture's `relayStart` asks another app to start one). "
             "`a_delivered_xcall_starts_an_action_whose_failure_its_target_hears` (`component_cluster/xcalls.rs`) "
             "covers it on one build")
+not_covered("Apps", ("The TXT record that proves an origin's domain (`422 ORIGIN_NOT_PROVEN`)"),
+            "the upgrade path runs `--dev` nodes, which ask for no proof; the check is the proposing node's and "
+            "changes no stored data or entry, and `origin_proof.rs` (`tests/it`) covers it on one build")

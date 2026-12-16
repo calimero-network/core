@@ -95,6 +95,10 @@ handshake   Noise_NK_25519_AESGCM_SHA256, prologue "calimero/sealed-http/v2"
 identified  0x03 instead of 0x02, Noise_IK_25519_AESGCM_SHA256 (peers only); outer header
             x-calimero-peer-proof: secs "." hex HMAC-SHA256(peer proof key,
             "calimero.sealed.peer-proof.v1\0" || secs (u64 BE) || body)
+busy        503 busy; under load it also carries x-calimero-handshake-cookie: window "." hex
+            HMAC-SHA256(node key, "calimero.sealed.cookie.v1\0" || window (u64 BE) || body),
+            a window being 10 s. The client sends the same request again once with the same
+            header; a cookie is good for its window and the next and is spent by one handshake
 exchange    POST /sealed   (content type application/vnd.calimero.sealed)
   header    0x02 || session_id(16) || request_id (u64 BE; from 1, each used once)
   request   header || AES-256-GCM(req key, nonce = request_id || 0u32, aad = header, inner)
@@ -105,6 +109,17 @@ resend      after a 409 unknown_session, once, in a new session, with the inner 
             of nothing, old req key, nonce = request_id || 0xFFFFFFFF,
             aad = "calimero.sealed.resend.v1\0" || session_id)
 ```
+
+Below half of its anonymous handshake budget a node answers every handshake
+as it did. Under that, it answers a handshake that has no valid cookie with
+`503 busy` and a cookie, and does no work: no token and no key exchange, so a
+flood that never reads the answers does not drain the budget. A client that
+answers the cookie opens its session in one more round trip.
+Behind a load balancer the resend should reach the same node (a sticky route).
+Another node answers it with a fresh cookie and the usual busy retry.
+A flood that answers it too still spends the budget, even from one address: a cookie is bound to the
+handshake and not to a source, so one host can collect many and use each once. The node sees
+no client address, so per-address limits belong at the operator's TLS front.
 
 The `transport_pk` the client puts in the handshake is the key it attested; a
 node whose key has changed refuses it as `stale_transport_key`.

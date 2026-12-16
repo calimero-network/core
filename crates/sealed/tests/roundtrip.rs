@@ -5,6 +5,7 @@
     reason = "a test's panic is its report; clippy.toml exempts #[test] fns, not their helpers"
 )]
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use axum::body::Bytes;
@@ -697,6 +698,118 @@ async fn a_flood_of_strangers_identified_handshakes_leaves_peers_their_own() {
             .status(),
         200
     );
+}
+
+/// One client flooding anonymous handshakes does not keep an honest
+/// anonymous client from opening its session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_flood_of_anonymous_handshakes_leaves_an_honest_client_its_session() {
+    let (url, transport, _h) = serve(SealedOptions::default()).await;
+    let http = reqwest::Client::new();
+    let handshake = url.join("sealed/handshake").unwrap();
+    let body = [&[2u8][..], &transport.public_key(), &[0u8; 48]].concat();
+    let flooders = flood(&http, &handshake, body).await;
+
+    let honest = Client::with_key(url.clone(), http.clone(), transport.public_key());
+    let req = http.get(url.join("caller").unwrap()).build().unwrap();
+    let outcome = honest.execute(req).await.map(|r| r.status());
+    for flooder in flooders {
+        flooder.abort();
+    }
+    assert_eq!(outcome.unwrap(), 200);
+}
+
+/// An anonymous handshake whose key is zero: the node charges it, then refuses
+/// it `400` once it does the work, so `400` means admitted and `503` refused.
+fn garbage_handshake(transport: &SealedTransport) -> Vec<u8> {
+    [&[2u8][..], &transport.public_key(), &[0u8; 48]].concat()
+}
+
+/// Posts `body` to `handshake`, with `cookie` if given: the status and the
+/// cookie the answer carries.
+async fn post_handshake(
+    http: &reqwest::Client,
+    handshake: &Url,
+    body: &[u8],
+    cookie: Option<&str>,
+) -> (u16, Option<String>) {
+    let mut request = http.post(handshake.clone()).body(body.to_vec());
+    if let Some(cookie) = cookie {
+        request = request.header("x-calimero-handshake-cookie", cookie);
+    }
+    let response = request.send().await.unwrap();
+    let cookie = response
+        .headers()
+        .get("x-calimero-handshake-cookie")
+        .map(|value| value.to_str().unwrap().to_owned());
+    (response.status().as_u16(), cookie)
+}
+
+/// A node whose anonymous budget is 2 a second (burst 4) after three
+/// handshakes: under half its burst, with one token. It stays so for half a
+/// second of refill, so what runs against it is a few requests, and the
+/// refill itself is pinned by the clocked unit tests in `server.rs`.
+async fn node_under_load() -> (Url, Arc<SealedTransport>, reqwest::Client, Url) {
+    let (url, transport, _h) = serve(SealedOptions {
+        handshakes_per_second: Some(2),
+        ..SealedOptions::default()
+    })
+    .await;
+    let http = reqwest::Client::new();
+    let handshake = url.join("sealed/handshake").unwrap();
+    for i in 0..3u8 {
+        let mut body = garbage_handshake(&transport);
+        body.push(i);
+        assert_eq!(post_handshake(&http, &handshake, &body, None).await.0, 400);
+    }
+    (url, transport, http, handshake)
+}
+
+/// Below its load threshold a node answers a handshake as it always did: no
+/// cookie, no second round trip.
+#[tokio::test]
+async fn below_its_load_threshold_a_node_asks_for_no_cookie() {
+    let (url, transport, _h) = serve(SealedOptions::default()).await;
+    let http = reqwest::Client::new();
+    let handshake = url.join("sealed/handshake").unwrap();
+    for i in 0..50u8 {
+        let mut body = garbage_handshake(&transport);
+        body.push(i);
+        assert_eq!(
+            post_handshake(&http, &handshake, &body, None).await,
+            (400, None)
+        );
+    }
+}
+
+/// A client that is asked for a cookie sends it at once with the same
+/// handshake, so it opens its session without the pause a `busy` costs.
+#[tokio::test]
+async fn a_client_answers_a_cookie_at_once() {
+    let (url, transport, http, _handshake) = node_under_load().await;
+    let asked = transport.metrics().cookie_replies.load(Ordering::Relaxed);
+    let client = Client::with_key(url.clone(), http.clone(), transport.public_key());
+    let req = http.get(url.join("caller").unwrap()).build().unwrap();
+    let outcome = tokio::time::timeout(std::time::Duration::from_millis(900), client.execute(req))
+        .await
+        .expect("opened without waiting out a busy");
+    assert_eq!(outcome.unwrap().status(), 200);
+    let after = transport.metrics().cookie_replies.load(Ordering::Relaxed);
+    assert_eq!(
+        after,
+        asked + 1,
+        "the node asked for a cookie and got it back"
+    );
+}
+
+/// An identified handshake without the cluster's peer proof is anonymous
+/// whatever its version byte says: under load it is asked for a cookie.
+#[tokio::test]
+async fn an_unproven_identified_handshake_is_asked_for_a_cookie_under_load() {
+    let (_url, transport, http, handshake) = node_under_load().await;
+    let body = [&[3u8][..], &transport.public_key(), &[0u8; 96]].concat();
+    let (status, cookie) = post_handshake(&http, &handshake, &body, None).await;
+    assert_eq!((status, cookie.is_some()), (503, true));
 }
 
 const SALT: &[u8] = b"salt";

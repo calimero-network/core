@@ -1877,7 +1877,7 @@ async fn app_outbound_log(
 /// This area's routes, merged into [`super::router`].
 /// The methods of `target` that the release `source` runs lists for its package in its
 /// signed `uses` (`BundleUse::methods`): what a person is asked to let it call as them.
-async fn delegable_methods(
+pub(crate) async fn delegable_methods(
     node: &Node,
     source: &crate::types::AppRecord,
     target: &crate::types::AppRecord,
@@ -1892,8 +1892,11 @@ async fn delegable_methods(
         from.at.service.as_deref(),
     )
     .await?;
-    let uses: BTreeMap<String, calimero_bundle::BundleUse> =
-        serde_json::from_value(card["uses"].clone()).unwrap_or_default();
+    let uses: BTreeMap<String, calimero_bundle::BundleUse> = match card.get("uses") {
+        None | Some(Value::Null) => BTreeMap::new(),
+        Some(uses) => serde_json::from_value(uses.clone())
+            .map_err(|_| ApiError::internal("the release's uses are not readable"))?,
+    };
     let mut methods: Vec<String> = uses
         .into_values()
         .filter(|u| u.package == to.at.package)
@@ -2610,14 +2613,17 @@ async fn app_origin_add(
     let origin = body.origin;
     let rp_id = super::origins::registrable(&node, &origin, body.rp_id.as_deref())?;
     manages_instance(&node, &account, &app).await?;
-    node.sys(|s| {
+    let org = node
+        .sys(|s| s.apps.records.get(&app).map(|r| r.org.clone()))
+        .ok_or_else(|| ApiError::not_found("no such app"))?;
+    let new = node.sys(|s| {
         match s.packages.package_origins.get(&origin) {
             Some(o) if o.app.as_deref() != Some(app.as_str()) => {
                 return Err(super::origins::taken(
                     "another package or app registered that origin",
                 ))
             }
-            Some(_) => return Ok(()),
+            Some(_) => return Ok(false),
             None => {}
         }
         if s.origins_of_app(&app).count() >= crate::origins::MAX_ORIGINS_PER_APP {
@@ -2651,8 +2657,11 @@ async fn app_origin_add(
                 "this cluster holds as many origins as it takes",
             ));
         }
-        Ok(())
+        Ok(true)
     })?;
+    if new {
+        super::origins::proven(&node, &origin, &format!("org:{org}")).await?;
+    }
     // Before the passkey step-up: a node that could not apply it refuses it anyway.
     let consent = consent(
         &node,
