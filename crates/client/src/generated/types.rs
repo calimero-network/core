@@ -2797,7 +2797,8 @@ pub struct AccountView {
     #[serde(rename = "recoveryPending")]
     pub recovery_pending: Option<AccountRecoveryPending>,
     #[serde(rename = "pendingChanges")]
-    pub pending_changes: Vec<PendingChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_changes: Option<Vec<PendingChange>>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

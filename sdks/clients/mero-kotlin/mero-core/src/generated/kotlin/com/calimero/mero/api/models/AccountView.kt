@@ -82,7 +82,7 @@ data class AccountView (
     val recoveryPending: AccountRecoveryPending?,
 
     @SerialName(value = "pendingChanges")
-    val pendingChanges: kotlin.collections.List<PendingChange>
+    val pendingChanges: kotlin.collections.List<PendingChange>? = null
 
 ) {
 

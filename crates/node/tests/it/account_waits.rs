@@ -144,7 +144,10 @@ async fn removing_a_passkey_waits_a_day_and_another_passkey_cancels_it() {
         .unwrap();
     let me = laptop.auth().me().await.map(wire).unwrap();
     assert_eq!(me["passkeys"].as_array().unwrap().len(), 1, "{me}");
-    assert_eq!(me["pendingChanges"], json!([]), "{me}");
+    assert!(
+        me["pendingChanges"].as_array().is_none_or(Vec::is_empty),
+        "{me}"
+    );
 
     // Another passkey cancels a removal.
     let mut key_pk = SoftAuthenticator::new("localhost", ORIGIN);

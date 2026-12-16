@@ -578,7 +578,7 @@ organization's `recovery.rotation`) with the passkey (or owner) that started
 it, its `startedAt` and its `readyAt`; nothing of it applies before then: the
 passkey still signs in, the old code still starts a recovery, the old key
 still starts an organization's recovery. `/auth/me` shows the account's
-changes under way (`pendingChanges`) to every signed-in device, as it shows
+changes under way (`pendingChanges`, left out when none) to every signed-in device, as it shows
 `recoveryPending`; an organization's record shows its `rotation`. One change
 per passkey and one per code (or key) at a time: another is `409
 CHANGE_PENDING`, and removals under way never leave the account without a

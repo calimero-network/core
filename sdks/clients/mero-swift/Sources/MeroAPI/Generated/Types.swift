@@ -9837,7 +9837,7 @@ public enum Components {
             /// - Remark: Generated from `#/components/schemas/AccountView/recoveryPending`.
             public var recoveryPending: Components.Schemas.AccountRecoveryPending?
             /// - Remark: Generated from `#/components/schemas/AccountView/pendingChanges`.
-            public var pendingChanges: [Components.Schemas.PendingChange]
+            public var pendingChanges: [Components.Schemas.PendingChange]?
             /// Creates a new `AccountView`.
             ///
             /// - Parameters:
@@ -9863,7 +9863,7 @@ public enum Components {
                 origin: Swift.String? = nil,
                 recoveryCode: Swift.Bool,
                 recoveryPending: Components.Schemas.AccountRecoveryPending? = nil,
-                pendingChanges: [Components.Schemas.PendingChange]
+                pendingChanges: [Components.Schemas.PendingChange]? = nil
             ) {
                 self.accountId = accountId
                 self.name = name

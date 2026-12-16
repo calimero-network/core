@@ -2838,6 +2838,8 @@ pub(super) struct AccountView {
     origin: Option<String>,
     recovery_code: bool,
     recovery_pending: Option<crate::types::AccountRecoveryPending>,
+    /// Left out when none, so an account with none answers as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pending_changes: Vec<crate::types::PendingChangeView>,
 }
 

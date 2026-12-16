@@ -9,6 +9,7 @@ from ..types import UNSET, Unset
 from ..models.account_view_via import AccountViewVia
 from typing import cast
 from typing import cast, Union
+from typing import Union
 
 if TYPE_CHECKING:
     from ..models.account_passkey import AccountPasskey
@@ -35,7 +36,7 @@ class AccountView:
         origin (Union[None, str]):
         recovery_code (bool):
         recovery_pending (Union['AccountRecoveryPending', None]):
-        pending_changes (list['PendingChange']):
+        pending_changes (Union[Unset, list['PendingChange']]):
     """
 
     account_id: str
@@ -48,7 +49,7 @@ class AccountView:
     origin: Union[None, str]
     recovery_code: bool
     recovery_pending: Union["AccountRecoveryPending", None]
-    pending_changes: list["PendingChange"]
+    pending_changes: Union[Unset, list["PendingChange"]] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -90,10 +91,12 @@ class AccountView:
         else:
             recovery_pending = self.recovery_pending
 
-        pending_changes = []
-        for pending_changes_item_data in self.pending_changes:
-            pending_changes_item = pending_changes_item_data.to_dict()
-            pending_changes.append(pending_changes_item)
+        pending_changes: Union[Unset, list[dict[str, Any]]] = UNSET
+        if not isinstance(self.pending_changes, Unset):
+            pending_changes = []
+            for pending_changes_item_data in self.pending_changes:
+                pending_changes_item = pending_changes_item_data.to_dict()
+                pending_changes.append(pending_changes_item)
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -109,9 +112,10 @@ class AccountView:
                 "origin": origin,
                 "recoveryCode": recovery_code,
                 "recoveryPending": recovery_pending,
-                "pendingChanges": pending_changes,
             }
         )
+        if pending_changes is not UNSET:
+            field_dict["pendingChanges"] = pending_changes
 
         return field_dict
 
@@ -184,8 +188,8 @@ class AccountView:
         recovery_pending = _parse_recovery_pending(d.pop("recoveryPending"))
 
         pending_changes = []
-        _pending_changes = d.pop("pendingChanges")
-        for pending_changes_item_data in _pending_changes:
+        _pending_changes = d.pop("pendingChanges", UNSET)
+        for pending_changes_item_data in _pending_changes or []:
             pending_changes_item = PendingChange.from_dict(pending_changes_item_data)
 
             pending_changes.append(pending_changes_item)

@@ -39265,8 +39265,7 @@
           "app",
           "origin",
           "recoveryCode",
-          "recoveryPending",
-          "pendingChanges"
+          "recoveryPending"
         ],
         "description": "`GET /auth/me`: the caller's account, its passkeys and organizations, how the caller came and its recovery state."
       },

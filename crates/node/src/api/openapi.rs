@@ -1430,7 +1430,7 @@ fn components() -> Vec<Component> {
         component(
             "AccountView",
             "`GET /auth/me`: the caller's account, its passkeys and organizations, how the caller came and its recovery state.",
-            "{ accountId: string, name: string, passkeys: #AccountPasskey[], orgs: #AccountOrg[], via: \"session\" | \"apiKey\", passkeyId: string | null, app: string | null, origin: string | null, recoveryCode: bool, recoveryPending: #AccountRecoveryPending | null, pendingChanges: #PendingChange[] }",
+            "{ accountId: string, name: string, passkeys: #AccountPasskey[], orgs: #AccountOrg[], via: \"session\" | \"apiKey\", passkeyId: string | null, app: string | null, origin: string | null, recoveryCode: bool, recoveryPending: #AccountRecoveryPending | null, pendingChanges?: #PendingChange[] }",
         )
         .of::<super::auth::AccountView>(),
         component(

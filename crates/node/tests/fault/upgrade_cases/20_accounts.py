@@ -233,7 +233,7 @@ class ChangesThatWait(DeepCase):
     def check(self, w, s):
         wes = person(w, "wes")
         me = wes.get("auth/me")
-        eq(sorted(c["kind"] for c in me["pendingChanges"]), sorted(s["kinds"]), "the changes under way")
+        eq(sorted(c["kind"] for c in me.get("pendingChanges", [])), sorted(s["kinds"]), "the changes under way")
         check(any(p["id"] == s["first"] for p in me["passkeys"]), "the first passkey stays until the removal finishes")
         eq(me["recoveryCode"], True, "recoveryCode")
         kinds = {a["kind"] for a in items(wes.get("auth/alerts"), "alerts")}
