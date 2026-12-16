@@ -51,6 +51,7 @@ use zeroize::Zeroizing;
 
 use crate::cookie::{is_well_formed, HANDSHAKE_COOKIE_HEADER};
 use crate::identity::{unix_secs, PeerProofKey, StaticKey, IDENTIFIED_VERSION, PEER_PROOF_HEADER};
+use crate::server::RENEW_PATH;
 
 /// How many times a handshake refused `busy` is tried again before the
 /// refusal is returned, and the longest pause between tries.
@@ -356,7 +357,43 @@ impl SealedTransport {
                 return Ok(Arc::clone(session));
             }
         }
-        self.open_session(&mut state).await
+        self.renew_or_open(&mut state).await
+    }
+
+    /// A session about to lapse renews itself inside itself, once, on the
+    /// node's separate renewal budget; a node that refuses or does not know
+    /// the route, or a session already over, gets the usual handshake.
+    async fn renew_or_open(&self, state: &mut State) -> Result<Arc<Session>> {
+        let old = state.session.clone();
+        let key = state.transport_key;
+        if let (Some(old), Some(key), None) = (old, key, &self.identity) {
+            if Instant::now() < old.expires {
+                if let Ok(session) = self.renew_in(&old, &key).await {
+                    let session = Arc::new(session);
+                    state.session = Some(Arc::clone(&session));
+                    return Ok(session);
+                }
+            }
+        }
+        self.open_session(state).await
+    }
+
+    /// A new session from a fresh NK handshake sent as a sealed request in
+    /// `old`; nothing of `old`'s keys goes into it.
+    async fn renew_in(&self, old: &Arc<Session>, transport_key: &[u8; 32]) -> Result<Session> {
+        let sent = Instant::now();
+        let (mut noise, body) = self.start_handshake(transport_key)?;
+        let head = RequestHead {
+            method: "POST".to_owned(),
+            path: RENEW_PATH.to_owned(),
+            headers: Vec::new(),
+        };
+        let response = self.send_in(old, &head, &body).await.1?;
+        if response.status() != 200 {
+            bail!("the node did not renew the session in place");
+        }
+        let reply = read_body_capped(response, MAX_HANDSHAKE_REPLY).await?;
+        finish(&mut noise, VERSION, &reply, sent)
     }
 
     /// Replace `stale` with a new session, unless another request already has:
@@ -434,10 +471,30 @@ impl SealedTransport {
     /// One handshake: identified with this node's key (Noise IK) on a
     /// channel to a peer, else anonymous (NK).
     async fn handshake_once(&self, transport_key: &[u8; 32]) -> Result<Session> {
-        let start = |err| eyre!("failed to start the handshake: {err}");
         // The node starts the session's lifetime after this: counting from
         // here never puts its end later than the node's.
         let sent = Instant::now();
+        let (mut noise, body) = self.start_handshake(transport_key)?;
+        let version = body[0];
+        let mut response = self.send_handshake(&body, None).await?;
+        // A node under load asks for its cookie before it does the work: send
+        // the same handshake again with it, once.
+        if let Some(cookie) = handshake_cookie(&response) {
+            response = self.send_handshake(&body, Some(&cookie)).await?;
+        }
+        if !is_sealed(&response) {
+            return Err(refusal(response).await);
+        }
+        let reply = read_body_capped(response, MAX_HANDSHAKE_REPLY)
+            .await
+            .wrap_err("the handshake reply is malformed")?;
+        finish(&mut noise, version, &reply, sent)
+    }
+
+    /// Noise message 1 and the handshake request body around it: identified
+    /// with this node's key (IK) on a channel to a peer, else anonymous (NK).
+    fn start_handshake(&self, transport_key: &[u8; 32]) -> Result<(snow::HandshakeState, Vec<u8>)> {
+        let start = |err| eyre!("failed to start the handshake: {err}");
         let (mut noise, version, message_len) = match &self.identity {
             Some((key, _)) => (
                 noise_builder(NOISE_PARAMS_IDENTIFIED)?
@@ -460,20 +517,7 @@ impl SealedTransport {
         let mut message_1 = vec![0u8; message_len];
         let len = noise.write_message(&[], &mut message_1).map_err(start)?;
         let body = [&[version][..], transport_key, &message_1[..len]].concat();
-
-        let mut response = self.send_handshake(&body, None).await?;
-        // A node under load asks for its cookie before it does the work: send
-        // the same handshake again with it, once.
-        if let Some(cookie) = handshake_cookie(&response) {
-            response = self.send_handshake(&body, Some(&cookie)).await?;
-        }
-        if !is_sealed(&response) {
-            return Err(refusal(response).await);
-        }
-        let reply = read_body_capped(response, MAX_HANDSHAKE_REPLY)
-            .await
-            .wrap_err("the handshake reply is malformed")?;
-        finish(&mut noise, version, &reply, sent)
+        Ok((noise, body))
     }
 
     async fn send_handshake(&self, body: &[u8], cookie: Option<&str>) -> Result<reqwest::Response> {
@@ -842,6 +886,29 @@ async fn refusal(response: reqwest::Response) -> eyre::Report {
 fn refusal_code(err: &eyre::Report) -> Option<&str> {
     err.downcast_ref::<SealedRefusal>()
         .and_then(|refusal| refusal.code.as_deref())
+}
+
+#[cfg(test)]
+impl SealedTransport {
+    /// One envelope for each `(method, path, body)`, sealed in the current
+    /// session (opened if there is none) without renewing it.
+    pub(crate) async fn envelopes_for_test(
+        &self,
+        requests: &[(&str, &str, &[u8])],
+    ) -> Vec<Vec<u8>> {
+        let session = self.current_session().await.unwrap();
+        requests
+            .iter()
+            .map(|(method, path, body)| {
+                let head = RequestHead {
+                    method: (*method).to_owned(),
+                    path: (*path).to_owned(),
+                    headers: Vec::new(),
+                };
+                session.seal(&head, body).unwrap().2
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]

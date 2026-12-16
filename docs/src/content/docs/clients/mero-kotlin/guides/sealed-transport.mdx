@@ -68,7 +68,8 @@ Both paths are served by nodes from core 1.0.0-rc.25 on. An older node answers t
 refusal (`404`, say), which is reported as a `SealedTransportException`; no other path is tried.
 
 Responses stream frame by frame, so server-sent events are sealed too. A restarted node
-(`stale_transport_key`) is attested again; a dropped session (`unknown_session`) is reopened and
+(`stale_transport_key`) is attested again; a session about to lapse first renews from inside
+itself (a sealed `/sealed/renew` request, falling back to a handshake if refused); a dropped session (`unknown_session`) is reopened and
 the request resent once, marked `x-calimero-sealed-resend-of`, so the node runs it only if the
 original cannot have run (that refusal comes in the clear and could be forged); a request whose
 session may have lapsed is not resent ([The sealed channel](/protocol/networking/#the-sealed-channel)).

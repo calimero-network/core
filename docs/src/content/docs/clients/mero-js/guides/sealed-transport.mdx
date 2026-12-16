@@ -143,6 +143,11 @@ again, on its own.
 A node under load answers a handshake `503 busy` with a cookie in the `x-calimero-handshake-cookie` header.
 The client sends the same handshake again once with that header, before the usual busy retry.
 
+**A session renews inside itself.** A minute before it lapses, the client sends a fresh
+handshake as a sealed `/sealed/renew` request in the current session, on the node's own renewal
+budget; a refusal, or a node that predates it, falls back to `/sealed/handshake`
+([The sealed channel](/protocol/networking/#the-sealed-channel)).
+
 **A resend runs at most once.** When the node answers `unknown_session` (it
 forgot the session), the client sends the request once more in a new session,
 marked with the inner header `x-calimero-sealed-resend-of` naming the original.

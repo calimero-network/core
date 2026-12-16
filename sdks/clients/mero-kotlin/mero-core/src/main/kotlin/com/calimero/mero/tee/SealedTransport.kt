@@ -67,6 +67,9 @@ import java.util.concurrent.atomic.AtomicLong
 /** Where a session is opened, relative to the node's base URL (nodes from 1.0.0-rc.25 on). */
 const val HANDSHAKE_PATH: String = "/sealed/handshake"
 
+/** Where a session is renewed from inside itself: a sealed request carrying a handshake body. */
+internal const val RENEW_PATH: String = "/sealed/renew"
+
 /** Where sealed requests are posted, relative to the node's base URL (nodes from 1.0.0-rc.25 on). */
 const val SEALED_PATH: String = "/sealed"
 
@@ -293,8 +296,9 @@ class SealedTransport private constructor(
     private fun currentSession(carrier: OkHttpClient): Session =
         synchronized(lock) {
             val existing = session
-            if (existing != null && System.currentTimeMillis() < existing.renewAt) return existing
-            openSession(carrier).also { session = it }
+            val now = System.currentTimeMillis()
+            if (existing != null && now < existing.renewAt) return existing
+            openSession(carrier, existing?.takeIf { now < it.expiresAt }).also { session = it }
         }
 
     /** Replace the session only if it is still the one found stale, so concurrent requests open one between them. */
@@ -308,14 +312,39 @@ class SealedTransport private constructor(
             openSession(carrier).also { session = it }
         }
 
-    private fun openSession(carrier: OkHttpClient): Session =
-        try {
+    /** Renew from inside [via], a session still alive, when there is one; a handshake opens one if that fails. */
+    private fun openSession(
+        carrier: OkHttpClient,
+        via: Session? = null,
+    ): Session {
+        via?.let { runCatching { renewIn(carrier, it) }.getOrNull() }?.let { return it }
+        return try {
             handshake(carrier, key())
         } catch (e: StaleTransportKeyException) {
             if (attest == null) throw e
             transportKey = null
             handshake(carrier, key())
         }
+    }
+
+    /** A fresh handshake carried as a sealed request in [open]; the new keys come only from it. */
+    @Suppress("ThrowsCount")
+    private fun renewIn(
+        carrier: OkHttpClient,
+        open: Session,
+    ): Session {
+        val transportKey = key()
+        val noise = NoiseInitiator.initiate(transportKey, PROLOGUE)
+        val sentAt = System.currentTimeMillis()
+        val body = concat(byteArrayOf(VERSION.toByte()), transportKey, noise.message1)
+        val sealed = sealRequest(open, head("POST", RENEW_PATH, emptyList()), body)
+        send(carrier, open, sealed, Request.Builder().url("$nodeUrl$RENEW_PATH").build()).use { response ->
+            if (response.code != 200) throw SealedTransportException("The renewal was refused", status = response.code)
+            val source = response.body?.source() ?: throw SealedTransportException("The renewal reply has no body")
+            if (source.request(MAX_HANDSHAKE_REPLY + 1)) throw SealedTransportException("The handshake reply is malformed: it is too long")
+            return sessionFrom(noise, source.readByteArray(), sentAt = sentAt)
+        }
+    }
 
     @Suppress("ThrowsCount")
     private fun key(): ByteArray {
