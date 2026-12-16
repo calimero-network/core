@@ -83,7 +83,7 @@ ciborium = "0.2.2"
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 clap = "4.4.18"
 curve25519-dalek = "5"
-dcap-qvl = "0.5"
+dcap-qvl = "0.7"
 dirs = "7.0.0"
 ed25519-dalek = "3"
 eyre = "0.6.12"
