@@ -501,7 +501,7 @@ public protocol APIProtocol: Sendable {
     func appUpdate(_ input: Operations.AppUpdate.Input) async throws -> Operations.AppUpdate.Output
     /// Upgrade an app instance
     ///
-    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up.
+    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -1532,6 +1532,24 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `DELETE /packages/{package}`.
     /// - Remark: Generated from `#/paths//packages/{package}/delete(package_uninstall)`.
     func packageUninstall(_ input: Operations.PackageUninstall.Input) async throws -> Operations.PackageUninstall.Output
+    /// Who signs a package and what its next handover signs
+    ///
+    /// For anyone who sees the package: the cluster's name, the package's current signing key (`did:key`) and the handover generation. The current key signs `calimero-package-handover/v1`, the cluster, the package, the current key, the new key and the generation, each on its own line.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `GET /packages/{package}/handover`.
+    /// - Remark: Generated from `#/paths//packages/{package}/handover/get(package_handover_state)`.
+    func packageHandoverState(_ input: Operations.PackageHandoverState.Input) async throws -> Operations.PackageHandoverState.Output
+    /// Hand a package to a new signing key
+    ///
+    /// The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`: it holds the key it takes), carried by anyone who may install packages, or by an `APPROVE_RELEASES` holder of the organization that governs the package when one does (refused otherwise, like binding a key). Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances keep taking its updates (crossing from the old key's releases to the new key's is red and needs the owner). Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or the development key. The old key's organization keeps governing the package until it binds the new key, and no other organization may, whatever the old key is bound to later; refused `409` for a key bound to an organization other than the one governing the package (an ungoverned package included) and for a package the operator manages. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `POST /packages/{package}/handover`.
+    /// - Remark: Generated from `#/paths//packages/{package}/handover/post(package_handover)`.
+    func packageHandover(_ input: Operations.PackageHandover.Input) async throws -> Operations.PackageHandover.Output
     /// Uninstall one version
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
@@ -2622,7 +2640,7 @@ extension APIProtocol {
     }
     /// Upgrade an app instance
     ///
-    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up.
+    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -4703,6 +4721,42 @@ extension APIProtocol {
             headers: headers
         ))
     }
+    /// Who signs a package and what its next handover signs
+    ///
+    /// For anyone who sees the package: the cluster's name, the package's current signing key (`did:key`) and the handover generation. The current key signs `calimero-package-handover/v1`, the cluster, the package, the current key, the new key and the generation, each on its own line.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `GET /packages/{package}/handover`.
+    /// - Remark: Generated from `#/paths//packages/{package}/handover/get(package_handover_state)`.
+    public func packageHandoverState(
+        path: Operations.PackageHandoverState.Input.Path,
+        headers: Operations.PackageHandoverState.Input.Headers = .init()
+    ) async throws -> Operations.PackageHandoverState.Output {
+        try await packageHandoverState(Operations.PackageHandoverState.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Hand a package to a new signing key
+    ///
+    /// The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`: it holds the key it takes), carried by anyone who may install packages, or by an `APPROVE_RELEASES` holder of the organization that governs the package when one does (refused otherwise, like binding a key). Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances keep taking its updates (crossing from the old key's releases to the new key's is red and needs the owner). Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or the development key. The old key's organization keeps governing the package until it binds the new key, and no other organization may, whatever the old key is bound to later; refused `409` for a key bound to an organization other than the one governing the package (an ungoverned package included) and for a package the operator manages. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `POST /packages/{package}/handover`.
+    /// - Remark: Generated from `#/paths//packages/{package}/handover/post(package_handover)`.
+    public func packageHandover(
+        path: Operations.PackageHandover.Input.Path,
+        headers: Operations.PackageHandover.Input.Headers = .init(),
+        body: Operations.PackageHandover.Input.Body
+    ) async throws -> Operations.PackageHandover.Output {
+        try await packageHandover(Operations.PackageHandover.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
     /// Uninstall one version
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
@@ -5601,6 +5655,79 @@ public enum Components {
                     "publicKey",
                     "signature",
                     "confirm"
+                ])
+            }
+        }
+        /// The request body of `POST /packages/{package}/handover`.
+        ///
+        /// - Remark: Generated from `#/components/schemas/HandoverBody`.
+        public struct HandoverBody: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/HandoverBody/to`.
+            public var to: Swift.String
+            /// - Remark: Generated from `#/components/schemas/HandoverBody/publicKey`.
+            public var publicKey: Swift.String
+            /// - Remark: Generated from `#/components/schemas/HandoverBody/signature`.
+            public var signature: Swift.String
+            /// - Remark: Generated from `#/components/schemas/HandoverBody/toPublicKey`.
+            public var toPublicKey: Swift.String
+            /// - Remark: Generated from `#/components/schemas/HandoverBody/toSignature`.
+            public var toSignature: Swift.String
+            /// Creates a new `HandoverBody`.
+            ///
+            /// - Parameters:
+            ///   - to:
+            ///   - publicKey:
+            ///   - signature:
+            ///   - toPublicKey:
+            ///   - toSignature:
+            public init(
+                to: Swift.String,
+                publicKey: Swift.String,
+                signature: Swift.String,
+                toPublicKey: Swift.String,
+                toSignature: Swift.String
+            ) {
+                self.to = to
+                self.publicKey = publicKey
+                self.signature = signature
+                self.toPublicKey = toPublicKey
+                self.toSignature = toSignature
+            }
+            public enum CodingKeys: String, CodingKey {
+                case to
+                case publicKey
+                case signature
+                case toPublicKey
+                case toSignature
+            }
+            public init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.to = try container.decode(
+                    Swift.String.self,
+                    forKey: .to
+                )
+                self.publicKey = try container.decode(
+                    Swift.String.self,
+                    forKey: .publicKey
+                )
+                self.signature = try container.decode(
+                    Swift.String.self,
+                    forKey: .signature
+                )
+                self.toPublicKey = try container.decode(
+                    Swift.String.self,
+                    forKey: .toPublicKey
+                )
+                self.toSignature = try container.decode(
+                    Swift.String.self,
+                    forKey: .toSignature
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "to",
+                    "publicKey",
+                    "signature",
+                    "toPublicKey",
+                    "toSignature"
                 ])
             }
         }
@@ -9210,6 +9337,43 @@ public enum Components {
             public enum CodingKeys: String, CodingKey {
                 case items
                 case next
+            }
+        }
+        /// Who signs a package now and the generation the next handover signs.
+        ///
+        /// - Remark: Generated from `#/components/schemas/PackageHandover`.
+        public struct PackageHandover: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PackageHandover/package`.
+            public var package: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PackageHandover/cluster`.
+            public var cluster: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PackageHandover/signerId`.
+            public var signerId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PackageHandover/generation`.
+            public var generation: Swift.Int64
+            /// Creates a new `PackageHandover`.
+            ///
+            /// - Parameters:
+            ///   - package:
+            ///   - cluster:
+            ///   - signerId:
+            ///   - generation:
+            public init(
+                package: Swift.String,
+                cluster: Swift.String,
+                signerId: Swift.String,
+                generation: Swift.Int64
+            ) {
+                self.package = package
+                self.cluster = cluster
+                self.signerId = signerId
+                self.generation = generation
+            }
+            public enum CodingKeys: String, CodingKey {
+                case package
+                case cluster
+                case signerId
+                case generation
             }
         }
         /// Which organization publishes the packages a signing key signs.
@@ -13140,7 +13304,7 @@ public enum Components {
                 case destinations
             }
         }
-        /// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on.
+        /// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `movesLineage`: a pinned part moves to a release of another package (`toPackage`, signed by `toSigner`) from `fromPackage` (signed by `fromSigner`), so its pin follows the new package from then on. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on.
         ///
         /// - Remark: Generated from `#/components/schemas/UpdateReason`.
         @frozen public enum UpdateReason: Codable, Hashable, Sendable {
@@ -13464,22 +13628,75 @@ public enum Components {
             public struct Case9Payload: Codable, Hashable, Sendable {
                 /// - Remark: Generated from `#/components/schemas/UpdateReason/case9/code`.
                 @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
-                    case bytesEgress = "bytesEgress"
+                    case movesLineage = "movesLineage"
                 }
                 /// - Remark: Generated from `#/components/schemas/UpdateReason/case9/code`.
                 public var code: Components.Schemas.UpdateReason.Case9Payload.CodePayload
                 /// - Remark: Generated from `#/components/schemas/UpdateReason/case9/member`.
                 public var member: Swift.String?
-                /// - Remark: Generated from `#/components/schemas/UpdateReason/case9/package`.
-                public var package: Swift.String
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case9/fromPackage`.
+                public var fromPackage: Swift.String
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case9/fromSigner`.
+                public var fromSigner: Swift.String
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case9/toPackage`.
+                public var toPackage: Swift.String
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case9/toSigner`.
+                public var toSigner: Swift.String
                 /// Creates a new `Case9Payload`.
+                ///
+                /// - Parameters:
+                ///   - code:
+                ///   - member:
+                ///   - fromPackage:
+                ///   - fromSigner:
+                ///   - toPackage:
+                ///   - toSigner:
+                public init(
+                    code: Components.Schemas.UpdateReason.Case9Payload.CodePayload,
+                    member: Swift.String? = nil,
+                    fromPackage: Swift.String,
+                    fromSigner: Swift.String,
+                    toPackage: Swift.String,
+                    toSigner: Swift.String
+                ) {
+                    self.code = code
+                    self.member = member
+                    self.fromPackage = fromPackage
+                    self.fromSigner = fromSigner
+                    self.toPackage = toPackage
+                    self.toSigner = toSigner
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case code
+                    case member
+                    case fromPackage
+                    case fromSigner
+                    case toPackage
+                    case toSigner
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/UpdateReason/case9`.
+            case case9(Components.Schemas.UpdateReason.Case9Payload)
+            /// - Remark: Generated from `#/components/schemas/UpdateReason/case10`.
+            public struct Case10Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case10/code`.
+                @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case bytesEgress = "bytesEgress"
+                }
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case10/code`.
+                public var code: Components.Schemas.UpdateReason.Case10Payload.CodePayload
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case10/member`.
+                public var member: Swift.String?
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case10/package`.
+                public var package: Swift.String
+                /// Creates a new `Case10Payload`.
                 ///
                 /// - Parameters:
                 ///   - code:
                 ///   - member:
                 ///   - package:
                 public init(
-                    code: Components.Schemas.UpdateReason.Case9Payload.CodePayload,
+                    code: Components.Schemas.UpdateReason.Case10Payload.CodePayload,
                     member: Swift.String? = nil,
                     package: Swift.String
                 ) {
@@ -13493,23 +13710,23 @@ public enum Components {
                     case package
                 }
             }
-            /// - Remark: Generated from `#/components/schemas/UpdateReason/case9`.
-            case case9(Components.Schemas.UpdateReason.Case9Payload)
             /// - Remark: Generated from `#/components/schemas/UpdateReason/case10`.
-            public struct Case10Payload: Codable, Hashable, Sendable {
-                /// - Remark: Generated from `#/components/schemas/UpdateReason/case10/code`.
+            case case10(Components.Schemas.UpdateReason.Case10Payload)
+            /// - Remark: Generated from `#/components/schemas/UpdateReason/case11`.
+            public struct Case11Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case11/code`.
                 @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
                     case unclassified = "unclassified"
                 }
-                /// - Remark: Generated from `#/components/schemas/UpdateReason/case10/code`.
-                public var code: Components.Schemas.UpdateReason.Case10Payload.CodePayload
-                /// - Remark: Generated from `#/components/schemas/UpdateReason/case10/member`.
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case11/code`.
+                public var code: Components.Schemas.UpdateReason.Case11Payload.CodePayload
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case11/member`.
                 public var member: Swift.String?
-                /// - Remark: Generated from `#/components/schemas/UpdateReason/case10/package`.
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case11/package`.
                 public var package: Swift.String
-                /// - Remark: Generated from `#/components/schemas/UpdateReason/case10/version`.
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case11/version`.
                 public var version: Swift.String
-                /// Creates a new `Case10Payload`.
+                /// Creates a new `Case11Payload`.
                 ///
                 /// - Parameters:
                 ///   - code:
@@ -13517,7 +13734,7 @@ public enum Components {
                 ///   - package:
                 ///   - version:
                 public init(
-                    code: Components.Schemas.UpdateReason.Case10Payload.CodePayload,
+                    code: Components.Schemas.UpdateReason.Case11Payload.CodePayload,
                     member: Swift.String? = nil,
                     package: Swift.String,
                     version: Swift.String
@@ -13534,8 +13751,8 @@ public enum Components {
                     case version
                 }
             }
-            /// - Remark: Generated from `#/components/schemas/UpdateReason/case10`.
-            case case10(Components.Schemas.UpdateReason.Case10Payload)
+            /// - Remark: Generated from `#/components/schemas/UpdateReason/case11`.
+            case case11(Components.Schemas.UpdateReason.Case11Payload)
             public init(from decoder: any Decoder) throws {
                 var errors: [any Error] = []
                 do {
@@ -13598,6 +13815,12 @@ public enum Components {
                 } catch {
                     errors.append(error)
                 }
+                do {
+                    self = .case11(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
                 throw Swift.DecodingError.failedToDecodeOneOfSchema(
                     type: Self.self,
                     codingPath: decoder.codingPath,
@@ -13625,6 +13848,8 @@ public enum Components {
                 case let .case9(value):
                     try value.encode(to: encoder)
                 case let .case10(value):
+                    try value.encode(to: encoder)
+                case let .case11(value):
                     try value.encode(to: encoder)
                 }
             }
@@ -28951,7 +29176,7 @@ public enum Operations {
     }
     /// Upgrade an app instance
     ///
-    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up.
+    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -29001,6 +29226,8 @@ public enum Operations {
                     public var confirm: Components.Schemas.Confirm?
                     /// - Remark: Generated from `#/paths/apps/{app}/upgrade/POST/requestBody/json/migrate`.
                     public var migrate: Swift.String?
+                    /// - Remark: Generated from `#/paths/apps/{app}/upgrade/POST/requestBody/json/moveLineage`.
+                    public var moveLineage: Swift.Bool?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
@@ -29010,13 +29237,15 @@ public enum Operations {
                     ///   - service:
                     ///   - confirm:
                     ///   - migrate:
+                    ///   - moveLineage:
                     public init(
                         bundle: Swift.String? = nil,
                         package: Swift.String? = nil,
                         version: Swift.String? = nil,
                         service: Swift.String? = nil,
                         confirm: Components.Schemas.Confirm? = nil,
-                        migrate: Swift.String? = nil
+                        migrate: Swift.String? = nil,
+                        moveLineage: Swift.Bool? = nil
                     ) {
                         self.bundle = bundle
                         self.package = package
@@ -29024,6 +29253,7 @@ public enum Operations {
                         self.service = service
                         self.confirm = confirm
                         self.migrate = migrate
+                        self.moveLineage = moveLineage
                     }
                     public enum CodingKeys: String, CodingKey {
                         case bundle
@@ -29032,6 +29262,7 @@ public enum Operations {
                         case service
                         case confirm
                         case migrate
+                        case moveLineage
                     }
                 }
                 /// - Remark: Generated from `#/paths/apps/{app}/upgrade/POST/requestBody/content/application\/json`.
@@ -29177,6 +29408,8 @@ public enum Operations {
             @frozen public enum Body: Sendable, Hashable {
                 /// - Remark: Generated from `#/paths/apps/{app}/upgrade-approvals/POST/requestBody/json`.
                 public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/upgrade-approvals/POST/requestBody/json/package`.
+                    public var package: Swift.String?
                     /// - Remark: Generated from `#/paths/apps/{app}/upgrade-approvals/POST/requestBody/json/version`.
                     public var version: Swift.String
                     /// - Remark: Generated from `#/paths/apps/{app}/upgrade-approvals/POST/requestBody/json/unit`.
@@ -29186,25 +29419,33 @@ public enum Operations {
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
+                    ///   - package:
                     ///   - version:
                     ///   - unit:
                     ///   - confirm:
                     public init(
+                        package: Swift.String? = nil,
                         version: Swift.String,
                         unit: Swift.Bool? = nil,
                         confirm: Components.Schemas.Confirm? = nil
                     ) {
+                        self.package = package
                         self.version = version
                         self.unit = unit
                         self.confirm = confirm
                     }
                     public enum CodingKeys: String, CodingKey {
+                        case package
                         case version
                         case unit
                         case confirm
                     }
                     public init(from decoder: any Decoder) throws {
                         let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.package = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .package
+                        )
                         self.version = try container.decode(
                             Swift.String.self,
                             forKey: .version
@@ -29218,6 +29459,7 @@ public enum Operations {
                             forKey: .confirm
                         )
                         try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "package",
                             "version",
                             "unit",
                             "confirm"
@@ -46742,6 +46984,279 @@ public enum Operations {
             /// - Throws: An error if `self` is not `.ok`.
             /// - SeeAlso: `.ok`.
             public var ok: Operations.PackageUninstall.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Who signs a package and what its next handover signs
+    ///
+    /// For anyone who sees the package: the cluster's name, the package's current signing key (`did:key`) and the handover generation. The current key signs `calimero-package-handover/v1`, the cluster, the package, the current key, the new key and the generation, each on its own line.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `GET /packages/{package}/handover`.
+    /// - Remark: Generated from `#/paths//packages/{package}/handover/get(package_handover_state)`.
+    public enum PackageHandoverState {
+        public static let id: Swift.String = "package_handover_state"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/packages/{package}/handover/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/packages/{package}/handover/GET/path/package`.
+                public var package: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - package:
+                public init(package: Swift.String) {
+                    self.package = package
+                }
+            }
+            public var path: Operations.PackageHandoverState.Input.Path
+            /// - Remark: Generated from `#/paths/packages/{package}/handover/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PackageHandoverState.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PackageHandoverState.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.PackageHandoverState.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.PackageHandoverState.Input.Path,
+                headers: Operations.PackageHandoverState.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/packages/{package}/handover/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/packages/{package}/handover/GET/responses/200/content/application\/json`.
+                    case json(Components.Schemas.PackageHandover)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.PackageHandover {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.PackageHandoverState.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.PackageHandoverState.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//packages/{package}/handover/get(package_handover_state)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.PackageHandoverState.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.PackageHandoverState.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Hand a package to a new signing key
+    ///
+    /// The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`: it holds the key it takes), carried by anyone who may install packages, or by an `APPROVE_RELEASES` holder of the organization that governs the package when one does (refused otherwise, like binding a key). Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances keep taking its updates (crossing from the old key's releases to the new key's is red and needs the owner). Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or the development key. The old key's organization keeps governing the package until it binds the new key, and no other organization may, whatever the old key is bound to later; refused `409` for a key bound to an organization other than the one governing the package (an ungoverned package included) and for a package the operator manages. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `POST /packages/{package}/handover`.
+    /// - Remark: Generated from `#/paths//packages/{package}/handover/post(package_handover)`.
+    public enum PackageHandover {
+        public static let id: Swift.String = "package_handover"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/packages/{package}/handover/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/packages/{package}/handover/POST/path/package`.
+                public var package: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - package:
+                public init(package: Swift.String) {
+                    self.package = package
+                }
+            }
+            public var path: Operations.PackageHandover.Input.Path
+            /// - Remark: Generated from `#/paths/packages/{package}/handover/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PackageHandover.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PackageHandover.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.PackageHandover.Input.Headers
+            /// - Remark: Generated from `#/paths/packages/{package}/handover/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/packages/{package}/handover/POST/requestBody/content/application\/json`.
+                case json(Components.Schemas.HandoverBody)
+            }
+            public var body: Operations.PackageHandover.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.PackageHandover.Input.Path,
+                headers: Operations.PackageHandover.Input.Headers = .init(),
+                body: Operations.PackageHandover.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/packages/{package}/handover/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/packages/{package}/handover/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.PackageHandover)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.PackageHandover {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.PackageHandover.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.PackageHandover.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//packages/{package}/handover/post(package_handover)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.PackageHandover.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.PackageHandover.Output.Ok {
                 get throws {
                     switch self {
                     case let .ok(response):

@@ -1803,8 +1803,9 @@ fn approving_releases_is_a_capability() {
 /// keeps its generation, so the signature that bound it stays spent.
 #[test]
 fn a_deleted_organization_takes_its_publisher_bindings_with_it() {
-    let (key, signer) = publisher_key(7);
-    let mut m = publishing(&signer, "owner");
+    // A key of no package: an organization publishing a package is not deleted.
+    let (key, signer) = publisher_key(9);
+    let mut m = publishing(&publisher_key(7).1, "owner");
     let _ok = m
         .run_unproven(bind(&key, &signer, ("pub", "pub"), 0, "pam"))
         .unwrap();
@@ -1829,13 +1830,6 @@ fn a_deleted_organization_takes_its_publisher_bindings_with_it() {
         })
         .unwrap();
     assert_eq!(m.state.publisher_of_signer(&signer), None);
-    let p1 = PackageRef {
-        package: "p".into(),
-        version: "1.0.0".into(),
-        service: None,
-        compute: false,
-    };
-    assert_eq!(m.state.publisher_of(Some(&p1)), None);
     assert_eq!(m.state.binding_generation(&signer), 1);
     assert!(m
         .run_unproven(bind(&key, &signer, ("pub", "pub"), 0, "dan"))

@@ -224,6 +224,8 @@ from .openapi.api.packages import origins_remove as _origins_remove
 from .openapi.api.packages import package_capabilities as _package_capabilities
 from .openapi.api.packages import package_frontend as _package_frontend
 from .openapi.api.packages import package_get as _package_get
+from .openapi.api.packages import package_handover as _package_handover
+from .openapi.api.packages import package_handover_state as _package_handover_state
 from .openapi.api.packages import package_install as _package_install
 from .openapi.api.packages import package_list as _package_list
 from .openapi.api.packages import package_recipes as _package_recipes
@@ -339,6 +341,7 @@ from .openapi.models import DeploymentSecretBody
 from .openapi.models import DeploymentTransferAcceptBody
 from .openapi.models import DeploymentTransferOfferBody
 from .openapi.models import ExportAppBody
+from .openapi.models import HandoverBody
 from .openapi.models import IntentsBody
 from .openapi.models import InviteBody
 from .openapi.models import LoginBeginBody
@@ -788,7 +791,7 @@ class Apps(Group):
         """
         return self._run(_APP_ACCESS, (app,), {}, {"grants": grants})
 
-    def approve_upgrade(self, *, app, version, unit=UNSET, confirm=None):
+    def approve_upgrade(self, *, app, package=UNSET, version, unit=UNSET, confirm=None):
         """Approve a red update first, for a second approver to apply (`POST /apps/{app}/upgrade-approvals`, `app_approve_upgrade`).
 
         Where the app's policy asks for a second approver (`409 ONE_APPROVAL` otherwise, and for a green update), a red update needs two distinct owners or admins of its organization: this logs the first approval, its own consent over `<app> / __approve_upgrade / { package, version, targets, class }` (the class the classifier gives now, over the unit with `unit`). Another owner or admin then applies it with `POST /apps/{app}/upgrade` (or `/upgrade-unit` for a unit's approval), which until then answers `409 SECOND_APPROVAL_REQUIRED`. One waits per app, for a week at most; a newer one replaces it, and another approver's of the same update is `409 APPROVAL_PENDING` (apply it instead).
@@ -797,6 +800,7 @@ class Apps(Group):
 
         Args:
             app: path
+            package: body `package`
             version: body `version`
             unit: body `unit`
             confirm: a passkey for the step-up, a ready `confirm`, or False
@@ -807,7 +811,7 @@ class Apps(Group):
             _APP_APPROVE_UPGRADE,
             (app,),
             {},
-            {"version": version, "unit": unit},
+            {"package": package, "version": version, "unit": unit},
             confirm=confirm,
         )
 
@@ -1869,11 +1873,12 @@ class Apps(Group):
         version=UNSET,
         service=UNSET,
         migrate=UNSET,
+        move_lineage=UNSET,
         confirm=None,
     ):
         """Upgrade an app instance (`POST /apps/{app}/upgrade`, `app_upgrade`).
 
-        To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up.
+        To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -1884,6 +1889,7 @@ class Apps(Group):
             version: body `version`
             service: body `service`
             migrate: body `migrate`
+            move_lineage: body `moveLineage`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: UpgradeApplied
@@ -1898,6 +1904,7 @@ class Apps(Group):
                 "version": version,
                 "service": service,
                 "migrate": migrate,
+                "moveLineage": move_lineage,
             },
             confirm=confirm,
         )
@@ -6062,6 +6069,18 @@ _PACKAGE_GET = Operation(
     body="none",
     answer="json",
 )
+_PACKAGE_HANDOVER = Operation(
+    _package_handover,
+    "package_handover",
+    body=HandoverBody,
+    answer="json",
+)
+_PACKAGE_HANDOVER_STATE = Operation(
+    _package_handover_state,
+    "package_handover_state",
+    body="none",
+    answer="json",
+)
 _PACKAGE_INSTALL = Operation(
     _package_install,
     "package_install",
@@ -6199,6 +6218,52 @@ class Packages(Group):
         return self._run(
             _PACKAGE_GET, (package,), {"cursor": cursor, "limit": limit}, None
         )
+
+    def handover(
+        self, *, package, to, public_key, signature, to_public_key, to_signature
+    ):
+        """Hand a package to a new signing key (`POST /packages/{package}/handover`, `package_handover`).
+
+        The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`: it holds the key it takes), carried by anyone who may install packages, or by an `APPROVE_RELEASES` holder of the organization that governs the package when one does (refused otherwise, like binding a key). Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances keep taking its updates (crossing from the old key's releases to the new key's is red and needs the owner). Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or the development key. The old key's organization keeps governing the package until it binds the new key, and no other organization may, whatever the old key is bound to later; refused `409` for a key bound to an organization other than the one governing the package (an ungoverned package included) and for a package the operator manages. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+
+        **Who:** signed in (a session or an API key).
+
+        Args:
+            package: path
+            to: body `to`
+            public_key: body `publicKey`
+            signature: body `signature`
+            to_public_key: body `toPublicKey`
+            to_signature: body `toSignature`
+
+        Returns: PackageHandover
+        """
+        return self._run(
+            _PACKAGE_HANDOVER,
+            (package,),
+            {},
+            {
+                "to": to,
+                "publicKey": public_key,
+                "signature": signature,
+                "toPublicKey": to_public_key,
+                "toSignature": to_signature,
+            },
+        )
+
+    def handover_state(self, *, package):
+        """Who signs a package and what its next handover signs (`GET /packages/{package}/handover`, `package_handover_state`).
+
+        For anyone who sees the package: the cluster's name, the package's current signing key (`did:key`) and the handover generation. The current key signs `calimero-package-handover/v1`, the cluster, the package, the current key, the new key and the generation, each on its own line.
+
+        **Who:** signed in (a session or an API key).
+
+        Args:
+            package: path
+
+        Returns: PackageHandover
+        """
+        return self._run(_PACKAGE_HANDOVER_STATE, (package,), {}, None)
 
     def install(self, *, package, version, org=UNSET):
         """Install a release from the registry (`POST /packages/install`, `package_install`).

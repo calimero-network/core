@@ -117,6 +117,12 @@ const UNFLOORED_IMPORT: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "an imported pinned app has neither a floor nor a release version that parses",
 );
+/// An import of a package governed by an organization this cluster does not hold, or whose key
+/// is bound here to another.
+const GOVERNING_ORG_NOT_HERE: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a package's governing organization is not on this cluster, or its key is bound to another",
+);
 /// An imported app's release that does not ship its bundle as this cluster holds the package.
 const RELEASE_NOT_SHIPPED_HERE: Rejection = Rejection::new(
     RejectionKind::Rejected,
@@ -795,6 +801,14 @@ fn import_holder(
     at: u64,
 ) -> Result<Value, Rejection> {
     check_importable(state, &holder, &slice, &public_key)?;
+    if slice
+        .packages
+        .values()
+        .any(PackageRecord::has_handover_state)
+        && !state.cluster_brings(super::cluster_version::Feature::PackageHandover)
+    {
+        return Err(super::packages::HANDOVER_NOT_ACTIVE);
+    }
     check_imported_apps(state, &slice, seed, &apps)?;
     // A passkey another account here holds would sign in as either.
     let incoming: Vec<&SliceAccount> = slice
@@ -822,6 +836,22 @@ fn import_holder(
             return Err(RELEASE_NOT_SHIPPED_HERE);
         }
     }
+    let slice_org = slice.org.as_ref().map(|o| o.org_id.as_str());
+    let governed_by_unknown_org = |p: &PackageRecord| {
+        p.governing_org.as_deref().is_some_and(|g| {
+            let here = state.orgs.records.contains_key(g) || Some(g) == slice_org;
+            let bound = state.publisher_of_signer(&p.signer_id);
+            !here || bound.is_some_and(|b| b != g)
+        })
+    };
+    if slice
+        .packages
+        .iter()
+        .filter(|(name, _)| !state.packages.records.contains_key(*name))
+        .any(|(_, p)| governed_by_unknown_org(p))
+    {
+        return Err(GOVERNING_ORG_NOT_HERE);
+    }
     // Checked: from here nothing is refused.
     for (hash, bundle) in &slice.bundles {
         if !state.packages.bundles.contains_key(hash) {
@@ -829,8 +859,13 @@ fn import_holder(
         }
     }
     add_imported_accounts(state, &incoming);
-    for (name, package) in slice.packages {
-        let _kept = state.packages.records.entry(name).or_insert(package);
+    for (name, mut package) in slice.packages {
+        if !state.packages.records.contains_key(&name) {
+            if let Some(retired) = state.packages.retired_handovers.remove(&name) {
+                package.handovers = package.generation().max(retired);
+            }
+            let _new = state.packages.records.insert(name, package);
+        }
     }
     if let Some(org) = slice.org {
         let org_id = org.org_id.clone();
@@ -929,7 +964,7 @@ fn imported_release_ships(state: &SystemState, slice: &HolderSlice, record: &App
             .get(&r.version)
             .is_some_and(|v| v.parts(&r.package).any(|(h, _)| h == hash))
     };
-    theirs.signer_id == held.signer_id
+    held.signed_by(&theirs.signer_id)
         && ships(&record.bundle)
         && record.compute_bundle.as_deref().is_none_or(ships)
 }
@@ -979,8 +1014,8 @@ fn imported_lineage(
         .get(&pin.package)
         .or(slice.packages.get(&pin.package));
     let theirs = slice.packages.get(&pin.package);
-    if !held.is_some_and(|p| p.signer_id == pin.signer_id)
-        || theirs.is_some_and(|p| p.signer_id != pin.signer_id)
+    if !held.is_some_and(|p| p.signed_by(&pin.signer_id))
+        || theirs.is_some_and(|p| !p.signed_by(&pin.signer_id))
     {
         return Err(OUTSIDE_LINEAGE);
     }
@@ -992,6 +1027,9 @@ fn imported_lineage(
             .ok_or(OUTSIDE_LINEAGE)?,
     };
     let mut pin = pin;
+    if let Some(p) = held {
+        pin.signer_id.clone_from(&p.signer_id);
+    }
     floor_at_least_runs(&mut pin, Some(&runs))?;
     Ok(Some(pin))
 }

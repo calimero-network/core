@@ -31,11 +31,13 @@ import com.calimero.mero.api.models.BundleStored
 import com.calimero.mero.api.models.CapabilityCard
 import com.calimero.mero.api.models.Error
 import com.calimero.mero.api.models.FrontendDigests
+import com.calimero.mero.api.models.HandoverBody
 import com.calimero.mero.api.models.OriginList
 import com.calimero.mero.api.models.OriginRemoved
 import com.calimero.mero.api.models.OriginsAddRequest
 import com.calimero.mero.api.models.OriginsRemoveRequest
 import com.calimero.mero.api.models.Package
+import com.calimero.mero.api.models.PackageHandover
 import com.calimero.mero.api.models.PackageInstallRequest
 import com.calimero.mero.api.models.PackageInstalled
 import com.calimero.mero.api.models.PackageList
@@ -639,6 +641,156 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
         return RequestConfig(
             method = RequestMethod.GET,
             path = "/packages/{package}".replace("{"+"package"+"}", encodeURIComponent(`package`.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /packages/{package}/handover
+     * Hand a package to a new signing key
+     * The current signing key&#39;s Ed25519 signature over the handover statement (&#x60;GET /packages/{package}/handover&#x60; has the generation) and the new key&#39;s (&#x60;toPublicKey&#x60;, &#x60;toSignature&#x60;: it holds the key it takes), carried by anyone who may install packages, or by an &#x60;APPROVE_RELEASES&#x60; holder of the organization that governs the package when one does (refused otherwise, like binding a key). Afterwards releases signed by &#x60;to&#x60; are accepted and the old key&#39;s are not, and the package&#39;s pinned instances keep taking its updates (crossing from the old key&#39;s releases to the new key&#39;s is red and needs the owner). Refused &#x60;403&#x60; unless the current key signed it, &#x60;409&#x60; when it names the current key, a key that is not a &#x60;did:key&#x60;, or the development key. The old key&#39;s organization keeps governing the package until it binds the new key, and no other organization may, whatever the old key is bound to later; refused &#x60;409&#x60; for a key bound to an organization other than the one governing the package (an ungoverned package included) and for a package the operator manages. A package takes any number of handovers. &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.2.  **Who:** signed in (a session or an API key).
+     * @param `package` 
+     * @param handoverBody 
+     * @return PackageHandover
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun packageHandover(`package`: kotlin.String, handoverBody: HandoverBody) : PackageHandover = withContext(Dispatchers.IO) {
+        val localVarResponse = packageHandoverWithHttpInfo(`package` = `package`, handoverBody = handoverBody)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as PackageHandover
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /packages/{package}/handover
+     * Hand a package to a new signing key
+     * The current signing key&#39;s Ed25519 signature over the handover statement (&#x60;GET /packages/{package}/handover&#x60; has the generation) and the new key&#39;s (&#x60;toPublicKey&#x60;, &#x60;toSignature&#x60;: it holds the key it takes), carried by anyone who may install packages, or by an &#x60;APPROVE_RELEASES&#x60; holder of the organization that governs the package when one does (refused otherwise, like binding a key). Afterwards releases signed by &#x60;to&#x60; are accepted and the old key&#39;s are not, and the package&#39;s pinned instances keep taking its updates (crossing from the old key&#39;s releases to the new key&#39;s is red and needs the owner). Refused &#x60;403&#x60; unless the current key signed it, &#x60;409&#x60; when it names the current key, a key that is not a &#x60;did:key&#x60;, or the development key. The old key&#39;s organization keeps governing the package until it binds the new key, and no other organization may, whatever the old key is bound to later; refused &#x60;409&#x60; for a key bound to an organization other than the one governing the package (an ungoverned package included) and for a package the operator manages. A package takes any number of handovers. &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.2.  **Who:** signed in (a session or an API key).
+     * @param `package` 
+     * @param handoverBody 
+     * @return ApiResponse<PackageHandover?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun packageHandoverWithHttpInfo(`package`: kotlin.String, handoverBody: HandoverBody) : ApiResponse<PackageHandover?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = packageHandoverRequestConfig(`package` = `package`, handoverBody = handoverBody)
+
+        return@withContext request<HandoverBody, PackageHandover>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation packageHandover
+     *
+     * @param `package` 
+     * @param handoverBody 
+     * @return RequestConfig
+     */
+    fun packageHandoverRequestConfig(`package`: kotlin.String, handoverBody: HandoverBody) : RequestConfig<HandoverBody> {
+        val localVariableBody = handoverBody
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/packages/{package}/handover".replace("{"+"package"+"}", encodeURIComponent(`package`.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /packages/{package}/handover
+     * Who signs a package and what its next handover signs
+     * For anyone who sees the package: the cluster&#39;s name, the package&#39;s current signing key (&#x60;did:key&#x60;) and the handover generation. The current key signs &#x60;calimero-package-handover/v1&#x60;, the cluster, the package, the current key, the new key and the generation, each on its own line.  **Who:** signed in (a session or an API key).
+     * @param `package` 
+     * @return PackageHandover
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun packageHandoverState(`package`: kotlin.String) : PackageHandover = withContext(Dispatchers.IO) {
+        val localVarResponse = packageHandoverStateWithHttpInfo(`package` = `package`)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as PackageHandover
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /packages/{package}/handover
+     * Who signs a package and what its next handover signs
+     * For anyone who sees the package: the cluster&#39;s name, the package&#39;s current signing key (&#x60;did:key&#x60;) and the handover generation. The current key signs &#x60;calimero-package-handover/v1&#x60;, the cluster, the package, the current key, the new key and the generation, each on its own line.  **Who:** signed in (a session or an API key).
+     * @param `package` 
+     * @return ApiResponse<PackageHandover?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun packageHandoverStateWithHttpInfo(`package`: kotlin.String) : ApiResponse<PackageHandover?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = packageHandoverStateRequestConfig(`package` = `package`)
+
+        return@withContext request<Unit, PackageHandover>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation packageHandoverState
+     *
+     * @param `package` 
+     * @return RequestConfig
+     */
+    fun packageHandoverStateRequestConfig(`package`: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/packages/{package}/handover".replace("{"+"package"+"}", encodeURIComponent(`package`.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,

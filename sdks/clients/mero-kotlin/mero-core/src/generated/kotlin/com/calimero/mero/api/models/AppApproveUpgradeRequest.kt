@@ -33,6 +33,7 @@ import kotlinx.serialization.Contextual
  * 
  *
  * @param version 
+ * @param `package` 
  * @param unit 
  * @param confirm 
  */
@@ -42,6 +43,9 @@ data class AppApproveUpgradeRequest (
 
     @SerialName(value = "version")
     val version: kotlin.String,
+
+    @SerialName(value = "package")
+    val `package`: kotlin.String? = null,
 
     @SerialName(value = "unit")
     val unit: kotlin.Boolean? = null,

@@ -455,3 +455,93 @@ async fn a_customer_accepts_its_deployments_offer_on_the_page() {
     .await;
     assert_eq!(moved["deployment"], json!(d), "{moved}");
 }
+
+/// After a handover to a key no organization has bound, the upgrade page still names the
+/// organization that governs the package, not `null`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_upgrade_after_a_handover_names_the_governing_organization() {
+    use ed25519_dalek::Signer as _;
+    let c = Cluster::start(3).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let org = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let old = ed25519_dalek::SigningKey::from_bytes(&[11; 32]);
+    let new = ed25519_dalek::SigningKey::from_bytes(&[12; 32]);
+    let did = |k: &ed25519_dalek::SigningKey| {
+        calimero_bundle::derive_signer_id_did_key(k.verifying_key().as_bytes())
+    };
+    let d = Declares::default();
+    let (v1, _) = release("1.0.0", &fixture("apps/fixture-notes-v1"), &old, &d);
+    let _ = alice.packages().upload(v1, None).await.unwrap();
+    let binding = crate::cluster::publisher_binding(&alice, &old, &org).await;
+    let _ok = alice
+        .transport()
+        .confirmed(
+            Request::new(Method::POST, format!("orgs/{org}/publishers")).json(binding),
+            &mut pk,
+        )
+        .await
+        .unwrap();
+    let app = alice
+        .apps()
+        .create(typed(
+            json!({ "name": "notes", "package": PACKAGE, "version": "1.0.0" }),
+        ))
+        .await
+        .map(wire)
+        .unwrap()["appId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let state = alice
+        .packages()
+        .handover_state(PACKAGE)
+        .await
+        .map(wire)
+        .unwrap();
+    let message = calimero_node::system::package_handover_message(
+        &c.name,
+        PACKAGE,
+        &did(&old),
+        &did(&new),
+        state["generation"].as_u64().unwrap(),
+    );
+    let b64 = |b: &[u8]| calimero_identity::b64url(b);
+    let _ok = alice
+        .packages()
+        .handover(
+            PACKAGE,
+            &did(&new),
+            &b64(&old.verifying_key().to_bytes()),
+            &b64(&old.sign(&message).to_bytes()),
+            &b64(&new.verifying_key().to_bytes()),
+            &b64(&new.sign(&message).to_bytes()),
+        )
+        .await
+        .unwrap();
+    let (v2, _) = release("2.0.0", &fixture("apps/fixture-notes-v2"), &new, &d);
+    let _ = alice.packages().upload(v2, None).await.unwrap();
+
+    let made = alice
+        .consent()
+        .page_create(typed(json!({
+            "kind": "upgrade",
+            "subject": { "app": app, "toVersion": "2.0.0" },
+            "returnTo": format!("{ORIGIN}/done"),
+        })))
+        .await
+        .map(wire)
+        .unwrap();
+    let model = Page::new(made["url"].as_str().unwrap()).model().await;
+    assert_eq!(model["publisher"]["keyChanged"], json!(true), "{model}");
+    assert_eq!(model["publisher"]["org"]["id"], json!(org), "{model}");
+    assert_eq!(model["publisher"]["org"]["name"], json!("Acme"), "{model}");
+}

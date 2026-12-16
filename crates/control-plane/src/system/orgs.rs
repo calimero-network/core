@@ -267,6 +267,11 @@ const OWNS_A_DEPLOYMENT: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "the organization owns a deployment; delete it first",
 );
+/// An organization's delete while it governs a package.
+const GOVERNS_A_PACKAGE: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "the organization publishes or governs a package; uninstall the package first",
+);
 /// An organization's metadata set by someone neither an admin nor holding
 /// `MANAGE_METADATA`.
 const MAY_NOT_SET_ORG_METADATA: Rejection = Rejection::new(
@@ -1317,6 +1322,19 @@ fn delete_org(
     let owner = Deployer::Org(org.to_owned());
     if state.deployments.records.values().any(|d| d.owner == owner) {
         return Err(OWNS_A_DEPLOYMENT);
+    }
+    let governs = |p: &PackageRecord| {
+        p.governing_org.as_deref() == Some(org)
+            || state
+                .packages
+                .publishers
+                .get(&p.signer_id)
+                .is_some_and(|b| b.org == org)
+    };
+    if state.cluster_brings(super::cluster_version::Feature::PackageHandover)
+        && state.packages.records.values().any(governs)
+    {
+        return Err(GOVERNS_A_PACKAGE);
     }
     // Counted against its owner while its tenant group is being dropped, as
     // it was counted while it lived.

@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
-use super::{compare_versions, SystemCmd, SystemState, MAX_RELEASE_VERSION_BYTES};
+use super::{compare_versions, PackageRecord, SystemCmd, SystemState, MAX_RELEASE_VERSION_BYTES};
 
 /// An entry shape a node on an earlier release cannot apply as this one does.
 /// A new command, or a new field with new meaning, adds one here with the
@@ -57,6 +57,12 @@ pub enum Feature {
     /// A page session's idempotency key (`page:`) takes the retention class of the key it wraps,
     /// for an entry the leader marked (`CallEntry::page_key`): an older node gives it its own.
     PageKeyRetention,
+    /// `HandOverPackage`: a package's signing key hands it to another, and its pinned instances
+    /// follow.
+    PackageHandover,
+    /// An `UpgradeApp` carrying `Reason::MovesLineage`: the owner moves a pinned instance to
+    /// another lineage.
+    LineageMove,
     /// A release's record keeps the methods it calls as the person (`ReleaseUse::methods`), and
     /// an outbox row whether its sender's release lists its method (`XcallOut::declared`): an
     /// older node drops both.
@@ -78,6 +84,8 @@ pub const FEATURES: &[Feature] = &[
     Feature::DeploymentGrants,
     Feature::CallEgressRows,
     Feature::PageKeyRetention,
+    Feature::PackageHandover,
+    Feature::LineageMove,
     Feature::DeclaredXcalls,
     Feature::DeploymentQuotaPayer,
 ];
@@ -100,6 +108,8 @@ impl Feature {
             Self::DeploymentGrants => "deploymentGrants",
             Self::CallEgressRows => "callEgressRows",
             Self::PageKeyRetention => "pageKeyRetention",
+            Self::PackageHandover => "packageHandover",
+            Self::LineageMove => "lineageMove",
             Self::DeclaredXcalls => "declaredXcalls",
             Self::DeploymentQuotaPayer => "deploymentQuotaPayer",
             #[cfg(test)]
@@ -119,8 +129,9 @@ impl Feature {
             | Self::DeploymentGrants => "1.0.0",
             // Above 1.0.0, which every build before them advertises (`supported`).
             Self::CallEgressRows | Self::PageKeyRetention => "1.0.1",
-            Self::DeclaredXcalls => "1.0.2",
             // Above 1.0.1, which rc.45 and rc.46 already advertise.
+            Self::PackageHandover | Self::LineageMove => "1.0.2",
+            Self::DeclaredXcalls => "1.0.2",
             Self::DeploymentQuotaPayer => "1.0.2",
             #[cfg(test)]
             Self::Later => "1.1.0",
@@ -347,6 +358,26 @@ impl SystemCmd {
             }
             Self::NoteOperatorSecretUse { .. } => vec![Feature::OperatorSecretLimits],
             Self::SetManagedPackage { .. } => vec![Feature::ManagedPackages],
+            Self::HandOverPackage { .. } => vec![Feature::PackageHandover],
+            Self::ImportHolder { slice, .. }
+                if slice
+                    .packages
+                    .values()
+                    .any(PackageRecord::has_handover_state) =>
+            {
+                vec![Feature::PackageHandover]
+            }
+            Self::UpgradeApp {
+                class: Some(class), ..
+            }
+            | Self::ApproveUpgrade { class, .. }
+                if class
+                    .reasons
+                    .iter()
+                    .any(|r| matches!(r, calimero_bundle::update::Reason::MovesLineage { .. })) =>
+            {
+                vec![Feature::LineageMove]
+            }
             Self::GrantOperatorSecret {
                 grantee: super::Grantee::Deployment(_),
                 ..
@@ -651,8 +682,8 @@ mod tests {
         assert_eq!(advertised(&json!({ "release": "x".repeat(65) })), None);
     }
 
-    /// A node of the last release candidate advertises 1.0.0 (`supported`): the features after it
-    /// are above that, so such a node holds them back, and a build that has them does not.
+    /// A build before them advertises 1.0.0 (`supported`): the features after it are above that,
+    /// so such a node holds them back, and a build that has them does not.
     #[test]
     fn the_features_after_the_last_release_candidate_need_more_than_it_advertises() {
         for f in [Feature::CallEgressRows, Feature::PageKeyRetention] {
@@ -667,6 +698,32 @@ mod tests {
             compare_versions(supported(), V1_0),
             std::cmp::Ordering::Greater
         );
+    }
+
+    /// What the newest shipped release (`git show <tag>:` this file) advertises, and the features
+    /// it lists: any other feature must need more, or a node of that release passes the gate and
+    /// stops on an entry it cannot decode.
+    #[test]
+    fn features_outside_the_shipped_list_need_more_than_it_advertises() {
+        const SHIPPED_ADVERTISES: &str = "1.0.1";
+        const SHIPPED: [&str; 7] = [
+            "clusterVersion",
+            "foundingUntilVoters",
+            "operatorSecretLimits",
+            "managedPackages",
+            "deploymentGrants",
+            "callEgressRows",
+            "pageKeyRetention",
+        ];
+        for &f in FEATURES.iter().filter(|f| !SHIPPED.contains(&f.name())) {
+            assert_eq!(
+                compare_versions(f.since(), SHIPPED_ADVERTISES),
+                std::cmp::Ordering::Greater,
+                "{f:?} needs {} and a shipped node advertises {SHIPPED_ADVERTISES}",
+                f.since()
+            );
+            assert!(check(Some(SHIPPED_ADVERTISES), &[f]).is_err(), "{f:?}");
+        }
     }
 
     /// This build supports every feature it knows and its own release.

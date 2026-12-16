@@ -27,6 +27,7 @@ class AppUpgradeBody:
         confirm (Union[Unset, Confirm]): A passkey assertion over the challenge a `412 CONFIRM_REQUIRED` named: the same
             request sent again with it approves exactly that request.
         migrate (Union[Unset, str]):
+        move_lineage (Union[Unset, bool]):
     """
 
     bundle: Union[Unset, str] = UNSET
@@ -35,6 +36,7 @@ class AppUpgradeBody:
     service: Union[Unset, str] = UNSET
     confirm: Union[Unset, "Confirm"] = UNSET
     migrate: Union[Unset, str] = UNSET
+    move_lineage: Union[Unset, bool] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -54,6 +56,8 @@ class AppUpgradeBody:
 
         migrate = self.migrate
 
+        move_lineage = self.move_lineage
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update({})
@@ -69,6 +73,8 @@ class AppUpgradeBody:
             field_dict["confirm"] = confirm
         if migrate is not UNSET:
             field_dict["migrate"] = migrate
+        if move_lineage is not UNSET:
+            field_dict["moveLineage"] = move_lineage
 
         return field_dict
 
@@ -94,6 +100,8 @@ class AppUpgradeBody:
 
         migrate = d.pop("migrate", UNSET)
 
+        move_lineage = d.pop("moveLineage", UNSET)
+
         app_upgrade_body = cls(
             bundle=bundle,
             package=package,
@@ -101,6 +109,7 @@ class AppUpgradeBody:
             service=service,
             confirm=confirm,
             migrate=migrate,
+            move_lineage=move_lineage,
         )
 
         app_upgrade_body.additional_properties = d

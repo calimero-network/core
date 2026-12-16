@@ -84,11 +84,13 @@ impl Apps<'_> {
         self,
         app: &str,
         version: &str,
+        package: Option<&str>,
         unit: Option<bool>,
         passkey: Option<&mut dyn Passkey>,
     ) -> Result<ApprovalLogged> {
         let mut fields = Map::new();
         route::put(&mut fields, "version", &version)?;
+        route::put_some(&mut fields, "package", package)?;
         route::put_some(&mut fields, "unit", unit)?;
         let body = Value::Object(fields);
         let req = Request::new(
@@ -4092,6 +4094,44 @@ impl Packages<'_> {
         if let Some(v) = limit {
             req = req.query("limit", v.to_string());
         }
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Hand a package to a new signing key.
+    ///
+    /// `POST /packages/{package}/handover` (`package_handover`). Who: signed in (a session or an API key).
+    pub async fn handover(
+        self,
+        package: &str,
+        to: &str,
+        public_key: &str,
+        signature: &str,
+        to_public_key: &str,
+        to_signature: &str,
+    ) -> Result<PackageHandover> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "to", &to)?;
+        route::put(&mut fields, "publicKey", &public_key)?;
+        route::put(&mut fields, "signature", &signature)?;
+        route::put(&mut fields, "toPublicKey", &to_public_key)?;
+        route::put(&mut fields, "toSignature", &to_signature)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::POST,
+            format!("packages/{}/handover", route::segment(package)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Who signs a package and what its next handover signs.
+    ///
+    /// `GET /packages/{package}/handover` (`package_handover_state`). Who: signed in (a session or an API key).
+    pub async fn handover_state(self, package: &str) -> Result<PackageHandover> {
+        let req = Request::new(
+            Method::GET,
+            format!("packages/{}/handover", route::segment(package)),
+        );
         route::json(self.client.transport(), req, None, None, false).await
     }
 

@@ -40,10 +40,10 @@ use crate::types::{
 const NO_SUCH_APP_IN_ORG: Rejection =
     Rejection::new(RejectionKind::Rejected, "no such app in that organization");
 /// An approval of a release that is not installed.
-const RELEASE_NOT_INSTALLED: Rejection =
+pub(super) const RELEASE_NOT_INSTALLED: Rejection =
     Rejection::new(RejectionKind::Rejected, "that release is not installed");
 /// An approval to another package than the app runs.
-const RUNS_ANOTHER_PACKAGE: Rejection =
+pub(super) const RUNS_ANOTHER_PACKAGE: Rejection =
     Rejection::new(RejectionKind::Rejected, "the app runs another package");
 /// An approval naming a target outside the app's unit, or off its package.
 const TARGET_OUTSIDE_UNIT: Rejection = Rejection::new(
@@ -248,11 +248,22 @@ fn approve_upgrade(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rej
     if state.logged_release(&package, &version).is_none() || !usable {
         return Err(RELEASE_NOT_INSTALLED);
     }
+    let owner_may_not_use = state.release_used(&package, &version, &app.owner).is_none();
     if state
         .running(app)
         .is_some_and(|running| running.package != package)
     {
-        return Err(RUNS_ANOTHER_PACKAGE);
+        // A pinned instance's move off its lineage is approved for its target package, once
+        // the cluster version brings it; anything else runs another package.
+        if !state.leaves_lineage(app, Some(&to)) {
+            return Err(RUNS_ANOTHER_PACKAGE);
+        }
+        if !state.cluster_brings(super::cluster_version::Feature::LineageMove) {
+            return Err(super::OUTSIDE_LINEAGE);
+        }
+        if owner_may_not_use {
+            return Err(super::apps::RELEASE_NOT_USABLE);
+        }
     }
     check_unit_targets(state, app, &targets)?;
     state.check_class(app, (&package, &version), &targets, &class)?;
@@ -848,8 +859,8 @@ impl SystemState {
         app.release.as_ref().or_else(|| self.governing_release(app))
     }
 
-    /// What the classifier reads of an installed release that the log holds: its package's
-    /// pinned signer, its `outbound` prefixes, the origins its page may connect to and its
+    /// What the classifier reads of an installed release that the log holds: the key that
+    /// signed it (a handover leaves older releases under their own), its `outbound` prefixes, the origins its page may connect to and its
     /// secrets' hosts. Its ABI (state
     /// version, methods) and its `uses` methods are in the `.mpk`, not the log: the API
     /// judges those, and apply takes its word for them.
@@ -859,7 +870,7 @@ impl SystemState {
         Some(Release {
             package: package.to_owned(),
             version: version.to_owned(),
-            signer: p.signer_id.clone(),
+            signer: p.signer_of(version).to_owned(),
             outbound: v.outbound.iter().cloned().collect(),
             connect: v.frontend_connect.iter().cloned().collect(),
             secrets: v.secrets.clone(),

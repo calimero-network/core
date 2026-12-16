@@ -1188,6 +1188,147 @@ fn an_organizations_backup_key_is_set_by_its_owner_and_admins() {
     assert_eq!(m.state.recovery.backup_keys["org:org"].set_by, "bob");
 }
 
+/// An imported package keeps its governing organization only where that organization exists
+/// here (or comes with the slice): otherwise the import is refused, nothing applied.
+#[test]
+fn an_import_naming_a_governing_organization_that_is_not_here_is_refused() {
+    use super::{BackupHolder, ImportedApp};
+    let old = lineage_fixture();
+    let holder = BackupHolder::Org("org".into());
+    let import = |governing: &str| {
+        let mut slice = old.state.holder_slice(&holder);
+        slice.packages.get_mut("p").unwrap().governing_org = Some(governing.into());
+        SystemCmd::ImportHolder {
+            holder: holder.clone(),
+            slice: Box::new(slice),
+            slice_sha256: "cd".repeat(32),
+            public_key: "ef".repeat(32),
+            seed: 1,
+            apps: vec![ImportedApp {
+                app_id: "kv".into(),
+                replicas: vec![1],
+                source: crate::types::RestoreSource {
+                    name: "app-kv.rbak".into(),
+                    sha256: "ab".repeat(32),
+                    index: 9,
+                },
+            }],
+            at: 7,
+            proof: Value::Null,
+        }
+    };
+    let mut m = SystemMachine::default();
+    let _ok = m.run_unproven(genesis(Governance::default())).unwrap();
+    register(&mut m, 1, "replica");
+    *m.state.cluster_version = Some("1.0.2".into());
+    let before = serde_json::to_value(&m.state).unwrap();
+    assert!(m.run_unproven(import("elsewhere")).is_err());
+    assert_eq!(serde_json::to_value(&m.state).unwrap(), before);
+    let _ok = m.run_unproven(import("org")).unwrap();
+    assert_eq!(
+        m.state.packages.records["p"].governing_org.as_deref(),
+        Some("org")
+    );
+}
+
+/// An import cannot take a package from the organization its key is bound to here, even by
+/// naming the slice's own organization as the one governing it.
+#[test]
+fn an_import_does_not_take_a_package_from_a_key_bound_here() {
+    use super::{BackupHolder, ImportedApp};
+    let old = lineage_fixture();
+    let holder = BackupHolder::Org("org".into());
+    let mut slice = old.state.holder_slice(&holder);
+    let signer = slice.packages["p"].signer_id.clone();
+    slice.packages.get_mut("p").unwrap().governing_org = Some("org".into());
+    let import = SystemCmd::ImportHolder {
+        holder: holder.clone(),
+        slice: Box::new(slice),
+        slice_sha256: "cd".repeat(32),
+        public_key: "ef".repeat(32),
+        seed: 1,
+        apps: vec![ImportedApp {
+            app_id: "kv".into(),
+            replicas: vec![1],
+            source: crate::types::RestoreSource {
+                name: "app-kv.rbak".into(),
+                sha256: "ab".repeat(32),
+                index: 9,
+            },
+        }],
+        at: 7,
+        proof: Value::Null,
+    };
+    let mut m = SystemMachine::default();
+    let _ok = m.run_unproven(genesis(Governance::default())).unwrap();
+    register(&mut m, 1, "replica");
+    *m.state.cluster_version = Some("1.0.2".into());
+    let _prev = m
+        .state
+        .orgs
+        .records
+        .insert("victim".into(), org(&[("alice", "owner")], &[], &[]));
+    let _prev = m.state.packages.publishers.insert(
+        signer,
+        crate::system::PublisherBinding {
+            org: "victim".into(),
+            generation: 1,
+        },
+    );
+    let before = serde_json::to_value(&m.state).unwrap();
+    assert!(m.run_unproven(import).is_err());
+    assert_eq!(serde_json::to_value(&m.state).unwrap(), before);
+}
+
+/// A slice that carries a package's handover state is imported only where the cluster version
+/// brings handovers, and its count never falls below one this cluster retired.
+#[test]
+fn an_import_with_handover_state_needs_the_feature_and_keeps_the_retired_count() {
+    use super::{BackupHolder, ImportedApp};
+    let old = lineage_fixture();
+    let holder = BackupHolder::Org("org".into());
+    let mut slice = old.state.holder_slice(&holder);
+    let record = slice.packages.get_mut("p").unwrap();
+    record.previous_signers.push("did:key:old".into());
+    record.handovers = 3;
+    let import = SystemCmd::ImportHolder {
+        holder: holder.clone(),
+        slice: Box::new(slice),
+        slice_sha256: "cd".repeat(32),
+        public_key: "ef".repeat(32),
+        seed: 1,
+        apps: vec![ImportedApp {
+            app_id: "kv".into(),
+            replicas: vec![1],
+            source: crate::types::RestoreSource {
+                name: "app-kv.rbak".into(),
+                sha256: "ab".repeat(32),
+                index: 9,
+            },
+        }],
+        at: 7,
+        proof: Value::Null,
+    };
+    assert_eq!(
+        import.features(),
+        vec![crate::system::cluster_version::Feature::PackageHandover]
+    );
+    let mut m = SystemMachine::default();
+    let _ok = m.run_unproven(genesis(Governance::default())).unwrap();
+    register(&mut m, 1, "replica");
+    let before = serde_json::to_value(&m.state).unwrap();
+    assert_eq!(
+        m.run_unproven(import.clone()).unwrap_err(),
+        crate::system::packages::HANDOVER_NOT_ACTIVE
+    );
+    assert_eq!(serde_json::to_value(&m.state).unwrap(), before);
+    *m.state.cluster_version = Some("1.0.2".into());
+    let _prev = m.state.packages.retired_handovers.insert("p".into(), 7);
+    let _ok = m.run_unproven(import).unwrap();
+    assert_eq!(m.state.packages.records["p"].generation(), 7);
+    assert!(!m.state.packages.retired_handovers.contains_key("p"));
+}
+
 /// An import keeps each passkey's site as its slice carries it, and names the accounts whose
 /// sites this cluster does not hold. A slice written before they were kept brings its passkeys
 /// as they were, whatever origins the cluster holds.

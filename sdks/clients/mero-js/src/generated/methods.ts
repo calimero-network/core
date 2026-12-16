@@ -1847,6 +1847,22 @@ export function createRoutes(api: RouteClient) {
       get: (args: operations['package_get']['parameters']['path'] & NonNullable<operations['package_get']['parameters']['query']>, options?: MethodOptions): Promise<operations['package_get']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/packages/{package}","pathParams":["package"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['package_get']['responses'][200]['content']['application/json']>,
       /**
+       * Hand a package to a new signing key.
+       *
+       * `POST /packages/{package}/handover` (`package_handover`). **Who:** signed in (a session or an API key).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      handover: (args: operations['package_handover']['parameters']['path'] & operations['package_handover']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['package_handover']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/packages/{package}/handover","pathParams":["package"],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['package_handover']['responses'][200]['content']['application/json']>,
+      /**
+       * Who signs a package and what its next handover signs.
+       *
+       * `GET /packages/{package}/handover` (`package_handover_state`). **Who:** signed in (a session or an API key).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      handoverState: (args: operations['package_handover_state']['parameters']['path'], options?: MethodOptions): Promise<operations['package_handover_state']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/packages/{package}/handover","pathParams":["package"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['package_handover_state']['responses'][200]['content']['application/json']>,
+      /**
        * Install a release from the registry.
        *
        * `POST /packages/install` (`package_install`). **Who:** an installer (an account holder, or an unscoped API key that is not read-only).

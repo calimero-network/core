@@ -186,6 +186,10 @@ impl Quotas {
 }
 
 // Omitted at the default so a row an older release wrote keeps its bytes.
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
+}
+
 fn is_default_export_streams(n: &u32) -> bool {
     *n == byte_caps::DEFAULT_EXPORT_STREAMS_PER_NODE
 }
@@ -585,6 +589,23 @@ pub struct PackageRecord {
     /// The publisher's key (`did:key`), pinned by the first release. Every
     /// later release must be signed by it (the `(package, signer)` identity).
     pub signer_id: String,
+    /// The keys that signed it before, oldest first, each handed over to the next by its own
+    /// signature (`HandOverPackage`). A pinned instance follows the chain; the first signer is
+    /// the one before `signer_id`'s predecessor's. Left out when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous_signers: Vec<String>,
+    /// How many handovers the package has had, the generation the next one signs. Never
+    /// lowered, so trimming `previous_signers` cannot make an old statement valid again.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub handovers: u64,
+    /// The organization that governs the package after a handover, until it binds the current
+    /// key; never read from the bindings of earlier keys, which their holders can still change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub governing_org: Option<OrgId>,
+    /// The key that signed each release a handover left behind, by version: a release
+    /// not listed is signed by `signer_id`. Left out when none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub version_signers: BTreeMap<String, String>,
     /// Who installed the first release; may uninstall releases.
     pub owner: AccountId,
     pub versions: BTreeMap<String, PackageVersion>,
@@ -804,6 +825,35 @@ impl PackageVersion {
 }
 
 impl PackageRecord {
+    /// Whether a handover left its mark: a count, earlier keys or per-version signers.
+    #[must_use]
+    pub fn has_handover_state(&self) -> bool {
+        self.handovers > 0
+            || !self.previous_signers.is_empty()
+            || !self.version_signers.is_empty()
+            || self.governing_org.is_some()
+    }
+
+    /// The generation the next handover signs: never below the keys kept, never lowered.
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.handovers.max(self.previous_signers.len() as u64)
+    }
+
+    /// The key that signed `version`.
+    #[must_use]
+    pub fn signer_of(&self, version: &str) -> &str {
+        self.version_signers
+            .get(version)
+            .map_or(self.signer_id.as_str(), String::as_str)
+    }
+
+    /// Whether `signer` signs this package now or did before a handover.
+    #[must_use]
+    pub fn signed_by(&self, signer: &str) -> bool {
+        self.signer_id == signer || self.previous_signers.iter().any(|s| s == signer)
+    }
+
     /// The newest release version (semver) that ships exactly `bundle` and `compute` in one
     /// service (a release with only a compute part ships it as both).
     #[must_use]
@@ -2355,6 +2405,22 @@ pub fn publisher_binding_message(
         .into_bytes()
 }
 
+/// What a package's current signing key signs to hand the package to `to`: the cluster's name,
+/// the package, both keys and the handover's generation (how many the package has had), so a
+/// statement hands one package over once, on this cluster only, and is never replayed after
+/// the package moved on.
+#[must_use]
+pub fn package_handover_message(
+    cluster: &str,
+    package: &str,
+    from: &str,
+    to: &str,
+    generation: u64,
+) -> Vec<u8> {
+    format!("calimero-package-handover/v1\n{cluster}\n{package}\n{from}\n{to}\n{generation}")
+        .into_bytes()
+}
+
 /// The longest signer id or cluster name a binding names.
 pub const MAX_BINDING_FIELD_BYTES: usize = 128;
 
@@ -3010,6 +3076,22 @@ impl SystemState {
             .filter(|o| self.orgs.records.contains_key(o.as_str()))
     }
 
+    /// The organization that governs `package` signed by `signer`: after a handover the one
+    /// stored on the package until it binds the current key, else the key's own binding.
+    #[must_use]
+    pub fn publisher_for_package(&self, package: &str, signer: &str) -> Option<&OrgId> {
+        let stored = self
+            .packages
+            .records
+            .get(package)
+            .filter(|p| p.signer_id == signer)
+            .and_then(|p| p.governing_org.as_ref());
+        match stored {
+            Some(org) => Some(org),
+            None => self.publisher_of_signer(signer),
+        }
+    }
+
     /// The generation the next binding of `signer` signs.
     #[must_use]
     pub fn binding_generation(&self, signer: &str) -> u64 {
@@ -3049,7 +3131,8 @@ impl SystemState {
     /// whose key is bound to no organization.
     #[must_use]
     pub fn publisher_of(&self, release: Option<&PackageRef>) -> Option<&OrgId> {
-        self.publisher_of_signer(&self.packages.records.get(&release?.package)?.signer_id)
+        let package = self.packages.records.get(&release?.package)?;
+        self.publisher_for_package(&package.name, &package.signer_id)
     }
 
     /// Whether `release` declares `bytes.egress`; a raw upload declares nothing.
@@ -4555,6 +4638,74 @@ impl SystemState {
         }
     }
 
+    /// Whether moving `app` to `release` leaves its lineage ([`Self::on_lineage`]): `app` is
+    /// pinned and `release` is not of it.
+    #[must_use]
+    pub fn leaves_lineage(&self, app: &AppRecord, release: Option<&PackageRef>) -> bool {
+        app.lineage.is_some() && self.on_lineage(app, release).is_err()
+    }
+
+    /// What the owner's passkey states of a move to `release` off a lineage (`moveLineage` in the
+    /// `__upgrade` statement): the target's package, version and the signer the instance is
+    /// pinned to, plus the release's own signer when a handover made it another. `None` when
+    /// its package is not installed.
+    #[must_use]
+    pub fn lineage_move_args(&self, release: &PackageRef) -> Option<Value> {
+        let record = self.packages.records.get(&release.package)?;
+        let mut args = json!({
+            "package": release.package, "version": release.version, "signer": record.signer_id,
+        });
+        let built = record.signer_of(&release.version);
+        if built != record.signer_id {
+            args["releaseSigner"] = json!(built);
+        }
+        Some(args)
+    }
+
+    /// Where `app`'s move to `release` leaves its lineage: `None` when it stays on it
+    /// ([`Self::within_lineage`]), or the new lineage of the owner's explicit move off it. That is
+    /// a person's own upgrade (not the operator's, a run's, an update on its own or an API
+    /// key's) to a release of another package, carrying the class that says it, once the
+    /// cluster version brings it. Versions of unrelated packages are not compared: the new
+    /// lineage's floor is the release it moves to.
+    ///
+    /// # Errors
+    /// [`OUTSIDE_LINEAGE`], or [`LINEAGE_OLDER_RELEASE`] from [`Self::within_lineage`].
+    pub fn lineage_after(
+        &self,
+        app: &AppRecord,
+        release: Option<&PackageRef>,
+        by_person: bool,
+        class: Option<&crate::types::UpgradeClass>,
+    ) -> Result<Option<AppLineage>, Rejection> {
+        if self.on_lineage(app, release).is_ok() {
+            return self.within_lineage(app, release).map(|()| None);
+        }
+        let says_move = class.is_some_and(|c| {
+            c.reasons
+                .iter()
+                .any(|r| matches!(r, calimero_bundle::update::Reason::MovesLineage { .. }))
+        });
+        let (Some(lineage), Some(to)) = (&app.lineage, release) else {
+            return Err(OUTSIDE_LINEAGE);
+        };
+        let signer = self.packages.records.get(&to.package).map(|p| &p.signer_id);
+        let (Some(signer), true) = (
+            signer.filter(|_| to.package != lineage.package),
+            by_person && says_move && self.cluster_brings(cluster_version::Feature::LineageMove),
+        ) else {
+            return Err(OUTSIDE_LINEAGE);
+        };
+        if semver::Version::parse(&to.version).is_err() {
+            return Err(OUTSIDE_LINEAGE);
+        }
+        Ok(Some(AppLineage {
+            package: to.package.clone(),
+            signer_id: signer.clone(),
+            floor: to.version.clone(),
+        }))
+    }
+
     /// Whether `release` is of `app`'s lineage, in any order: a release of its package, still
     /// signed by its signer. An undo goes back along it; an unpinned instance goes anywhere.
     ///
@@ -4664,7 +4815,7 @@ impl SystemState {
         self.packages
             .records
             .get(&lineage.package)
-            .is_some_and(|p| p.signer_id == lineage.signer_id)
+            .is_some_and(|p| p.signed_by(&lineage.signer_id))
     }
 
     /// The secret values of the deployment `app_id` was created from, by name,
@@ -5586,11 +5737,16 @@ impl SystemState {
     /// judged on its own (`CreateApp`). The operator's installs never are.
     /// A release of a bound key is judged on its publisher's set instead.
     #[must_use]
-    pub fn install_stalled(&self, actor: &str, signer: &str, now: u64) -> Option<Stall> {
+    pub fn install_stalled(
+        &self,
+        actor: &str,
+        (package, signer): (&str, &str),
+        now: u64,
+    ) -> Option<Stall> {
         if actor == OPERATOR {
             return None;
         }
-        if let Some(p) = self.publisher_of_signer(signer) {
+        if let Some(p) = self.publisher_for_package(package, signer) {
             if self.governance().releases == Authority::Owner {
                 return self.stalled_for(p, now);
             }
@@ -6223,7 +6379,7 @@ impl SystemCmd {
             Self::SetClusterVersion { .. } => Area::Fleet,
             Self::SetOperatorRelease { .. } => Area::Approvals,
             Self::SetReleaseApproval { .. } => Area::Approvals,
-            Self::BindPublisher { .. } => Area::Packages,
+            Self::BindPublisher { .. } | Self::HandOverPackage { .. } => Area::Packages,
             Self::SetReleaseDeadline { .. } => Area::Approvals,
             Self::GrantDeployer { .. } => Area::Deployments,
             Self::RevokeDeployer { .. } => Area::Deployments,
@@ -7595,6 +7751,22 @@ pub enum SystemCmd {
         actor: AccountId,
         #[serde(default)]
         consent: Value,
+    },
+    /// A package's current signing key hands it to `to`: releases signed by `to` are accepted
+    /// from then on, the old key's no longer, and the package's pinned instances follow. The
+    /// proof is `from`'s signature over [`package_handover_message`] at the package's current
+    /// generation. Anyone signed in may carry the statement; the keys' signatures are the authority.
+    HandOverPackage {
+        package: String,
+        from: String,
+        to: String,
+        /// The cluster's name, as the signature binds it.
+        cluster: String,
+        proof: PublisherProof,
+        /// `to`'s signature over the same statement: the key that takes the package holds
+        /// its private half.
+        to_proof: PublisherProof,
+        actor: AccountId,
     },
     /// The operator sets (`Some`, Unix seconds) or lifts (`None`) the
     /// deadline after which a scope that has not approved `version` (or a
@@ -9042,8 +9214,14 @@ impl SystemMachine {
                 s.stalled_for_release(to, &a.org, *at)
             }
             SystemCmd::InstallPackage {
-                release, signer_id, ..
-            } => s.install_stalled(&release.installed_by, signer_id, release.installed_at),
+                package,
+                release,
+                signer_id,
+            } => s.install_stalled(
+                &release.installed_by,
+                (package, signer_id),
+                release.installed_at,
+            ),
             _ => None,
         }
     }

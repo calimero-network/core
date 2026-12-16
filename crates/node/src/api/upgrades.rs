@@ -24,6 +24,10 @@ pub(crate) struct UpgradeBody {
     /// The bundle's migration export, if the state shape changed.
     #[serde(default)]
     pub(crate) migrate: Option<String>,
+    /// The owner's move of a pinned instance to a release of another package: it stays pinned,
+    /// now to that package, and never moves back. The passkey statement names the target.
+    #[serde(default)]
+    pub(crate) move_lineage: bool,
 }
 
 /// The class of `app_id`'s move to `release` alone (its members staying where they are),
@@ -86,10 +90,13 @@ async fn verdict_of(
         .release_of_app(&app)
         .map(|r| r.at)
         .or_else(|| node.sys(|s| s.running(&app).cloned()))?;
-    if runs.package != to.package {
+    // Another package's release is classified only as an owner's move of a pinned instance.
+    let moves = runs.package != to.package;
+    if moves && app.lineage.is_none() {
         return None;
     }
-    match crate::egress::judged_update(node, &app, &to.version, whole_unit).await {
+    let whole_unit = whole_unit && !moves;
+    match crate::egress::judged_update(node, &app, (&to.package, &to.version), whole_unit).await {
         Ok(c) => c,
         Err(e) => {
             warn!(app = %app_id, status = e.status, code = %e.code, "the upgrade was not classified");
@@ -271,9 +278,23 @@ pub(crate) async fn upgrade_app(
             .await?
         }
     };
+    let moving = body.move_lineage && node.sys(|s| s.leaves_lineage(&app, release.as_ref()));
+    if moving && scope.is_some() {
+        return Err(ApiError::forbidden(
+            "an upgrade key does not move an instance to another lineage",
+        ));
+    }
+    let lineage_class = if moving {
+        node.require_features(&[crate::system::cluster_version::Feature::LineageMove])
+            .await?;
+        move_class(node, &app_id, release.as_ref()).await
+    } else {
+        None
+    };
     if let Err(why) = node.sys(|s| {
         s.within_deployment(&app, release.as_ref(), None)?;
-        s.within_lineage(&app, release.as_ref())
+        s.lineage_after(&app, release.as_ref(), moving, lineage_class.as_ref())
+            .map(|_| ())
     }) {
         return Err(crate::node::rejected(why));
     }
@@ -335,7 +356,13 @@ pub(crate) async fn upgrade_app(
     }) {
         return Err(crate::node::rejected(why));
     }
-    let args = json!({ "bundle": bundle, "migrate": body.migrate, "manifest": manifest });
+    let mut args = json!({ "bundle": bundle, "migrate": body.migrate, "manifest": manifest });
+    if moving {
+        args["moveLineage"] = release
+            .as_ref()
+            .and_then(|r| node.sys(|s| s.lineage_move_args(r)))
+            .unwrap_or_default();
+    }
     let consent = match scope {
         // The upgrade key's own signature over this exact upgrade, judged
         // here as `authorize` judges it where it applies.
@@ -468,7 +495,11 @@ async fn run_upgrade(
             return Some(crate::node::rejected(why));
         }
         // The real gate: the app's group runs `__upgrade` before `UpgradeApp` is logged.
-        if let Err(why) = s.within_lineage(a, release.as_ref()) {
+        let by_person = !who.auto
+            && !who.by_operator
+            && who.run.is_none()
+            && crate::proof::key_proof_id(&who.consent).is_none();
+        if let Err(why) = s.lineage_after(a, release.as_ref(), by_person, class.as_ref()) {
             return Some(crate::node::rejected(why));
         }
         if !who.by_operator
@@ -1228,7 +1259,7 @@ async fn publisher_upgrade(
             && s.packages
                 .records
                 .get(&package)
-                .and_then(|pk| s.publisher_of_signer(&pk.signer_id))
+                .and_then(|pk| s.publisher_for_package(&package, &pk.signer_id))
                 .is_some_and(|owner| *owner == org)
     });
     if !publishes {
@@ -1953,7 +1984,11 @@ pub(crate) async fn update_view(
         let version = a["version"].as_str().unwrap_or_default().to_owned();
         let whole_unit = !app.links.is_empty()
             && member_targets_readable(node, &app, running.as_ref(), &version, account).await;
-        match crate::egress::judged_update(node, &app, &version, whole_unit).await {
+        let package = running
+            .as_ref()
+            .map(|r| r.package.clone())
+            .unwrap_or_default();
+        match crate::egress::judged_update(node, &app, (&package, &version), whole_unit).await {
             Ok(Some(c)) => {
                 let summary = crate::consent_page::update_summary(&c);
                 // Unclassified: what compares the two sides is unknown (`null`), not unchanged.

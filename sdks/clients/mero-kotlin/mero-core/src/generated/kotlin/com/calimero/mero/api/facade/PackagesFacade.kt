@@ -147,6 +147,43 @@ class PackagesFacade internal constructor(
         api(null, null, emptySet()).packages.packageGet(`package` = `package`, cursor = cursor, limit = limit)
 
     /**
+     * Hand a package to a new signing key
+     *
+     * The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`: it holds the key it takes), carried by anyone who may install packages, or by an `APPROVE_RELEASES` holder of the organization that governs the package when one does (refused otherwise, like binding a key). Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances keep taking its updates (crossing from the old key's releases to the new key's is red and needs the owner). Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or the development key. The old key's organization keeps governing the package until it binds the new key, and no other organization may, whatever the old key is bound to later; refused `409` for a key bound to an organization other than the one governing the package (an ungoverned package included) and for a package the operator manages. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+     *
+     * **Who:** signed in (a session or an API key).
+     *
+     * `POST /packages/{package}/handover` (`package_handover`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun handover(
+        `package`: kotlin.String,
+        to: kotlin.String,
+        publicKey: kotlin.String,
+        signature: kotlin.String,
+        toPublicKey: kotlin.String,
+        toSignature: kotlin.String,
+    ): PackageHandover =
+        api(null, null, emptySet()).packages.packageHandover(`package` = `package`, handoverBody = HandoverBody(to = to, publicKey = publicKey, signature = signature, toPublicKey = toPublicKey, toSignature = toSignature))
+
+    /**
+     * Who signs a package and what its next handover signs
+     *
+     * For anyone who sees the package: the cluster's name, the package's current signing key (`did:key`) and the handover generation. The current key signs `calimero-package-handover/v1`, the cluster, the package, the current key, the new key and the generation, each on its own line.
+     *
+     * **Who:** signed in (a session or an API key).
+     *
+     * `GET /packages/{package}/handover` (`package_handover_state`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun handoverState(
+        `package`: kotlin.String,
+    ): PackageHandover =
+        api(null, null, emptySet()).packages.packageHandoverState(`package` = `package`)
+
+    /**
      * Install a release from the registry
      *
      * For the organization `org` names (the caller a member, else `404`), else the caller's only one (`400 ORG_REQUIRED` in several). A release the registry serves without its credential is public: everyone here uses it. Else it is fetched with the credential and the caller's account, and is private: only the members of the organizations it was installed for use it, and an install for another adds that one; installed for none (the caller is in none), only the accounts that install it use it. `404` when the registry serves it to neither; `403 ACCOUNT_NOT_LINKED` when the registry refuses the caller's account as linked to no Calimero Cloud developer (link it in Calimero Cloud, under node accounts).
