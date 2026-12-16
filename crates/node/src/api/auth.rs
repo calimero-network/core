@@ -870,20 +870,25 @@ async fn passkey_add_finish(
             account,
             credential: cred,
             consent: c.consent,
-            at: now_secs(),
+            // The clock changes that wait judge by (`recovery_now`).
+            at: super::recovery_now(&node),
         })
         .await?;
     Ok(Json(PasskeyAdded { credential_id: id }))
 }
 
 /// Remove a passkey: the account's, approved with a passkey (412 first; the
-/// retry's JSON body carries `confirm`).
+/// retry's JSON body carries `confirm`). Where the cluster version brings
+/// `ChangeWaits` the removal waits instead, unless an older passkey removes a
+/// newly added one, and the answer names it (`pending`); its sessions end when it
+/// finishes (`POST /auth/changes/finish`)
+/// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
 async fn passkey_remove(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(cred): Path<String>,
     body: Option<Json<ConfirmOnlyBody>>,
-) -> ApiResult {
+) -> ApiResult<Json<ChangeStarted>> {
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     let consent = consent(
@@ -895,8 +900,8 @@ async fn passkey_remove(
         body.and_then(|Json(b)| b.confirm),
     )
     .await?;
-    let now = now_secs();
-    let _ok = node
+    let now = super::recovery_now(&node);
+    let out = node
         .sys_write(&SystemCmd::RemovePasskey {
             account: account.clone(),
             credential_id: cred.clone(),
@@ -904,12 +909,16 @@ async fn passkey_remove(
             consent,
         })
         .await?;
+    let started = ChangeStarted::from_answer(&out);
+    if started.pending.is_some() {
+        return Ok(Json(started));
+    }
     // With sessions sharded, the sessions the passkey opened are in the session
     // groups: they end there too.
     let _revoked = node
         .revoke_sessions_everywhere(&account, now, Some(&cred))
         .await?;
-    Ok(Json(json!({})))
+    Ok(Json(started))
 }
 
 #[derive(Deserialize)]
@@ -1426,6 +1435,73 @@ async fn session_revoke(
     Ok(Json(json!({})))
 }
 
+/// `GET /auth/alerts`: the changes to the caller's account security, newest first
+/// (`Accounts::alerts`): passkeys added, removed or waiting to be, the recovery code set,
+/// replaced or removed, API keys made, recoveries started, cancelled or finished. Every
+/// passkey session of the account reads them, a package-bound one included, so any device
+/// the person is signed in on can show them; never an API key, nor a session opened on an
+/// instance's own site
+/// ([Security alerts](https://calimero-network.github.io/core/protocol/identities/#security-alerts)).
+async fn alert_list(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Query(q): Query<PageQuery>,
+) -> ApiResult<Json<AlertList>> {
+    let (limit, after) = (q.limit()?, q.after()?);
+    let p = person(&node, &headers).await?;
+    p.beyond_instance(&node)?;
+    let account = p.account()?;
+    let (items, next) = node.sys(|s| {
+        let log = s.accounts.alerts.get(&account).unwrap_or_default();
+        let (page, next) = report::newest_first_page(log.iter(), |a| a.at, after.as_deref(), limit);
+        (page.into_iter().map(alert_view).collect(), next)
+    });
+    Ok(Json(AlertList { items, next }))
+}
+
+/// One alert as `GET /auth/alerts` lists it: every key present, those its kind does not
+/// have `null`.
+fn alert_view(a: &crate::types::SecurityAlert) -> AlertView {
+    use crate::types::SecurityEvent as E;
+    let (credential_id, key_id, ready_at, removal) = match &a.what {
+        E::PasskeyAdded { credential_id }
+        | E::PasskeyRemovalCancelled { credential_id }
+        | E::PasskeyRemoved { credential_id }
+        | E::RecoveryCancelled { credential_id }
+        | E::RecoveryFinished { credential_id } => (Some(credential_id.clone()), None, None, None),
+        E::PasskeyRemovalPending {
+            credential_id,
+            ready_at,
+        }
+        | E::RecoveryStarted {
+            credential_id,
+            ready_at,
+        } => (Some(credential_id.clone()), None, Some(*ready_at), None),
+        E::RecoveryCodeChangePending { ready_at, removal } => {
+            (None, None, Some(*ready_at), Some(*removal))
+        }
+        E::ApiKeyCreated { key_id } => (None, Some(key_id.clone()), None, None),
+        E::RecoveryCodeSet
+        | E::RecoveryCodeChangeCancelled
+        | E::RecoveryCodeReplaced
+        | E::RecoveryCodeRemoved => (None, None, None, None),
+    };
+    // The kind is the tag the record is stored under.
+    let kind = serde_json::to_value(&a.what)
+        .ok()
+        .and_then(|v| v["kind"].as_str().map(str::to_owned))
+        .unwrap_or_default();
+    AlertView {
+        at: a.at,
+        passkey: a.passkey.clone(),
+        kind,
+        credential_id,
+        key_id,
+        ready_at,
+        removal,
+    }
+}
+
 /// `GET /auth/activity`: what the caller's passkeys did, newest first
 /// (`Accounts::activity`): each sign-in, with the package and origin
 /// its session is bound to, and each change a passkey approved, with the
@@ -1490,11 +1566,18 @@ async fn me(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<Json
     let p = signed_in(&node, &headers).await?;
     let account = p.account()?;
     // An instance's own site learns the account's name and that instance's organization alone.
-    let (acc, orgs, (recovery, pending), site) = node.sys(|s| {
+    let (acc, orgs, (recovery, pending), site, changes) = node.sys(|s| {
         let acc = s.accounts.records.get(&account);
         let site = p
             .site_instance(s)
             .map(|app| s.apps.records.get(&app).map(|a| a.org.clone()));
+        let changes = s
+            .accounts
+            .changes
+            .get(&account)
+            .filter(|_| site.is_none())
+            .map(|c| c.views())
+            .unwrap_or_default();
         let recovery = (
             site.is_none() && s.recovery.codes.values().any(|a| *a == account),
             s.recovery
@@ -1520,7 +1603,7 @@ async fn me(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<Json
                 })
             })
             .collect();
-        (acc, orgs, recovery, site)
+        (acc, orgs, recovery, site, changes)
     });
     let acc = acc.ok_or_else(|| ApiError::not_found("account"))?;
     Ok(Json(AccountView {
@@ -1561,6 +1644,9 @@ async fn me(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<Json
         // A recovery under way (`/auth/recovery/start`), which a passkey of
         // this account cancels (`/auth/recovery/cancel`) before `readyAt`.
         recovery_pending: pending,
+        // Changes that wait (`/auth/changes/{cancel,finish}`), which every signed-in device
+        // sees as it sees `recoveryPending`.
+        pending_changes: changes,
     }))
 }
 
@@ -2413,6 +2499,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/auth/sessions", get(sessions_list))
         .route("/auth/sessions/{session}", delete(session_revoke))
         .route("/auth/activity", get(activity_list))
+        .route("/auth/alerts", get(alert_list))
         .route("/auth/me", get(me))
         .route("/auth/apps", get(account_apps))
         .route("/auth/usage", get(usage))
@@ -2751,6 +2838,47 @@ pub(super) struct AccountView {
     origin: Option<String>,
     recovery_code: bool,
     recovery_pending: Option<crate::types::AccountRecoveryPending>,
+    pending_changes: Vec<crate::types::PendingChangeView>,
+}
+
+/// What starting a change that may wait answers: the change under way, or `null` when it
+/// applied at once
+/// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct ChangeStarted {
+    pub(super) pending: Option<crate::types::PendingChangeView>,
+}
+
+impl ChangeStarted {
+    /// From the log's answer (`{ pending }` when it waits, else nothing).
+    pub(super) fn from_answer(out: &Value) -> Self {
+        Self {
+            pending: out
+                .get("pending")
+                .and_then(|p| serde_json::from_value(p.clone()).ok()),
+        }
+    }
+}
+
+/// `GET /auth/alerts`: the account's security alerts, newest first.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct AlertList {
+    items: Vec<AlertView>,
+    next: Option<String>,
+}
+
+/// One security alert: when, the passkey that approved it (`null` for what a recovery code
+/// or a finish after the wait did), its kind, and the fields its kind has, the others `null`.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AlertView {
+    at: u64,
+    passkey: Option<String>,
+    kind: String,
+    credential_id: Option<String>,
+    key_id: Option<String>,
+    ready_at: Option<u64>,
+    removal: Option<bool>,
 }
 
 /// One passkey of an [`AccountView`]: its label, and when it was added and last signed in

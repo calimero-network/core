@@ -2998,6 +2998,19 @@ impl Node {
                 if let Some(through) = self.sync_tenant(org, deadline, &named, true).await {
                     self.await_tenant_through(org, through).await;
                 }
+                // The tenant judges an apply rule by its own copy of the cluster version: bring
+                // it to root's first, so a rule root's log brings holds for this command
+                // ([The cluster version](https://calimero-network.github.io/core/protocol/upgrades/#the-cluster-version)).
+                if let Some(g) = self.hosted_tenant(org) {
+                    let lag = g.read_local(|m, _| {
+                        self.sys(|root| crate::system::tenant_marks_lag(org, &m.state, root))
+                    });
+                    if let Some(sync) = lag {
+                        // Through the tenant's leader, as the command itself goes; one that does
+                        // not land is made again by the leader's reconcile.
+                        let _synced = self.sys_propose_until(&sync, false, deadline, true).await;
+                    }
+                }
             }
         }
         // A session group likewise judges against the accounts its command

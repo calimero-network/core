@@ -274,7 +274,8 @@ class DeploymentNeedsRecovery(DeepCase):
     since = "1.0.0-rc.42"
     seeds = "an organization with a recovery key, and a deployment it owns"
     verifies = ("the organization keeps its key; removing it is refused (`409 RECOVERY_KEY_REQUIRED`) while it owns "
-                "the deployment, before the passkey; on the new release rotating it succeeds, and another "
+                "the deployment, before the passkey; on the new release rotating it succeeds (or waits, from cluster "
+                "version 1.0.2), and another "
                 "organization without a key is refused a deployment")
 
     def populate(self, w):
@@ -295,8 +296,10 @@ class DeploymentNeedsRecovery(DeepCase):
 
     def exercise(self, w, s):
         ruth = person(w, "ruth")
-        s["key"] = _recovery_key(b"\x12" * 32)
-        ruth.raw("post", f"orgs/{s['org']}/recovery", {"publicKey": s["key"]})
+        rotated = ruth.raw("post", f"orgs/{s['org']}/recovery", {"publicKey": _recovery_key(b"\x12" * 32)})
+        # From cluster version 1.0.2 a rotation waits three days (`pending`): the old key stays until then.
+        if not (isinstance(rotated, dict) and rotated.get("pending")):
+            s["key"] = _recovery_key(b"\x12" * 32)
         bare = new_org(ruth, "Keyless Deployer Org")
         refused("RECOVERY_KEY_REQUIRED", lambda: ruth.raw("post", "deployments", {"name": "keyless",
                                                                                  "owner": {"org": bare}},

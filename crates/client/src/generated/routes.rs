@@ -1281,6 +1281,20 @@ impl Auth<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
+    /// The account's security alerts.
+    ///
+    /// `GET /auth/alerts` (`alert_list`). Who: a passkey session (an API key is refused).
+    pub async fn alert_list(self, cursor: Option<&str>, limit: Option<u64>) -> Result<AlertList> {
+        let mut req = Request::new(Method::GET, "auth/alerts");
+        if let Some(v) = cursor {
+            req = req.query("cursor", v);
+        }
+        if let Some(v) = limit {
+            req = req.query("limit", v.to_string());
+        }
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
     /// Remove an alias.
     ///
     /// `DELETE /auth/aliases/{alias}` (`alias_delete`). Who: signed in (a session or an API key).
@@ -1378,6 +1392,34 @@ impl Auth<'_> {
         )
         .json(body);
         route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
+    /// Cancel a change that waits.
+    ///
+    /// `POST /auth/changes/cancel` (`change_cancel`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn change_cancel(
+        self,
+        change: AccountChange,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<Map<String, Value>> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "change", &change)?;
+        let body = Value::Object(fields);
+        let req = Request::new(Method::POST, "auth/changes/cancel").json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
+    /// Finish a change that waited.
+    ///
+    /// `POST /auth/changes/finish` (`change_finish`). Who: an account holder (a passkey session not bound to an app's frontend).
+    pub async fn change_finish(self, change: AccountChange) -> Result<Map<String, Value>> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "change", &change)?;
+        let body = Value::Object(fields);
+        let req = Request::new(Method::POST, "auth/changes/finish").json(body);
+        route::json(self.client.transport(), req, None, None, false).await
     }
 
     /// Start a sign-in.
@@ -1485,7 +1527,7 @@ impl Auth<'_> {
         self,
         cred: &str,
         passkey: Option<&mut dyn Passkey>,
-    ) -> Result<Map<String, Value>> {
+    ) -> Result<ChangeStarted> {
         let body = Value::Object(Map::new());
         let req = Request::new(
             Method::DELETE,
@@ -1511,10 +1553,7 @@ impl Auth<'_> {
     /// `DELETE /auth/recovery` (`recovery_remove`). Who: an account holder (a passkey session not bound to an app's frontend).
     ///
     /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
-    pub async fn recovery_remove(
-        self,
-        passkey: Option<&mut dyn Passkey>,
-    ) -> Result<Map<String, Value>> {
+    pub async fn recovery_remove(self, passkey: Option<&mut dyn Passkey>) -> Result<ChangeStarted> {
         let body = Value::Object(Map::new());
         let req = Request::new(Method::DELETE, "auth/recovery").json(body);
         route::json(self.client.transport(), req, passkey, None, false).await
@@ -3578,6 +3617,36 @@ impl Orgs<'_> {
         route::json(self.client.transport(), req, passkey, None, false).await
     }
 
+    /// Cancel a recovery key change.
+    ///
+    /// `POST /orgs/{org}/recovery/rotation/cancel` (`recovery_key_change_cancel`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn recovery_key_change_cancel(
+        self,
+        org: &str,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<Map<String, Value>> {
+        let body = Value::Object(Map::new());
+        let req = Request::new(
+            Method::POST,
+            format!("orgs/{}/recovery/rotation/cancel", route::segment(org)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
+    /// Finish a recovery key change.
+    ///
+    /// `POST /orgs/{org}/recovery/rotation/finish` (`recovery_key_change_finish`). Who: an account holder (a passkey session not bound to an app's frontend).
+    pub async fn recovery_key_change_finish(self, org: &str) -> Result<Map<String, Value>> {
+        let req = Request::new(
+            Method::POST,
+            format!("orgs/{}/recovery/rotation/finish", route::segment(org)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
     /// Set the organization's recovery key.
     ///
     /// `POST /orgs/{org}/recovery` (`recovery_set`). Who: an account holder (a passkey session not bound to an app's frontend).
@@ -3588,7 +3657,7 @@ impl Orgs<'_> {
         org: &str,
         public_key: Option<Option<&str>>,
         passkey: Option<&mut dyn Passkey>,
-    ) -> Result<Map<String, Value>> {
+    ) -> Result<RecoveryKeySet> {
         let mut fields = Map::new();
         route::put_some(&mut fields, "publicKey", public_key)?;
         let body = Value::Object(fields);

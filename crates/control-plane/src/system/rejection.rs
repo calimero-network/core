@@ -107,6 +107,12 @@ pub enum RejectionKind {
     LineageOlderRelease,
     /// `409 OPERATOR_SECRET_VERSION`: [`super::OPERATOR_SECRET_VERSION`].
     OperatorSecretVersion,
+    /// `409 CHANGE_PENDING`: [`super::CHANGE_PENDING`].
+    ChangePending,
+    /// `409 CHANGE_NOT_READY`: [`super::CHANGE_NOT_READY`].
+    ChangeNotReady,
+    /// `403 PASSKEY_TOO_NEW`: [`super::PASSKEY_TOO_NEW`].
+    PasskeyTooNew,
 }
 
 impl RejectionKind {
@@ -154,6 +160,9 @@ impl RejectionKind {
         Self::OutsideLineage,
         Self::LineageOlderRelease,
         Self::OperatorSecretVersion,
+        Self::ChangePending,
+        Self::ChangeNotReady,
+        Self::PasskeyTooNew,
     ];
 
     /// The code the API answers it with, and `apply`'s answer carries.
@@ -202,6 +211,9 @@ impl RejectionKind {
             Self::OutsideLineage => "OUTSIDE_LINEAGE",
             Self::LineageOlderRelease => "LINEAGE_OLDER_RELEASE",
             Self::OperatorSecretVersion => "OPERATOR_SECRET_VERSION",
+            Self::ChangePending => "CHANGE_PENDING",
+            Self::ChangeNotReady => "CHANGE_NOT_READY",
+            Self::PasskeyTooNew => "PASSKEY_TOO_NEW",
         }
     }
 
@@ -216,7 +228,8 @@ impl RejectionKind {
             | Self::TeamNotSeen
             | Self::InviteCreatorLacks
             | Self::OperatorManaged
-            | Self::NotHandingOver => 403,
+            | Self::NotHandingOver
+            | Self::PasskeyTooNew => 403,
             Self::UndeclaredSecret | Self::NotFound | Self::NoTransfer => 404,
             Self::QuotaExceeded => 429,
             Self::ReleaseDeadline
@@ -246,7 +259,9 @@ impl RejectionKind {
             | Self::OffersNotUsable
             | Self::OutsideLineage
             | Self::LineageOlderRelease
-            | Self::OperatorSecretVersion => 409,
+            | Self::OperatorSecretVersion
+            | Self::ChangePending
+            | Self::ChangeNotReady => 409,
         }
     }
 

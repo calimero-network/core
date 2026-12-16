@@ -64,6 +64,24 @@ pub enum Feature {
     /// A deployment's instances count against its owner's per-payer quotas, each customer capped
     /// at its own limit inside the pool, seeded at the crossing with the sum (`quota_payer`). An apply rule.
     DeploymentQuotaPayer,
+    /// Removing a passkey and replacing or removing the recovery code wait
+    /// [`crate::types::ACCOUNT_CHANGE_DELAY_SECS`], and rotating or removing an organization's
+    /// recovery key [`crate::types::RECOVERY_KEY_CHANGE_DELAY_SECS`], each cancellable until it
+    /// finishes (`CancelAccountChange`, `FinishAccountChange`, `CancelRecoveryKeyChange`,
+    /// `FinishRecoveryKeyChange`); an older node applies them at once
+    /// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
+    ChangeWaits,
+    /// A passkey added within [`crate::types::ACCOUNT_CHANGE_DELAY_SECS`] cancels no change
+    /// and no recovery, and only an older passkey removes a newly added one at once. An apply
+    /// rule ([Older passkeys outrank newer ones](https://calimero-network.github.io/core/protocol/identities/#older-passkeys-outrank-newer-ones)).
+    PasskeyRank,
+    /// A passkey added after an account recovery started does not cancel it. An apply rule
+    /// ([Older passkeys outrank newer ones](https://calimero-network.github.io/core/protocol/identities/#older-passkeys-outrank-newer-ones)).
+    RecoveryBeatsNewerCancel,
+    /// Each account keeps a feed of changes to its security (`Accounts::alerts`), written at
+    /// apply; an older node keeps none. An apply rule
+    /// ([Security alerts](https://calimero-network.github.io/core/protocol/identities/#security-alerts)).
+    SecurityAlerts,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -80,6 +98,10 @@ pub const FEATURES: &[Feature] = &[
     Feature::PageKeyRetention,
     Feature::DeclaredXcalls,
     Feature::DeploymentQuotaPayer,
+    Feature::ChangeWaits,
+    Feature::PasskeyRank,
+    Feature::RecoveryBeatsNewerCancel,
+    Feature::SecurityAlerts,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -102,6 +124,10 @@ impl Feature {
             Self::PageKeyRetention => "pageKeyRetention",
             Self::DeclaredXcalls => "declaredXcalls",
             Self::DeploymentQuotaPayer => "deploymentQuotaPayer",
+            Self::ChangeWaits => "changeWaits",
+            Self::PasskeyRank => "passkeyRank",
+            Self::RecoveryBeatsNewerCancel => "recoveryBeatsNewerCancel",
+            Self::SecurityAlerts => "securityAlerts",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -122,6 +148,11 @@ impl Feature {
             Self::DeclaredXcalls => "1.0.2",
             // Above 1.0.1, which rc.45 and rc.46 already advertise.
             Self::DeploymentQuotaPayer => "1.0.2",
+            // Above 1.0.1, the newest release shipped.
+            Self::ChangeWaits
+            | Self::PasskeyRank
+            | Self::RecoveryBeatsNewerCancel
+            | Self::SecurityAlerts => "1.0.2",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -360,6 +391,10 @@ impl SystemCmd {
             {
                 vec![Feature::DeclaredXcalls]
             }
+            Self::CancelAccountChange { .. }
+            | Self::FinishAccountChange { .. }
+            | Self::CancelRecoveryKeyChange { .. }
+            | Self::FinishRecoveryKeyChange { .. } => vec![Feature::ChangeWaits],
             _ => Vec::new(),
         }
     }

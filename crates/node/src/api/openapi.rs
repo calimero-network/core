@@ -539,6 +539,7 @@ const ERROR_DETAILS: &[(&str, &str)] = &[
     ("PART_CONFLICT", "UploadPosition"),
     ("PART_OUT_OF_ORDER", "UploadPosition"),
     ("RATE_LIMITED", "RetryAfter"),
+    ("CHANGE_NOT_READY", "RecoveryNotReady"),
     ("RECOVERY_NOT_READY", "RecoveryNotReady"),
     ("RELEASE_DEADLINE", "ReleaseDeadline"),
     ("RUNTIME_TOO_OLD", "RuntimeTooOld"),
@@ -1429,9 +1430,50 @@ fn components() -> Vec<Component> {
         component(
             "AccountView",
             "`GET /auth/me`: the caller's account, its passkeys and organizations, how the caller came and its recovery state.",
-            "{ accountId: string, name: string, passkeys: #AccountPasskey[], orgs: #AccountOrg[], via: \"session\" | \"apiKey\", passkeyId: string | null, app: string | null, origin: string | null, recoveryCode: bool, recoveryPending: #AccountRecoveryPending | null }",
+            "{ accountId: string, name: string, passkeys: #AccountPasskey[], orgs: #AccountOrg[], via: \"session\" | \"apiKey\", passkeyId: string | null, app: string | null, origin: string | null, recoveryCode: bool, recoveryPending: #AccountRecoveryPending | null, pendingChanges: #PendingChange[] }",
         )
         .of::<super::auth::AccountView>(),
+        component(
+            "PendingChange",
+            "A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `removePasskey` (with `credentialId`), `replaceRecoveryCode` or `removeRecoveryCode`; `by` is the passkey that started it (Unix seconds).",
+            "{ kind: \"removePasskey\" | \"replaceRecoveryCode\" | \"removeRecoveryCode\", credentialId: string | null, by: string, startedAt: uint, readyAt: uint }",
+        )
+        .of::<crate::types::PendingChangeView>(),
+        component(
+            "PendingKeyChange",
+            "A rotation (`publicKey`) or removal (`null`) of an organization's recovery key under way: the owner who started it, when, and when it may finish (Unix seconds).",
+            "{ publicKey: string | null, by: string, startedAt: uint, readyAt: uint }",
+        )
+        .of::<crate::types::PendingKeyChange>(),
+        component(
+            "AccountChange",
+            "A change of the account that waits: removing a passkey, or replacing or removing the recovery code.",
+            "{ kind: \"removePasskey\", credentialId: string } | { kind: \"recoveryCode\" }",
+        ),
+        component(
+            "ChangeStarted",
+            "What a change that may wait answers: the change under way, or `null` when it applied at once.",
+            "{ pending: #PendingChange | null }",
+        )
+        .of::<super::auth::ChangeStarted>(),
+        component(
+            "RecoveryKeySet",
+            "`POST /orgs/{org}/recovery`: the key change under way, or `null` when it applied at once.",
+            "{ pending: #PendingKeyChange | null }",
+        )
+        .of::<super::recovery::RecoveryKeySet>(),
+        component(
+            "AlertList",
+            "`GET /auth/alerts`: the account's security alerts, newest first.",
+            "{ items: #AlertView[], next: string | null }",
+        )
+        .of::<super::auth::AlertList>(),
+        component(
+            "AlertView",
+            "One security alert: when (Unix seconds), the passkey that approved it (`null` for what a recovery code or a finish after the wait did), its kind, and the fields its kind has, the others `null`: `credentialId` (passkey and recovery kinds), `keyId` (`apiKeyCreated`), `readyAt` (a change or recovery under way), `removal` (`recoveryCodeChangePending`).",
+            "{ at: uint, passkey: string | null, kind: \"passkeyAdded\" | \"passkeyRemovalPending\" | \"passkeyRemovalCancelled\" | \"passkeyRemoved\" | \"recoveryCodeSet\" | \"recoveryCodeChangePending\" | \"recoveryCodeChangeCancelled\" | \"recoveryCodeReplaced\" | \"recoveryCodeRemoved\" | \"apiKeyCreated\" | \"recoveryStarted\" | \"recoveryCancelled\" | \"recoveryFinished\", credentialId: string | null, keyId: string | null, readyAt: uint | null, removal: bool | null }",
+        )
+        .of::<super::auth::AlertView>(),
         component(
             "ActivityList",
             "`GET /auth/activity`: what the account's passkeys did, newest first.",
@@ -1482,8 +1524,8 @@ fn components() -> Vec<Component> {
         .of::<super::auth::PasskeyChallenge>(),
         component(
             "RecoveryCode",
-            "`POST /auth/recovery`: the account's recovery code, shown once.",
-            "{ code: string }",
+            "`POST /auth/recovery`: the account's recovery code, shown once; `pending` is the replacement under way when it waits (the code works once it finishes), `null` when the code works now.",
+            "{ code: string, pending: #PendingChange | null }",
         )
         .of::<super::recovery::RecoveryCode>(),
         component(
@@ -1884,7 +1926,7 @@ fn components() -> Vec<Component> {
         ),
         component(
             "RecoveryNotReady",
-            "`details` of a `409 RECOVERY_NOT_READY`: when the recovery may finish (Unix seconds).",
+            "`details` of a `409 RECOVERY_NOT_READY` or `409 CHANGE_NOT_READY`: when the recovery or the change may finish (Unix seconds).",
             "{ readyAt: uint }",
         ),
         component(
@@ -2230,8 +2272,8 @@ fn components() -> Vec<Component> {
         .of::<crate::types::ApiKeyRecord>(),
         component(
             "Org",
-            "An organization as `GET /orgs/{org}` answers it. `members` maps each account to its role, `capabilities` and `defaultCapabilities` are capability bits, `outboundApprovals` is keyed by package signer, `upgradeRuns` by run id; `recovery` is absent when the organization set no recovery key, `allApps` when no member gets every app added later. `allowGuests`: whether its instances take guests (its owner or an admin sets it, `POST /orgs/{org}/settings`). `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster (`POST /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its apps' own and the first approvals of red updates waiting for a second (absent when none).",
-            r#"{ orgId: string, name: string, members: { [string]: #OrgRole }, teams: { [string]: #Team }, defaultCapabilities: uint, capabilities: { [string]: uint }, approvedReleases: string[], outboundApprovals: { [string]: #OutboundApproval }, metadata: any, memberMetadata: { [string]: any }, upgradeRuns: { [string]: #UpgradeRun }, recovery?: { publicKey: string, setAt: uint, pending: { account: string, startedAt: uint, readyAt: uint } | null }, allApps?: string[], personal?: bool, allowGuests?: bool, allowPublicLinks?: bool, egressOff?: bool, upgradePolicy?: #UpgradePolicy, appUpgradePolicies?: { [string]: #UpgradePolicy }, pendingUpgrades?: { [string]: { package: string, version: string, targets?: { [string]: { package: string, version: string } }, by: string, at: uint, class: { class: "green" | "red", reasons?: #UpdateReason[] } } }, mode?: "legacy" | "standalone" | "shared", releaseApprovers?: string[], publishes?: string[], newWorkStopped?: { release: string, after: string } | null, next?: string | null }"#,
+            "An organization as `GET /orgs/{org}` answers it. `members` maps each account to its role, `capabilities` and `defaultCapabilities` are capability bits, `outboundApprovals` is keyed by package signer, `upgradeRuns` by run id; `recovery` is absent when the organization set no recovery key, and its `rotation` when no change of the key is under way, `allApps` when no member gets every app added later. `allowGuests`: whether its instances take guests (its owner or an admin sets it, `POST /orgs/{org}/settings`). `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster (`POST /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its apps' own and the first approvals of red updates waiting for a second (absent when none).",
+            r#"{ orgId: string, name: string, members: { [string]: #OrgRole }, teams: { [string]: #Team }, defaultCapabilities: uint, capabilities: { [string]: uint }, approvedReleases: string[], outboundApprovals: { [string]: #OutboundApproval }, metadata: any, memberMetadata: { [string]: any }, upgradeRuns: { [string]: #UpgradeRun }, recovery?: { publicKey: string, setAt: uint, pending: { account: string, startedAt: uint, readyAt: uint } | null, rotation?: #PendingKeyChange }, allApps?: string[], personal?: bool, allowGuests?: bool, allowPublicLinks?: bool, egressOff?: bool, upgradePolicy?: #UpgradePolicy, appUpgradePolicies?: { [string]: #UpgradePolicy }, pendingUpgrades?: { [string]: { package: string, version: string, targets?: { [string]: { package: string, version: string } }, by: string, at: uint, class: { class: "green" | "red", reasons?: #UpdateReason[] } } }, mode?: "legacy" | "standalone" | "shared", releaseApprovers?: string[], publishes?: string[], newWorkStopped?: { release: string, after: string } | null, next?: string | null }"#,
         )
         .of::<OrgAnswer>(),
         component(
@@ -2470,20 +2512,34 @@ fn operations() -> Vec<Op> {
             .json::<super::PasskeyLabelBody>("{ label: string }")
             .ok("{}"),
         delete("/auth/passkeys/{cred}", "passkey_remove", AccountHolder, "Remove a passkey")
-            .about("Its sessions end. `412` first; the retry's JSON body is `{ confirm }`.")
+            .about("Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2 the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (`pending: null`); `409 CHANGE_PENDING` while its removal is under way.")
             .opt_json::<super::ConfirmOnlyBody>("#ConfirmOnly")
-            .ok("{}")
-            .step_up(),
+            .ok("#ChangeStarted")
+            .step_up()
+            .errors(&[(409, "CHANGE_PENDING")]),
         post("/auth/recovery", "recovery_create", AccountHolder, "Make a recovery code")
-            .about("Shown once, replacing any; `412` first.")
+            .about("Shown once, replacing any; `412` first. From cluster version 1.0.2 replacing a code waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.")
             .opt_json::<super::ConfirmOnlyBody>("#ConfirmOnly")
             .ok("#RecoveryCode")
             .step_up()
             .errors(&[(400, "WRONG_CHALLENGE")]),
         delete("/auth/recovery", "recovery_remove", AccountHolder, "Remove the recovery code")
+            .about("From cluster version 1.0.2 it waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.")
             .opt_json::<super::ConfirmOnlyBody>("#ConfirmOnly")
+            .ok("#ChangeStarted")
+            .step_up()
+            .errors(&[(409, "CHANGE_PENDING")]),
+        post("/auth/changes/cancel", "change_cancel", AccountHolder, "Cancel a change that waits")
+            .about("With a passkey of the account other than one the change removes; `412` first. `403 PASSKEY_TOO_NEW` for a passkey added within the last 24 hours or after the change started; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.")
+            .json::<super::ChangeBody>("{ change: #AccountChange, confirm?: #Confirm }")
             .ok("{}")
-            .step_up(),
+            .step_up()
+            .errors(&[(403, "PASSKEY_TOO_NEW"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE")]),
+        post("/auth/changes/finish", "change_finish", AccountHolder, "Finish a change that waited")
+            .about("Once its `readyAt` passed, with no passkey: the passkey goes with its sessions, or the code is replaced or removed. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.")
+            .json::<super::ChangeFinishBody>("{ change: #AccountChange }")
+            .ok("{}")
+            .errors(&[(404, "NOT_FOUND"), (409, "CHANGE_NOT_READY"), (409, "FEATURE_NOT_ACTIVE")]),
         post("/auth/recovery/begin", "account_recovery_begin", Anyone, "Start an account recovery")
             .about("Signed out, with the recovery code: creation options for the passkey that will replace the lost ones. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.")
             .json::<super::RecoveryBegin>("{ code: string }")
@@ -2522,6 +2578,10 @@ fn operations() -> Vec<Op> {
             .about("`404` for a session the account does not hold live.")
             .ok("{}")
             .errors(&[(404, "NOT_FOUND")]),
+        get("/auth/alerts", "alert_list", Session, "The account's security alerts")
+            .about("Newest first, the last 100: passkeys added, removed or waiting to be, the recovery code set, replaced or removed, API keys made, recoveries started, cancelled or finished. Every passkey session reads them, one bound to an app's frontend included; never an API key, nor a session opened on an instance's own site. Kept from cluster version 1.0.2. There is no email: an account has no contact address, so clients show these.")
+            .query::<super::PageQuery>(PAGE)
+            .ok("#AlertList"),
         get("/auth/activity", "activity_list", AccountHolder, "What the account's passkeys did")
             .about("Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.")
             .query::<super::PageQuery>(PAGE)
@@ -3141,11 +3201,21 @@ fn operations() -> Vec<Op> {
             .step_up()
             .errors(&[(400, "BAD_BACKUP_KEY"), (403, "FORBIDDEN"), (409, "FEATURE_NOT_ACTIVE")]),
         post("/orgs/{org}/recovery", "recovery_set", AccountHolder, "Set the organization's recovery key")
-            .about("Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up (rotating stays allowed).")
+            .about("Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up (rotating stays allowed). From cluster version 1.0.2 rotating or removing a key the organization holds waits 72 hours (`pending`, finished with `/orgs/{org}/recovery/rotation/finish`), and only then ends a recovery under way; `409 CHANGE_PENDING` while one is under way.")
             .json::<super::RecoveryKeyBody>("#RecoveryKeyBody")
+            .ok("#RecoveryKeySet")
+            .step_up()
+            .errors(&[(400, "BAD_RECOVERY_KEY"), (409, "CHANGE_PENDING"), (409, "RECOVERY_KEY_REQUIRED")]),
+        post("/orgs/{org}/recovery/rotation/cancel", "recovery_key_change_cancel", AccountHolder, "Cancel a recovery key change")
+            .about("The owner; `412` first.")
+            .opt_json::<super::ConfirmOnlyBody>("#ConfirmOnly")
             .ok("{}")
             .step_up()
-            .errors(&[(400, "BAD_RECOVERY_KEY"), (409, "RECOVERY_KEY_REQUIRED")]),
+            .errors(&[(404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE")]),
+        post("/orgs/{org}/recovery/rotation/finish", "recovery_key_change_finish", AccountHolder, "Finish a recovery key change")
+            .about("The owner, once its `readyAt` passed: the new key (or none) replaces the old and ends a recovery under way with it. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.")
+            .ok("{}")
+            .errors(&[(404, "NOT_FOUND"), (409, "CHANGE_NOT_READY"), (409, "FEATURE_NOT_ACTIVE")]),
         post("/orgs/{org}/recovery/start", "recovery_start", AccountHolder, "Start an organization recovery")
             .about("The recovery seed's signature handing the organization to the caller.")
             .json::<super::RecoveryStartBody>("#RecoveryStartBody")
@@ -4923,6 +4993,7 @@ mod tests {
             failure(&Status::Ok, &Value::Null, true),
             super::super::apps::init_failed("app", &app_error),
             super::super::recovery::recovery_not_ready(9),
+            super::super::recovery::change_not_ready(9),
             crate::node::upload_refusal(409, "PART_CONFLICT", "m", 1),
             crate::node::upload_refusal(409, "PART_OUT_OF_ORDER", "m", 1),
             crate::node::upload_refusal(409, "UPLOAD_INCOMPLETE", "m", 1),

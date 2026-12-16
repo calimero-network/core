@@ -154,7 +154,8 @@ is withdrawn, and a policy change never removes an account.
 Devices: `POST /auth/passkeys/add/*` adds one (`meroctl account device add`),
 approved with a passkey the account already has; `DELETE
 /auth/passkeys/{cred}` removes one, approved with a passkey, and ends the
-sessions it opened. Both answer `412 CONFIRM_REQUIRED` first, and every node
+sessions it opened; from cluster version 1.0.2 a removal waits 24 hours
+([Changes that wait](/protocol/identities/#changes-that-wait)). Both answer `412 CONFIRM_REQUIRED` first, and every node
 checks the approval where the change applies.
 
 Recovery (lost every passkey; how it works and what it protects against:
@@ -220,6 +221,16 @@ refreshToken }`.
   on a release that kept no times (1.0.0-rc.14 and earlier).
   Only the account's own credentials read them: no operator, organization or
   deployment route shows them.
+
+### Security alerts
+
+`GET /auth/alerts` answers the changes to the account's security, newest
+first, the last 100: passkeys added, removed or waiting to be, the recovery
+code set, replaced or removed, API keys made, and recoveries started,
+cancelled or finished ([Security alerts](/protocol/identities/#security-alerts)).
+Every passkey session of the account reads them, so each device can warn about
+a change it did not make. Accounts have no contact address, so no alert is
+emailed.
 
 ### Activity
 

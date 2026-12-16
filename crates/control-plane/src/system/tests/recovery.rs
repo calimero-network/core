@@ -24,6 +24,7 @@ fn set_code(m: &mut SystemMachine, pk: &mut Soft, account: &str, key: &str) {
             account: account.into(),
             recovery_key: key.into(),
             consent: c,
+            at: 0,
         })
         .unwrap();
 }
@@ -101,6 +102,7 @@ fn a_recovery_code_is_set_and_removed_with_the_accounts_passkey() {
             account: "alice".into(),
             recovery_key: key.clone(),
             consent: c,
+            at: 0,
         })
         .is_err());
     needs_consent(
@@ -113,6 +115,7 @@ fn a_recovery_code_is_set_and_removed_with_the_accounts_passkey() {
             account: "alice".into(),
             recovery_key: key.clone(),
             consent,
+            at: 0,
         },
     );
     assert_eq!(
@@ -133,6 +136,7 @@ fn a_recovery_code_is_set_and_removed_with_the_accounts_passkey() {
         |consent| SystemCmd::RemoveAccountRecoveryKey {
             account: "alice".into(),
             consent,
+            at: 0,
         },
     );
     assert!(m.state.recovery.codes.is_empty());
@@ -209,6 +213,7 @@ fn an_account_recovery_starts_only_with_the_codes_signature_and_the_account_canc
         account: "alice".into(),
         credential_id: cred.id.clone(),
         consent,
+        at: 0,
     };
     let args = json!({ "credentialId": cred.id });
     let by_bob = consent(&mut bob, "account:alice", "__cancel_recovery", &args);
@@ -226,6 +231,7 @@ fn an_account_recovery_starts_only_with_the_codes_signature_and_the_account_canc
             account: "alice".into(),
             credential_id: cred2.id.clone(),
             consent: wrong,
+            at: 0,
         })
         .is_err());
     needs_consent(
