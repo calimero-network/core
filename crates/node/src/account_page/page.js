@@ -138,6 +138,7 @@
     }
     asked.then(function (r) {
       if (r.status !== 200) throw refused(r);
+      if (r.body.setup) return offerSetup(r.body);
       finished();
       leave(r.body.redirect);
     }).catch(function (e) {
@@ -158,6 +159,103 @@
     $("headline").textContent = signUp() ? "Account created" : "Signed in";
     $("status").textContent = "Returning you to the app…";
   }
+  // Right after a sign-up: a recovery code and a second passkey, both skippable. Each is
+  // approved with the passkey just made; the session waits, sealed, in `redirect`.
+  var setup = null;
+  function setupPost(path, body) {
+    return post("/setup/" + path, Object.assign({ setupKey: setup.key }, body || {}));
+  }
+  // A step-up the node asked for (412): the account's passkey over its challenge.
+  function approve(r) {
+    if (r.status !== 412) throw refused(r);
+    var d = r.body.details;
+    return prompt(function () {
+      return navigator.credentials.get({ publicKey: {
+        challenge: b64urlToBytes(d.challenge),
+        rpId: d.rpId,
+        allowCredentials: (d.allowCredentials || []).map(function (x) { return { type: "public-key", id: b64urlToBytes(x) }; }),
+        userVerification: "required",
+        timeout: 120000,
+      } });
+    }).then(function (cred) { return { challengeId: d.challengeId, assertion: assertion(cred) }; });
+  }
+  function setupBusy(on, text) {
+    ["recovery-go", "passkey-go", "continue"].forEach(function (k) { $(k).disabled = on; });
+    $("status").textContent = text || "";
+  }
+  function setupFailed(e) {
+    if (e && e.again) { setupBusy(false, "Your browser wants one more tap before it shows the passkey prompt."); return; }
+    setupBusy(false, String((e && e.message) || e));
+  }
+  function recovery() {
+    setupBusy(true, "");
+    setupPost("recovery").then(approve).then(function (confirm) {
+      return setupPost("recovery", { confirm: confirm });
+    }).then(function (r) {
+      if (r.status !== 200) throw refused(r);
+      $("recovery-code").textContent = r.body.code;
+      $("recovery-code").hidden = false;
+      $("recovery-go").hidden = true;
+      $("recovery-note").textContent = "Shown this once. Write it down or keep it in a password manager.";
+      $("setup-recovery").classList.add("ok");
+      setupBusy(false, "");
+    }).catch(setupFailed);
+  }
+  function secondPasskey() {
+    setupBusy(true, "");
+    setupPost("passkey/begin").then(function (r) {
+      if (r.status !== 200) throw refused(r);
+      var o = r.body.options, challengeId = r.body.challengeId;
+      return prompt(function () {
+        return navigator.credentials.create({ publicKey: {
+          challenge: b64urlToBytes(o.challenge),
+          rp: o.rp,
+          user: { id: b64urlToBytes(o.user.id), name: o.user.name, displayName: o.user.displayName },
+          pubKeyCredParams: o.pubKeyCredParams,
+          excludeCredentials: (o.excludeCredentials || []).map(function (x) { return { type: "public-key", id: b64urlToBytes(x.id) }; }),
+          attestation: o.attestation,
+          authenticatorSelection: { residentKey: "required", userVerification: "preferred" },
+          timeout: 120000,
+        } });
+      }).then(function (cred) {
+        var finish = { challengeId: challengeId, registration: {
+          attestationObject: bytesToB64url(cred.response.attestationObject),
+          clientDataJson: bytesToB64url(cred.response.clientDataJSON),
+        } };
+        // The account's first passkey approves the new one (412, then the retry).
+        return setupPost("passkey/finish", finish).then(approve).then(function (confirm) {
+          return setupPost("passkey/finish", Object.assign({}, finish, { confirm: confirm }));
+        });
+      });
+    }).then(function (r) {
+      if (r.status !== 200) throw refused(r);
+      $("passkey-go").hidden = true;
+      $("passkey-note").textContent = "Added. Either passkey now signs in to your account.";
+      $("setup-passkey").classList.add("ok");
+      setupBusy(false, "");
+    }).catch(setupFailed);
+  }
+  function continueToApp() {
+    setupBusy(true, "Returning you to the app…");
+    var back = setup.redirect;
+    // The node forgets the request; the person goes back either way.
+    setupPost("done").catch(function () {}).then(function () { leave(back); });
+  }
+  function offerSetup(body) {
+    setup = { key: body.setup.key, redirect: body.redirect };
+    ["lede", "name-box", "actions", "meta"].forEach(function (k) { $(k).hidden = true; });
+    $("headline").textContent = "Account created";
+    var name = (model.app && (model.app.name || model.app.package)) || "the app";
+    $("lede").textContent = "Before you go back to " + name + ", add a way back into your account. You can do this later too.";
+    $("lede").hidden = false;
+    $("continue-label").textContent = "Continue to " + name;
+    $("setup").hidden = false;
+    $("status").textContent = "";
+  }
+  $("recovery-go").addEventListener("click", recovery);
+  $("passkey-go").addEventListener("click", secondPasskey);
+  $("continue").addEventListener("click", continueToApp);
+
   function cancel() {
     busy(true, "");
     post("/cancel").then(function (r) {

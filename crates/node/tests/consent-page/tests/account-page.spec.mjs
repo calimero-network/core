@@ -94,9 +94,17 @@ test('a newcomer signs up on the account page and the app opens the session it h
     await me.page.waitForLoadState('networkidle');
     await me.page.click('#go');
     // The confirmation may want one more tap, as a browser asks for a prompt close to its click.
-    const back = me.page.waitForURL(/\.localhost:\d+\/1\.0\.0\/#state=/);
+    const setup = me.page.locator('#setup');
     const again = me.page.locator('#go-label', { hasText: 'Confirm with your passkey' });
-    await Promise.race([back, again.waitFor().then(() => me.page.click('#go'))]);
+    await Promise.race([setup.waitFor(), again.waitFor().then(() => me.page.click('#go'))]);
+    await setup.waitFor();
+    // Before handing back: a recovery code, approved with the passkey just made, shown once.
+    await expect(me.page.locator('#headline')).toHaveText('Account created');
+    await me.page.click('#recovery-go');
+    await expect(me.page.locator('#recovery-code')).toHaveText(/\S{16,}/);
+    await expect(me.page.locator('#setup-recovery')).toHaveClass(/ok/);
+    const back = me.page.waitForURL(/\.localhost:\d+\/1\.0\.0\/#state=/);
+    await me.page.click('#continue');
     await back;
     const opened = await openBox(me.page);
     expect(opened.package).toBe(pkg);

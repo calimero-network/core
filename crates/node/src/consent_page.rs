@@ -3917,7 +3917,7 @@ impl Acted {
 /// checks wait for it rather than run another round (`Node::sys_fresh_from`).
 /// The principal the page acts as for `account`: this node vouches for the account, as for
 /// a session it signed.
-fn page_principal(node: &Node, account: &str, sys_index: Option<u64>) -> Principal {
+pub(crate) fn page_principal(node: &Node, account: &str, sys_index: Option<u64>) -> Principal {
     Principal {
         caller: Caller::Account {
             account: account.to_owned(),

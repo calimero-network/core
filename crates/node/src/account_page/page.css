@@ -4,3 +4,6 @@
 .field input { font: inherit; min-height: 2.9rem; padding: .55rem .75rem; border: 1px solid var(--line); border-radius: .9rem; background: var(--card); color: var(--fg); }
 .field input:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 .meta span { min-width: 0; overflow-wrap: anywhere; }
+#setup .fact button { margin-top: .55rem; min-height: 2.6rem; }
+#recovery-code { margin-top: .5rem; font: 600 .95rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; user-select: all; overflow-wrap: anywhere; color: var(--ink); }
+.fact.ok .fact-t::after { content: " · done"; color: var(--ok); font-weight: 550; }

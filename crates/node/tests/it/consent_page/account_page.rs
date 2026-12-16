@@ -175,19 +175,9 @@ async fn publish(
     String,
 ) {
     let (alice, alice_pk) = signed_up_or_invited(&c).await;
-    let publisher = ed25519_dalek::SigningKey::from_bytes(&[41; 32]);
     // In the operator's catalog, so anyone reads its name; its manifest names a frontend
     // the cluster neither serves nor registered.
-    let (v1, _) = release(
-        "1.0.0",
-        &kv_wasm(),
-        &publisher,
-        &Declares {
-            frontend: Some(NAMED_FRONTEND),
-            ..Declares::default()
-        },
-    );
-    crate::package_origins::into_catalog(&c, v1).await;
+    crate::package_origins::into_catalog(&c, notes_release("1.0.0")).await;
     let port = url::Url::parse(&c.urls[1]).unwrap().port().unwrap();
     let app_origin = format!(
         "http://{}.localhost:{port}",
@@ -195,6 +185,22 @@ async fn publish(
     );
     let back = format!("{app_origin}/1.0.0/");
     (c, alice, alice_pk, app_origin, back)
+}
+
+/// Release `version` of `PACKAGE`, by the one publisher, its manifest naming
+/// [`NAMED_FRONTEND`].
+fn notes_release(version: &str) -> Vec<u8> {
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[41; 32]);
+    let (mpk, _) = release(
+        version,
+        &variant(&kv_wasm(), version),
+        &publisher,
+        &Declares {
+            frontend: Some(NAMED_FRONTEND),
+            ..Declares::default()
+        },
+    );
+    mpk
 }
 
 /// A frontend origin the release's manifest names, which the cluster neither serves nor
@@ -337,6 +343,10 @@ async fn a_passkey_made_on_the_account_page_approves_on_the_consent_page() {
     let mut carol_pk = SoftAuthenticator::new("localhost", &page_origin);
     let (code, done) = sign_up_on_page(&page, &mut carol_pk).await;
     assert_eq!(code, 200, "{done}");
+    assert!(
+        done["setup"]["key"].is_string(),
+        "a sign-up offers setup: {done}"
+    );
     let redirect = done["redirect"].as_str().unwrap();
     assert!(
         redirect.starts_with(&format!("{dep_back}#state={id}&box=")),
@@ -427,7 +437,48 @@ async fn a_passkey_made_on_the_account_page_approves_on_the_consent_page() {
     )
     .await;
     assert_eq!(args["__method"], "__create_instance", "{args}");
-    assert!(result["outcome"]["appId"].is_string(), "{result}");
+    let inst = result["outcome"]["appId"].as_str().unwrap().to_owned();
+    let at = |v: &Value| v["release"]["version"].clone();
+    let made = get_until(&in_app, &format!("apps/{inst}"), |a| {
+        a["deployment"] == json!(d)
+    })
+    .await;
+    assert_eq!(at(&made), "1.0.0", "{made}");
+
+    // ...and its update: the developer moves the deployment's offer to a new release, which
+    // moves no instance; Carol, its owner, approves the update sheet, and only then it moves.
+    crate::package_origins::into_catalog(&c, notes_release("2.0.0")).await;
+    let _ok = alice
+        .deployments()
+        .offer(&d, "notes", PACKAGE, "2.0.0", Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let u = get_until(&in_app, &format!("apps/{inst}/update"), |u| {
+        u["available"]["version"] == "2.0.0"
+    })
+    .await;
+    assert_eq!(u["available"]["source"], "deployment", "{u}");
+    assert_eq!(u["mayApprove"], json!(true), "{u}");
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let still = get(&in_app, &format!("apps/{inst}")).await.unwrap();
+    assert_eq!(
+        at(&still),
+        "1.0.0",
+        "not before its owner approves: {still}"
+    );
+    let (model, args, _) = approved(
+        &c,
+        &in_app,
+        &dep_back,
+        "upgrade",
+        json!({ "app": inst }),
+        &mut carol_page,
+    )
+    .await;
+    assert_eq!(model["upgrade"]["to"]["version"], "2.0.0", "{model}");
+    assert_eq!(args["__method"], "__upgrade", "{args}");
+    let moved = get_until(&in_app, &format!("apps/{inst}"), |a| at(a) == "2.0.0").await;
+    assert_eq!(moved["deployment"], json!(d), "{moved}");
 
     // The same passkey signs in on the account page, and on the app's own page.
     let mut keys = HandoffKeys::new();
@@ -438,6 +489,7 @@ async fn a_passkey_made_on_the_account_page_approves_on_the_consent_page() {
     assert_eq!(page.model().await["mode"], "signIn");
     let (code, done) = sign_in_on_page(&page, &mut carol_page).await;
     assert_eq!(code, 200, "{done}");
+    assert_eq!(done.get("setup"), None, "a sign-in has no setup: {done}");
     let opened = keys.open(done["redirect"].as_str().unwrap()).unwrap();
     assert_eq!(opened["accountId"], json!(carol_id), "{opened}");
     let mut on_app = SoftAuthenticator::with_key(&carol_page, "localhost", &app_origin);
@@ -705,4 +757,120 @@ async fn the_account_page_follows_the_sign_up_policy() {
     .await
     .unwrap_err();
     assert_eq!(e.code(), Some("SIGN_UP_REFUSED"), "{e}");
+}
+
+/// Right after a sign-up, before it hands back, the account page offers a recovery code and a
+/// second passkey: each approved with the passkey just made, on the node's own origin, so the
+/// second passkey is held to no site either. Only the page that signed the account up holds
+/// the setup key (the app knows the request's id, never the key); `done` ends it, and the
+/// redirect is the one the finish answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_account_page_offers_a_recovery_code_and_a_second_passkey_after_sign_up() {
+    let (c, _alice, _alice_pk, _app_origin, back) = served().await;
+    let keys = HandoffKeys::new();
+    let made = request(&c, &keys, &back, "signUp", json!({ "name": "erin" }))
+        .await
+        .unwrap();
+    let url = made["url"].as_str().unwrap().to_owned();
+    let page = Page::new(&url);
+    let page_origin = origin(&url);
+    let mut pk = SoftAuthenticator::new("localhost", &page_origin);
+    let (code, done) = sign_up_on_page(&page, &mut pk).await;
+    assert_eq!(code, 200, "{done}");
+    let key = done["setup"]["key"].as_str().unwrap().to_owned();
+    let redirect = done["redirect"].as_str().unwrap().to_owned();
+
+    // Only with the page's key; never a ceremony again.
+    let (code, refused) = page
+        .post(
+            "setup/recovery",
+            json!({ "setupKey": calimero_identity::b64url(&[7; 32]) }),
+        )
+        .await;
+    assert_eq!(code, 403, "{refused}");
+    let (code, _) = page.post("begin", json!({})).await;
+    assert_eq!(code, 404, "the ceremony is over");
+    // Only from the node's own origin.
+    let r = page
+        .http
+        .post(format!("{url}/setup/recovery"))
+        .header("origin", "https://evil.example")
+        .json(&json!({ "setupKey": key }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 403);
+
+    // A recovery code: 412, the new passkey approves, the code is answered once.
+    let (code, asked) = page
+        .post("setup/recovery", json!({ "setupKey": key }))
+        .await;
+    assert_eq!(code, 412, "{asked}");
+    let d = &asked["details"];
+    let challenge = calimero_identity::from_b64url(d["challenge"].as_str().unwrap()).unwrap();
+    let (code, recovery) = page
+        .post(
+            "setup/recovery",
+            json!({ "setupKey": key, "confirm": { "challengeId": d["challengeId"], "assertion": pk.assert(&challenge) } }),
+        )
+        .await;
+    assert_eq!(code, 200, "{recovery}");
+    assert!(
+        recovery["code"].as_str().is_some_and(|c| !c.is_empty()),
+        "{recovery}"
+    );
+
+    // A second passkey: made on the page's origin, approved with the first.
+    let (code, begun) = page
+        .post("setup/passkey/begin", json!({ "setupKey": key }))
+        .await;
+    assert_eq!(code, 200, "{begun}");
+    assert_eq!(
+        begun["options"]["excludeCredentials"]
+            .as_array()
+            .map(Vec::len),
+        Some(1),
+        "{begun}"
+    );
+    let mut second = SoftAuthenticator::new("localhost", &page_origin);
+    let challenge =
+        calimero_identity::from_b64url(begun["options"]["challenge"].as_str().unwrap()).unwrap();
+    let finish = json!({
+        "setupKey": key,
+        "challengeId": begun["challengeId"],
+        "registration": second.register(&challenge),
+    });
+    let (code, asked) = page.post("setup/passkey/finish", finish.clone()).await;
+    assert_eq!(code, 412, "{asked}");
+    let d = &asked["details"];
+    let challenge = calimero_identity::from_b64url(d["challenge"].as_str().unwrap()).unwrap();
+    let mut confirm = finish;
+    confirm["confirm"] =
+        json!({ "challengeId": d["challengeId"], "assertion": pk.assert(&challenge) });
+    let (code, added) = page.post("setup/passkey/finish", confirm).await;
+    assert_eq!(code, 200, "{added}");
+    assert!(added["credentialId"].is_string(), "{added}");
+
+    // Done: back to the app with the session the finish sealed, and the request is gone.
+    let (code, finished) = page.post("setup/done", json!({ "setupKey": key })).await;
+    assert_eq!(code, 200, "{finished}");
+    assert_eq!(finished["redirect"], json!(redirect));
+    let (code, _) = page
+        .post("setup/recovery", json!({ "setupKey": key }))
+        .await;
+    assert_eq!(code, 404, "used once");
+    let mut keys = keys;
+    let opened = keys.open(&redirect).unwrap();
+
+    // Both passkeys are the account's, held to no site: each signs in on the cluster's own
+    // origin, and the account holds the recovery code.
+    for k in [&pk, &second] {
+        let mut on_cluster = SoftAuthenticator::with_key(k, "localhost", ORIGIN);
+        let console = c.client(0);
+        let s = console.sign_in(&mut on_cluster).await.unwrap();
+        assert_eq!(json!(s.account_id), opened["accountId"]);
+        let me = console.auth().me().await.map(wire).unwrap();
+        assert_eq!(me["recoveryCode"], true, "{me}");
+        assert_eq!(me["passkeys"].as_array().map(Vec::len), Some(2), "{me}");
+    }
 }

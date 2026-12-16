@@ -84,8 +84,9 @@ mod approvals;
 pub(crate) mod apps;
 mod auth;
 pub(crate) use auth::{
-    account_name_fits, account_page_login_begin, account_page_login_finish,
-    account_page_register_begin, account_page_register_finish, refuse_sign_up, PageBinding,
+    account_name_fits, account_page_add_passkey_begin, account_page_add_passkey_finish,
+    account_page_login_begin, account_page_login_finish, account_page_register_begin,
+    account_page_register_finish, refuse_sign_up, PageBinding,
 };
 pub use auth::{MAX_ACCOUNT_NAME_CHARS, MAX_PASSKEY_CEREMONY_BYTES};
 pub(crate) mod app_export;
@@ -121,6 +122,7 @@ pub(crate) use public_links::{
     revoke_public_link, PublicLinkBody,
 };
 mod recovery;
+pub(crate) use recovery::set_recovery_code;
 pub(crate) mod relay;
 mod restore;
 mod sign_up;

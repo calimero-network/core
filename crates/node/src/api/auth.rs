@@ -838,11 +838,20 @@ fn account_page_rp(node: &Node) -> RelyingParty {
 }
 
 /// The account page's sign-up options: the cluster's rp-id, no origin.
+///
+/// `deployment`: the deployment the sign-up comes through, checked when the request was made
+/// to offer the package of the origin the session returns to
+/// ([`crate::account_page`], `deployment_of`). **Seam:** once `register/*` takes the
+/// deployment a sign-up comes through (its sign-up setting and allowance, written with
+/// `CreateAccount`), pass it on here and in [`account_page_register_finish`]; until then it
+/// is carried and shown, and the sign-up is judged by the cluster's policy alone.
 pub(crate) async fn account_page_register_begin(
     node: &Node,
     name: String,
     invite: Option<&str>,
+    deployment: Option<&str>,
 ) -> Result<Value, ApiError> {
+    let _carried_until_register_takes_it = deployment;
     let begun = begin_registration(node, name, None, invite, None).await?;
     serde_json::to_value(begun).map_err(|e| ApiError::internal(&e.to_string()))
 }
@@ -854,8 +863,11 @@ pub(crate) async fn account_page_register_finish(
     node: &Node,
     body: Value,
     invite: Option<&str>,
+    deployment: Option<&str>,
     page: &PageBinding,
 ) -> Result<Value, ApiError> {
+    // The seam on [`account_page_register_begin`]: the deployment goes on to `CreateAccount`.
+    let _carried_until_register_takes_it = deployment;
     let mut body: RegisterFinish = serde_json::from_value(body)
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
     // The request's invite and holder key, never the page's.
@@ -939,15 +951,46 @@ pub(crate) async fn account_page_login_finish(
     serde_json::to_value(answer).map_err(|e| ApiError::internal(&e.to_string()))
 }
 
+/// The account page's add-passkey options, for the account it just signed up (`p`, the
+/// page acting for it): created on the node's own origin, so the new passkey is held to no
+/// site, like the first.
+pub(crate) async fn account_page_add_passkey_begin(
+    node: &Node,
+    p: &Principal,
+) -> Result<Value, ApiError> {
+    let begun = add_passkey_begin(node, p).await?;
+    serde_json::to_value(begun).map_err(|e| ApiError::internal(&e.to_string()))
+}
+
+/// The account page's add-passkey finish: the registration made on the node's own origins,
+/// then (`412` first) approved with a passkey the account already has, as
+/// `/auth/passkeys/add/finish` does.
+pub(crate) async fn account_page_add_passkey_finish(
+    node: &Node,
+    p: &Principal,
+    body: Value,
+) -> Result<Value, ApiError> {
+    let body: AddPasskeyFinish = serde_json::from_value(body)
+        .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
+    let added = add_passkey_finish(node, p, account_page_rp(node), body).await?;
+    serde_json::to_value(added).map_err(|e| ApiError::internal(&e.to_string()))
+}
+
 async fn passkey_add_begin(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
 ) -> ApiResult<Json<PasskeyChallenge>> {
     let p = holder(&node, &headers).await?;
+    add_passkey_begin(&node, &p).await.map(Json)
+}
+
+/// A new passkey's creation options for `p`'s account, under the cluster's rp-id; the
+/// account's own passkeys are excluded.
+async fn add_passkey_begin(node: &Node, p: &Principal) -> Result<PasskeyChallenge, ApiError> {
     let account = p.account()?;
     let challenge = random::<32>();
     let id = put_pending(
-        &node,
+        node,
         Pending::AddPasskey {
             challenge,
             account: account.clone(),
@@ -972,10 +1015,10 @@ async fn passkey_add_begin(
     let shown = passkeys::passkey_user_name(
         &name,
         &node.config.cluster,
-        &passkeys::cluster_tag(&node),
+        &passkeys::cluster_tag(node),
         None,
     );
-    Ok(Json(PasskeyChallenge {
+    Ok(PasskeyChallenge {
         challenge_id: id,
         options: json!({
             "challenge": b64url(&challenge),
@@ -985,7 +1028,7 @@ async fn passkey_add_begin(
             "excludeCredentials": exclude,
             "attestation": "none",
         }),
-    }))
+    })
 }
 
 #[derive(Deserialize)]
@@ -1012,6 +1055,18 @@ async fn passkey_add_finish(
     Json(body): Json<AddPasskeyFinish>,
 ) -> ApiResult<Json<PasskeyAdded>> {
     let p = holder(&node, &headers).await?;
+    add_passkey_finish(&node, &p, rp(&node), body)
+        .await
+        .map(Json)
+}
+
+/// [`passkey_add_finish`] for `p`, the registration made on one of `relying`'s origins.
+async fn add_passkey_finish(
+    node: &Node,
+    p: &Principal,
+    relying: RelyingParty,
+    body: AddPasskeyFinish,
+) -> Result<PasskeyAdded, ApiError> {
     let account = p.account()?;
     let made = if body.confirm.is_some() {
         None
@@ -1020,7 +1075,7 @@ async fn passkey_add_finish(
             challenge,
             account: issued,
             ..
-        } = take_pending(&node, &body.challenge_id).await?
+        } = take_pending(node, &body.challenge_id).await?
         else {
             return Err(ApiError::bad_request(
                 "WRONG_CHALLENGE",
@@ -1031,15 +1086,15 @@ async fn passkey_add_finish(
             return Err(ApiError::forbidden("challenge issued to another account"));
         }
         Some(
-            verify_registration(&rp(&node), &challenge, &body.registration)
+            verify_registration(&relying, &challenge, &body.registration)
                 .map_err(|e| ApiError::bad_request("BAD_REGISTRATION", &e.to_string()))?,
         )
     };
     let args = made.as_ref().map_or(Value::Null, add_passkey_args);
     let carry = made.and_then(|c| serde_json::to_value(c).ok());
     let c = consent_minted(
-        &node,
-        &p,
+        node,
+        p,
         &format!("account:{account}"),
         "__add_passkey",
         &args,
@@ -1061,7 +1116,7 @@ async fn passkey_add_finish(
             at: now_secs(),
         })
         .await?;
-    Ok(Json(PasskeyAdded { credential_id: id }))
+    Ok(PasskeyAdded { credential_id: id })
 }
 
 /// Remove a passkey: the account's, approved with a passkey (412 first; the

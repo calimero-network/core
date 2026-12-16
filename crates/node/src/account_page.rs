@@ -23,7 +23,13 @@
 //! 4. **Handoff.** The session opens bound to the package (and to its registered origin when
 //!    `returnTo` is one) and to `holderKey`; the account, the session and its refresh token are
 //!    sealed to `sealKey` ([`seal`], HKDF info [`SEAL_INFO`]) and the page navigates to
-//!    `returnTo#state=<requestId>&box=<sealed>`. The request is then gone: it is used once.
+//!    `returnTo#state=<requestId>&box=<sealed>`. A sign-in's request is then gone: it is
+//!    used once.
+//! 5. **Setup.** A sign-up's finish also answers a setup key, to the page alone. Before it
+//!    goes back, the page offers a recovery code (`setup/recovery`) and a second passkey
+//!    (`setup/passkey/begin`, `/finish`), each approved with the new passkey on the node's
+//!    own origin as on the consent page; `setup/done` (or [`ACCOUNT_REQUEST_TTL`]) ends the
+//!    request. No ceremony runs on it again.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
@@ -148,6 +154,19 @@ struct AccountRequest {
     challenge: Option<String>,
     /// A finish is under way: the passkey's answer is taken once.
     finishing: bool,
+    /// The account a sign-up on this page created, once it did: the ceremony is over, and
+    /// only the setup that follows it ([`Setup`]) is left.
+    signed_up: Option<SignedUp>,
+}
+
+/// A sign-up's account, and what the page proves it is the page that made it with.
+#[derive(Clone)]
+struct SignedUp {
+    account: String,
+    /// SHA-256 of the setup key the finish answered the page (never the app).
+    key_hash: [u8; 32],
+    /// Where the page sends the person once setup is done or skipped.
+    redirect: String,
 }
 
 impl AccountRequest {
@@ -188,16 +207,30 @@ impl AccountRequests {
         Ok(id)
     }
 
-    /// The request `id`, unless it expired or was used.
+    /// The request `id`, unless it expired or was used (its sign-up done included).
     fn get(&self, id: &str, now: u64) -> Result<AccountRequest, ApiError> {
-        self.open(now).get(id).cloned().ok_or_else(unknown_request)
+        self.open(now)
+            .get(id)
+            .filter(|r| r.signed_up.is_none())
+            .cloned()
+            .ok_or_else(unknown_request)
+    }
+
+    /// The request `id`, its ceremony still to run.
+    fn live<'a>(
+        open: &'a mut HashMap<String, AccountRequest>,
+        id: &str,
+    ) -> Result<&'a mut AccountRequest, ApiError> {
+        open.get_mut(id)
+            .filter(|r| r.signed_up.is_none())
+            .ok_or_else(unknown_request)
     }
 
     /// Note the ceremony the page began: the one its finish must name. Answers the one it
     /// supersedes, which the node then forgets, so a page holds one ceremony at a time.
     fn began(&self, id: &str, challenge: String, now: u64) -> Result<Option<String>, ApiError> {
         let mut open = self.open(now);
-        let r = open.get_mut(id).ok_or_else(unknown_request)?;
+        let r = Self::live(&mut open, id)?;
         if r.finishing {
             return Err(finishing());
         }
@@ -208,7 +241,7 @@ impl AccountRequests {
     /// and no other finish is under way.
     fn finish(&self, id: &str, challenge: &str, now: u64) -> Result<AccountRequest, ApiError> {
         let mut open = self.open(now);
-        let r = open.get_mut(id).ok_or_else(unknown_request)?;
+        let r = Self::live(&mut open, id)?;
         if r.finishing {
             return Err(finishing());
         }
@@ -234,10 +267,39 @@ impl AccountRequests {
     /// The request, gone: its session was handed off, or the person cancelled.
     fn take(&self, id: &str, now: u64) -> Result<AccountRequest, ApiError> {
         let mut open = self.open(now);
-        if open.get(id).is_some_and(|r| r.finishing) {
+        if Self::live(&mut open, id)?.finishing {
             return Err(finishing());
         }
         open.remove(id).ok_or_else(unknown_request)
+    }
+
+    /// A sign-up's finish created `account`: the request now holds only its setup, for
+    /// another [`ACCOUNT_REQUEST_TTL`], open to the page that knows `key`.
+    fn signed_up(&self, id: &str, account: String, key: &[u8], redirect: String, now: u64) {
+        if let Some(r) = self.open(now).get_mut(id) {
+            r.finishing = false;
+            r.challenge = None;
+            r.expires_at = now + ACCOUNT_REQUEST_TTL;
+            r.signed_up = Some(SignedUp {
+                account,
+                key_hash: calimero_identity::sha256(key),
+                redirect,
+            });
+        }
+    }
+
+    /// The account request `id` signed up, for the page that shows its setup `key`.
+    fn setup(&self, id: &str, key: &str, now: u64) -> Result<SignedUp, ApiError> {
+        let key = from_b64url(key).map_err(|_| wrong_setup_key())?;
+        let open = self.open(now);
+        let done = open
+            .get(id)
+            .and_then(|r| r.signed_up.clone())
+            .ok_or_else(unknown_request)?;
+        if done.key_hash != calimero_identity::sha256(&key) {
+            return Err(wrong_setup_key());
+        }
+        Ok(done)
     }
 
     /// Let request `id` lapse now, as its [`ACCOUNT_REQUEST_TTL`] would.
@@ -256,6 +318,10 @@ impl AccountRequests {
 
 fn unknown_request() -> ApiError {
     ApiError::not_found("unknown, used or expired account request; ask the app to start again")
+}
+
+fn wrong_setup_key() -> ApiError {
+    ApiError::forbidden("not the page that signed this account up")
 }
 
 fn finishing() -> ApiError {
@@ -337,6 +403,7 @@ pub async fn create(
             expires_at,
             challenge: None,
             finishing: false,
+            signed_up: None,
         },
         now,
     )?;
@@ -495,6 +562,16 @@ enum PageRoute {
     Begin,
     Finish,
     Cancel,
+    Setup(SetupStep),
+}
+
+/// A step of the setup after a sign-up ([`setup`]).
+#[derive(Clone, Copy)]
+enum SetupStep {
+    Recovery,
+    PasskeyBegin,
+    PasskeyFinish,
+    Done,
 }
 
 /// Outside the sealed channel and CORS: `GET /account/{id}`, `GET /account/{id}/model`, and
@@ -516,6 +593,10 @@ pub async fn layer(State(node): State<Arc<Node>>, req: Request, next: Next) -> R
         "begin" if post => PageRoute::Begin,
         "finish" if post => PageRoute::Finish,
         "cancel" if post => PageRoute::Cancel,
+        "setup/recovery" if post => PageRoute::Setup(SetupStep::Recovery),
+        "setup/passkey/begin" if post => PageRoute::Setup(SetupStep::PasskeyBegin),
+        "setup/passkey/finish" if post => PageRoute::Setup(SetupStep::PasskeyFinish),
+        "setup/done" if post => PageRoute::Setup(SetupStep::Done),
         _ => return next.run(req).await,
     };
     if !is_request_id(id) {
@@ -525,7 +606,7 @@ pub async fn layer(State(node): State<Arc<Node>>, req: Request, next: Next) -> R
     let answer = match route {
         PageRoute::Page => return page(&node, &id),
         PageRoute::Model => model(&node, &id),
-        PageRoute::Begin | PageRoute::Finish | PageRoute::Cancel => {
+        PageRoute::Begin | PageRoute::Finish | PageRoute::Cancel | PageRoute::Setup(_) => {
             if let Err(e) = same_origin(&node, req.headers()) {
                 return guarded(e.into_response());
             }
@@ -534,6 +615,7 @@ pub async fn layer(State(node): State<Arc<Node>>, req: Request, next: Next) -> R
                 Ok(body) => match route {
                     PageRoute::Begin => begin(&node, &id, &body).await,
                     PageRoute::Finish => finish(&node, &id, &body).await,
+                    PageRoute::Setup(step) => setup(&node, &id, step, &body).await,
                     _ => cancel(&node, &id),
                 },
             }
@@ -608,7 +690,13 @@ async fn begin(node: &Node, id: &str, body: &[u8]) -> Result<Value, ApiError> {
     let begun = match r.mode {
         Mode::SignUp => {
             let name = body.name.unwrap_or(r.name);
-            crate::api::account_page_register_begin(node, name, r.invite.as_deref()).await?
+            crate::api::account_page_register_begin(
+                node,
+                name,
+                r.invite.as_deref(),
+                r.deployment.as_deref(),
+            )
+            .await?
         }
         Mode::SignIn => crate::api::account_page_login_begin(node, r.holder.clone()).await?,
     };
@@ -647,7 +735,14 @@ async fn finish(node: &Node, id: &str, body: &[u8]) -> Result<Value, ApiError> {
     let page = r.binding();
     let opened = match r.mode {
         Mode::SignUp => {
-            crate::api::account_page_register_finish(node, body, r.invite.as_deref(), &page).await
+            crate::api::account_page_register_finish(
+                node,
+                body,
+                r.invite.as_deref(),
+                r.deployment.as_deref(),
+                &page,
+            )
+            .await
         }
         Mode::SignIn => crate::api::account_page_login_finish(node, body, &page).await,
     };
@@ -666,8 +761,75 @@ async fn finish(node: &Node, id: &str, body: &[u8]) -> Result<Value, ApiError> {
             return Err(e);
         }
     };
-    node.account_requests.done(id, now_secs());
-    handoff(node, id, &r, &answer)
+    let handed = handoff(node, id, &r, &answer)?;
+    if r.mode == Mode::SignIn {
+        node.account_requests.done(id, now_secs());
+        return Ok(handed);
+    }
+    // A new account: the page offers its setup before it hands back, with a key only the
+    // page holds (the app knows the request's id, never this).
+    let account = answer["accountId"]
+        .as_str()
+        .ok_or_else(|| ApiError::internal("a sign-up without its account"))?
+        .to_owned();
+    let redirect = handed["redirect"]
+        .as_str()
+        .ok_or_else(|| ApiError::internal("a handoff without its redirect"))?
+        .to_owned();
+    let key = random::<32>();
+    let now = now_secs();
+    node.account_requests
+        .signed_up(id, account, &key, redirect.clone(), now);
+    Ok(json!({
+        "redirect": redirect,
+        "setup": { "key": b64url(&key), "expiresAt": now + ACCOUNT_REQUEST_TTL },
+    }))
+}
+
+// ---------------------------------------------------------------- setup after a sign-up
+
+/// What a setup post carries: the page's setup key, and the call's own fields.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetupBody {
+    setup_key: String,
+    #[serde(flatten)]
+    rest: serde_json::Map<String, Value>,
+}
+
+/// `POST /account/{id}/setup/{step}`: right after a first sign-up, on the page that made the
+/// account, its account actions. `recovery`: a recovery code (`412`, then the code once);
+/// `passkey/begin` and `passkey/finish`: a second passkey, approved with the first; `done`:
+/// the request is gone. Each approval is the account's passkey on the node's own origin, as
+/// on the consent page, which the page acts as ([`crate::consent_page::page_principal`]).
+async fn setup(node: &Node, id: &str, step: SetupStep, body: &[u8]) -> Result<Value, ApiError> {
+    let body: SetupBody = serde_json::from_slice(body)
+        .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
+    let done = node
+        .account_requests
+        .setup(id, &body.setup_key, now_secs())?;
+    let p = crate::consent_page::page_principal(node, &done.account, None);
+    let rest = Value::Object(body.rest);
+    match step {
+        SetupStep::Recovery => {
+            let confirm = match rest.get("confirm") {
+                None | Some(Value::Null) => None,
+                Some(c) => Some(
+                    serde_json::from_value(c.clone())
+                        .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?,
+                ),
+            };
+            crate::api::set_recovery_code(node, &p, confirm).await
+        }
+        SetupStep::PasskeyBegin => crate::api::account_page_add_passkey_begin(node, &p).await,
+        SetupStep::PasskeyFinish => {
+            crate::api::account_page_add_passkey_finish(node, &p, rest).await
+        }
+        SetupStep::Done => {
+            node.account_requests.done(id, now_secs());
+            Ok(json!({ "redirect": done.redirect }))
+        }
+    }
 }
 
 /// `POST /account/{id}/cancel`: the person goes back to the app with nothing.

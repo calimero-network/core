@@ -389,6 +389,31 @@ the account's first passkey is made on the node's own origin.
    additional data) and the page navigates to
    `returnTo#state={requestId}&box={sealed}`; a cancel goes to
    `returnTo#state={requestId}&cancelled=1`. The fragment reaches no server.
+   The same shape serves a redirect (mobile: the app's tab goes to the page
+   and comes back) and a popup (desktop: the popup comes back to `returnTo`,
+   same-origin with the app, which reads the fragment from it).
+5. **Setup.** After a sign-up, and before it goes back, the page offers a
+   recovery code and a second passkey; the person may skip both. The finish
+   answers the page (never the app) a setup key, and the request stays held
+   for another ten minutes for `POST /account/{id}/setup/recovery`,
+   `/setup/passkey/begin`, `/setup/passkey/finish` and `/setup/done`, each
+   naming `setupKey`. Each is an account action the page takes as the
+   consent page does: `412`, approved with the passkey just made on the
+   node's own origin, then `POST /auth/recovery`'s or
+   `POST /auth/passkeys/add/*`'s entry. The second passkey is held to no
+   site either. No ceremony runs on the request again; `done` ends it.
+
+The deployment a sign-up comes through is carried with the request and shown
+on the page; the cluster's sign-up policy still judges the sign-up alone. Once
+`register/*` takes a deployment (its own sign-up setting and allowance), the
+account page passes this one on (`account_page_register_begin` and
+`account_page_register_finish` in `api/auth.rs`), already checked to offer the
+package of the origin the session returns to.
+
+In mero-js, `client.openAccountPage({ package, returnTo, mode })` makes the
+seal key, asks for the request with the client's holder key and opens the
+page; `client.finishAccountPage()` on `returnTo` opens the box and uses the
+session.
 
 Why the handoff is safe:
 
@@ -738,7 +763,10 @@ holder and seal keys and the challenge its page began last. `account_page::layer
 `consent_page::layer`, with its headers (`consent_page::guarded`) and origin check
 (`consent_page::same_origin`); the ceremonies verify against `auth::account_page_rp` (the
 cluster's rp-id, `Node::api_origins` only) and record no `passkey_sites`. `account_page::seal`
-seals the session (`SEAL_INFO`); the request is removed once its session opens.
+seals the session (`SEAL_INFO`). A sign-in's request is removed once its session opens; a
+sign-up's keeps its account and the hash of its setup key (`SignedUp`) for `account_page::setup`,
+which acts as `consent_page::page_principal` through `api::set_recovery_code` and
+`auth::account_page_add_passkey_begin` / `_finish`.
 
 ### Install and update pages
 
