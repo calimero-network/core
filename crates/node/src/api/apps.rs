@@ -1610,23 +1610,40 @@ async fn app_move(
     let (baked_app, source) = (Some(Box::new(app.clone())), source.map(Box::new));
     // Root's accounting the target judges the move's quotas by.
     let payer = Some(node.sys(|s| {
-        let payer_of = |id: &str| s.apps.records.get(id).map(crate::usage::payer);
-        let from = payer_of(&app_id);
+        // The scopes the move can enter: the target's payer pool, and its share of one.
+        let moved = crate::types::AppRecord {
+            org: body.to_org.clone(),
+            ..app.clone()
+        };
+        let to_payer = s.quota_payer(&moved);
+        let to_key = s
+            .customer_of(&moved)
+            .map(|c| calimero_control_plane::usage::share_key(&to_payer, &c));
+        let in_scope = |keys: &[String]| {
+            keys.iter()
+                .any(|k| *k == to_payer || Some(k) == to_key.as_ref())
+        };
+        let keys_of = |id: &str| {
+            s.apps
+                .records
+                .get(id)
+                .map(|a| s.share_keys(a))
+                .unwrap_or_default()
+        };
+        let from = s.quota_payer(&app);
         Box::new(crate::system::MovePayer {
             app_file_bytes: s
                 .apps
                 .app_file_bytes
                 .iter()
-                .filter(|(id, _)| {
-                    **id == app_id || payer_of(id).as_deref() == Some(body.to_org.as_str())
-                })
+                .filter(|(id, _)| **id == app_id || in_scope(&keys_of(id)))
                 .map(|(id, n)| (id.clone(), *n))
                 .collect(),
             payer_file_bytes: s
                 .apps
                 .payer_file_bytes
                 .iter()
-                .filter(|(p, _)| **p == body.to_org || from.as_deref() == Some(p.as_str()))
+                .filter(|(p, _)| **p == to_payer || Some(*p) == to_key.as_ref() || **p == from)
                 .map(|(p, n)| (p.clone(), *n))
                 .collect(),
             compute: s
@@ -1634,7 +1651,7 @@ async fn app_move(
                 .runs
                 .iter()
                 .filter(|(id, slots)| {
-                    **id == app_id || slots.values().any(|slot| slot.payer == body.to_org)
+                    **id == app_id || slots.values().any(|slot| slot.payer == to_payer)
                 })
                 .map(|(id, slots)| (id.clone(), slots.clone()))
                 .collect(),

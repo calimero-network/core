@@ -3354,3 +3354,157 @@ fn an_instance_invite_gives_nothing_once_its_creator_no_longer_manages_the_insta
     let _ok = m.run(redeem("inv_alice", "carol")).unwrap();
     assert!(m.state.apps.records["oa"].access.names("carol"));
 }
+
+/// `oa`, an instance of deployment `d` owned by org `dev`, holding 100 file bytes and a granted
+/// run (payer `stale`, for a move to set), on cluster version `version`; `new` allows 10 bytes.
+fn moving_instance(version: &str) -> SystemMachine {
+    let (mut m, _alice, _bob) = moving();
+    let _prev = m
+        .state
+        .orgs
+        .records
+        .get_mut("new")
+        .unwrap()
+        .members
+        .insert("bob".into(), OrgRole::Member);
+    m.state.apps.records.get_mut("oa").unwrap().deployment = Some("d".into());
+    let _prev = m.state.deployments.records.insert(
+        "d".into(),
+        serde_json::from_value(json!({
+            "id": "d", "name": "labs", "owner": { "org": "dev" }, "apps": {},
+            "createdBy": "alice", "createdAt": 0
+        }))
+        .unwrap(),
+    );
+    *m.state.cluster_version = Some(version.into());
+    let ten = crate::system::OrgQuotas {
+        max_file_bytes: Some(10),
+        ..crate::system::OrgQuotas::default()
+    };
+    let _prev = m.state.fleet.org_quotas.insert("new".into(), ten);
+    m.state.set_app_file_bytes("oa", 100);
+    let _prev = m
+        .state
+        .compute
+        .runs
+        .insert("oa".into(), granted_run("stale"));
+    m
+}
+
+fn allow_new(m: &mut SystemMachine, bytes: u64) {
+    let quotas = crate::system::OrgQuotas {
+        max_file_bytes: Some(bytes),
+        ..crate::system::OrgQuotas::default()
+    };
+    let _prev = m.state.fleet.org_quotas.insert("new".into(), quotas);
+}
+
+/// A move changes no payer of a deployment's instance: its bytes and runs stay with the
+/// developer, within the target's own limit for its share of the pool.
+#[test]
+fn moving_an_instance_leaves_its_bytes_and_runs_with_the_developer() {
+    let mut m = moving_instance("1.0.2");
+    allow_new(&mut m, 100);
+    let _ok = m
+        .run_unproven(move_app("oa", "new", "alice", false, Value::Null))
+        .unwrap();
+    let s = &m.state;
+    assert_eq!(s.apps.records["oa"].org.as_str(), "new");
+    assert_eq!((s.file_bytes("dev"), s.file_bytes("new")), (100, 0));
+    assert_eq!(s.compute.runs["oa"]["r"].payer, "dev");
+}
+
+/// The target customer's cap judges the instance's bytes though its payer stays the developer.
+#[test]
+fn an_instance_over_the_target_customers_cap_does_not_move() {
+    let mut m = moving_instance("1.0.2");
+    let e = m
+        .run_unproven(move_app("oa", "new", "alice", false, Value::Null))
+        .unwrap_err();
+    assert!(e.is_quota(), "{e}");
+    assert_eq!(m.state.apps.records["oa"].org.as_str(), "org");
+}
+
+/// Before the feature (or on a tenant that has not seen it yet) the target judges the move
+/// by its own quota: the stricter answer, never a looser one.
+#[test]
+fn without_the_feature_the_target_judges_an_instances_move() {
+    let mut m = moving_instance("1.0.1");
+    let e = m
+        .run_unproven(move_app("oa", "new", "alice", false, Value::Null))
+        .unwrap_err();
+    assert!(e.is_quota(), "{e}");
+    assert_eq!(m.state.apps.records["oa"].org.as_str(), "org");
+}
+
+/// An app made from a release directly changes payer with its org: its bytes and runs go to the
+/// target, which judges them.
+#[test]
+fn moving_a_direct_app_takes_its_bytes_and_runs_to_the_target() {
+    let mut m = moving_instance("1.0.2");
+    m.state.set_app_file_bytes("oa", 0);
+    m.state.apps.records.get_mut("oa").unwrap().deployment = None;
+    m.state.set_app_file_bytes("oa", 5);
+    let _ok = m
+        .run_unproven(move_app("oa", "new", "alice", false, Value::Null))
+        .unwrap();
+    let s = &m.state;
+    assert_eq!((s.file_bytes("org"), s.file_bytes("new")), (0, 5));
+    assert_eq!(
+        s.file_bytes("dev"),
+        0,
+        "the instance's bytes were reset before it became direct"
+    );
+    assert_eq!(s.compute.runs["oa"]["r"].payer, "new");
+}
+
+/// The accounting a sharded move carries from root is loaded for the judgment and put back: an
+/// instance the developer pays for passes the target's own cap, and the tenant keeps none of it.
+#[test]
+fn a_moved_instance_is_judged_by_roots_accounting_and_the_tenant_keeps_none() {
+    for (version, moves) in [("1.0.2", true), ("1.0.1", false)] {
+        let mut m = moving_instance(version);
+        if moves {
+            allow_new(&mut m, 100);
+        }
+        m.state.set_app_file_bytes("oa", 0);
+        let _gone = m.state.compute.runs.remove("oa");
+        let payer = if moves { "dev" } else { "org" };
+        let baked = crate::system::MovePayer {
+            app_file_bytes: [("oa".to_owned(), 100)].into(),
+            payer_file_bytes: [(payer.to_owned(), 100)].into(),
+            compute: [("oa".to_owned(), granted_run(payer))].into(),
+        };
+        let SystemCmd::MoveApp {
+            app_id,
+            to_org,
+            actor,
+            consent,
+            bring_members,
+            nonce,
+            app,
+            source,
+            accounts,
+            ..
+        } = move_app("oa", "new", "alice", false, Value::Null)
+        else {
+            unreachable!("move_app makes a MoveApp");
+        };
+        let cmd = SystemCmd::MoveApp {
+            app_id,
+            to_org,
+            actor,
+            consent,
+            bring_members,
+            nonce,
+            app,
+            source,
+            accounts,
+            payer: Some(Box::new(baked)),
+        };
+        let moved = m.run_unproven(cmd);
+        assert_eq!(moved.is_ok(), moves, "{version}: {moved:?}");
+        assert!(m.state.apps.app_file_bytes.is_empty(), "{version}");
+        assert!(m.state.compute.runs.is_empty(), "{version}");
+    }
+}

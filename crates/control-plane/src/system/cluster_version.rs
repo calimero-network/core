@@ -61,6 +61,9 @@ pub enum Feature {
     /// an outbox row whether its sender's release lists its method (`XcallOut::declared`): an
     /// older node drops both.
     DeclaredXcalls,
+    /// A deployment's instances count against its owner's per-payer quotas, each customer capped
+    /// at its own limit inside the pool, seeded at the crossing with the sum (`quota_payer`). An apply rule.
+    DeploymentQuotaPayer,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -76,6 +79,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::CallEgressRows,
     Feature::PageKeyRetention,
     Feature::DeclaredXcalls,
+    Feature::DeploymentQuotaPayer,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -97,6 +101,7 @@ impl Feature {
             Self::CallEgressRows => "callEgressRows",
             Self::PageKeyRetention => "pageKeyRetention",
             Self::DeclaredXcalls => "declaredXcalls",
+            Self::DeploymentQuotaPayer => "deploymentQuotaPayer",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -115,6 +120,8 @@ impl Feature {
             // Above 1.0.0, which every build before them advertises (`supported`).
             Self::CallEgressRows | Self::PageKeyRetention => "1.0.1",
             Self::DeclaredXcalls => "1.0.2",
+            // Above 1.0.1, which rc.45 and rc.46 already advertise.
+            Self::DeploymentQuotaPayer => "1.0.2",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -694,5 +701,109 @@ mod tests {
                 f.since()
             );
         }
+    }
+
+    /// Logging the version that brings `DeploymentQuotaPayer` counts a deployment
+    /// instance's files and runs against the developer from then on, on every
+    /// replica alike (five nodes, so a replica quorum exists).
+    #[test]
+    fn logging_the_version_moves_an_instances_usage_to_the_developer() {
+        let mut m = registered(5);
+        *m.state.cluster_version = Some(V1_0.into());
+        for (id, org) in [("inst", "cust"), ("own", "cust")] {
+            let app = serde_json::from_value(json!({
+                "appId": id, "name": id, "group": 2, "bundle": "b", "owner": "alice",
+                "org": org, "replicas": [1], "createdAt": 0
+            }))
+            .unwrap();
+            let _prev = m.state.apps.records.insert(id.into(), app);
+        }
+        m.state.apps.records.get_mut("inst").unwrap().deployment = Some("d".into());
+        let _prev = m.state.deployments.records.insert(
+            "d".into(),
+            serde_json::from_value(json!({
+                "id": "d", "name": "labs", "owner": { "org": "dev" }, "apps": {},
+                "createdBy": "alice", "createdAt": 0
+            }))
+            .unwrap(),
+        );
+        for app in ["inst", "own"] {
+            let _ok = m
+                .run_unproven(SystemCmd::ChargeFileBytes {
+                    app_id: app.into(),
+                    delta: 10,
+                })
+                .unwrap();
+        }
+        assert_eq!(m.state.file_bytes("cust"), 20);
+
+        let all: Vec<(u64, &str)> = (1..=5).map(|id| (id, "1.0.2")).collect();
+        let _ok = m.run_authorized(set("1.0.2", &all)).unwrap();
+        assert_eq!(m.state.file_bytes("dev"), 10);
+        assert_eq!(m.state.file_bytes("cust"), 10);
+    }
+
+    /// A developer's pool at the crossing is the sum of its customers' limits (an override of a
+    /// customer counted), once per customer organization however many instances it has, plus its
+    /// own limit when it keeps apps of its own. A developer with no customers keeps its limits.
+    #[test]
+    fn the_crossing_gives_a_developer_the_sum_of_its_customers_limits() {
+        use crate::system::OrgQuotas;
+        let mut m = registered(5);
+        *m.state.cluster_version = Some(V1_0.into());
+        m.state.fleet.quotas.max_file_bytes_per_org = 100;
+        m.state.fleet.quotas.max_concurrent_runs_per_org = 4;
+        m.state.fleet.quotas.compute_fuel_per_org = 1_000;
+        let mut app = |id: &str, org: &str, deployment: Option<&str>| {
+            let app = serde_json::from_value(json!({
+                "appId": id, "name": id, "group": 2, "bundle": "b", "owner": "alice",
+                "org": org, "replicas": [1], "createdAt": 0, "deployment": deployment,
+            }))
+            .unwrap();
+            let _prev = m.state.apps.records.insert(id.into(), app);
+        };
+        // dev has customers c1 (two instances), c2 (an override) and c3, and an app of its own;
+        // solo has a deployment and no instance.
+        for (id, org, d) in [
+            ("i1", "c1", Some("d")),
+            ("i2", "c1", Some("d")),
+            ("i3", "c2", Some("d")),
+            ("i4", "c3", Some("d")),
+            ("own", "dev", None),
+        ] {
+            app(id, org, d);
+        }
+        for (id, owner) in [("d", "dev"), ("e", "solo")] {
+            let _prev = m.state.deployments.records.insert(
+                id.into(),
+                serde_json::from_value(json!({
+                    "id": id, "name": id, "owner": { "org": owner }, "apps": {},
+                    "createdBy": "alice", "createdAt": 0
+                }))
+                .unwrap(),
+            );
+        }
+        let c2 = OrgQuotas {
+            max_concurrent_runs: Some(1),
+            compute_fuel: Some(5),
+            max_file_bytes: Some(10),
+        };
+        let _prev = m.state.fleet.org_quotas.insert("c2".into(), c2);
+        let dev_own = OrgQuotas {
+            max_file_bytes: Some(30),
+            ..OrgQuotas::default()
+        };
+        let _prev = m.state.fleet.org_quotas.insert("dev".into(), dev_own);
+
+        let all: Vec<(u64, &str)> = (1..=5).map(|id| (id, "1.0.2")).collect();
+        let _ok = m.run_authorized(set("1.0.2", &all)).unwrap();
+        // files 100 + 10 + 100 + its own 30; runs 4 + 1 + 4 + 4; fuel 1000 + 5 + 1000 + 1000.
+        assert_eq!(m.state.payer_quotas("dev"), (13, 3_005, 240));
+        assert_eq!(m.state.payer_quotas("solo"), (4, 1_000, 100));
+        assert_eq!(
+            m.state.payer_quotas("c2"),
+            (1, 5, 10),
+            "a customer's own are kept"
+        );
     }
 }

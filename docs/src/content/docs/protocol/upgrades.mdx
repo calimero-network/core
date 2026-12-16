@@ -820,6 +820,7 @@ the cluster's system log; the other nodes go on.
 | `callEgressRows` | an app call's entry carries an egress row (`egressed`) and the apps its files came from (`opened`); a call opening files for a caller outside the organization is refused until it is active | 1.0.1 |
 | `pageKeyRetention` | a call entry marked `pageKey` keeps a `page:` idempotency key as long as the key it wraps (an apply rule on the mark; nothing refused) | 1.0.1 |
 | `declaredXcalls` | a release's record keeps the methods it calls as the person (`uses.<ref>.methods`), and an outbox row records whether its sender's release lists its method (`declared`); the node refuses a listed method the person has not granted only once it is active, and below it the call runs as the app | 1.0.2 |
+| `deploymentQuotaPayer` | the file, run and fuel quotas of a deployment's instances count against the deployment's owner, not the customer's organization, as one pool per developer, each customer capped at its own limit inside it; the entry that logs 1.0.2 sets each developer's limits to the sum of its customers' (an apply rule; nothing refused) | 1.0.2 |
 
 Until every registered node runs a release that brings `callEgressRows`, calls that open a file for a
 non-member or a page session answer `409 FEATURE_NOT_ACTIVE`. The system leader raises the logged

@@ -3370,3 +3370,83 @@ fn a_deployment_grant_reaches_the_instances_made_from_it_until_it_is_deleted() {
         Grantee::Deployment(D.into())
     );
 }
+
+/// Accepting a deployment counts its instances' files and runs against the new owner: the old
+/// owner holds none of them, and the new owner's quota refuses the next byte.
+#[test]
+fn accepting_a_deployment_counts_its_instances_against_the_new_owner() {
+    use super::{Deployer, Deployments};
+    let mut m = deploying(Deployments::Granted);
+    let _ok = m.run_unproven(account("dave")).unwrap();
+    let org = || Deployer::Org("org".into());
+    let dave = || Deployer::Account("dave".into());
+    let grant = |who: Deployer| SystemCmd::GrantDeployer {
+        deployer: who,
+        until: None,
+        at: 1,
+        actor: super::OPERATOR.into(),
+        proof: None,
+        consent: None,
+        standings: Vec::new(),
+    };
+    for who in [dave(), org()] {
+        let _ok = m.run_unproven(grant(who)).unwrap();
+    }
+    let _ok = m
+        .run_unproven(create_deployment("d", dave(), "dave"))
+        .unwrap();
+    let _ok = m.run_unproven(install_declaring("dave", "1.0.0")).unwrap();
+    let _ok = m
+        .run_unproven(offer_app("d", "notes", "1.0.0", "dave"))
+        .unwrap();
+    let _ok = m
+        .run_unproven(instance("i1", "bob", "b-1.0.0", Some("d")))
+        .unwrap();
+    *m.state.cluster_version = Some("1.0.2".into());
+    m.state.set_app_file_bytes("i1", 100);
+    let slot = crate::system::RunSlot {
+        payer: "account:dave".into(),
+        fuel: 1,
+        seq: 1,
+        granted: true,
+        refused: false,
+        pool: String::new(),
+    };
+    let _prev = m
+        .state
+        .compute
+        .runs
+        .entry("i1".into())
+        .or_default()
+        .insert("r".into(), slot);
+    let cap = crate::system::OrgQuotas {
+        max_file_bytes: Some(100),
+        ..crate::system::OrgQuotas::default()
+    };
+    let _prev = m.state.fleet.org_quotas.insert("org".into(), cap);
+    assert_eq!(m.state.file_bytes("account:dave"), 100);
+
+    let _ok = m
+        .run_unproven(offer_deployment("d", org(), "dave", 100))
+        .unwrap();
+    let _ok = m
+        .run_unproven(set_key(Some(public(&SEED)), "alice", Value::Null))
+        .unwrap();
+    let _ok = m.run_unproven(install_declaring("carol", "1.0.0")).unwrap();
+    let _ok = m
+        .run_unproven(accept_deployment("d", org(), 100, "carol", 110))
+        .unwrap();
+    let s = &m.state;
+    assert_eq!(
+        (s.file_bytes("account:dave"), s.file_bytes("org")),
+        (0, 100)
+    );
+    assert_eq!(s.compute.runs["i1"]["r"].payer, "org");
+    let refused = m
+        .run_unproven(SystemCmd::ChargeFileBytes {
+            app_id: "i1".into(),
+            delta: 1,
+        })
+        .unwrap_err();
+    assert!(refused.is_quota(), "{refused}");
+}

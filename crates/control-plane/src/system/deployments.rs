@@ -1380,6 +1380,9 @@ fn accept_deployment(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, R
         record.transfer = None;
         record.transferred = Some(Transferred { from, at });
     }
+    if state.cluster_brings(super::cluster_version::Feature::DeploymentQuotaPayer) {
+        state.requota();
+    }
     Ok(out)
 }
 
