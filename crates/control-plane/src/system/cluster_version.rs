@@ -367,6 +367,19 @@ pub(super) fn apply(
 }
 
 impl SystemCmd {
+    /// The apply rules an organization's tenant group judges this command by, from its own
+    /// copy of the cluster version: a tenant behind root's would apply it by the rules before
+    /// them ([`super::tenant_misjudges`]).
+    #[must_use]
+    pub fn tenant_rules(&self) -> &'static [Feature] {
+        match self {
+            Self::SetRecoveryKey { .. }
+            | Self::CancelRecoveryKeyChange { .. }
+            | Self::FinishRecoveryKeyChange { .. } => &[Feature::ChangeWaits],
+            _ => &[],
+        }
+    }
+
     /// The features this entry uses: none for a shape every 1.0 release
     /// applies alike.
     #[must_use]

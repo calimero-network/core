@@ -67,8 +67,8 @@ pub use deployments::{
     MAX_SECRET_USE_NOTES,
 };
 pub use fleet::{Fleet, PriceTable};
-pub use orgs::tenant_marks_lag;
 pub use orgs::Orgs;
+pub use orgs::{tenant_marks_lag, tenant_misjudges};
 pub use orgs::{
     InviteRedeemed, OrgCreated, OrgDeleted, OrgRenamed, OrgSettingsSet, TeamCreated, TeamDeleted,
 };

@@ -3007,8 +3007,21 @@ impl Node {
                     });
                     if let Some(sync) = lag {
                         // Through the tenant's leader, as the command itself goes; one that does
-                        // not land is made again by the leader's reconcile.
-                        let _synced = self.sys_propose_until(&sync, false, deadline, true).await;
+                        // not land is made again by the leader's reconcile. Meanwhile a command
+                        // an apply rule bears on would be judged by the rules before it (a key
+                        // rotation applied at once): held back, to be made again.
+                        let synced = self.sys_propose_until(&sync, false, deadline, true).await;
+                        if synced.is_err()
+                            && g.read_local(|m, _| {
+                                self.sys(|root| {
+                                    crate::system::tenant_misjudges(cmd, &m.state, root)
+                                })
+                            })
+                        {
+                            return Err(ApiError::unavailable(
+                                "this organization has not taken the cluster's version yet; try again",
+                            ));
+                        }
                     }
                 }
             }

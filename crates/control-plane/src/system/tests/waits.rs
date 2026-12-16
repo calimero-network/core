@@ -448,6 +448,42 @@ fn rotating_an_organizations_recovery_key_waits_three_days() {
     assert_eq!(recovery.public_key, public(&[2; 32]));
 }
 
+/// A tenant whose copy of the cluster version lags root's would judge an organization's
+/// recovery key commands by the rules before `ChangeWaits`: rotating at once. Such a command
+/// is named, so a node that could not bring the tenant to root's version holds it back; a
+/// command no apply rule bears on, or a tenant in step, is not.
+#[test]
+fn a_tenant_behind_roots_version_misjudges_only_commands_a_rule_bears_on() {
+    let mut root = SystemMachine::default();
+    *root.state.cluster_version = Some(Feature::ChangeWaits.since().into());
+    let mut tenant = SystemMachine::new(
+        String::new(),
+        crate::system::shard::ShardId::Tenant("org".to_owned()),
+    );
+    *tenant.state.cluster_version = Some("1.0.0".into());
+    let rotate = set_key(Some(public(&[2; 32])), "alice", json!({}));
+    let finish = SystemCmd::FinishRecoveryKeyChange {
+        org: "org".into(),
+        actor: "alice".into(),
+        at: 10,
+    };
+    let rename = SystemCmd::RenameOrg {
+        org: "org".into(),
+        name: "Acme".into(),
+        actor: "alice".into(),
+        consent: json!({}),
+    };
+    let misjudges = |cmd: &SystemCmd, t: &SystemMachine| {
+        crate::system::tenant_misjudges(cmd, &t.state, &root.state)
+    };
+    assert!(misjudges(&rotate, &tenant));
+    assert!(misjudges(&finish, &tenant));
+    assert!(!misjudges(&rename, &tenant));
+
+    *tenant.state.cluster_version = Some(Feature::ChangeWaits.since().into());
+    assert!(!misjudges(&rotate, &tenant));
+}
+
 /// A recovery is not cancelled by a passkey added after it started, however old that passkey
 /// is by then, nor by one added within the wait; a passkey from before cancels it.
 #[test]
