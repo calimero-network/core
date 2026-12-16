@@ -842,12 +842,6 @@ fn is_sealed(response: &reqwest::Response) -> bool {
 /// The error a refused envelope becomes: [`StaleTransportKey`] when the node
 /// has a new key, else a [`SealedRefusal`].
 async fn refusal(response: reqwest::Response) -> eyre::Report {
-    #[derive(Deserialize)]
-    struct Body {
-        error: Option<String>,
-        message: Option<String>,
-    }
-
     let status = response.status().as_u16();
     let retry_after = response
         .headers()
@@ -858,17 +852,14 @@ async fn refusal(response: reqwest::Response) -> eyre::Report {
         .map(|secs| Duration::from_secs(secs).min(MAX_RETRY_AFTER));
     // Not the node's JSON refusal (a proxy's error page, most likely): the
     // status is all that can honestly be reported.
-    let detail = read_body_capped(response, MAX_REFUSAL)
+    let (code, message) = read_body_capped(response, MAX_REFUSAL)
         .await
-        .ok()
-        .and_then(|body| serde_json::from_slice::<Body>(&body).ok());
-    let code = detail.as_ref().and_then(|detail| detail.error.clone());
+        .map(|body| refusal_detail(&body))
+        .unwrap_or_default();
     if code.as_deref() == Some("stale_transport_key") {
         return StaleTransportKey.into();
     }
-    let message = detail
-        .and_then(|detail| detail.message)
-        .unwrap_or_else(|| format!("HTTP {status}"));
+    let message = message.unwrap_or_else(|| format!("HTTP {status}"));
     SealedRefusal {
         status,
         code,
@@ -876,6 +867,36 @@ async fn refusal(response: reqwest::Response) -> eyre::Report {
         retry_after,
     }
     .into()
+}
+
+/// The code and message of a refusal's JSON body, in either envelope a node
+/// answers: `{status, error: "<code>", message}`, or the one nodes released
+/// before it answer, `{error: {code, message}}`. A cluster upgrades a node at
+/// a time, so each answer is read by its own shape.
+fn refusal_detail(body: &[u8]) -> (Option<String>, Option<String>) {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Error {
+        Code(String),
+        Nested {
+            code: Option<String>,
+            message: Option<String>,
+        },
+    }
+    #[derive(Deserialize)]
+    struct Body {
+        error: Option<Error>,
+        message: Option<String>,
+    }
+
+    let Ok(Body { error, message }) = serde_json::from_slice::<Body>(body) else {
+        return (None, None);
+    };
+    match error {
+        Some(Error::Code(code)) => (Some(code), message),
+        Some(Error::Nested { code, message }) => (code, message),
+        None => (None, message),
+    }
 }
 
 fn refusal_code(err: &eyre::Report) -> Option<&str> {
@@ -1018,5 +1039,74 @@ mod cookie_tests {
             let _err = client.handshake_once(&[5; 32]).await.unwrap_err();
             assert_eq!(seen.lock().unwrap().len(), 1, "{cookie}");
         }
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use axum::http::StatusCode;
+    use axum::routing::post;
+    use axum::Router;
+    use serde_json::{json, Value};
+
+    use super::*;
+
+    /// A node refusing every handshake `status` with `body`.
+    async fn node_refusing(status: StatusCode, body: Value) -> Url {
+        let app = Router::new().route(
+            "/sealed/handshake",
+            post(move || {
+                let body = body.clone();
+                async move { (status, axum::Json(body)) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let _server = tokio::spawn(async move { axum::serve(listener, app).await });
+        url
+    }
+
+    async fn refused(status: StatusCode, body: Value) -> eyre::Report {
+        let url = node_refusing(status, body).await;
+        let client = SealedTransport::with_key(url, reqwest::Client::new(), [5; 32]);
+        client.handshake_once(&[5; 32]).await.unwrap_err()
+    }
+
+    /// The envelope a node answers, and the one nodes released before it
+    /// answer, are one refusal: a cluster mid-upgrade answers both.
+    fn both(status: StatusCode, code: &str, message: &str) -> [Value; 2] {
+        [
+            json!({ "status": status.as_u16(), "error": code, "message": message }),
+            json!({ "error": { "code": code, "message": message } }),
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_stale_transport_key_is_read_from_either_envelope() {
+        for body in both(StatusCode::CONFLICT, "stale_transport_key", "rotated") {
+            let err = refused(StatusCode::CONFLICT, body.clone()).await;
+            assert!(err.downcast_ref::<StaleTransportKey>().is_some(), "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refusal_reads_the_same_from_either_envelope() {
+        for body in both(StatusCode::SERVICE_UNAVAILABLE, "busy", "retry shortly") {
+            let err = refused(StatusCode::SERVICE_UNAVAILABLE, body.clone()).await;
+            let refusal = err.downcast_ref::<SealedRefusal>().expect("a refusal");
+            assert_eq!(refusal.code.as_deref(), Some("busy"), "{body}");
+            assert_eq!(refusal.message, "retry shortly", "{body}");
+            assert_eq!(refusal.status, 503, "{body}");
+        }
+    }
+
+    #[test]
+    fn a_body_in_neither_envelope_names_no_code() {
+        assert_eq!(refusal_detail(b"busy"), (None, None));
+        assert_eq!(refusal_detail(br#"{"error":7}"#), (None, None));
+        assert_eq!(
+            refusal_detail(br#"{"error":{"message":"too large"}}"#),
+            (None, Some("too large".to_owned()))
+        );
     }
 }
