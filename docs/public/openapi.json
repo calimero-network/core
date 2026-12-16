@@ -16751,6 +16751,190 @@
         }
       }
     },
+    "/deployments/{id}/gate": {
+      "put": {
+        "operationId": "deployment_gate_set",
+        "tags": [
+          "Sign-up and deployments"
+        ],
+        "x-calimero-group": "deployments",
+        "summary": "Name a deployment's sign-up gate",
+        "description": "A sign-up through the deployment on the node's account page goes to the gate first, before any passkey is made: the page sends the person to `url` with `request`, `deployment` and `return` (the page) added, and goes on only with the gate's Ed25519 signature over `calimero.admission.v1\\0 || deployment || 0 || request || 0 || expiresAt` (decimal Unix seconds, at most 15 minutes ahead), checked against `key`. `gate: null` drops it. A manager, with a step-up over `deployment:{id} / __set_gate / { gate }`; `400 REJECTED` for a URL that is not https (http on a loopback host), carries a fragment or is past 512 bytes, or a key that is not 32 bytes; `404` dropping a gate the deployment does not name.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "x-calimero-who": "an account holder (a passkey session not bound to an app's frontend)",
+        "x-calimero-sealed": true,
+        "x-calimero-step-up": true,
+        "x-calimero-user-verification": "required",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeploymentGateBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentGateSet"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `REJECTED`: the system log refused the command when it applied; `message` says why; `UNKNOWN_CHALLENGE`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_REQUEST",
+              "EXPIRED_CHALLENGE",
+              "REJECTED",
+              "UNKNOWN_CHALLENGE"
+            ]
+          },
+          "401": {
+            "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNAUTHENTICATED"
+            ]
+          },
+          "403": {
+            "description": "`ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "ASSERTION_REFUSED",
+              "FORBIDDEN",
+              "SIGN_COUNT_REPLAYED"
+            ]
+          },
+          "404": {
+            "description": "`NOT_FOUND`: no such object, or one the caller may not see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "NOT_FOUND"
+            ]
+          },
+          "409": {
+            "description": "`FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "FEATURE_NOT_ACTIVE"
+            ],
+            "x-calimero-details": {
+              "FEATURE_NOT_ACTIVE": {
+                "$ref": "#/components/schemas/FeatureNotActive"
+              }
+            }
+          },
+          "412": {
+            "description": "`CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "CONFIRM_REQUIRED"
+            ],
+            "x-calimero-details": {
+              "CONFIRM_REQUIRED": {
+                "$ref": "#/components/schemas/ConfirmRequired"
+              }
+            }
+          },
+          "413": {
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "TOO_LARGE"
+            ]
+          },
+          "415": {
+            "description": "`UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNSUPPORTED_MEDIA_TYPE"
+            ]
+          },
+          "421": {
+            "description": "`WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "WRONG_NODE"
+            ]
+          }
+        }
+      }
+    },
     "/deployments/{id}/orgs": {
       "get": {
         "operationId": "deployment_orgs",
@@ -34508,6 +34692,65 @@
         ],
         "description": "The request body of `PUT /deployments/{id}/secrets/{name}`.",
         "additionalProperties": false
+      },
+      "DeploymentGateBody": {
+        "type": "object",
+        "properties": {
+          "gate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SignUpGate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "confirm": {
+            "$ref": "#/components/schemas/Confirm"
+          }
+        },
+        "description": "The request body of `PUT /deployments/{id}/gate`: the sign-up gate to name, or `null` to drop it.",
+        "additionalProperties": false
+      },
+      "SignUpGate": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "key"
+        ],
+        "description": "A deployment's sign-up gate: where the node's sign-in page sends a person signing up through the deployment before their passkey is made (`url`: https, or http on a loopback host, no fragment, at most 512 bytes), and the Ed25519 public key (`key`, base64url of 32 bytes) whose signed admission for that account request the node accepts."
+      },
+      "DeploymentGateSet": {
+        "type": "object",
+        "properties": {
+          "deployment": {
+            "type": "string"
+          },
+          "gate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SignUpGate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "deployment",
+          "gate"
+        ],
+        "description": "What `SetDeploymentGate` answers: the deployment's sign-up gate after (`null`: dropped)."
       },
       "InviteBody": {
         "type": "object",

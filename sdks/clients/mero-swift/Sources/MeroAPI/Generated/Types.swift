@@ -966,6 +966,15 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `DELETE /deployments/{id}/apps/{app}`.
     /// - Remark: Generated from `#/paths//deployments/{id}/apps/{app}/delete(deployment_withdraw)`.
     func deploymentWithdraw(_ input: Operations.DeploymentWithdraw.Input) async throws -> Operations.DeploymentWithdraw.Output
+    /// Name a deployment's sign-up gate
+    ///
+    /// A sign-up through the deployment on the node's account page goes to the gate first, before any passkey is made: the page sends the person to `url` with `request`, `deployment` and `return` (the page) added, and goes on only with the gate's Ed25519 signature over `calimero.admission.v1\0 || deployment || 0 || request || 0 || expiresAt` (decimal Unix seconds, at most 15 minutes ahead), checked against `key`. `gate: null` drops it. A manager, with a step-up over `deployment:{id} / __set_gate / { gate }`; `400 REJECTED` for a URL that is not https (http on a loopback host), carries a fragment or is past 512 bytes, or a key that is not 32 bytes; `404` dropping a gate the deployment does not name.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `PUT /deployments/{id}/gate`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/gate/put(deployment_gate_set)`.
+    func deploymentGateSet(_ input: Operations.DeploymentGateSet.Input) async throws -> Operations.DeploymentGateSet.Output
     /// The organizations a deployment serves
     ///
     /// For its managers: each organization with instances from it, its name (`null` when unknown), member counts (`activeMembers30d`: active in the last 30 days), its instances and the releases they run, and when its first was created (RFC 3339); instances outside an organization are only counted (`outsideOrgs`). Never who the members are.
@@ -3536,6 +3545,25 @@ extension APIProtocol {
             body: body
         ))
     }
+    /// Name a deployment's sign-up gate
+    ///
+    /// A sign-up through the deployment on the node's account page goes to the gate first, before any passkey is made: the page sends the person to `url` with `request`, `deployment` and `return` (the page) added, and goes on only with the gate's Ed25519 signature over `calimero.admission.v1\0 || deployment || 0 || request || 0 || expiresAt` (decimal Unix seconds, at most 15 minutes ahead), checked against `key`. `gate: null` drops it. A manager, with a step-up over `deployment:{id} / __set_gate / { gate }`; `400 REJECTED` for a URL that is not https (http on a loopback host), carries a fragment or is past 512 bytes, or a key that is not 32 bytes; `404` dropping a gate the deployment does not name.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `PUT /deployments/{id}/gate`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/gate/put(deployment_gate_set)`.
+    public func deploymentGateSet(
+        path: Operations.DeploymentGateSet.Input.Path,
+        headers: Operations.DeploymentGateSet.Input.Headers = .init(),
+        body: Operations.DeploymentGateSet.Input.Body
+    ) async throws -> Operations.DeploymentGateSet.Output {
+        try await deploymentGateSet(Operations.DeploymentGateSet.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
     /// The organizations a deployment serves
     ///
     /// For its managers: each organization with instances from it, its name (`null` when unknown), member counts (`activeMembers30d`: active in the last 30 days), its instances and the releases they run, and when its first was created (RFC 3339); instances outside an organization are only counted (`outsideOrgs`). Never who the members are.
@@ -5242,6 +5270,96 @@ public enum Components {
                     "value",
                     "confirm"
                 ])
+            }
+        }
+        /// The request body of `PUT /deployments/{id}/gate`: the sign-up gate to name, or `null` to drop it.
+        ///
+        /// - Remark: Generated from `#/components/schemas/DeploymentGateBody`.
+        public struct DeploymentGateBody: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/DeploymentGateBody/gate`.
+            public var gate: Components.Schemas.SignUpGate?
+            /// - Remark: Generated from `#/components/schemas/DeploymentGateBody/confirm`.
+            public var confirm: Components.Schemas.Confirm?
+            /// Creates a new `DeploymentGateBody`.
+            ///
+            /// - Parameters:
+            ///   - gate:
+            ///   - confirm:
+            public init(
+                gate: Components.Schemas.SignUpGate? = nil,
+                confirm: Components.Schemas.Confirm? = nil
+            ) {
+                self.gate = gate
+                self.confirm = confirm
+            }
+            public enum CodingKeys: String, CodingKey {
+                case gate
+                case confirm
+            }
+            public init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.gate = try container.decodeIfPresent(
+                    Components.Schemas.SignUpGate.self,
+                    forKey: .gate
+                )
+                self.confirm = try container.decodeIfPresent(
+                    Components.Schemas.Confirm.self,
+                    forKey: .confirm
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "gate",
+                    "confirm"
+                ])
+            }
+        }
+        /// A deployment's sign-up gate: where the node's sign-in page sends a person signing up through the deployment before their passkey is made (`url`: https, or http on a loopback host, no fragment, at most 512 bytes), and the Ed25519 public key (`key`, base64url of 32 bytes) whose signed admission for that account request the node accepts.
+        ///
+        /// - Remark: Generated from `#/components/schemas/SignUpGate`.
+        public struct SignUpGate: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/SignUpGate/url`.
+            public var url: Swift.String
+            /// - Remark: Generated from `#/components/schemas/SignUpGate/key`.
+            public var key: Swift.String
+            /// Creates a new `SignUpGate`.
+            ///
+            /// - Parameters:
+            ///   - url:
+            ///   - key:
+            public init(
+                url: Swift.String,
+                key: Swift.String
+            ) {
+                self.url = url
+                self.key = key
+            }
+            public enum CodingKeys: String, CodingKey {
+                case url
+                case key
+            }
+        }
+        /// What `SetDeploymentGate` answers: the deployment's sign-up gate after (`null`: dropped).
+        ///
+        /// - Remark: Generated from `#/components/schemas/DeploymentGateSet`.
+        public struct DeploymentGateSet: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/DeploymentGateSet/deployment`.
+            public var deployment: Swift.String
+            /// - Remark: Generated from `#/components/schemas/DeploymentGateSet/gate`.
+            public var gate: Components.Schemas.SignUpGate?
+            /// Creates a new `DeploymentGateSet`.
+            ///
+            /// - Parameters:
+            ///   - deployment:
+            ///   - gate:
+            public init(
+                deployment: Swift.String,
+                gate: Components.Schemas.SignUpGate? = nil
+            ) {
+                self.deployment = deployment
+                self.gate = gate
+            }
+            public enum CodingKeys: String, CodingKey {
+                case deployment
+                case gate
             }
         }
         /// The request body of `POST /orgs/{org}/invites`.
@@ -37381,6 +37499,147 @@ public enum Operations {
             /// - Throws: An error if `self` is not `.ok`.
             /// - SeeAlso: `.ok`.
             public var ok: Operations.DeploymentWithdraw.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Name a deployment's sign-up gate
+    ///
+    /// A sign-up through the deployment on the node's account page goes to the gate first, before any passkey is made: the page sends the person to `url` with `request`, `deployment` and `return` (the page) added, and goes on only with the gate's Ed25519 signature over `calimero.admission.v1\0 || deployment || 0 || request || 0 || expiresAt` (decimal Unix seconds, at most 15 minutes ahead), checked against `key`. `gate: null` drops it. A manager, with a step-up over `deployment:{id} / __set_gate / { gate }`; `400 REJECTED` for a URL that is not https (http on a loopback host), carries a fragment or is past 512 bytes, or a key that is not 32 bytes; `404` dropping a gate the deployment does not name.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `PUT /deployments/{id}/gate`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/gate/put(deployment_gate_set)`.
+    public enum DeploymentGateSet {
+        public static let id: Swift.String = "deployment_gate_set"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/deployments/{id}/gate/PUT/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/deployments/{id}/gate/PUT/path/id`.
+                public var id: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - id:
+                public init(id: Swift.String) {
+                    self.id = id
+                }
+            }
+            public var path: Operations.DeploymentGateSet.Input.Path
+            /// - Remark: Generated from `#/paths/deployments/{id}/gate/PUT/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.DeploymentGateSet.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.DeploymentGateSet.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.DeploymentGateSet.Input.Headers
+            /// - Remark: Generated from `#/paths/deployments/{id}/gate/PUT/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/deployments/{id}/gate/PUT/requestBody/content/application\/json`.
+                case json(Components.Schemas.DeploymentGateBody)
+            }
+            public var body: Operations.DeploymentGateSet.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.DeploymentGateSet.Input.Path,
+                headers: Operations.DeploymentGateSet.Input.Headers = .init(),
+                body: Operations.DeploymentGateSet.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/deployments/{id}/gate/PUT/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/deployments/{id}/gate/PUT/responses/200/content/application\/json`.
+                    case json(Components.Schemas.DeploymentGateSet)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.DeploymentGateSet {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.DeploymentGateSet.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.DeploymentGateSet.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//deployments/{id}/gate/put(deployment_gate_set)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.DeploymentGateSet.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.DeploymentGateSet.Output.Ok {
                 get throws {
                     switch self {
                     case let .ok(response):

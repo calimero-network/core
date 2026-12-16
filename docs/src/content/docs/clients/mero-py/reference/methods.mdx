@@ -143,6 +143,7 @@ Generated from core's `docs/public/openapi.json`.
 | `deployer_grant(deployer, until=…, confirm=None)` | `POST /deployers` | Grant a deployer. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `deployer_list(cursor=…, limit=…)` | `GET /deployers` | The deployers. *Refusals:* `400 BAD_CURSOR` |
 | `deployer_revoke(key, confirm=None)` | `DELETE /deployers/{key}` | Revoke a deployer. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
+| `gate_set(id, gate=…, confirm=None)` | `PUT /deployments/{id}/gate` | Name a deployment's sign-up gate. **passkey**. *Refusals:* `400 REJECTED`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `get(id)` | `GET /deployments/{id}` | One deployment |
 | `list(cursor=…, limit=…)` | `GET /deployments` | Deployments |
 | `offer(id, app, package, version, confirm=None)` | `POST /deployments/{id}/apps` | Offer a release in a deployment. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |

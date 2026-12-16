@@ -81,6 +81,40 @@ pub struct DeploymentSecretBody {
     pub confirm: Option<Confirm>,
 }
 
+/// The request body of `PUT /deployments/{id}/gate`: the sign-up gate to name, or `null` to drop it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeploymentGateBody {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::route::present"
+    )]
+    pub gate: Option<Option<SignUpGate>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<Confirm>,
+}
+
+/// A deployment's sign-up gate: where the node's sign-in page sends a person signing up through the deployment before their passkey is made (`url`: https, or http on a loopback host, no fragment, at most 512 bytes), and the Ed25519 public key (`key`, base64url of 32 bytes) whose signed admission for that account request the node accepts.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SignUpGate {
+    pub url: String,
+    pub key: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// What `SetDeploymentGate` answers: the deployment's sign-up gate after (`null`: dropped).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DeploymentGateSet {
+    pub deployment: String,
+    pub gate: Option<SignUpGate>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// The request body of `POST /orgs/{org}/invites`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct InviteBody {

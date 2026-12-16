@@ -1360,6 +1360,21 @@ extension CalimeroClient {
             }
         }
 
+        /// Name a deployment's sign-up gate: `PUT /deployments/{id}/gate` (`deployment_gate_set`).
+        ///
+        /// A sign-up through the deployment on the node's account page goes to the gate first, before any passkey is made: the page sends the person to `url` with `request`, `deployment` and `return` (the page) added, and goes on only with the gate's Ed25519 signature over `calimero.admission.v1\0 || deployment || 0 || request || 0 || expiresAt` (decimal Unix seconds, at most 15 minutes ahead), checked against `key`. `gate: null` drops it. A manager, with a step-up over `deployment:{id} / __set_gate / { gate }`; `400 REJECTED` for a URL that is not https (http on a loopback host), carries a fragment or is past 512 bytes, or a key that is not 32 bytes; `404` dropping a gate the deployment does not name.
+        ///
+        /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+        @discardableResult
+        public func gateSet(id: Swift.String, gate: Components.Schemas.SignUpGate?? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.DeploymentGateSet {
+            let input = Operations.DeploymentGateSet.Input(path: .init(id: id), body: .json(.init(gate: gate ?? nil)))
+            var nulls: Set<String> = []
+            if case .some(.none) = gate { nulls.insert("gate") }
+            return try await client.perform(passkey: passkey, nulls: nulls) { api in
+                try await api.deploymentGateSet(input).ok.body.json
+            }
+        }
+
         /// One deployment: `GET /deployments/{id}` (`deployment_get`).
         ///
         /// As anyone may read it: its name, its owner's kind and name (`null` when unknown), and the releases it offers (at most `MAX_APPS_PER_DEPLOYMENT`, 64, so not paged); never its managers or customers.

@@ -1771,6 +1771,28 @@ impl Deployments<'_> {
         route::json(self.client.transport(), req, passkey, None, false).await
     }
 
+    /// Name a deployment's sign-up gate.
+    ///
+    /// `PUT /deployments/{id}/gate` (`deployment_gate_set`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn gate_set(
+        self,
+        id: &str,
+        gate: Option<Option<SignUpGate>>,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<DeploymentGateSet> {
+        let mut fields = Map::new();
+        route::put_some(&mut fields, "gate", gate)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::PUT,
+            format!("deployments/{}/gate", route::segment(id)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
     /// One deployment.
     ///
     /// `GET /deployments/{id}` (`deployment_get`). Who: signed in (a session or an API key).

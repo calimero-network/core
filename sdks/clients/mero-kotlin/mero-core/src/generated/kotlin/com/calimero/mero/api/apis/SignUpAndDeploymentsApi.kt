@@ -40,6 +40,8 @@ import com.calimero.mero.api.models.DeploymentAccepted
 import com.calimero.mero.api.models.DeploymentBody
 import com.calimero.mero.api.models.DeploymentCreated
 import com.calimero.mero.api.models.DeploymentDeleted
+import com.calimero.mero.api.models.DeploymentGateBody
+import com.calimero.mero.api.models.DeploymentGateSet
 import com.calimero.mero.api.models.DeploymentList
 import com.calimero.mero.api.models.DeploymentOffered
 import com.calimero.mero.api.models.DeploymentOrgs
@@ -542,6 +544,83 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
         return RequestConfig(
             method = RequestMethod.DELETE,
             path = "/deployments/{id}".replace("{"+"id"+"}", encodeURIComponent(id.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * PUT /deployments/{id}/gate
+     * Name a deployment&#39;s sign-up gate
+     * A sign-up through the deployment on the node&#39;s account page goes to the gate first, before any passkey is made: the page sends the person to &#x60;url&#x60; with &#x60;request&#x60;, &#x60;deployment&#x60; and &#x60;return&#x60; (the page) added, and goes on only with the gate&#39;s Ed25519 signature over &#x60;calimero.admission.v1\\0 || deployment || 0 || request || 0 || expiresAt&#x60; (decimal Unix seconds, at most 15 minutes ahead), checked against &#x60;key&#x60;. &#x60;gate: null&#x60; drops it. A manager, with a step-up over &#x60;deployment:{id} / __set_gate / { gate }&#x60;; &#x60;400 REJECTED&#x60; for a URL that is not https (http on a loopback host), carries a fragment or is past 512 bytes, or a key that is not 32 bytes; &#x60;404&#x60; dropping a gate the deployment does not name.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param id 
+     * @param deploymentGateBody 
+     * @return DeploymentGateSet
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun deploymentGateSet(id: kotlin.String, deploymentGateBody: DeploymentGateBody) : DeploymentGateSet = withContext(Dispatchers.IO) {
+        val localVarResponse = deploymentGateSetWithHttpInfo(id = id, deploymentGateBody = deploymentGateBody)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as DeploymentGateSet
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * PUT /deployments/{id}/gate
+     * Name a deployment&#39;s sign-up gate
+     * A sign-up through the deployment on the node&#39;s account page goes to the gate first, before any passkey is made: the page sends the person to &#x60;url&#x60; with &#x60;request&#x60;, &#x60;deployment&#x60; and &#x60;return&#x60; (the page) added, and goes on only with the gate&#39;s Ed25519 signature over &#x60;calimero.admission.v1\\0 || deployment || 0 || request || 0 || expiresAt&#x60; (decimal Unix seconds, at most 15 minutes ahead), checked against &#x60;key&#x60;. &#x60;gate: null&#x60; drops it. A manager, with a step-up over &#x60;deployment:{id} / __set_gate / { gate }&#x60;; &#x60;400 REJECTED&#x60; for a URL that is not https (http on a loopback host), carries a fragment or is past 512 bytes, or a key that is not 32 bytes; &#x60;404&#x60; dropping a gate the deployment does not name.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param id 
+     * @param deploymentGateBody 
+     * @return ApiResponse<DeploymentGateSet?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun deploymentGateSetWithHttpInfo(id: kotlin.String, deploymentGateBody: DeploymentGateBody) : ApiResponse<DeploymentGateSet?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = deploymentGateSetRequestConfig(id = id, deploymentGateBody = deploymentGateBody)
+
+        return@withContext request<DeploymentGateBody, DeploymentGateSet>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation deploymentGateSet
+     *
+     * @param id 
+     * @param deploymentGateBody 
+     * @return RequestConfig
+     */
+    fun deploymentGateSetRequestConfig(id: kotlin.String, deploymentGateBody: DeploymentGateBody) : RequestConfig<DeploymentGateBody> {
+        val localVariableBody = deploymentGateBody
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.PUT,
+            path = "/deployments/{id}/gate".replace("{"+"id"+"}", encodeURIComponent(id.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,
