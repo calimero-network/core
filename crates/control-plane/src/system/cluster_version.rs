@@ -64,6 +64,9 @@ pub enum Feature {
     /// A deployment's instances count against its owner's per-payer quotas, each customer capped
     /// at its own limit inside the pool, seeded at the crossing with the sum (`quota_payer`). An apply rule.
     DeploymentQuotaPayer,
+    /// A deployment's sign-up gate (`SetDeploymentGate`): a command an older node does not
+    /// know ([Sign-up gates](https://calimero-network.github.io/core/protocol/consent-page/#sign-up-gates)).
+    DeploymentGates,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -80,6 +83,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::PageKeyRetention,
     Feature::DeclaredXcalls,
     Feature::DeploymentQuotaPayer,
+    Feature::DeploymentGates,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -102,6 +106,7 @@ impl Feature {
             Self::PageKeyRetention => "pageKeyRetention",
             Self::DeclaredXcalls => "declaredXcalls",
             Self::DeploymentQuotaPayer => "deploymentQuotaPayer",
+            Self::DeploymentGates => "deploymentGates",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -121,7 +126,7 @@ impl Feature {
             Self::CallEgressRows | Self::PageKeyRetention => "1.0.1",
             Self::DeclaredXcalls => "1.0.2",
             // Above 1.0.1, which rc.45 and rc.46 already advertise.
-            Self::DeploymentQuotaPayer => "1.0.2",
+            Self::DeploymentQuotaPayer | Self::DeploymentGates => "1.0.2",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -360,6 +365,7 @@ impl SystemCmd {
             {
                 vec![Feature::DeclaredXcalls]
             }
+            Self::SetDeploymentGate { .. } => vec![Feature::DeploymentGates],
             _ => Vec::new(),
         }
     }
@@ -443,6 +449,27 @@ mod tests {
             proof: Value::Null,
         };
         assert!(remove.features().is_empty());
+    }
+
+    /// A deployment's sign-up gate is a command an older node does not know: refused `409
+    /// FEATURE_NOT_ACTIVE` below the version that brings it.
+    #[test]
+    fn a_deployment_gate_needs_its_cluster_version() {
+        let gate = |gate: Option<Value>| SystemCmd::SetDeploymentGate {
+            deployment: "d".into(),
+            gate: gate.map(|g| serde_json::from_value(g).unwrap()),
+            actor: "alice".into(),
+            at: 1,
+            consent: Value::Null,
+            standings: Vec::new(),
+        };
+        let named = json!({ "url": "https://gate.example/", "key": "k" });
+        for cmd in [gate(Some(named)), gate(None)] {
+            assert_eq!(cmd.features(), vec![Feature::DeploymentGates], "{cmd:?}");
+            let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
+            assert_eq!(refused.details()["feature"], "deploymentGates");
+            assert!(check(Some(supported()), &cmd.features()).is_ok());
+        }
     }
 
     /// A release that keeps the methods it calls as the person is an entry an older node
