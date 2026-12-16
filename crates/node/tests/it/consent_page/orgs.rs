@@ -369,8 +369,8 @@ async fn an_apps_frontend_moderates_its_server_on_the_page() {
         .await;
 
     // revokeInvite: an invite made earlier stops working.
-    let invites = s.invites_until(|i| i["invites"] == json!([])).await;
-    assert_eq!(invites["invites"], json!([]), "both were used: {invites}");
+    let invites = s.invites_until(|i| i["items"] == json!([])).await;
+    assert_eq!(invites["items"], json!([]), "both were used: {invites}");
     let made = ask(
         alice_app,
         &back,
@@ -382,8 +382,8 @@ async fn an_apps_frontend_moderates_its_server_on_the_page() {
     let page = Page::new(made["url"].as_str().unwrap());
     let ((code, done), _) = page.approve(&s.c, &mut s.alice_page).await;
     assert_eq!(code, 200, "{done}");
-    let invites = s.invites_until(|i| i["invites"][0].is_object()).await;
-    let key = invites["invites"][0]["inviteKey"]
+    let invites = s.invites_until(|i| i["items"][0].is_object()).await;
+    let key = invites["items"][0]["inviteKey"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -428,8 +428,8 @@ async fn an_apps_frontend_moderates_its_server_on_the_page() {
         args,
         json!({ "inviteKey": key, "__method": "__revoke_invite" })
     );
-    let invites = s.invites_until(|i| i["invites"] == json!([])).await;
-    assert_eq!(invites["invites"], json!([]), "{invites}");
+    let invites = s.invites_until(|i| i["items"] == json!([])).await;
+    assert_eq!(invites["items"], json!([]), "{invites}");
 
     // removeMember: Carol is kicked.
     let e = alice_app

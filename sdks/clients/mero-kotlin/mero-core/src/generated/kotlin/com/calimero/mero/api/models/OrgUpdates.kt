@@ -34,7 +34,7 @@ import kotlinx.serialization.Contextual
  *
  * @param org 
  * @param policy 
- * @param updates 
+ * @param items 
  * @param next 
  */
 @Serializable
@@ -47,8 +47,8 @@ data class OrgUpdates (
     @SerialName(value = "policy")
     val policy: UpgradePolicy,
 
-    @SerialName(value = "updates")
-    val updates: kotlin.collections.List<@Contextual kotlinx.serialization.json.JsonElement?>,
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<@Contextual kotlinx.serialization.json.JsonElement?>,
 
     @SerialName(value = "next")
     val next: kotlin.String?

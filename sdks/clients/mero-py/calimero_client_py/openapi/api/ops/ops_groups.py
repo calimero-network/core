@@ -16,13 +16,13 @@ from typing import Union
 
 def _get_kwargs(
     *,
-    after: Union[Unset, str] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
     limit: Union[Unset, int] = UNSET,
 ) -> dict[str, Any]:
 
     params: dict[str, Any] = {}
 
-    params["after"] = after
+    params["cursor"] = cursor
 
     params["limit"] = limit
 
@@ -80,7 +80,7 @@ def _build_response(
 def sync_detailed(
     *,
     client: AuthenticatedClient,
-    after: Union[Unset, str] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
     limit: Union[Unset, int] = UNSET,
 ) -> Response[Union[Error, OpsGroups]]:
     """The control-plane groups on this node
@@ -94,7 +94,7 @@ def sync_detailed(
     **Who:** the ops token.
 
     Args:
-        after (Union[Unset, str]):
+        cursor (Union[Unset, str]):
         limit (Union[Unset, int]):
 
     Raises:
@@ -106,7 +106,7 @@ def sync_detailed(
     """
 
     kwargs = _get_kwargs(
-        after=after,
+        cursor=cursor,
         limit=limit,
     )
 
@@ -120,7 +120,7 @@ def sync_detailed(
 def sync(
     *,
     client: AuthenticatedClient,
-    after: Union[Unset, str] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
     limit: Union[Unset, int] = UNSET,
 ) -> Optional[Union[Error, OpsGroups]]:
     """The control-plane groups on this node
@@ -134,7 +134,7 @@ def sync(
     **Who:** the ops token.
 
     Args:
-        after (Union[Unset, str]):
+        cursor (Union[Unset, str]):
         limit (Union[Unset, int]):
 
     Raises:
@@ -147,7 +147,7 @@ def sync(
 
     return sync_detailed(
         client=client,
-        after=after,
+        cursor=cursor,
         limit=limit,
     ).parsed
 
@@ -155,7 +155,7 @@ def sync(
 async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
-    after: Union[Unset, str] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
     limit: Union[Unset, int] = UNSET,
 ) -> Response[Union[Error, OpsGroups]]:
     """The control-plane groups on this node
@@ -169,7 +169,7 @@ async def asyncio_detailed(
     **Who:** the ops token.
 
     Args:
-        after (Union[Unset, str]):
+        cursor (Union[Unset, str]):
         limit (Union[Unset, int]):
 
     Raises:
@@ -181,7 +181,7 @@ async def asyncio_detailed(
     """
 
     kwargs = _get_kwargs(
-        after=after,
+        cursor=cursor,
         limit=limit,
     )
 
@@ -193,7 +193,7 @@ async def asyncio_detailed(
 async def asyncio(
     *,
     client: AuthenticatedClient,
-    after: Union[Unset, str] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
     limit: Union[Unset, int] = UNSET,
 ) -> Optional[Union[Error, OpsGroups]]:
     """The control-plane groups on this node
@@ -207,7 +207,7 @@ async def asyncio(
     **Who:** the ops token.
 
     Args:
-        after (Union[Unset, str]):
+        cursor (Union[Unset, str]):
         limit (Union[Unset, int]):
 
     Raises:
@@ -221,7 +221,7 @@ async def asyncio(
     return (
         await asyncio_detailed(
             client=client,
-            after=after,
+            cursor=cursor,
             limit=limit,
         )
     ).parsed

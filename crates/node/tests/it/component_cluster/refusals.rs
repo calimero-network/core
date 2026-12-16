@@ -461,7 +461,7 @@ async fn a_core_module_bundle_is_refused_as_an_sdk_0_12_app() {
     assert!(
         alice
             .packages()
-            .list()
+            .list(None, None)
             .await
             .map(wire)
             .unwrap()

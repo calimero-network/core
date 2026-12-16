@@ -32,14 +32,18 @@ import kotlinx.serialization.Contextual
 /**
  * `GET /auth/apikeys`: the account's keys, never a key itself.
  *
- * @param propertyKeys 
+ * @param items 
+ * @param next 
  */
 @Serializable
 
 data class ApiKeyList (
 
-    @SerialName(value = "keys")
-    val propertyKeys: kotlin.collections.List<ApiKey>
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<ApiKey>,
+
+    @SerialName(value = "next")
+    val next: kotlin.String?
 
 ) {
 

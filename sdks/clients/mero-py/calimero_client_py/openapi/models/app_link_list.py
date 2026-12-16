@@ -7,6 +7,7 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from typing import cast
+from typing import cast, Union
 
 if TYPE_CHECKING:
     from ..models.link_row import LinkRow
@@ -21,11 +22,13 @@ class AppLinkList:
 
     Attributes:
         app (str):
-        links (list['LinkRow']):
+        items (list['LinkRow']):
+        next_ (Union[None, str]):
     """
 
     app: str
-    links: list["LinkRow"]
+    items: list["LinkRow"]
+    next_: Union[None, str]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -33,17 +36,21 @@ class AppLinkList:
 
         app = self.app
 
-        links = []
-        for links_item_data in self.links:
-            links_item = links_item_data.to_dict()
-            links.append(links_item)
+        items = []
+        for items_item_data in self.items:
+            items_item = items_item_data.to_dict()
+            items.append(items_item)
+
+        next_: Union[None, str]
+        next_ = self.next_
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
                 "app": app,
-                "links": links,
+                "items": items,
+                "next": next_,
             }
         )
 
@@ -56,16 +63,24 @@ class AppLinkList:
         d = dict(src_dict)
         app = d.pop("app")
 
-        links = []
-        _links = d.pop("links")
-        for links_item_data in _links:
-            links_item = LinkRow.from_dict(links_item_data)
+        items = []
+        _items = d.pop("items")
+        for items_item_data in _items:
+            items_item = LinkRow.from_dict(items_item_data)
 
-            links.append(links_item)
+            items.append(items_item)
+
+        def _parse_next_(data: object) -> Union[None, str]:
+            if data is None:
+                return data
+            return cast(Union[None, str], data)
+
+        next_ = _parse_next_(d.pop("next"))
 
         app_link_list = cls(
             app=app,
-            links=links,
+            items=items,
+            next_=next_,
         )
 
         app_link_list.additional_properties = d

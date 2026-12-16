@@ -33,7 +33,8 @@ import kotlinx.serialization.Contextual
  * `GET /orgs/{org}/members?detail=security`: each member the caller sees, with what tells whether their account is safe.
  *
  * @param orgId 
- * @param members 
+ * @param items 
+ * @param next 
  */
 @Serializable
 
@@ -42,8 +43,11 @@ data class MemberSecurityList (
     @SerialName(value = "orgId")
     val orgId: kotlin.String,
 
-    @SerialName(value = "members")
-    val members: kotlin.collections.List<MemberSecurity>
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<MemberSecurity>,
+
+    @SerialName(value = "next")
+    val next: kotlin.String?
 
 ) {
 

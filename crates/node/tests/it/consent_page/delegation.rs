@@ -99,11 +99,11 @@ async fn an_apps_frontend_asks_to_act_as_the_person_in_another_app_on_the_page()
     assert_eq!(args["methods"], json!(["recordWho", "whoView"]), "{args}");
 
     let listed = get_until(&alice, &format!("apps/{source}/delegations"), |v| {
-        v["delegations"][&target].is_array()
+        v["items"][0]["target"] == json!(target)
     })
     .await;
     assert_eq!(
-        listed["delegations"][&target],
+        listed["items"][0]["methods"],
         json!(["recordWho", "whoView"]),
         "{listed}"
     );

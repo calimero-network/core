@@ -37,7 +37,7 @@ went in 1.0.0rc1.
    method under `client.json`: `client.json.orgs.create(name=...)`
    returns `{"orgId": ...}`. Some rc3 methods unwrapped answers: `create_org`
    returned the id where `orgs.create` answers `{orgId}`, and `list_apps`
-   returned the list where `apps.list` answers `{apps}`.
+   returned the list where `apps.list` answers `{items, next}`.
 6. **Check the fields you relied on being sent.** rc3 always sent some fields
    that rc4 sends only when you give them (`call`'s `args`, `view`'s
    `consistency`, `invite`'s `ttlSecs`); the node reads an absent field as its

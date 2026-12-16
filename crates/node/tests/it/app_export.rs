@@ -153,5 +153,5 @@ async fn export_log(
 /// The rows of the app's export log.
 async fn export_rows(client: &Client, app: &str) -> usize {
     let log = export_log(client, app).await.unwrap();
-    log["rows"].as_array().unwrap().len()
+    log["items"].as_array().unwrap().len()
 }

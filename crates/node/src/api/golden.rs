@@ -136,10 +136,23 @@ fn a_package_answers_as_before() {
     let s = state();
     let p = package();
     assert_eq!(
-        text(&packages::package_json(&s, &p, "alice", true)),
-        r#"{"package":"p1","signerId":"did:key:z6Mk","owner":"alice","latest":"1.2.0","versions":[{"version":"1.0.0","mpk":"h1","size":100,"source":"upload","services":{"app":"c1"},"components":"app","metadata":{"title":"One"},"outbound":["https://api.example.com/"],"installedBy":"alice","installedAt":5,"orgs":[]},{"version":"1.2.0","mpk":"h2","size":200,"source":"registry","services":{},"components":"computeOnly","metadata":null,"outbound":[],"installedBy":"bob","installedAt":6,"orgs":[]}]}"#
+        text(&packages::package_versions(
+            &s, &p, "alice", true, None, 100
+        )),
+        r#"{"package":"p1","signerId":"did:key:z6Mk","owner":"alice","latest":"1.2.0","items":[{"version":"1.0.0","mpk":"h1","size":100,"source":"upload","services":{"app":"c1"},"components":"app","metadata":{"title":"One"},"outbound":["https://api.example.com/"],"installedBy":"alice","installedAt":5,"orgs":[]},{"version":"1.2.0","mpk":"h2","size":200,"source":"registry","services":{},"components":"computeOnly","metadata":null,"outbound":[],"installedBy":"bob","installedAt":6,"orgs":[]}],"next":null}"#
     );
-    assert!(packages::package_json(&s, &p, "carol", false).is_none());
+    assert!(packages::package_versions(&s, &p, "carol", false, None, 100).is_none());
+}
+
+#[test]
+fn a_package_in_the_list_carries_its_newest_release() {
+    let s = state();
+    let p = package();
+    assert_eq!(
+        text(&packages::package_summary(&s, &p, "alice", true)),
+        r#"{"package":"p1","signerId":"did:key:z6Mk","owner":"alice","latest":"1.2.0","latestRelease":{"version":"1.2.0","mpk":"h2","size":200,"source":"registry","services":{},"components":"computeOnly","metadata":null,"outbound":[],"installedBy":"bob","installedAt":6,"orgs":[]},"versionCount":2}"#
+    );
+    assert!(packages::package_summary(&s, &p, "carol", false).is_none());
 }
 
 #[test]

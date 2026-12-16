@@ -23,7 +23,7 @@
 
 package com.calimero.mero.api.models
 
-import com.calimero.mero.api.models.Package
+import com.calimero.mero.api.models.PackageSummary
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -32,14 +32,18 @@ import kotlinx.serialization.Contextual
 /**
  * The packages the caller may see.
  *
- * @param packages 
+ * @param items 
+ * @param next 
  */
 @Serializable
 
 data class PackageList (
 
-    @SerialName(value = "packages")
-    val packages: kotlin.collections.List<Package>
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<PackageSummary>,
+
+    @SerialName(value = "next")
+    val next: kotlin.String?
 
 ) {
 

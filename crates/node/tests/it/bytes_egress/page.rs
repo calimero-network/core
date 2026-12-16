@@ -14,7 +14,12 @@ async fn a_session_on_the_apps_own_page_exports_nothing_and_an_insiders_stream_i
         404,
         "a page exports no file"
     );
-    let log = w.alice.apps().bytes_egress_log(&w.app).await.unwrap();
-    assert!(log.rows.is_empty(), "{:?}", log.rows);
+    let log = w
+        .alice
+        .apps()
+        .bytes_egress_log(&w.app, None, None)
+        .await
+        .unwrap();
+    assert!(log.items.is_empty(), "{:?}", log.items);
     assert_eq!(log.totals.rows, 0, "an insider's stream is not counted");
 }

@@ -322,13 +322,17 @@ async fn a_registered_origin_signs_people_in_to_its_package_only() {
     listed.use_session(alice.session().await.unwrap()).await;
     let list = listed
         .packages()
-        .origins_list(NOTES)
+        .origins_list(NOTES, None, None)
         .await
         .map(wire)
         .unwrap();
-    assert_eq!(list["origins"][0]["origin"], SITE, "{list}");
-    assert_eq!(list["origins"].as_array().unwrap().len(), 1);
-    let e = bob.packages().origins_list(NOTES).await.unwrap_err();
+    assert_eq!(list["items"][0]["origin"], SITE, "{list}");
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
+    let e = bob
+        .packages()
+        .origins_list(NOTES, None, None)
+        .await
+        .unwrap_err();
     assert_eq!(status(&e), 403, "{e}");
     // Bob's package cannot take alice's origin.
     let e = bob
@@ -479,10 +483,10 @@ async fn a_registered_origin_signs_people_in_to_its_package_only() {
     assert_cors(&c.urls[0], SITE, false).await;
     assert!(alice
         .packages()
-        .origins_list(NOTES)
+        .origins_list(NOTES, None, None)
         .await
         .map(wire)
-        .unwrap()["origins"]
+        .unwrap()["items"]
         .as_array()
         .unwrap()
         .is_empty());
@@ -726,8 +730,8 @@ async fn a_served_origin_serves_its_packages_frontend_and_binds_its_sessions() {
     // The operator sees it, by the package's label, never its name.
     let ops = c.client(1);
     ops.use_api_key("ops-secret").await;
-    let listed = ops.ops().served().await.map(wire).unwrap();
-    let served = listed["origins"].as_array().unwrap();
+    let listed = ops.ops().served(None, None).await.map(wire).unwrap();
+    let served = listed["items"].as_array().unwrap();
     assert_eq!(served.len(), 1, "the plain origin is not listed: {listed}");
     assert_eq!(served[0]["origin"], origin.as_str());
     assert_eq!(served[0]["host"], host);
@@ -736,7 +740,7 @@ async fn a_served_origin_serves_its_packages_frontend_and_binds_its_sessions() {
         calimero_node::app_host::label(NOTES).as_str()
     );
     assert!(served[0].get("package").is_none(), "{listed}");
-    assert!(alice.ops().served().await.is_err());
+    assert!(alice.ops().served(None, None).await.is_err());
 
     // Carol signs up on the domain: a passkey for its own rp-id, a session
     // bound to the package that names the domain.
@@ -793,10 +797,12 @@ async fn a_served_origin_serves_its_packages_frontend_and_binds_its_sessions() {
     let e = carol.auth().me().await.unwrap_err();
     assert_eq!(status(&e), 401, "{e}");
     assert_cors(&c.urls[0], &origin, false).await;
-    assert!(ops.ops().served().await.map(wire).unwrap()["origins"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    assert!(
+        ops.ops().served(None, None).await.map(wire).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// A package's first installer manages its origins only while a release of it is theirs to
@@ -835,7 +841,11 @@ async fn a_first_installer_manages_origins_only_while_it_may_use_a_release() {
         .upload(release(NOTES, "1.0.0"), Some(&acme))
         .await
         .unwrap();
-    let _listed = bob.packages().origins_list(NOTES).await.unwrap();
+    let _listed = bob
+        .packages()
+        .origins_list(NOTES, None, None)
+        .await
+        .unwrap();
     let _ = alice
         .orgs()
         .remove_member(&acme, &bob_id, Some(&mut alice_pk))
@@ -843,8 +853,16 @@ async fn a_first_installer_manages_origins_only_while_it_may_use_a_release() {
         .unwrap();
 
     let missing = "com.test.nowhere";
-    let listed = bob.packages().origins_list(NOTES).await.unwrap_err();
-    let absent = bob.packages().origins_list(missing).await.unwrap_err();
+    let listed = bob
+        .packages()
+        .origins_list(NOTES, None, None)
+        .await
+        .unwrap_err();
+    let absent = bob
+        .packages()
+        .origins_list(missing, None, None)
+        .await
+        .unwrap_err();
     assert_eq!(
         (status(&listed), listed.code()),
         (404, absent.code()),

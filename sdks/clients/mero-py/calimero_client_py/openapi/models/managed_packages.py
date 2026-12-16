@@ -19,10 +19,11 @@ T = TypeVar("T", bound="ManagedPackages")
 
 @_attrs_define
 class ManagedPackages:
-    """The packages the operator manages, by name, with the signer (`did:key`) it manages each as.
+    """What `POST /ops/managed-packages` answers: the packages the operator manages, by name, with the signer (`did:key`)
+    it manages each as.
 
-    Attributes:
-        managed_packages (ManagedPackagesManagedPackages):
+        Attributes:
+            managed_packages (ManagedPackagesManagedPackages):
     """
 
     managed_packages: "ManagedPackagesManagedPackages"

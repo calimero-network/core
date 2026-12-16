@@ -751,7 +751,7 @@ class CalimeroClientTest {
                         "/orgs/org-1/invites" -> json(200, """{"token":"inv_abc"}""")
                         "/orgs/org-1" -> json(200, """{"orgId":"org-1","name":"Acme","members":{"acc-1":"owner"},"teams":{"t1":{"teamId":"t1","name":"general","join":"everyone"}}}""")
                         "/orgs/org-1/apps" ->
-                            json(200, """{"apps":[{"app":"a1","team":"t1","name":"chat","package":{"package":"com.calimero.chat","version":"1.0.0"}},{"app":"a2","package":{"package":"other","version":"1"}}],"next":null}""")
+                            json(200, """{"items":[{"app":"a1","team":"t1","name":"chat","package":{"package":"com.calimero.chat","version":"1.0.0"}},{"app":"a2","package":{"package":"other","version":"1"}}],"next":null}""")
                         "/apps" -> json(200, """{"appId":"a3"}""").also { assertTrue(body, body.contains(""""grants":[{"kind":"team","team":"t1"}]""")) }
                         "/invites/inv_abc/redeem" -> json(200, """{"org":"org-1"}""")
                         else -> refused(404, "NOT_FOUND")
@@ -1299,12 +1299,12 @@ class CalimeroClientTest {
             val cluster =
                 Cluster({ head, body ->
                     when (path(head)) {
-                        "/apps/app-1/xcalls" -> json(200, """{"pending":2,"deadLetters":[{"seq":4,"app":"app-2","method":"ping","reason":"gone","atMs":9}]}""")
+                        "/apps/app-1/xcalls" -> json(200, """{"pending":2,"items":[{"seq":4,"app":"app-2","method":"ping","reason":"gone","atMs":9}]}""")
                         "/deployments/d1" ->
                             json(200, """{"id":"d1","host":null,"name":"Chat","owner":{"kind":"org","name":"Acme"},"apps":[{"app":"chat","package":"com.calimero.chat","version":"1.0.0"}]}""")
                         "/deployers" ->
                             if (head["method"]!!.jsonPrimitive.content == "GET") {
-                                json(200, """{"deployments":"granted","deployers":"owner","owner":{"account":"acc-1"},"grants":[{"key":"org:o1","deployer":{"org":"o1"},"until":null,"untilSecs":null,"grantedAt":"t","grantedBy":"acc-1"}]}""")
+                                json(200, """{"deployments":"granted","deployers":"owner","owner":{"account":"acc-1"},"items":[{"key":"org:o1","deployer":{"org":"o1"},"until":null,"untilSecs":null,"grantedAt":"t","grantedBy":"acc-1"}]}""")
                             } else {
                                 stepUp("""{"key":"org:o1","deployer":{"org":"o1"},"grant":{"grantedAt":1,"grantedBy":"acc-1"}}""")(head, body)
                             }
@@ -1319,7 +1319,7 @@ class CalimeroClientTest {
             val client = cluster.client()
             val xcalls = client.apps.xcalls(app = "app-1")
             assertEquals(2L, xcalls.pending)
-            assertEquals("ping", xcalls.deadLetters.single().method)
+            assertEquals("ping", xcalls.items.single().method)
             assertEquals(
                 "Acme",
                 client.deployments
@@ -1327,7 +1327,7 @@ class CalimeroClientTest {
                     .owner.name,
             )
             val info = client.deployments.deployerList()
-            assertEquals(Deployer.Org("o1"), info.grants.single().deployer)
+            assertEquals(Deployer.Org("o1"), info.items.single().deployer)
             assertEquals(Deployer.Account("acc-1"), info.owner)
             assertEquals("org:o1", client.deployments.deployerGrant(deployer = Deployer.Org("o1"), passkey = passkey).key)
             assertEquals("o1", sent(cluster, 4)["deployer"]!!.jsonObject["org"]!!.jsonPrimitive.content)
@@ -1448,8 +1448,8 @@ class CalimeroClientTest {
                         "GET" ->
                             json(
                                 200,
-                                """{"package":"com.x","origins":[{"package":"com.x","origin":"https://x.example","rpId":"x.example","addedBy":"acc-1",""" +
-                                    """"addedAt":"2026-11-05T10:00:00Z","served":false}]}""",
+                                """{"package":"com.x","items":[{"package":"com.x","origin":"https://x.example","rpId":"x.example","addedBy":"acc-1",""" +
+                                    """"addedAt":"2026-11-05T10:00:00Z","served":false}],"next":null}""",
                             )
                         "POST" ->
                             stepUp(
@@ -1464,7 +1464,7 @@ class CalimeroClientTest {
                 "x.example",
                 client.packages
                     .originsList(`package` = "com.x")
-                    .origins
+                    .items
                     .single()
                     .rpId,
             )

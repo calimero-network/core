@@ -10,8 +10,8 @@ from typing import cast
 from typing import cast, Union
 
 if TYPE_CHECKING:
-    from ..models.ops_orgs_orgs_item import OpsOrgsOrgsItem
     from ..models.governance import Governance
+    from ..models.ops_orgs_items_item import OpsOrgsItemsItem
 
 
 T = TypeVar("T", bound="OpsOrgs")
@@ -26,28 +26,28 @@ class OpsOrgs:
         governance (Governance): Who decides what on this cluster: release approvals, app upgrades and outbound
             approvals (`owner`: each app's owner; `operator`: the operator), and, left out at their defaults, `deployments`
             (`open`), `deployers` (`operator`) and `signUp` (`open`).
-        orgs (list['OpsOrgsOrgsItem']):
+        items (list['OpsOrgsItemsItem']):
         next_ (Union[None, str]):
     """
 
     fresh: bool
     governance: "Governance"
-    orgs: list["OpsOrgsOrgsItem"]
+    items: list["OpsOrgsItemsItem"]
     next_: Union[None, str]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        from ..models.ops_orgs_orgs_item import OpsOrgsOrgsItem
         from ..models.governance import Governance
+        from ..models.ops_orgs_items_item import OpsOrgsItemsItem
 
         fresh = self.fresh
 
         governance = self.governance.to_dict()
 
-        orgs = []
-        for orgs_item_data in self.orgs:
-            orgs_item = orgs_item_data.to_dict()
-            orgs.append(orgs_item)
+        items = []
+        for items_item_data in self.items:
+            items_item = items_item_data.to_dict()
+            items.append(items_item)
 
         next_: Union[None, str]
         next_ = self.next_
@@ -58,7 +58,7 @@ class OpsOrgs:
             {
                 "fresh": fresh,
                 "governance": governance,
-                "orgs": orgs,
+                "items": items,
                 "next": next_,
             }
         )
@@ -67,20 +67,20 @@ class OpsOrgs:
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
-        from ..models.ops_orgs_orgs_item import OpsOrgsOrgsItem
         from ..models.governance import Governance
+        from ..models.ops_orgs_items_item import OpsOrgsItemsItem
 
         d = dict(src_dict)
         fresh = d.pop("fresh")
 
         governance = Governance.from_dict(d.pop("governance"))
 
-        orgs = []
-        _orgs = d.pop("orgs")
-        for orgs_item_data in _orgs:
-            orgs_item = OpsOrgsOrgsItem.from_dict(orgs_item_data)
+        items = []
+        _items = d.pop("items")
+        for items_item_data in _items:
+            items_item = OpsOrgsItemsItem.from_dict(items_item_data)
 
-            orgs.append(orgs_item)
+            items.append(items_item)
 
         def _parse_next_(data: object) -> Union[None, str]:
             if data is None:
@@ -92,7 +92,7 @@ class OpsOrgs:
         ops_orgs = cls(
             fresh=fresh,
             governance=governance,
-            orgs=orgs,
+            items=items,
             next_=next_,
         )
 

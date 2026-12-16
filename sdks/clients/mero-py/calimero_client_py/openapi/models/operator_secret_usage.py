@@ -7,11 +7,12 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from typing import cast
+from typing import cast, Union
 
 if TYPE_CHECKING:
     from ..models.operator_secret_usage_total import OperatorSecretUsageTotal
     from ..models.secret_limits import SecretLimits
-    from ..models.operator_secret_usage_grantees import OperatorSecretUsageGrantees
+    from ..models.operator_secret_usage_items_item import OperatorSecretUsageItemsItem
 
 
 T = TypeVar("T", bound="OperatorSecretUsage")
@@ -20,7 +21,7 @@ T = TypeVar("T", bound="OperatorSecretUsage")
 @_attrs_define
 class OperatorSecretUsage:
     """`GET /ops/secrets/{name}/usage`: the UTC month (`yyyymm`), the secret's limits, what every run that carried it spent
-    that month (`total`) and what each grantee spent, as the system log holds them.
+    that month (`total`) and a page of what each grantee spent, as the system log holds them.
 
         Attributes:
             month (int):
@@ -32,19 +33,23 @@ class OperatorSecretUsage:
                 node's count. Reached, a request that would carry the secret is refused `SecretLimitReached` and the secret is
                 not attached.
             total (OperatorSecretUsageTotal):
-            grantees (OperatorSecretUsageGrantees):
+            items (list['OperatorSecretUsageItemsItem']):
+            next_ (Union[None, str]):
     """
 
     month: int
     limits: "SecretLimits"
     total: "OperatorSecretUsageTotal"
-    grantees: "OperatorSecretUsageGrantees"
+    items: list["OperatorSecretUsageItemsItem"]
+    next_: Union[None, str]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.operator_secret_usage_total import OperatorSecretUsageTotal
         from ..models.secret_limits import SecretLimits
-        from ..models.operator_secret_usage_grantees import OperatorSecretUsageGrantees
+        from ..models.operator_secret_usage_items_item import (
+            OperatorSecretUsageItemsItem,
+        )
 
         month = self.month
 
@@ -52,7 +57,13 @@ class OperatorSecretUsage:
 
         total = self.total.to_dict()
 
-        grantees = self.grantees.to_dict()
+        items = []
+        for items_item_data in self.items:
+            items_item = items_item_data.to_dict()
+            items.append(items_item)
+
+        next_: Union[None, str]
+        next_ = self.next_
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -61,7 +72,8 @@ class OperatorSecretUsage:
                 "month": month,
                 "limits": limits,
                 "total": total,
-                "grantees": grantees,
+                "items": items,
+                "next": next_,
             }
         )
 
@@ -71,7 +83,9 @@ class OperatorSecretUsage:
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
         from ..models.operator_secret_usage_total import OperatorSecretUsageTotal
         from ..models.secret_limits import SecretLimits
-        from ..models.operator_secret_usage_grantees import OperatorSecretUsageGrantees
+        from ..models.operator_secret_usage_items_item import (
+            OperatorSecretUsageItemsItem,
+        )
 
         d = dict(src_dict)
         month = d.pop("month")
@@ -80,13 +94,26 @@ class OperatorSecretUsage:
 
         total = OperatorSecretUsageTotal.from_dict(d.pop("total"))
 
-        grantees = OperatorSecretUsageGrantees.from_dict(d.pop("grantees"))
+        items = []
+        _items = d.pop("items")
+        for items_item_data in _items:
+            items_item = OperatorSecretUsageItemsItem.from_dict(items_item_data)
+
+            items.append(items_item)
+
+        def _parse_next_(data: object) -> Union[None, str]:
+            if data is None:
+                return data
+            return cast(Union[None, str], data)
+
+        next_ = _parse_next_(d.pop("next"))
 
         operator_secret_usage = cls(
             month=month,
             limits=limits,
             total=total,
-            grantees=grantees,
+            items=items,
+            next_=next_,
         )
 
         operator_secret_usage.additional_properties = d

@@ -33,7 +33,8 @@ import kotlinx.serialization.Contextual
  * `GET /orgs/{org}/app-teams`: the organization's mode and its app teams.
  *
  * @param mode 
- * @param appTeams 
+ * @param items 
+ * @param next 
  */
 @Serializable
 
@@ -42,8 +43,11 @@ data class AppTeamList (
     @SerialName(value = "mode")
     val mode: AppTeamList.Mode,
 
-    @SerialName(value = "appTeams")
-    val appTeams: kotlin.collections.List<AppTeamRow>
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<AppTeamRow>,
+
+    @SerialName(value = "next")
+    val next: kotlin.String?
 
 ) {
 

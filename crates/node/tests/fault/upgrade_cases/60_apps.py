@@ -7,6 +7,7 @@ import hashlib
 import time
 
 import ed25519_sign
+from rv2 import items
 from upgrade_deep import (VOLATILE, _http, DeepCase, Failed, anyone, check, decision, decisions, eq, events, host,
                           hosts, install, join, kv_wasm, new_org, people, person, same_decisions, same_read, scrub, snap, subset,
                           team_id, until)
@@ -322,9 +323,9 @@ class PublicLinks(DeepCase):
         self._sign(w, s, v, "hello")
         s["refused"] = decision(lambda: v.call(w, app, "set", {"key": "k", "value": "v"}, w.members()[0]))
         check(s["refused"] != "ok", "a visitor called a method that is not public")
-        s["listed"] = scrub(pella.get(f"apps/{app}/public-links"))
+        s["listed"] = items(scrub(pella.get(f"apps/{app}/public-links")), "links")
         check(made["token"] not in str(s["listed"]), "a listing carries the token")
-        eq([x.get("label") for x in s["listed"].get("links") or []], ["Survey"], "the links listed")
+        eq([x.get("label") for x in s["listed"]], ["Survey"], "the links listed")
         return s
 
     def _sign(self, w, s, v, note):
@@ -334,7 +335,7 @@ class PublicLinks(DeepCase):
 
     def check(self, w, s):
         pella = person(w, "pella")
-        subset(scrub(pella.get(f"apps/{s['app']}/public-links")), s["listed"], "the instance's links")
+        subset(items(scrub(pella.get(f"apps/{s['app']}/public-links")), "links"), s["listed"], "the instance's links")
         for token, seed in s["links"].items():
             v = Visitor(token, seed)
             for n in w.members():
@@ -354,7 +355,7 @@ class PublicLinks(DeepCase):
         made = pella.raw("post", f"apps/{s['app']}/public-links", {"label": "New"})
         s["links"][made["token"]] = 2
         self._sign(w, s, Visitor(made["token"], 2), "through the new link")
-        s["listed"] = scrub(pella.get(f"apps/{s['app']}/public-links"))
+        s["listed"] = items(scrub(pella.get(f"apps/{s['app']}/public-links")), "links")
 
 
 def _xcalls(w, s, node=None):
@@ -391,7 +392,7 @@ class Xcall(DeepCase):
         xan.call(s["a"], "relay", {"app": "no-such-app", "key": "lost", "value": "x"})
         s["failures"] = until("the dead letter is reported", lambda: _nonempty(xan.result(s["a"], "xcallFailures")))
         check(xan.result(s["b"], "get", {"key": "nope"}) is None, "a method that allows no app ran")
-        s["dead"] = _xcalls(w, s)["deadLetters"]
+        s["dead"] = items(_xcalls(w, s), "deadLetters")
         check(len(s["dead"]) == 1 and s["dead"][0]["app"] == "no-such-app", f"the dead letter: {s['dead']}")
         return s
 
@@ -410,7 +411,7 @@ class Xcall(DeepCase):
         # Every replica answers it from its own state: each keeps the dead letters the old
         # release recorded (a replica that caught up by replaying the log included).
         for n in hosts(w, s["a"]):
-            dead = _xcalls(w, s, n)["deadLetters"]
+            dead = items(_xcalls(w, s, n), "deadLetters")
             lost = [d for d in s["dead"] if d not in dead]
             check(not lost, f"replica {n} lost the dead letters {lost} (it lists {dead})")
 
@@ -622,7 +623,7 @@ class AppOrigins(DeepCase):
 
     def _read(self, w, s):
         s["read"] = snap(person(w, "yara"), self._path(s))
-        eq([o["origin"] for o in s["read"]["origins"]], [s["origin"]], "the instance's origins")
+        eq([o["origin"] for o in items(s["read"], "origins")], [s["origin"]], "the instance's origins")
 
     def populate(self, w):
         yara = person(w, "yara")

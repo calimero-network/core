@@ -1703,7 +1703,7 @@ impl<'a> Runner<'a> {
                     .await;
             }
             "team_list" => {
-                let o = cl.orgs().get(&org, None, None, None).await.map(wire)?;
+                let o = cl.orgs().get(&org, None, None).await.map(wire)?;
                 let teams = o
                     .get("teams")
                     .and_then(Value::as_object)
@@ -2039,7 +2039,7 @@ impl<'a> Runner<'a> {
                     .map(|a| a.iter().map(py::str_of).collect())
                     .unwrap_or_default();
                 let cl = self.client(step).await?;
-                let listed = cl.apps().list(None, None).await.map(wire)?;
+                let listed = cl.apps().list(None, None, None, None).await.map(wire)?;
                 let mut versions: HashMap<String, Value> = HashMap::new();
                 for a in listed["apps"].as_array().cloned().unwrap_or_default() {
                     let id = a["appId"].as_str().unwrap_or_default().to_owned();
@@ -2073,7 +2073,7 @@ impl<'a> Runner<'a> {
             }
             "packages" => {
                 let cl = self.client(step).await?;
-                Ok(cl.packages().list().await.map(wire)?)
+                Ok(cl.packages().list(None, None).await.map(wire)?)
             }
             "call" | "view" => {
                 let out = self.call_or_view(&kind, step).await?;
@@ -2197,7 +2197,7 @@ impl<'a> Runner<'a> {
                 let cl = self.client(step).await?;
                 Ok(cl
                     .orgs()
-                    .upgrade_status(&s(step, "org"), &s(step, "run"))
+                    .upgrade_status(&s(step, "org"), &s(step, "run"), None, None)
                     .await
                     .map(wire)?)
             }
@@ -2275,7 +2275,7 @@ impl<'a> Runner<'a> {
                     };
                     return Ok(json!({ "capabilities": row["capabilities"] }));
                 }
-                let o = cl.orgs().get(&org, None, None, None).await.map(wire)?;
+                let o = cl.orgs().get(&org, None, None).await.map(wire)?;
                 if !o["members"]
                     .as_object()
                     .is_some_and(|m| m.contains_key(&who))

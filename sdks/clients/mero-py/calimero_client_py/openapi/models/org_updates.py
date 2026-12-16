@@ -30,13 +30,13 @@ class OrgUpdates:
                 it created, of an app whose unit has no destinations before or after it, so no data leaves Calimero) and
                 `holdHours` (24 to 168, default 24): such an update applies on its own once `holdHours` have passed since the
                 release was logged (its install, or its deployment's offer), after a restore point.
-            updates (list[Any]):
+            items (list[Any]):
             next_ (Union[None, str]):
     """
 
     org: str
     policy: "UpgradePolicy"
-    updates: list[Any]
+    items: list[Any]
     next_: Union[None, str]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -47,7 +47,7 @@ class OrgUpdates:
 
         policy = self.policy.to_dict()
 
-        updates = self.updates
+        items = self.items
 
         next_: Union[None, str]
         next_ = self.next_
@@ -58,7 +58,7 @@ class OrgUpdates:
             {
                 "org": org,
                 "policy": policy,
-                "updates": updates,
+                "items": items,
                 "next": next_,
             }
         )
@@ -74,7 +74,7 @@ class OrgUpdates:
 
         policy = UpgradePolicy.from_dict(d.pop("policy"))
 
-        updates = cast(list[Any], d.pop("updates"))
+        items = cast(list[Any], d.pop("items"))
 
         def _parse_next_(data: object) -> Union[None, str]:
             if data is None:
@@ -86,7 +86,7 @@ class OrgUpdates:
         org_updates = cls(
             org=org,
             policy=policy,
-            updates=updates,
+            items=items,
             next_=next_,
         )
 

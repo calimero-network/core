@@ -24,7 +24,7 @@
 package com.calimero.mero.api.models
 
 import com.calimero.mero.api.models.Governance
-import com.calimero.mero.api.models.OpsOrgsOrgsInner
+import com.calimero.mero.api.models.OpsOrgsItemsInner
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -35,7 +35,7 @@ import kotlinx.serialization.Contextual
  *
  * @param fresh 
  * @param governance 
- * @param orgs 
+ * @param items 
  * @param next 
  */
 @Serializable
@@ -48,8 +48,8 @@ data class OpsOrgs (
     @SerialName(value = "governance")
     val governance: Governance,
 
-    @SerialName(value = "orgs")
-    val orgs: kotlin.collections.List<OpsOrgsOrgsInner>,
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<OpsOrgsItemsInner>,
 
     @SerialName(value = "next")
     val next: kotlin.String?

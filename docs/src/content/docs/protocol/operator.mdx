@@ -121,7 +121,7 @@ release where the operator may see it, when, whether it
 succeeded, and the **actor kind**: `owner`, `member` or `operator`), the
 mero-tee releases approved to hold its data, and each replica's node, release,
 and whether that release is approved for the app. `GET /ops/orgs` gives each
-organization's approved releases. Both are paged (`?after=ID&limit=N`, at most
+organization's approved releases. Both are paged (`?cursor&limit`, at most
 `MAX_REPORT_PAGE`, 100, per page; `next` continues).
 
 What it leaves out is deliberate:

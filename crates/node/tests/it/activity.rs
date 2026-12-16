@@ -15,7 +15,7 @@ use harness::{signed_up, typed, wire, Cluster, ORIGIN};
 
 /// The listed entries, newest first.
 fn entries(list: &Value) -> Vec<Value> {
-    list["activity"].as_array().unwrap().clone()
+    list["items"].as_array().unwrap().clone()
 }
 
 /// A sign-up is a sign-in; later sign-ins and step-ups are listed newest
@@ -29,7 +29,12 @@ async fn sign_ins_and_approvals_are_listed_with_their_passkey() {
     let cred = me["passkeyId"].clone();
     let added = me["passkeys"][0]["addedAt"].as_u64().unwrap();
 
-    let list = laptop.auth().activity_list(None).await.map(wire).unwrap();
+    let list = laptop
+        .auth()
+        .activity_list(None, None)
+        .await
+        .map(wire)
+        .unwrap();
     // The node writes every key of an entry (`ActivityView`), so the route's answer
     // type does too: a sign-in names no method nor subject (`null`).
     assert_eq!(
@@ -49,7 +54,12 @@ async fn sign_ins_and_approvals_are_listed_with_their_passkey() {
         .await
         .map(|k| (k.key_id, k.key))
         .unwrap();
-    let list = laptop.auth().activity_list(None).await.map(wire).unwrap();
+    let list = laptop
+        .auth()
+        .activity_list(None, None)
+        .await
+        .map(wire)
+        .unwrap();
     let newest = &entries(&list)[0];
     assert_eq!(newest["kind"], "approval", "{list}");
     assert_eq!(newest["method"], "__create_api_key", "{list}");
@@ -69,44 +79,30 @@ async fn sign_ins_and_approvals_are_listed_with_their_passkey() {
     for i in 0..3 {
         let at = c.client(i);
         at.use_session(phone.session().await.unwrap()).await;
-        let list = at.auth().activity_list(None).await.map(wire).unwrap();
+        let list = at.auth().activity_list(None, None).await.map(wire).unwrap();
         let got: Vec<(Value, Value, Value)> = entries(&list)
             .iter()
             .map(|e| (e["kind"].clone(), e["passkey"].clone(), e["method"].clone()))
             .collect();
-        assert_eq!(
-            got,
-            vec![
-                (json!("signIn"), json!(phone_cred), Value::Null),
-                (json!("approval"), cred.clone(), json!("__add_passkey")),
-                (json!("approval"), cred.clone(), json!("__create_api_key")),
-                (json!("signIn"), cred.clone(), Value::Null),
-            ],
-            "node {i}: {list}"
-        );
+        // Entries of one second come in no fixed order, so each side is sorted.
+        let want = vec![
+            (json!("signIn"), json!(phone_cred), Value::Null),
+            (json!("approval"), cred.clone(), json!("__add_passkey")),
+            (json!("approval"), cred.clone(), json!("__create_api_key")),
+            (json!("signIn"), cred.clone(), Value::Null),
+        ];
+        let (mut got, mut want) = (got, want);
+        got.sort_by_key(|g| format!("{g:?}"));
+        want.sort_by_key(|g| format!("{g:?}"));
+        assert_eq!(got, want, "node {i}: {list}");
     }
-
-    // `after`: only what came later.
-    let later = laptop
-        .auth()
-        .activity_list(Some(approved))
-        .await
-        .map(wire)
-        .unwrap();
-    assert!(
-        entries(&later)
-            .iter()
-            .all(|e| e["at"].as_u64().unwrap() > approved),
-        "{later}"
-    );
-    assert!(entries(&later).len() < 4, "{later}");
 
     // The API key is the account's, but not its holder's session.
     let machine = c.client(2);
     machine.use_api_key(&key).await;
     let e = machine
         .auth()
-        .activity_list(None)
+        .activity_list(None, None)
         .await
         .unwrap_err()
         .to_string();
@@ -128,13 +124,23 @@ async fn each_account_reads_only_its_own_activity() {
         .map(|k| (k.key_id, k.key))
         .unwrap();
 
-    let list = bob.auth().activity_list(None).await.map(wire).unwrap();
+    let list = bob
+        .auth()
+        .activity_list(None, None)
+        .await
+        .map(wire)
+        .unwrap();
     assert_eq!(entries(&list).len(), 1, "{list}");
     assert!(
         entries(&list).iter().all(|e| e["passkey"] == bobs),
         "{list}"
     );
-    let list = alice.auth().activity_list(None).await.map(wire).unwrap();
+    let list = alice
+        .auth()
+        .activity_list(None, None)
+        .await
+        .map(wire)
+        .unwrap();
     assert_eq!(entries(&list).len(), 2, "{list}");
     assert!(
         entries(&list).iter().all(|e| e["passkey"] == alices),
@@ -145,7 +151,7 @@ async fn each_account_reads_only_its_own_activity() {
     let e = c
         .client(2)
         .auth()
-        .activity_list(None)
+        .activity_list(None, None)
         .await
         .unwrap_err()
         .to_string();

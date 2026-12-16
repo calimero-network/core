@@ -23,6 +23,7 @@
 
 package com.calimero.mero.api.models
 
+import com.calimero.mero.api.models.DelegationsItemsInner
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -32,7 +33,8 @@ import kotlinx.serialization.Contextual
  * `GET /apps/{app}/delegations`: what the caller lets `source` do as them, by target.
  *
  * @param source 
- * @param delegations 
+ * @param items 
+ * @param next 
  */
 @Serializable
 
@@ -41,8 +43,11 @@ data class Delegations (
     @SerialName(value = "source")
     val source: kotlin.String,
 
-    @SerialName(value = "delegations")
-    val delegations: kotlin.collections.Map<kotlin.String, kotlin.collections.List<kotlin.String>>
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<DelegationsItemsInner>,
+
+    @SerialName(value = "next")
+    val next: kotlin.String?
 
 ) {
 

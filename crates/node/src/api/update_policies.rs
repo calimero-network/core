@@ -36,14 +36,6 @@ pub(super) struct UpgradeApprovalBody {
     confirm: Option<ConfirmBody>,
 }
 
-/// `?after=<app>`: the page after that app id.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct UpdatesQuery {
-    #[serde(default)]
-    after: Option<String>,
-}
-
 /// `400 BAD_UPGRADE_POLICY` for a hold outside a day to a week, before any passkey.
 fn check_policy(policy: Option<&UpgradePolicy>) -> Result<(), ApiError> {
     match policy.map(UpgradePolicy::check) {
@@ -303,21 +295,21 @@ pub(crate) async fn approve_upgrade(
     })))
 }
 
-/// `GET /orgs/{org}/updates?after=`: for the organization's owner and admins, its apps
-/// (by id, at most [`MAX_UPDATES_PAGE`] read per page) that have an update available or
-/// a first approval waiting, each as `GET /apps/{app}/update` answers it; `next` is the
-/// cursor for the page after, `null` at the end.
+/// `GET /orgs/{org}/updates`: for the organization's owner and admins, its apps (by id, at
+/// most [`MAX_UPDATES_PAGE`] read per page) that have an update available or a first approval
+/// waiting, each as `GET /apps/{app}/update` answers it. A page ends at `limit` updates or
+/// the apps read, so it may be shorter than `limit` with a `next`; `next` is `null` at the end.
 async fn org_updates(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(org): Path<String>,
-    Query(q): Query<UpdatesQuery>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<OrgUpdates>> {
+    let (limit, after) = (q.limit()?, q.after()?.unwrap_or_default());
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     approver_of(&node, &org, &account)?;
-    let after = q.after.unwrap_or_default();
     let mut apps: Vec<crate::types::AppRecord> = node.sys(|s| {
         s.apps
             .records
@@ -327,10 +319,13 @@ async fn org_updates(
             .collect()
     });
     apps.sort_by(|a, b| a.app_id.cmp(&b.app_id));
-    let next = (apps.len() > MAX_UPDATES_PAGE).then(|| apps[MAX_UPDATES_PAGE - 1].app_id.clone());
-    apps.truncate(MAX_UPDATES_PAGE);
     let mut updates = Vec::new();
+    let mut read = 0;
     for app in &apps {
+        if read == MAX_UPDATES_PAGE || updates.len() == limit {
+            break;
+        }
+        read += 1;
         let view = super::upgrades::update_view(&node, app, Some(&account), None).await;
         let pending = view["pendingApprovals"]
             .as_array()
@@ -341,6 +336,7 @@ async fn org_updates(
             updates.push(view);
         }
     }
+    let next = (read < apps.len()).then(|| report::cursor_of(&apps[read - 1].app_id));
     // The organization's own policy, else the defaults (`SystemState::policy_json`'s).
     let policy = node.sys(|s| {
         s.orgs
@@ -352,7 +348,7 @@ async fn org_updates(
     Ok(Json(OrgUpdates {
         org,
         policy,
-        updates,
+        items: updates,
         next,
     }))
 }
@@ -370,7 +366,7 @@ pub(super) struct ApprovalLogged {
 pub(super) struct OrgUpdates {
     org: String,
     policy: UpgradePolicy,
-    updates: Vec<Value>,
+    items: Vec<Value>,
     next: Option<String>,
 }
 
@@ -403,13 +399,13 @@ mod answer_tests {
             let typed = OrgUpdates {
                 org: "o1".to_owned(),
                 policy,
-                updates: updates.clone(),
+                items: updates.clone(),
                 next: next.clone(),
             };
             let before = json!({
                 "org": "o1",
                 "policy": json!({ "org": "o1", "policy": policy })["policy"],
-                "updates": updates,
+                "items": updates,
                 "next": next,
             });
             assert_eq!(

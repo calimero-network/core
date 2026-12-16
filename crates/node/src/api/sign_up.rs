@@ -113,7 +113,8 @@ pub(super) struct SignUpPublic {
 pub(super) struct SignUpInviteList {
     sign_up: SignUpState,
     run_by: String,
-    invites: Vec<SignUpInviteView>,
+    items: Vec<SignUpInviteView>,
+    next: Option<String>,
 }
 
 pub(super) fn sign_up_json(policy: SignUp) -> SignUpState {
@@ -515,7 +516,9 @@ async fn sign_up_invite_revoke(
 async fn sign_up_invite_list(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<SignUpInviteList>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     if operator(&node, &headers).is_err() {
         let p = signed_in(&node, &headers).await?;
         p.beyond_instance(&node)?;
@@ -536,12 +539,15 @@ async fn sign_up_invite_list(
         let _caught_up = node.sys_fresh().await;
     }
     Ok(Json(node.sys(|s| {
-        let invites: Vec<SignUpInviteView> = s
-            .sign_up
-            .invites
-            .iter()
-            .map(|(k, i)| sign_up_invite_json(k, i))
-            .collect();
+        let (items, next) = report::page_of(
+            s.sign_up
+                .invites
+                .iter()
+                .map(|(k, i)| sign_up_invite_json(k, i)),
+            after.as_deref(),
+            limit,
+            |i: &SignUpInviteView| i.invite_key.clone(),
+        );
         SignUpInviteList {
             sign_up: sign_up_json(s.governance().sign_up),
             run_by: if s.deployers_owner().is_some() {
@@ -550,7 +556,8 @@ async fn sign_up_invite_list(
                 "operator"
             }
             .to_owned(),
-            invites,
+            items,
+            next,
         }
     })))
 }

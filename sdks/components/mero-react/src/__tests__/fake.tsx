@@ -33,7 +33,7 @@ export function fakeClient(overrides: Record<string, unknown> = {}, groups: Fake
     call: vi.fn(async (..._args: unknown[]) => ({ index: 7, result: 'ok', events: [] })),
     view: vi.fn(async (..._args: unknown[]) => ({ index: 7, result: { value: 1 } })),
     abi: vi.fn(async (..._args: unknown[]) => ({})),
-    list: vi.fn(async (..._args: unknown[]) => ({ apps: [] as unknown[] })),
+    list: vi.fn(async (..._args: unknown[]) => ({ items: [] as unknown[], next: null })),
     create: vi.fn(async (..._args: unknown[]) => ({ appId: 'app-new' })),
     delete: vi.fn(async (..._args: unknown[]) => ({})),
     metadata: vi.fn(async (..._args: unknown[]) => ({})),
@@ -64,7 +64,7 @@ export function fakeClient(overrides: Record<string, unknown> = {}, groups: Fake
     me: vi.fn(async (..._args: unknown[]) => ({ accountId: SESSION.accountId })),
     passkeyRemove: vi.fn(async (..._args: unknown[]) => ({})),
     passkeyLabel: vi.fn(async (..._args: unknown[]) => ({})),
-    apikeyList: vi.fn(async (..._args: unknown[]) => ({ keys: [{ keyId: 'k-1' }] })),
+    apikeyList: vi.fn(async (..._args: unknown[]) => ({ items: [{ keyId: 'k-1' }], next: null })),
     apikeyCreate: vi.fn(async (..._args: unknown[]) => ({ keyId: 'k-2', key: 'ak_secret' })),
     apikeyRevoke: vi.fn(async (..._args: unknown[]) => ({})),
     ...groups.auth,
@@ -80,7 +80,7 @@ export function fakeClient(overrides: Record<string, unknown> = {}, groups: Fake
     ...groups.consent,
   };
   const packages = {
-    list: vi.fn(async (..._args: unknown[]) => ({ packages: [] as unknown[] })),
+    list: vi.fn(async (..._args: unknown[]) => ({ items: [] as unknown[], next: null })),
     ...groups.packages,
   };
   const base = {

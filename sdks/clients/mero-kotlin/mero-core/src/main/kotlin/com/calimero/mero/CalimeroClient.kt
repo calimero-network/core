@@ -1243,7 +1243,7 @@ class CalimeroClient(
     }
 
     /** The organization, with the teams this caller reaches or manages. */
-    internal suspend fun getOrg(org: String): OrgInfo = orgInfo(raw(defaultApi.organizations.orgGetRequestConfig(org, limit = null, teamsAfter = null, membersAfter = null)) as JsonObject)
+    internal suspend fun getOrg(org: String): OrgInfo = orgInfo(raw(defaultApi.organizations.orgGetRequestConfig(org, cursor = null, limit = null)) as JsonObject)
 
     // ---------------------------------------------------------------- approvals
 
@@ -1255,21 +1255,20 @@ class CalimeroClient(
         pageQuery(page) // refuses a limit outside 1..MAX_REPORT_PAGE
         val limit = page.limit?.toLong()
         val config =
-            if (org == null) defaultApi.accounts.accountAppsRequestConfig(page.after, limit) else defaultApi.organizations.orgAppsRequestConfig(org, page.after, limit)
+            if (org == null) defaultApi.accounts.accountAppsRequestConfig(page.cursor, limit) else defaultApi.organizations.orgAppsRequestConfig(org, page.cursor, limit)
         return wire.decodeFromJsonElement(AppsReport.serializer(), raw(config))
     }
 
-    /** [appsReport], every page, with the apps of all of them in `apps`. */
+    /** [appsReport], every page, with the apps of all of them in `items`. */
     suspend fun appsReportAll(org: String?): AppsReport {
-        val first = appsReport(org)
-        val apps = first.apps.toMutableList()
-        var next = first.next
-        while (next != null) {
-            val page = appsReport(org, PageOptions(after = next))
-            apps += page.apps
-            next = page.next
-        }
-        return first.copy(apps = apps, next = null)
+        var first: AppsReport? = null
+        val items =
+            allPages { cursor ->
+                val page = appsReport(org, PageOptions(cursor = cursor))
+                if (first == null) first = page
+                page.items to page.next
+            }
+        return first!!.copy(items = items, next = null)
     }
 
     /** `GET /releases`: the cluster's governance and every release deadline. Public. */

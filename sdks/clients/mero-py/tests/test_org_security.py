@@ -14,4 +14,4 @@ from calimero_client_py.facade import Orgs
 
 def test_members_takes_the_org_and_the_detail():
     params = list(inspect.signature(Orgs.members).parameters)
-    assert params[1:] == ["org", "detail"]
+    assert params[1:] == ["org", "detail", "cursor", "limit"]

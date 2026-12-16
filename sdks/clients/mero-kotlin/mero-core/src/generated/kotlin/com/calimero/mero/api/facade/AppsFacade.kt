@@ -164,8 +164,10 @@ class AppsFacade internal constructor(
      */
     suspend fun delegations(
         app: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): Delegations =
-        api(null, null, emptySet()).apps.appDelegations(app = app)
+        api(null, null, emptySet()).apps.appDelegations(app = app, cursor = cursor, limit = limit)
 
     /**
      * Delete an app
@@ -250,8 +252,10 @@ class AppsFacade internal constructor(
      */
     suspend fun inviteList(
         app: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): AppInviteList =
-        api(null, null, emptySet()).apps.appInviteList(app = app)
+        api(null, null, emptySet()).apps.appInviteList(app = app, cursor = cursor, limit = limit)
 
     /**
      * Revoke an instance invite
@@ -307,8 +311,10 @@ class AppsFacade internal constructor(
      */
     suspend fun links(
         app: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): AppLinkList =
-        api(null, null, emptySet()).apps.appLinks(app = app)
+        api(null, null, emptySet()).apps.appLinks(app = app, cursor = cursor, limit = limit)
 
     /**
      * Apps the caller reaches
@@ -324,8 +330,10 @@ class AppsFacade internal constructor(
     suspend fun list(
         `package`: kotlin.String? = null,
         bundle: kotlin.String? = null,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): AppList =
-        api(null, null, emptySet()).apps.appList(`package` = `package`, bundle = bundle)
+        api(null, null, emptySet()).apps.appList(`package` = `package`, bundle = bundle, cursor = cursor, limit = limit)
 
     /**
      * Set an app's metadata
@@ -460,8 +468,10 @@ class AppsFacade internal constructor(
      */
     suspend fun origins(
         app: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): AppOriginList =
-        api(null, null, emptySet()).apps.appOrigins(app = app)
+        api(null, null, emptySet()).apps.appOrigins(app = app, cursor = cursor, limit = limit)
 
     /**
      * An app's outbound requests
@@ -476,8 +486,10 @@ class AppsFacade internal constructor(
      */
     suspend fun outboundLog(
         app: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): OutboundLog =
-        api(null, null, emptySet()).apps.appOutboundLog(app = app)
+        api(null, null, emptySet()).apps.appOutboundLog(app = app, cursor = cursor, limit = limit)
 
     /**
      * The update policy an app follows
@@ -535,7 +547,7 @@ class AppsFacade internal constructor(
     /**
      * An app's compute runs
      *
-     * Newest first, `limit` (1 to 100, default 20) at a time; `next` is the `before` of the next page, `null` on the last.
+     * Newest first.
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
      *
@@ -545,10 +557,10 @@ class AppsFacade internal constructor(
      */
     suspend fun runs(
         app: kotlin.String,
-        limit: kotlin.String? = null,
-        before: kotlin.String? = null,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): RunList =
-        api(null, null, emptySet()).apps.appRuns(app = app, limit = limit, before = before)
+        api(null, null, emptySet()).apps.appRuns(app = app, cursor = cursor, limit = limit)
 
     /**
      * Remove an app's own value of a secret
@@ -594,7 +606,7 @@ class AppsFacade internal constructor(
     /**
      * The secrets an app's release declares
      *
-     * For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.
+     * At most `MAX_SECRETS` (16) rows, the most a release declares, so not paged. For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -702,7 +714,7 @@ class AppsFacade internal constructor(
     /**
      * The upgrade an app may undo
      *
-     * For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
+     * `apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
      *
@@ -792,7 +804,7 @@ class AppsFacade internal constructor(
         app: kotlin.String,
         version: kotlin.String,
         passkey: PasskeyProvider? = null,
-    ): UpgradeRun =
+    ): UpgradeRunPage =
         api(passkey, null, emptySet()).apps.appUpgradeUnit(app = app, appUpgradeUnitRequest = AppUpgradeUnitRequest(version = version))
 
     /**
@@ -824,8 +836,10 @@ class AppsFacade internal constructor(
      */
     suspend fun xcalls(
         app: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): XcallsReport =
-        api(null, null, emptySet()).apps.appXcalls(app = app)
+        api(null, null, emptySet()).apps.appXcalls(app = app, cursor = cursor, limit = limit)
 
     /**
      * An app's bytes egress log
@@ -840,8 +854,10 @@ class AppsFacade internal constructor(
      */
     suspend fun bytesEgressLog(
         app: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): BytesEgressLog =
-        api(null, null, emptySet()).apps.bytesEgressLog(app = app)
+        api(null, null, emptySet()).apps.bytesEgressLog(app = app, cursor = cursor, limit = limit)
 
     /**
      * Whether an app allows public file links
@@ -931,8 +947,10 @@ class AppsFacade internal constructor(
      */
     suspend fun exportLog(
         app: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): BytesEgressLog =
-        api(null, null, emptySet()).apps.exportLog(app = app)
+        api(null, null, emptySet()).apps.exportLog(app = app, cursor = cursor, limit = limit)
 
     /**
      * Export one file of the app
@@ -1092,8 +1110,10 @@ class AppsFacade internal constructor(
      */
     suspend fun publicLinkList(
         app: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): PublicLinks =
-        api(null, null, emptySet()).apps.publicLinkList(app = app)
+        api(null, null, emptySet()).apps.publicLinkList(app = app, cursor = cursor, limit = limit)
 
     /**
      * Revoke a public link

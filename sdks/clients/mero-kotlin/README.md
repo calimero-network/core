@@ -111,7 +111,7 @@ approved with the client's `passkey` (or the call's), a `428` signed with its `o
 client.passkey = PlatformPasskey(activity)
 val token = client.orgs.inviteCreate(org = org, role = OrgRole.MEMBER, teams = listOf(team)).token
 val info = client.orgs.get(org = org)
-val apps = client.apps.list().apps
+val apps = client.apps.list().items
 ```
 
 1.0 removed the one-route methods that 0.x deprecated (`client.invite(...)`, `client.getOrg(...)`, …);

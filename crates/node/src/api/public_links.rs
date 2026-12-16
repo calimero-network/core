@@ -205,7 +205,9 @@ impl LinkView {
 #[derive(Serialize, Deserialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 pub(super) struct PublicLinks {
-    links: Vec<LinkView>,
+    items: Vec<LinkView>,
+    #[cfg_attr(test, schema(required = true))]
+    next: Option<String>,
 }
 
 /// `DELETE /apps/{app}/public-links/{link}`: `{}`.
@@ -378,14 +380,16 @@ pub(crate) async fn create_public_link(
 #[cfg_attr(test, utoipa::path(
     get,
     path = "/apps/{app}/public-links",
-    params(("app" = String, Path)),
+    params(("app" = String, Path), ("cursor" = Option<String>, Query), ("limit" = Option<u64>, Query)),
     responses((status = 200, description = "OK", body = PublicLinks)),
 ))]
 pub(super) async fn public_link_list(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(app_id): Path<String>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<PublicLinks>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     let app_id = node.canonical_app_id(&app_id);
     let p = signed_in(&node, &headers).await?;
     let actor = p.account()?;
@@ -400,13 +404,16 @@ pub(super) async fn public_link_list(
         {
             return Err(ApiError::not_found("no such app"));
         }
-        let links = app
+        let mut links: Vec<LinkView> = app
             .access
             .links()
             .into_iter()
             .map(|l| LinkView::of(l, now))
             .collect();
-        Ok(Json(PublicLinks { links }))
+        links.sort_by(|a, b| a.link.cmp(&b.link));
+        let (items, next) =
+            crate::report::page_of(links, after.as_deref(), limit, |l| l.link.clone());
+        Ok(Json(PublicLinks { items, next }))
     })
 }
 

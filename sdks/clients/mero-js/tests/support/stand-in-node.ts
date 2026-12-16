@@ -95,7 +95,7 @@ export class StandInNode {
   private async handshake(body: Uint8Array, res: ServerResponse): Promise<void> {
     if (hex(body.slice(1, 33)) !== hex(this.transport.publicKey)) {
       res.statusCode = 409;
-      res.end(JSON.stringify({ error: { code: 'stale_transport_key', message: 'the transport key changed' } }));
+      res.end(JSON.stringify({ status: 409, error: 'stale_transport_key', message: 'the transport key changed' }));
       return;
     }
     res.setHeader('content-type', SEALED_CONTENT_TYPE);

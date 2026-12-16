@@ -421,7 +421,7 @@ approvals waiting that cover the app (`pendingApprovals`), and on `available`
 how many approvals it needs (`approvalsNeeded`) and who approved first
 (`approvedBy`). `GET /orgs/{org}/updates` lists, for the organization's owner
 and admins, its apps with an update available or a first approval waiting, each
-as `GET /apps/{app}/update` answers it, 50 apps a page (`?after=`): what the
+as `GET /apps/{app}/update` answers it, a page at a time (`?cursor&limit`): what the
 node's updates page shows.
 
 ## Updates that apply on their own
@@ -967,7 +967,7 @@ Code: `system/updates.rs`, `api/update_policies.rs`.
 - `GET|POST /orgs/{org}/upgrade-policy` and `GET|POST /apps/{app}/upgrade-policy` (`policy_json`).
 - `GET /apps/{app}/update` adds `policy`, `pendingApprovals` and `available.approvalsNeeded`/`approvedBy` (`api::upgrades::update_view`).
 - `POST /apps/{app}/upgrade-approvals` answers `approval` in the `pendingApprovals` shape (`api::upgrades::approval_json`).
-- `GET /orgs/{org}/updates?after=` pages `MAX_UPDATES_PAGE` apps.
+- `GET /orgs/{org}/updates` pages with `?cursor&limit`, and reads `MAX_UPDATES_PAGE` apps per page.
 - CLI: `meroctl org upgrade-policy|updates`, `meroctl instance upgrade-policy|approve-update`.
 
 ### Updates on their own, restore points and undo

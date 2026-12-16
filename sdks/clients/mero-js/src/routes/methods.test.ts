@@ -62,11 +62,11 @@ describe('generated methods: one argument object', () => {
   });
 
   it('puts query parameters in the query', async () => {
-    node.answer = () => ({ status: 200, json: { apps: [], next: null } });
-    await client().orgs.apps({ org: 'o-1', after: 'a-9', limit: 5 });
+    node.answer = () => ({ status: 200, json: { items: [], next: null } });
+    await client().orgs.apps({ org: 'o-1', cursor: 'a-9', limit: 5 });
     await client().apps.list({ package: 'com.example.kv' });
     expect(sent()).toEqual([
-      ['GET', '/orgs/o-1/apps?after=a-9&limit=5'],
+      ['GET', '/orgs/o-1/apps?cursor=a-9&limit=5'],
       ['GET', '/apps?package=com.example.kv'],
     ]);
   });

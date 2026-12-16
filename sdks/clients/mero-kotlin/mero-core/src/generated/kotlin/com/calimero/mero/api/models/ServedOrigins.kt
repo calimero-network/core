@@ -23,17 +23,18 @@
 
 package com.calimero.mero.api.models
 
-import com.calimero.mero.api.models.ServedOriginsOriginsInner
+import com.calimero.mero.api.models.ServedOriginsItemsInner
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /ops/served-origins`: the origins the operator serves frontends on, each with its host, its package's label and when it was added (RFC 3339).
+ * `GET /ops/served-origins`: a page of the origins the operator serves frontends on, each with its host, its package's label and when it was added (RFC 3339).
  *
  * @param fresh 
- * @param origins 
+ * @param items 
+ * @param next 
  */
 @Serializable
 
@@ -42,8 +43,11 @@ data class ServedOrigins (
     @SerialName(value = "fresh")
     val fresh: kotlin.Boolean,
 
-    @SerialName(value = "origins")
-    val origins: kotlin.collections.List<ServedOriginsOriginsInner>
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<ServedOriginsItemsInner>,
+
+    @SerialName(value = "next")
+    val next: kotlin.String?
 
 ) {
 

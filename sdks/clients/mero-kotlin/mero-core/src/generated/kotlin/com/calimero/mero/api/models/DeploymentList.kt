@@ -33,15 +33,19 @@ import kotlinx.serialization.Contextual
 /**
  * `GET /deployments`.
  *
- * @param deployments 
+ * @param items 
+ * @param next 
  * @param offered 
  */
 @Serializable
 
 data class DeploymentList (
 
-    @SerialName(value = "deployments")
-    val deployments: kotlin.collections.List<Deployment>,
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<Deployment>,
+
+    @SerialName(value = "next")
+    val next: kotlin.String?,
 
     @SerialName(value = "offered")
     val offered: kotlin.collections.List<DeploymentListOfferedInner>

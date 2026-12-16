@@ -79,33 +79,10 @@ export interface LatestBlocked {
 }
 
 /** One app in a report. `name`, `team`, `availableVersions`, `latestReachable` and `latestBlocked` are in members' and accounts' reports only. */
-export type ReportedApp = ApiAnswer<'org_apps'>['apps'][number];
+export type ReportedApp = ApiAnswer<'org_apps'>['items'][number];
 
 /** `GET /auth/apps` or `GET /orgs/{org}/apps`: one page. */
 export type AppsReport = ApiAnswer<'org_apps'>;
-
-/** A page of a report: entries after the id `after`, at most `limit` (1 to {@link MAX_REPORT_PAGE}). */
-export interface PageOptions {
-  after?: string;
-  limit?: number;
-}
-
-/** The most entries one page of a report answers (core's `MAX_REPORT_PAGE`). */
-export const MAX_REPORT_PAGE = 100;
-
-/** `?after=&limit=` for a report route; `limit` outside 1 to 100 is refused before sending. */
-export function pageQuery(page: PageOptions = {}): string {
-  const q = new URLSearchParams();
-  if (page.after !== undefined) q.set('after', page.after);
-  if (page.limit !== undefined) {
-    if (!Number.isInteger(page.limit) || page.limit < 1 || page.limit > MAX_REPORT_PAGE) {
-      throw new RangeError(`limit is 1 to ${MAX_REPORT_PAGE}`);
-    }
-    q.set('limit', String(page.limit));
-  }
-  const s = q.toString();
-  return s ? `?${s}` : '';
-}
 
 // ---------------------------------------------------------------- deadlines
 
@@ -454,7 +431,7 @@ export function pendingApprovalsFrom(report: AppsReport, rules: ReleaseRules, no
       deadline: deadlineOf(r.release),
     }));
   const upgrades: PendingUpgrade[] = [];
-  for (const a of report.apps) {
+  for (const a of report.items) {
     const available = a.availableVersions ?? [];
     if (a.package === null || available.length === 0) continue;
     const latest = available[available.length - 1];

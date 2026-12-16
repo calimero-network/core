@@ -7,6 +7,7 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from typing import cast
+from typing import cast, Union
 
 if TYPE_CHECKING:
     from ..models.activity_view import ActivityView
@@ -20,25 +21,31 @@ class ActivityList:
     """`GET /auth/activity`: what the account's passkeys did, newest first.
 
     Attributes:
-        activity (list['ActivityView']):
+        items (list['ActivityView']):
+        next_ (Union[None, str]):
     """
 
-    activity: list["ActivityView"]
+    items: list["ActivityView"]
+    next_: Union[None, str]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.activity_view import ActivityView
 
-        activity = []
-        for activity_item_data in self.activity:
-            activity_item = activity_item_data.to_dict()
-            activity.append(activity_item)
+        items = []
+        for items_item_data in self.items:
+            items_item = items_item_data.to_dict()
+            items.append(items_item)
+
+        next_: Union[None, str]
+        next_ = self.next_
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
-                "activity": activity,
+                "items": items,
+                "next": next_,
             }
         )
 
@@ -49,15 +56,23 @@ class ActivityList:
         from ..models.activity_view import ActivityView
 
         d = dict(src_dict)
-        activity = []
-        _activity = d.pop("activity")
-        for activity_item_data in _activity:
-            activity_item = ActivityView.from_dict(activity_item_data)
+        items = []
+        _items = d.pop("items")
+        for items_item_data in _items:
+            items_item = ActivityView.from_dict(items_item_data)
 
-            activity.append(activity_item)
+            items.append(items_item)
+
+        def _parse_next_(data: object) -> Union[None, str]:
+            if data is None:
+                return data
+            return cast(Union[None, str], data)
+
+        next_ = _parse_next_(d.pop("next"))
 
         activity_list = cls(
-            activity=activity,
+            items=items,
+            next_=next_,
         )
 
         activity_list.additional_properties = d

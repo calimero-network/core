@@ -99,9 +99,14 @@ async fn a_visitor_calls_only_the_public_methods_of_its_links_instance() {
     let token = s(&made["token"]);
     let link = s(&made["link"]);
     assert_eq!(calimero_client::visitor::link_key(&token), link);
-    let listed = alice.apps().public_link_list(&app).await.map(wire).unwrap();
-    assert_eq!(listed["links"][0]["link"], json!(link), "{listed}");
-    assert_eq!(listed["links"][0]["ratePerMinute"], 5, "{listed}");
+    let listed = alice
+        .apps()
+        .public_link_list(&app, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(listed["items"][0]["link"], json!(link), "{listed}");
+    assert_eq!(listed["items"][0]["ratePerMinute"], 5, "{listed}");
     assert!(
         !listed.to_string().contains(&token),
         "no token after it is made"
@@ -173,11 +178,15 @@ async fn a_visitor_calls_only_the_public_methods_of_its_links_instance() {
     assert!(code(&e).starts_with("404"), "{e}");
     for e in [
         v1.apps().get(&app).await.map(drop).unwrap_err(),
-        v1.apps().list(None, None).await.map(drop).unwrap_err(),
+        v1.apps()
+            .list(None, None, None, None)
+            .await
+            .map(drop)
+            .unwrap_err(),
         v1.apps().abi(&app).await.map(drop).unwrap_err(),
         v1.auth().me().await.map(drop).unwrap_err(),
         v1.apps()
-            .public_link_list(&app)
+            .public_link_list(&app, None, None)
             .await
             .map(drop)
             .unwrap_err(),

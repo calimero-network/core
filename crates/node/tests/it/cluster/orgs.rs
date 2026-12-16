@@ -44,12 +44,7 @@ async fn an_owner_opening_their_own_invite_leaves_it_for_the_invitee() {
         .as_str()
         .unwrap()
         .to_owned();
-    let listed = alice
-        .orgs()
-        .get(&org, None, None, None)
-        .await
-        .map(wire)
-        .unwrap();
+    let listed = alice.orgs().get(&org, None, None).await.map(wire).unwrap();
     assert_eq!(listed["members"][&bob_id], "member", "{listed}");
     assert_eq!(listed["members"][&alice_id], "owner", "{listed}");
     let e = carol.orgs().invite_redeem(&token).await.unwrap_err();
@@ -288,12 +283,7 @@ async fn org_metadata_labels_and_deletion_work_like_v1() {
         unknown.replace("no-such-org", "ID"),
         "a stranger's refusal reads as an unknown id's"
     );
-    let o = bob
-        .orgs()
-        .get(&org, None, None, None)
-        .await
-        .map(wire)
-        .unwrap();
+    let o = bob.orgs().get(&org, None, None).await.map(wire).unwrap();
     assert_eq!(o["metadata"]["logo"], json!("acme.svg"));
 
     // Member metadata: the member's own, or an admin's; not another member's.
@@ -313,12 +303,7 @@ async fn org_metadata_labels_and_deletion_work_like_v1() {
         .member_metadata(&org, &bob_id, json!({ "title": "Lead" }))
         .await
         .unwrap();
-    let o = alice
-        .orgs()
-        .get(&org, None, None, None)
-        .await
-        .map(wire)
-        .unwrap();
+    let o = alice.orgs().get(&org, None, None).await.map(wire).unwrap();
     assert_eq!(o["memberMetadata"][&bob_id]["title"], json!("Lead"));
     // Over 16 KiB is refused.
     let big = "x".repeat(17 * 1024);
@@ -397,7 +382,7 @@ async fn org_metadata_labels_and_deletion_work_like_v1() {
         .map(wire)
         .unwrap();
     assert_eq!(gone["apps"], json!([app]));
-    assert!(alice.orgs().get(&org, None, None, None).await.is_err());
+    assert!(alice.orgs().get(&org, None, None).await.is_err());
     assert!(alice.apps().get(&app).await.is_err());
     let (carol, _cpk) = signed_up(&c, 2, "carol").await;
     assert!(carol.orgs().invite_redeem(&invite).await.is_err());
