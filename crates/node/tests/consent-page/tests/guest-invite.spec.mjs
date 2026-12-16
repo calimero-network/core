@@ -33,7 +33,7 @@ test('an outsider accepts an instance invite and reaches that instance only, unt
     expect(text).toContain('as a guest: this app only, not the organization');
     expect(await approve(them)).toContain('result=approved');
 
-    await expect.poll(() => ctl(guest, ['instance', 'list']).apps.map((a) => a.appId)).toEqual([shared]);
+    await expect.poll(() => ctl(guest, ['instance', 'list']).items.map((a) => a.appId)).toEqual([shared]);
     expect(read(shared).failed).toBeUndefined();
     expect(read(private_).failed).toBe(true);
 

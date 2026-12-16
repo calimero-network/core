@@ -153,11 +153,11 @@ jobs:
           # them; the nightly, a release cut and a `ci:e2e` PR run them whatever changed.
           if [ "$EVENT" = push ]; then clients=false; fi
           if [ "$e2e" = true ] && [ "$sdk_clients" = true ]; then clients=true; fi
-          # The consent page's browser tests run on every PR that reaches the page (its code, its
-          # tests, this workflow), labelled or not: nothing else in the suite exercises the page.
+          # The consent page's browser tests run on every PR that reaches the page or the node behind
+          # it (its code, its tests, this workflow), labelled or not: nothing else drives the page.
           consent_page=false
           if [ "$EVENT" = merge_group ]; then :
-          elif [ "$all" = true ] || grep -qE '^(crates/node/src/consent_page(/|\.rs$)|crates/node/tests/consent-page/)' <<<"$files"; then
+          elif [ "$all" = true ] || [ "$node_closure" = true ] || grep -qE '^(crates/node/src/consent_page(/|\.rs$)|crates/node/tests/consent-page/)' <<<"$files"; then
             consent_page=true
           fi
           echo "e2e=$e2e" >> "$GITHUB_OUTPUT"
