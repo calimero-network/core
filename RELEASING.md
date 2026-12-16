@@ -316,7 +316,7 @@ it reports in the merge queue as skipped, which passes.
   `.github/upgrade-from` names one of them, or declares a cutover and the list is empty.
 - `breaks`: every declared break, oldest first (`since` its first build; `kind`
   `hard-cutover`, `client-visible` or `deprecation`). A deprecation is declared here
-  at least 30 days, and one promoted release, before the removal.
+  at least 3 releases and 90 days before the removal.
 
 Who reads it:
 
@@ -341,6 +341,37 @@ Who reads it:
 
 Versions order on the clean version, then the build counter: `1.0.0-rc.41` and
 `1.0.0+rc.41` are one build.
+
+### The compatibility promise
+
+The rules are in [the compatibility page](docs/src/content/docs/operate/compatibility.mdx), which is their single source.
+
+- The API has no version prefix; it changes only additively between majors.
+- A deprecated route or field lasts at least 3 releases and at least 90 days, whichever is longer.
+  `scripts/check-api-compat.py` refuses a removal before both (`MIN_DEPRECATION_RELEASES`, `MIN_DEPRECATION_DAYS`).
+- A hard cutover ships only in a major release once 1.0.0 is promoted.
+  `compat.py check` refuses a break after `baseline` on a version that does not move the major, and `scripts/check-api-compat.py` refuses a new `[[cutover]]` entry there.
+  A `[[cutover]]` allows a removal after the baseline only if its `since` is after the baseline, so the entries from the release candidates allow nothing.
+  `baseline` is set once, from `null`, by any pull request, to a final version whose major is the version's or above; after that only a release cut changes it, and only forward to a final version.
+- A route, or a `.nest(...)`, under a version prefix (`/v1/...`) is refused by `scripts/check-api-compat.py`.
+- A new or edited `[[deprecated]]` entry is dated the day of the change or up to 7 days before (CI re-dates a PR's merge commit), so the 90 days cannot be backdated far.
+- `Upgrade path` warns on a pin behind the newest published tag, and fails a release cut, as a pull request or a merge-queue entry, until the pin names it.
+  A cut is a change titled `chore(release): cut ...`, or one that moves `Cargo.toml` to a version with no GitHub Release (`scripts/is-release-cut.sh`, shared with `E2E`); the workflow passes the verdict as `PIN_BEHIND_FATAL`.
+  An upgrade that loses data fails on any PR.
+- `Upgrade path` fails on a `hard-cutover:` pin once `compat.yaml` names a `baseline` (unless that line moves the major). On one whose cut is already published (the pin must put a version back) it warns on an ordinary PR and fails a release cut, as a pin behind the newest tag does, so no PR is red between a cut's tag and its pin PR.
+
+The baseline is set at the freeze, in the last pull request before the promotion: `compat.yaml` at `version: "1.0.0"` with `baseline: "1.0.0"`, and `.github/upgrade-from` pinned to a release candidate listed in `upgrade_from`, not to a `hard-cutover:` line.
+`compat.py check` accepts that state, and from then on `Compatibility` and `Upgrade path` hold every change to the rules above.
+Promoting 1.0.0 is a dispatch of `release.yml` with no pull request, so nothing sets the baseline for it.
+If the freeze missed it, `Upgrade path` warns on every PR once a final release 1.0.0 or later is the newest tag, and fails a release cut (`compat.py baseline`); any pull request may then set `baseline: "1.0.0"`.
+A baseline from an earlier major than the newest final release is reported the same way, and only a release cut moves it forward.
+A failed lookup of the newest tag is reported by that check too: a warning, and an error on a release cut.
+
+The freeze, then, does three things:
+
+1. Fill `upgrade_from` with every build production clusters run.
+2. Set `baseline: "1.0.0"` in that pull request.
+3. Pin `.github/upgrade-from` to a version listed there, not a `hard-cutover:` line.
 
 ### Pins
 

@@ -24,6 +24,7 @@ the same methods, the same typed errors, the same retry and failover rules.
 - A Calimero 1.0 cluster (core `1.0.0-rc.25` or later; developed against
   `1.0.0-rc.30`, [`ci/core-version`](ci/core-version)),
   or `merod local` for development.
+- Compatibility: Works with the Calimero node release it ships with and every later one until the next major release; the single source for that promise is [Compatibility and versioning](https://calimero-network.github.io/core/operate/compatibility/).
 - Docs: <https://calimero-network.github.io/core/clients/mero-swift/>
 
 ```swift

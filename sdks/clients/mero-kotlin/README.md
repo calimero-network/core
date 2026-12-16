@@ -26,6 +26,8 @@ tests. It is the Android twin of [`calimero-network/swift-sdk`](https://github.c
 > a pull request, or releasing, read core's [RELEASING.md](../../../RELEASING.md) and
 > [sdks/AGENTS.md](../../AGENTS.md).
 
+Works with the Calimero node release it ships with and every later one until the next major release; the single source for that promise is [Compatibility and versioning](https://calimero-network.github.io/core/operate/compatibility/).
+
 ## Modules
 
 | Module | What it is |

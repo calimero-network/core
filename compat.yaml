@@ -17,7 +17,7 @@ schema: 1
 version: "1.0.0"
 
 # The last promoted release this line moves from (1.0.0 for 1.0.1 or 1.1.0).
-# null before the first promoted release. A break declared after it moves the major.
+# null until the freeze before the first promotion. A break declared after it moves the major.
 baseline: null
 
 # Days a promoted release is supported; `upgrade_from` covers every release inside it.
@@ -37,8 +37,8 @@ downgrade_to: null
 #   kind:  hard-cutover   existing clusters cannot roll onto it in place: recreated,
 #                         or after 1.0 a flag day with a data migration
 #          client-visible a client or SDK must change
-#          deprecation    a warning; removal comes no sooner than 30 days and one
-#                         promoted release later
+#          deprecation    a warning; removal comes no sooner than 3 releases and 90 days
+#                         later (docs: operate/compatibility)
 breaks:
   - since: "1.0.0-rc.4"
     kind: hard-cutover

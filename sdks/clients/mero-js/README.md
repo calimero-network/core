@@ -30,6 +30,8 @@ What you can do with it:
 
 > **Before committing, titling a pull request, or releasing**, read [RELEASING.md](RELEASING.md): the PR title is the release commit, and the rules are shared by every Calimero repository that ships releases.
 
+Works with the Calimero node release it ships with and every later one until the next major release; the single source for that promise is [Compatibility and versioning](https://calimero-network.github.io/core/operate/compatibility/).
+
 ## Documentation
 
 **<https://calimero-network.github.io/core/clients/mero-js/>**: quickstart, guides, and the
