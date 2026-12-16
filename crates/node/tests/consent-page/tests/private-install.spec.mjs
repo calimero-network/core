@@ -19,7 +19,7 @@ async function sheetFor(browser, pkg, orgs) {
     subject: { package: pkg, version: '1.0.0', name: 'notes' },
   });
   const { text } = await openSheet(me, made);
-  const createdIn = () => ctl(owner, ['instance', 'list']).apps.find((a) => a.name === 'notes').org;
+  const createdIn = () => ctl(owner, ['instance', 'list']).items.find((a) => a.name === 'notes').org;
   return { me, ids, text, createdIn };
 }
 
