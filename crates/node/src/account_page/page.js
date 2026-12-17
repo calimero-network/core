@@ -67,8 +67,11 @@
     var p = post("/begin", body).then(function (r) {
       if (r.status === 403 && r.body && r.body.error === "ADMISSION_REQUIRED") {
         // Spent, expired or not this request's: the next click goes to the gate again.
+        // A gate named after the model was read is learnt here.
         admission = null;
-        if (model.gate) { model.gate.admitted = false; if (r.body.details && r.body.details.gate) model.gate.url = r.body.details.gate; }
+        var to = r.body.details && r.body.details.gate;
+        if (to) model.gate = { url: to, admitted: false };
+        else if (model.gate) model.gate.admitted = false;
         $("go-label").textContent = "Continue";
       }
       if (r.status !== 200) throw refused(r);

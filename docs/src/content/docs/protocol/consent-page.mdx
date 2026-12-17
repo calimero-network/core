@@ -462,6 +462,11 @@ bytes.
    admitted, and the sign-up goes on. A finish on a request the gate has not
    admitted is refused too.
 
+The page may run in a popup its app's page waits on (`openApp`), so the gate's
+pages send no `Cross-Origin-Opener-Policy` but `unsafe-none`: any other cuts
+the popup from the page that opened it, which then takes the sign-in as
+cancelled.
+
 An admission is for one request, which is used once, so it admits no other
 sign-up; a request lives in one node's memory, so no log entry records it. A
 sign-in, and a sign-up through a deployment that names no gate, never go
