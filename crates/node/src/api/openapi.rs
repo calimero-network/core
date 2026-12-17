@@ -2736,7 +2736,7 @@ fn operations() -> Vec<Op> {
             .ok("#App")
             .errors(&[(404, "NOT_FOUND")]),
         delete("/apps/{app}", "app_delete", Session, "Delete an app")
-            .about("The owner or an organization admin. An instance whose release created apps with it (`uses` with `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`).")
+            .about("The owner or an organization admin. An instance whose release created apps with it (`uses` with `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`), unless the release the instance runs does not use it (an upgrade made it and then failed, or a newer release dropped it): then it goes alone, its link with it, from cluster version 1.0.2, for one who may delete the instance too.")
             .ok("#AppDeleted")
             .errors(&[(404, "NOT_FOUND"), (409, "UNIT_MEMBER"), (409, "FEATURE_NOT_ACTIVE")]),
         post("/apps/{app}/metadata", "app_metadata", SignedIn, "Set an app's metadata")

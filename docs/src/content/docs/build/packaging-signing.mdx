@@ -186,7 +186,9 @@ detail.
      instance deletes every member with it, down to the members' own members
      (`DELETE /apps/{app}` answers them in `members`), and a member is not
      deleted alone while its instance stands (`409 UNIT_MEMBER`). Both wait
-     for every node to run 1.0.0-rc.32 (`409 FEATURE_NOT_ACTIVE`).
+     for every node to run 1.0.0-rc.32 (`409 FEATURE_NOT_ACTIVE`). A member the
+     release the instance runs no longer uses (or not yet, after an upgrade
+     that made it failed) is deleted alone, with its link.
 
      <UnitModel />
 

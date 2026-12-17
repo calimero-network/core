@@ -2907,6 +2907,35 @@ impl SystemState {
             .map(|a| a.app_id.as_str())
     }
 
+    /// Whether `app_id` is a unit member the release its instance runs does not use under its
+    /// link's name: one an upgrade made that never ran (it failed or was dropped), or one a
+    /// newer release no longer uses. Such a member is deleted alone, its link with it.
+    #[must_use]
+    pub fn spare_member(&self, app_id: &str) -> bool {
+        let Some(instance) = self
+            .unit_parent(app_id)
+            .and_then(|p| self.apps.records.get(p))
+        else {
+            return false;
+        };
+        let Some(name) = instance
+            .links
+            .iter()
+            .find_map(|(name, m)| (m == app_id).then_some(name))
+        else {
+            return false;
+        };
+        let Some(running) = self.running(instance) else {
+            return false;
+        };
+        // Spare only where the logged release shows its `uses`: an uninstalled one is unknown.
+        self.packages
+            .records
+            .get(&running.package)
+            .and_then(|p| p.versions.get(&running.version))
+            .is_some_and(|v| !v.uses.contains_key(name))
+    }
+
     /// Removes an app, the file bytes counted against its payer and the compute runs it held.
     fn remove_app(&mut self, app_id: &str) {
         self.set_app_file_bytes(app_id, 0);

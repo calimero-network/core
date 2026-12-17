@@ -159,7 +159,7 @@ const DOT_ALIAS: Rejection = Rejection::new(
 /// A new alias past [`MAX_ALIASES`].
 const TOO_MANY_ALIASES: Rejection = Rejection::new(RejectionKind::Rejected, "too many aliases");
 /// A delete by someone neither the app's owner nor an admin of its organization.
-const ONLY_OWNER_OR_ADMIN_DELETES: Rejection = Rejection::new(
+pub(super) const ONLY_OWNER_OR_ADMIN_DELETES: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "only the owner or an org admin may delete",
 );
@@ -923,34 +923,7 @@ fn create_app(
     unit_offer: Option<PackageRef>,
     join: Option<crate::types::UnitJoin>,
 ) -> Result<Value, Rejection> {
-    // The app's organization as its own shard (its tenant group) holds it,
-    // baked into the entry at propose; apply cannot read another shard, so the
-    // membership, capability, installer, grant and team checks all judge against
-    // this one rather than root's copy
-    // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
-    // `None` (the entry carries none) reads
-    // the organization from this state as before.
-    let org = org.as_ref().or_else(|| state.orgs.records.get(&app.org));
-    check_bundle(
-        state,
-        &app.bundle,
-        app.compute_bundle.as_deref(),
-        app.components,
-    )?;
-    check_release_ships(state, app.release.as_ref(), &app.bundle)?;
-    check_components_are_releases(state, &app)?;
-    check_quota(state, &app)?;
-    check_new_app_id(state, &app)?;
-    check_deployment_offer(state, &app, unit_offer.as_ref())?;
-    check_outside_offers(state, &app, unit_offer.as_ref())?;
-    check_org_membership(org, &app)?;
-    check_create_capability(org, &app)?;
-    check_new_package_installer(state, org, &app)?;
-    state.check_grants(&app.org, org, app.access.grants())?;
-    check_team_writes(org, &app)?;
-    if let Some(join) = &join {
-        check_unit_join(state, &app, join)?;
-    }
+    state.create_refusal(&app, org.as_ref(), unit_offer.as_ref(), join.as_ref())?;
     *state.apps.next_group = state.apps.next_group.max(1) + 1;
     app.group = *state.apps.next_group;
     app.restore = None;
@@ -966,6 +939,48 @@ fn create_app(
     }
     let _prev = state.apps.records.insert(app.app_id.clone(), app);
     Ok(out)
+}
+
+impl SystemState {
+    /// Why `CreateApp` would refuse `app` (with `org` as baked into the entry, `unit_offer`
+    /// and `join`), read-only: what apply judges, and what the node asks before a passkey.
+    ///
+    /// # Errors
+    /// The refusal apply would answer.
+    pub fn create_refusal(
+        &self,
+        app: &AppRecord,
+        org: Option<&Org>,
+        unit_offer: Option<&PackageRef>,
+        join: Option<&crate::types::UnitJoin>,
+    ) -> Result<(), Rejection> {
+        // The app's organization as its own shard (its tenant group) holds it, baked into
+        // the entry at propose; apply cannot read another shard
+        // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        // `None` reads the organization from this state.
+        let org = org.or_else(|| self.orgs.records.get(&app.org));
+        check_bundle(
+            self,
+            &app.bundle,
+            app.compute_bundle.as_deref(),
+            app.components,
+        )?;
+        check_release_ships(self, app.release.as_ref(), &app.bundle)?;
+        check_components_are_releases(self, app)?;
+        check_quota(self, app)?;
+        check_new_app_id(self, app)?;
+        check_deployment_offer(self, app, unit_offer)?;
+        check_outside_offers(self, app, unit_offer)?;
+        check_org_membership(org, app)?;
+        check_create_capability(org, app)?;
+        check_new_package_installer(self, org, app)?;
+        self.check_grants(&app.org, org, app.access.grants())?;
+        check_team_writes(org, app)?;
+        if let Some(join) = join {
+            check_unit_join(self, app, join)?;
+        }
+        Ok(())
+    }
 }
 
 /// A member joins an instance of its own organization and owner, under a reference's name
@@ -1614,10 +1629,14 @@ fn delete_app(
     members: Vec<AppId>,
 ) -> Result<Value, Rejection> {
     let unit = check_delete(state, &app_id, &actor, &members)?;
+    let parent = state.unit_parent(&app_id).map(str::to_owned);
     for member in &unit {
         state.remove_app(member);
     }
     state.remove_app(&app_id);
+    if let Some(instance) = parent.and_then(|p| state.apps.records.get_mut(&p)) {
+        instance.links.retain(|_, m| *m != app_id);
+    }
     Ok(Value::Null)
 }
 
@@ -1638,8 +1657,16 @@ fn check_delete(
     if !may_delete(app) {
         return Err(ONLY_OWNER_OR_ADMIN_DELETES);
     }
-    if state.unit_parent(app_id).is_some() {
-        return Err(UNIT_MEMBER);
+    // A spare member goes alone from `unitJoin` on, which made members without their release.
+    let spare = state.cluster_brings(super::cluster_version::Feature::UnitJoin)
+        && state.spare_member(app_id);
+    match state.unit_parent(app_id) {
+        Some(_) if !spare => return Err(UNIT_MEMBER),
+        // Its link goes too: the instance's, so whoever deletes it may delete that.
+        Some(parent) if !state.apps.records.get(parent).is_some_and(may_delete) => {
+            return Err(ONLY_OWNER_OR_ADMIN_DELETES);
+        }
+        _ => {}
     }
     let unit = state.unit_of(app_id);
     let named: BTreeSet<&AppId> = named.iter().collect();

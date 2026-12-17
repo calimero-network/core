@@ -1180,7 +1180,7 @@ async fn app_list(
 
 /// Delete an app instance: its owner, or an admin of its organization. An instance whose
 /// release created apps with it goes with its whole unit (`members`); a unit's member is not
-/// deleted alone (`409 UNIT_MEMBER`).
+/// deleted alone (`409 UNIT_MEMBER`) unless it is spare (`SystemState::spare_member`).
 async fn app_delete(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -1194,7 +1194,12 @@ async fn app_delete(
     p.within(&node, &app)?;
     let (instance, unit) = node.sys(|s| {
         (
-            s.unit_parent(&app_id).map(str::to_owned),
+            s.unit_parent(&app_id)
+                .filter(|_| {
+                    !(s.cluster_brings(crate::system::cluster_version::Feature::UnitJoin)
+                        && s.spare_member(&app_id))
+                })
+                .map(str::to_owned),
             s.unit_of(&app_id),
         )
     });
