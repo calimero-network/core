@@ -3,7 +3,7 @@
 //! Spec: [The account page](https://calimero-network.github.io/core/protocol/consent-page/#the-account-page)
 //!
 //! A sign-up through a deployment that names a sign-up gate goes to the gate before any passkey
-//! is made, and goes on with the gate's signed admission for its request ([`check_admission`]).
+//! is made, and goes on with the gate's signed admission for its request (`check_admission`).
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
