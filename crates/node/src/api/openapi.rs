@@ -4895,7 +4895,7 @@ mod tests {
         let short = crate::runtime::short_of(&[1, 2, 3], &runtimes, &min);
         let not_active = |active| {
             let refused = check(active, &FEATURES[..1]).expect_err("not active");
-            ApiError::new(409, "FEATURE_NOT_ACTIVE", "m").with_details(refused.details())
+            crate::api::feature_not_active(&refused)
         };
         let app_error = json!({ "code": "Nope", "fields": { "why": "x" } });
         let trap = crate::component::Outcome::trap(calimero_app_host::TrapKind::OutOfFuel, "d");

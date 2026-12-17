@@ -141,12 +141,6 @@ impl NotActive {
             self.needs
         )
     }
-
-    /// The refusal's details: `{ feature, needs, active }`.
-    #[must_use]
-    pub fn details(&self) -> Value {
-        json!({ "feature": self.feature.name(), "needs": self.needs, "active": self.active })
-    }
 }
 
 /// Whether every feature in `features` is active at `active`.

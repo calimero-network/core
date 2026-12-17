@@ -3130,6 +3130,13 @@ pub const UPGRADE_PENDING: &str = "UPGRADE_PENDING";
 /// the version it needs; `details` is `{ feature, needs, active }`.
 pub const FEATURE_NOT_ACTIVE: &str = "FEATURE_NOT_ACTIVE";
 
+/// The `409 FEATURE_NOT_ACTIVE` answer to a refusal of the cluster version gate.
+pub(crate) fn feature_not_active(refused: &crate::system::cluster_version::NotActive) -> ApiError {
+    ApiError::new(409, FEATURE_NOT_ACTIVE, &refused.message()).with_details(
+        json!({ "feature": refused.feature.name(), "needs": refused.needs, "active": refused.active }),
+    )
+}
+
 /// Refused unless the deployment gave the operator this decision
 /// (`--release-approvals`, `--app-upgrades`, `--outbound-approvals`).
 fn operator_holds(

@@ -13,7 +13,7 @@ use serde_json::Value;
 use tracing::{info, warn};
 
 use super::Node;
-use crate::api::{FEATURE_NOT_ACTIVE, PLACEMENT_RELEASE_WAIT};
+use crate::api::PLACEMENT_RELEASE_WAIT;
 use crate::error::ApiError;
 use crate::system::cluster_version::{self as cv, Feature};
 use crate::system::SystemCmd;
@@ -32,7 +32,7 @@ pub(super) struct Raising {
 }
 
 fn not_active(refused: cv::NotActive) -> ApiError {
-    ApiError::new(409, FEATURE_NOT_ACTIVE, &refused.message()).with_details(refused.details())
+    crate::api::feature_not_active(&refused)
 }
 
 impl Node {
