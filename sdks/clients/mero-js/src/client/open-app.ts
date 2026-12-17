@@ -335,11 +335,17 @@ async function run(host: OpenAppHost, win: OpenAppWindow | undefined, options: O
   // The sign-in's popup goes on to the sheet; one opened now may be blocked, and then the page goes itself.
   const sheet = popup && !popup.closed ? popup : wantsPopup && win ? win.open('about:blank', POPUP_NAME, POPUP_FEATURES) : null;
   popup = sheet;
-  const started = await host.openConsentPage(install, (url) => {
-    if (sheet) sheet.location.href = url;
-    else if (win) win.location.href = url;
-    else throw new Error('no window to open the consent page in');
-  });
+  let started: Awaited<ReturnType<OpenAppHost['openConsentPage']>>;
+  try {
+    started = await host.openConsentPage(install, (url) => {
+      if (sheet) sheet.location.href = url;
+      else if (win) win.location.href = url;
+      else throw new Error('no window to open the consent page in');
+    });
+  } catch (e) {
+    done();
+    throw e;
+  }
   if (!sheet) return { status: 'redirecting' };
   const back = await awaitReturn(sheet, hasConsentReturn, sleep);
   done();

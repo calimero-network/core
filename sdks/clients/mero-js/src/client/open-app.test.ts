@@ -267,6 +267,14 @@ describe('openApp', () => {
     await expect(openApp(h.host)).rejects.toBeInstanceOf(AccountPageUnavailable);
     expect(h.popups[0].closed).toBe(true);
   });
+
+  it('closes the install sheet it opened when the node refuses the install', async () => {
+    const refused = new Error('409 USES_NOT_INSTALLED');
+    const h = harness({ session: true, consentPage: async () => Promise.reject(refused) });
+    await expect(openApp(h.host)).rejects.toBe(refused);
+    expect(h.popups).toHaveLength(1);
+    expect(h.popups[0].closed).toBe(true);
+  });
 });
 
 describe('workspace paths', () => {
