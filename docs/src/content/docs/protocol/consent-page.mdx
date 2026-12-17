@@ -404,10 +404,10 @@ the account's first passkey is made on the node's own origin.
    `POST /auth/passkeys/add/*`'s entry. The second passkey is held to no
    site either. No ceremony runs on the request again; `done` ends it.
 
-The deployment a sign-up comes through is carried with the request and shown
-on the page; the cluster's sign-up policy judges the sign-up, and the
-deployment's sign-up gate, if it names one, runs first ([Sign-up
-gates](#sign-up-gates)).
+The deployment a sign-up comes through is carried with the request, and the
+page reports it in the model's `app.deployment`; the cluster's sign-up policy
+judges the sign-up, and the deployment's sign-up gate, if it names one, runs
+first ([Sign-up gates](#sign-up-gates)).
 
 In mero-js, `client.openAccountPage({ package, returnTo, mode })` makes the
 seal key, asks for the request with the client's holder key and opens the
@@ -471,16 +471,20 @@ sign-in, and a sign-up through a deployment that names no gate, never go
 there. An app no longer passes an admission itself: the gate runs on the
 node's page, before the passkey.
 
-**What a gate binds.** A gate binds only sign-ups on the node's account page
+**What a gate binds.** A gate throttles sign-ups made through the node's page
+for that deployment; it is not an admission barrier for the cluster.
+A request may name another origin of the package, or another deployment that
+offers it, and then that deployment's gate (or none) applies.
+The cluster's sign-up policy is what closes sign-ups.
+In detail, a gate binds only sign-ups on the node's account page
 whose request names the deployment: one made from the deployment's host, or
 one naming it from another origin of the package. It does not bind a sign-up
 that names no deployment (`POST /auth/passkey/register/*` directly, or an
 account request from an origin that is not the deployment's host and names
 none). The account such a sign-up makes, like every account that already
 exists, signs in through the deployment and installs from it as any other
-does: a gate is not access control for the deployment. The cluster's sign-up
-policy is what closes those paths: under `invite` or `closed` each of them
-needs a sign-up invite, as every sign-up does; under `open` they stay open,
+does: a gate is not access control for the deployment. Under `invite` or
+`closed` each of those paths needs a sign-up invite, as every sign-up does; under `open` they stay open,
 so a cluster that wants every new account to pass a gate must not take
 sign-ups as `open`.
 
