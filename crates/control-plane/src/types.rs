@@ -1654,12 +1654,6 @@ pub struct OrgRecovery {
     /// A recovery under way.
     #[serde(default)]
     pub pending: Option<PendingRecovery>,
-    /// A rotation or removal of this key under way, which finishes
-    /// [`RECOVERY_KEY_CHANGE_DELAY_SECS`] after it started unless the owner cancels it
-    /// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
-    /// Left out when none, so a record from before reads and writes as it did.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rotation: Option<PendingKeyChange>,
 }
 
 /// A recovery started with the seed, not finished or cancelled yet.
@@ -1722,11 +1716,6 @@ pub struct AccountRecoveryPending {
 /// notice a change it did not make and cancel it
 /// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
 pub const ACCOUNT_CHANGE_DELAY_SECS: u64 = 24 * 60 * 60;
-
-/// How long rotating or removing an organization's recovery key waits before it may finish:
-/// as long as a recovery, so a recovery started before the rotation finishes first
-/// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
-pub const RECOVERY_KEY_CHANGE_DELAY_SECS: u64 = RECOVERY_DELAY_SECS;
 
 /// A change to an account that waits ([`ACCOUNT_CHANGE_DELAY_SECS`]): what a cancel or a
 /// finish names.
@@ -1816,17 +1805,6 @@ pub struct PendingChangeView {
     pub kind: String,
     pub credential_id: Option<String>,
     pub by: String,
-    pub started_at: u64,
-    pub ready_at: u64,
-}
-
-/// An organization's recovery key change under way: the new key, or none for a removal, the
-/// owner who started it, when, and the earliest time it may finish.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PendingKeyChange {
-    pub public_key: Option<String>,
-    pub by: AccountId,
     pub started_at: u64,
     pub ready_at: u64,
 }

@@ -71,10 +71,8 @@ pub enum Feature {
     /// at its own limit inside the pool, seeded at the crossing with the sum (`quota_payer`). An apply rule.
     DeploymentQuotaPayer,
     /// Removing a passkey and replacing or removing the recovery code wait
-    /// [`crate::types::ACCOUNT_CHANGE_DELAY_SECS`], and rotating or removing an organization's
-    /// recovery key [`crate::types::RECOVERY_KEY_CHANGE_DELAY_SECS`], each cancellable until it
-    /// finishes (`CancelAccountChange`, `FinishAccountChange`, `CancelRecoveryKeyChange`,
-    /// `FinishRecoveryKeyChange`); an older node applies them at once
+    /// [`crate::types::ACCOUNT_CHANGE_DELAY_SECS`], each cancellable until it finishes
+    /// (`CancelAccountChange`, `FinishAccountChange`); an older node applies them at once
     /// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
     ChangeWaits,
     /// A passkey added within [`crate::types::ACCOUNT_CHANGE_DELAY_SECS`] cancels no change
@@ -378,19 +376,6 @@ pub(super) fn apply(
 }
 
 impl SystemCmd {
-    /// The apply rules an organization's tenant group judges this command by, from its own
-    /// copy of the cluster version: a tenant behind root's would apply it by the rules before
-    /// them ([`super::tenant_misjudges`]).
-    #[must_use]
-    pub fn tenant_rules(&self) -> &'static [Feature] {
-        match self {
-            Self::SetRecoveryKey { .. }
-            | Self::CancelRecoveryKeyChange { .. }
-            | Self::FinishRecoveryKeyChange { .. } => &[Feature::ChangeWaits],
-            _ => &[],
-        }
-    }
-
     /// The features this entry uses: none for a shape every 1.0 release
     /// applies alike.
     #[must_use]
@@ -435,10 +420,9 @@ impl SystemCmd {
             {
                 vec![Feature::DeclaredXcalls]
             }
-            Self::CancelAccountChange { .. }
-            | Self::FinishAccountChange { .. }
-            | Self::CancelRecoveryKeyChange { .. }
-            | Self::FinishRecoveryKeyChange { .. } => vec![Feature::ChangeWaits],
+            Self::CancelAccountChange { .. } | Self::FinishAccountChange { .. } => {
+                vec![Feature::ChangeWaits]
+            }
             _ => Vec::new(),
         }
     }

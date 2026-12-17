@@ -1452,12 +1452,6 @@ fn components() -> Vec<Component> {
         )
         .of::<crate::types::PendingChangeView>(),
         component(
-            "PendingKeyChange",
-            "A rotation (`publicKey`) or removal (`null`) of an organization's recovery key under way: the owner who started it, when, and when it may finish (Unix seconds).",
-            "{ publicKey: string | null, by: string, startedAt: uint, readyAt: uint }",
-        )
-        .of::<crate::types::PendingKeyChange>(),
-        component(
             "AccountChange",
             "A change of the account that waits: removing a passkey, or replacing or removing the recovery code.",
             "{ kind: \"removePasskey\", credentialId: string } | { kind: \"recoveryCode\" }",
@@ -1468,12 +1462,6 @@ fn components() -> Vec<Component> {
             "{ pending?: #PendingChange }",
         )
         .of::<super::auth::ChangeStarted>(),
-        component(
-            "RecoveryKeySet",
-            "`POST /orgs/{org}/recovery`: the key change under way, left out when it applied at once (`{}`).",
-            "{ pending?: #PendingKeyChange }",
-        )
-        .of::<super::recovery::RecoveryKeySet>(),
         component(
             "AlertList",
             "`GET /auth/alerts`: the account's security alerts, newest first.",
@@ -2284,8 +2272,8 @@ fn components() -> Vec<Component> {
         .of::<crate::types::ApiKeyRecord>(),
         component(
             "Org",
-            "An organization as `GET /orgs/{org}` answers it. `members` maps each account to its role, `capabilities` and `defaultCapabilities` are capability bits, `outboundApprovals` is keyed by package signer, `upgradeRuns` by run id; `recovery` is absent when the organization set no recovery key, and its `rotation` when no change of the key is under way, `allApps` when no member gets every app added later. `allowGuests`: whether its instances take guests (its owner or an admin sets it, `POST /orgs/{org}/settings`). `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster (`POST /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its apps' own and the first approvals of red updates waiting for a second (absent when none).",
-            r#"{ orgId: string, name: string, members: { [string]: #OrgRole }, teams: { [string]: #Team }, defaultCapabilities: uint, capabilities: { [string]: uint }, approvedReleases: string[], outboundApprovals: { [string]: #OutboundApproval }, metadata: any, memberMetadata: { [string]: any }, upgradeRuns: { [string]: #UpgradeRun }, recovery?: { publicKey: string, setAt: uint, pending: { account: string, startedAt: uint, readyAt: uint } | null, rotation?: #PendingKeyChange }, allApps?: string[], personal?: bool, allowGuests?: bool, allowPublicLinks?: bool, egressOff?: bool, upgradePolicy?: #UpgradePolicy, appUpgradePolicies?: { [string]: #UpgradePolicy }, pendingUpgrades?: { [string]: { package: string, version: string, targets?: { [string]: { package: string, version: string } }, by: string, at: uint, class: { class: "green" | "red", reasons?: #UpdateReason[] } } }, mode?: "legacy" | "standalone" | "shared", releaseApprovers?: string[], publishes?: string[], newWorkStopped?: { release: string, after: string } | null, next?: string | null }"#,
+            "An organization as `GET /orgs/{org}` answers it. `members` maps each account to its role, `capabilities` and `defaultCapabilities` are capability bits, `outboundApprovals` is keyed by package signer, `upgradeRuns` by run id; `recovery` is absent when the organization set no recovery key, `allApps` when no member gets every app added later. `allowGuests`: whether its instances take guests (its owner or an admin sets it, `POST /orgs/{org}/settings`). `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster (`POST /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its apps' own and the first approvals of red updates waiting for a second (absent when none).",
+            r#"{ orgId: string, name: string, members: { [string]: #OrgRole }, teams: { [string]: #Team }, defaultCapabilities: uint, capabilities: { [string]: uint }, approvedReleases: string[], outboundApprovals: { [string]: #OutboundApproval }, metadata: any, memberMetadata: { [string]: any }, upgradeRuns: { [string]: #UpgradeRun }, recovery?: { publicKey: string, setAt: uint, pending: { account: string, startedAt: uint, readyAt: uint } | null }, allApps?: string[], personal?: bool, allowGuests?: bool, allowPublicLinks?: bool, egressOff?: bool, upgradePolicy?: #UpgradePolicy, appUpgradePolicies?: { [string]: #UpgradePolicy }, pendingUpgrades?: { [string]: { package: string, version: string, targets?: { [string]: { package: string, version: string } }, by: string, at: uint, class: { class: "green" | "red", reasons?: #UpdateReason[] } } }, mode?: "legacy" | "standalone" | "shared", releaseApprovers?: string[], publishes?: string[], newWorkStopped?: { release: string, after: string } | null, next?: string | null }"#,
         )
         .of::<OrgAnswer>(),
         component(
@@ -3222,21 +3210,11 @@ fn operations() -> Vec<Op> {
             .step_up()
             .errors(&[(400, "BAD_BACKUP_KEY"), (403, "FORBIDDEN"), (409, "FEATURE_NOT_ACTIVE")]),
         post("/orgs/{org}/recovery", "recovery_set", AccountHolder, "Set the organization's recovery key")
-            .about("Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up (rotating stays allowed). From cluster version 1.0.2 rotating or removing a key the organization holds waits 72 hours (`pending`, finished with `/orgs/{org}/recovery/rotation/finish`), and only then ends a recovery under way; `409 CHANGE_PENDING` while one is under way.")
+            .about("Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up (rotating stays allowed).")
             .json::<super::RecoveryKeyBody>("#RecoveryKeyBody")
-            .ok("#RecoveryKeySet")
-            .step_up()
-            .errors(&[(400, "BAD_RECOVERY_KEY"), (409, "CHANGE_PENDING"), (409, "RECOVERY_KEY_REQUIRED")]),
-        post("/orgs/{org}/recovery/rotation/cancel", "recovery_key_change_cancel", AccountHolder, "Cancel a recovery key change")
-            .about("The owner; `412` first.")
-            .opt_json::<super::ConfirmOnlyBody>("#ConfirmOnly")
             .ok("{}")
             .step_up()
-            .errors(&[(404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE")]),
-        post("/orgs/{org}/recovery/rotation/finish", "recovery_key_change_finish", AccountHolder, "Finish a recovery key change")
-            .about("The owner, once its `readyAt` passed: the new key (or none) replaces the old and ends a recovery under way with it. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.")
-            .ok("{}")
-            .errors(&[(404, "NOT_FOUND"), (409, "CHANGE_NOT_READY"), (409, "FEATURE_NOT_ACTIVE")]),
+            .errors(&[(400, "BAD_RECOVERY_KEY"), (409, "RECOVERY_KEY_REQUIRED")]),
         post("/orgs/{org}/recovery/start", "recovery_start", AccountHolder, "Start an organization recovery")
             .about("The recovery seed's signature handing the organization to the caller.")
             .json::<super::RecoveryStartBody>("#RecoveryStartBody")

@@ -67,8 +67,8 @@ pub use deployments::{
     MAX_SECRET_USE_NOTES,
 };
 pub use fleet::{Fleet, PriceTable};
+pub use orgs::tenant_marks_lag;
 pub use orgs::Orgs;
-pub use orgs::{tenant_marks_lag, tenant_misjudges};
 pub use orgs::{
     InviteRedeemed, OrgCreated, OrgDeleted, OrgRenamed, OrgSettingsSet, TeamCreated, TeamDeleted,
 };
@@ -6450,9 +6450,6 @@ impl SystemCmd {
             Self::StartRecovery { .. } => Area::Recovery,
             Self::CancelRecovery { .. } => Area::Recovery,
             Self::FinishRecovery { .. } => Area::Recovery,
-            Self::CancelRecoveryKeyChange { .. } | Self::FinishRecoveryKeyChange { .. } => {
-                Area::Recovery
-            }
         }
     }
 
@@ -6496,8 +6493,6 @@ impl SystemCmd {
                 | Self::StartRecovery { .. }
                 | Self::CancelRecovery { .. }
                 | Self::FinishRecovery { .. }
-                | Self::CancelRecoveryKeyChange { .. }
-                | Self::FinishRecoveryKeyChange { .. }
         )
     }
 
@@ -6595,9 +6590,7 @@ impl SystemCmd {
             | Self::SetRecoveryKey { org, .. }
             | Self::StartRecovery { org, .. }
             | Self::CancelRecovery { org, .. }
-            | Self::FinishRecovery { org, .. }
-            | Self::CancelRecoveryKeyChange { org, .. }
-            | Self::FinishRecoveryKeyChange { org, .. } => Scope::Org(org.clone()),
+            | Self::FinishRecovery { org, .. } => Scope::Org(org.clone()),
             // Seeded into the organization's own tenant group.
             Self::SeedTenant { org, .. } => Scope::Org(org.org_id.clone()),
             Self::RestoreTenant { org, .. } => Scope::Org(org.clone()),
@@ -8869,22 +8862,6 @@ pub enum SystemCmd {
         actor: AccountId,
         consent: Value,
     },
-    /// Cancel the rotation or removal of `org`'s recovery key under way (`ChangeWaits`):
-    /// the owner's, with their passkey consent (`org:<org> / __cancel_recovery_key_change /
-    /// {}`).
-    CancelRecoveryKeyChange {
-        org: OrgId,
-        actor: AccountId,
-        consent: Value,
-    },
-    /// Finish the rotation or removal of `org`'s recovery key once it is ready, judged at
-    /// `at`: the owner's, from a signed-in session. Like a rotation that does not wait, it
-    /// ends a recovery under way with the old key.
-    FinishRecoveryKeyChange {
-        org: OrgId,
-        actor: AccountId,
-        at: u64,
-    },
 }
 
 /// The longest passkey label or alias, in characters.
@@ -9387,7 +9364,6 @@ fn recovery_key_of(public_key: String, at: u64) -> Result<crate::types::OrgRecov
         public_key,
         set_at: at,
         pending: None,
-        rotation: None,
     })
 }
 

@@ -7,7 +7,7 @@ use super::*;
 use crate::system::accounts::{CANCELS_OWN_REMOVAL, LAST_PASSKEY};
 use crate::system::cluster_version::Feature;
 use crate::system::{CHANGE_NOT_READY, CHANGE_PENDING, NO_CHANGE_PENDING, PASSKEY_TOO_NEW};
-use crate::types::{AccountChange, ACCOUNT_CHANGE_DELAY_SECS, RECOVERY_KEY_CHANGE_DELAY_SECS};
+use crate::types::{AccountChange, ACCOUNT_CHANGE_DELAY_SECS};
 
 /// When the tests' passkeys are added: long after alice's, whose time is unknown (oldest).
 const T0: u64 = 1_000_000;
@@ -374,116 +374,6 @@ fn replacing_the_code_waits_a_day_and_a_passkey_cancels_it() {
     assert!(m.state.recovery.codes.is_empty());
 }
 
-/// Rotating an organization's recovery key waits three days: a recovery started with the old
-/// key before then stays under way, and the owner may cancel the rotation.
-#[test]
-fn rotating_an_organizations_recovery_key_waits_three_days() {
-    let (mut m, mut alice, _bob, _carol) = waiting_cluster();
-    let set = |m: &mut SystemMachine, alice: &mut Soft, key: Option<String>| {
-        let c = consent(
-            alice,
-            "org:org",
-            "__set_recovery_key",
-            &json!({ "publicKey": key }),
-        );
-        m.run(set_key(key, "alice", c))
-    };
-    // The first key does not wait.
-    assert_eq!(
-        set(&mut m, &mut alice, Some(public(&SEED))).unwrap(),
-        Value::Null
-    );
-    let out = set(&mut m, &mut alice, Some(public(&[2; 32]))).unwrap();
-    let ready = 10 + RECOVERY_KEY_CHANGE_DELAY_SECS;
-    assert_eq!(out["pending"]["readyAt"], json!(ready), "{out}");
-    assert_eq!(set(&mut m, &mut alice, None).unwrap_err(), CHANGE_PENDING);
-    // The old seed still starts a recovery, and the rotation does not end it yet.
-    let _started = m.run(start(&SEED, "carol", "n1", 100)).unwrap();
-
-    let finish_key = |m: &mut SystemMachine, actor: &str, at| {
-        m.run(SystemCmd::FinishRecoveryKeyChange {
-            org: "org".into(),
-            actor: actor.into(),
-            at,
-        })
-    };
-    assert_eq!(
-        finish_key(&mut m, "bob", ready).unwrap_err(),
-        OWNER_ONLY_RECOVERY
-    );
-    assert_eq!(
-        finish_key(&mut m, "alice", ready - 1).unwrap_err(),
-        CHANGE_NOT_READY
-    );
-    let recovery = m.state.orgs.records["org"].recovery.clone().unwrap();
-    assert_eq!(recovery.public_key, public(&SEED));
-    assert!(recovery.pending.is_some());
-
-    let _ok = finish_key(&mut m, "alice", ready).unwrap();
-    let recovery = m.state.orgs.records["org"].recovery.clone().unwrap();
-    assert_eq!(recovery.public_key, public(&[2; 32]));
-    assert!(
-        recovery.pending.is_none(),
-        "the new key ends the old one's recovery"
-    );
-    assert!(recovery.rotation.is_none());
-
-    // The owner cancels a rotation with their passkey.
-    let _pending = set(&mut m, &mut alice, None).unwrap();
-    let c = consent(
-        &mut alice,
-        "org:org",
-        "__cancel_recovery_key_change",
-        &json!({}),
-    );
-    let _ok = m
-        .run(SystemCmd::CancelRecoveryKeyChange {
-            org: "org".into(),
-            actor: "alice".into(),
-            consent: c,
-        })
-        .unwrap();
-    let recovery = m.state.orgs.records["org"].recovery.clone().unwrap();
-    assert!(recovery.rotation.is_none());
-    assert_eq!(recovery.public_key, public(&[2; 32]));
-}
-
-/// A tenant whose copy of the cluster version lags root's would judge an organization's
-/// recovery key commands by the rules before `ChangeWaits`: rotating at once. Such a command
-/// is named, so a node that could not bring the tenant to root's version holds it back; a
-/// command no apply rule bears on, or a tenant in step, is not.
-#[test]
-fn a_tenant_behind_roots_version_misjudges_only_commands_a_rule_bears_on() {
-    let mut root = SystemMachine::default();
-    *root.state.cluster_version = Some(Feature::ChangeWaits.since().into());
-    let mut tenant = SystemMachine::new(
-        String::new(),
-        crate::system::shard::ShardId::Tenant("org".to_owned()),
-    );
-    *tenant.state.cluster_version = Some("1.0.0".into());
-    let rotate = set_key(Some(public(&[2; 32])), "alice", json!({}));
-    let finish = SystemCmd::FinishRecoveryKeyChange {
-        org: "org".into(),
-        actor: "alice".into(),
-        at: 10,
-    };
-    let rename = SystemCmd::RenameOrg {
-        org: "org".into(),
-        name: "Acme".into(),
-        actor: "alice".into(),
-        consent: json!({}),
-    };
-    let misjudges = |cmd: &SystemCmd, t: &SystemMachine| {
-        crate::system::tenant_misjudges(cmd, &t.state, &root.state)
-    };
-    assert!(misjudges(&rotate, &tenant));
-    assert!(misjudges(&finish, &tenant));
-    assert!(!misjudges(&rename, &tenant));
-
-    *tenant.state.cluster_version = Some(Feature::ChangeWaits.since().into());
-    assert!(!misjudges(&rotate, &tenant));
-}
-
 /// A recovery is not cancelled by a passkey added after it started, however old that passkey
 /// is by then, nor by one added within the wait; a passkey from before cancels it.
 #[test]
@@ -614,18 +504,11 @@ fn below_the_feature_version_changes_apply_at_once() {
     assert!(m.state.recovery.codes.contains_key(&second));
     assert!(m.state.accounts.changes.is_empty());
     assert!(m.state.accounts.alerts.get("alice").is_none());
-    for cmd in [
-        SystemCmd::FinishAccountChange {
-            account: "alice".into(),
-            change: AccountChange::RecoveryCode,
-            at: 0,
-        },
-        SystemCmd::FinishRecoveryKeyChange {
-            org: "org".into(),
-            actor: "alice".into(),
-            at: 0,
-        },
-    ] {
+    for cmd in [SystemCmd::FinishAccountChange {
+        account: "alice".into(),
+        change: AccountChange::RecoveryCode,
+        at: 0,
+    }] {
         assert_eq!(cmd.features(), vec![Feature::ChangeWaits]);
         assert!(crate::system::cluster_version::check(
             m.state.cluster_version.as_deref(),

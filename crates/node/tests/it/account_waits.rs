@@ -2,15 +2,13 @@
 //! through the API, on a three-node cluster at the cluster version that brings them:
 //! removing a passkey and replacing the recovery code wait a day, shown to every signed-in
 //! device, cancelled by another passkey but not by a newer one; signing a device out stays
-//! immediate; rotating an organization's recovery key waits three days; the security alerts
-//! list each change.
+//! immediate; the security alerts list each change.
 
 use calimero_client::types::AccountChange;
 use calimero_client::Client;
-use calimero_identity::recovery::{new_recovery_seed, recovery_public};
 use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::system::cluster_version::Feature;
-use calimero_node::types::{ACCOUNT_CHANGE_DELAY_SECS, RECOVERY_KEY_CHANGE_DELAY_SECS};
+use calimero_node::types::ACCOUNT_CHANGE_DELAY_SECS;
 use serde_json::{json, Value};
 
 use crate::harness;
@@ -218,10 +216,9 @@ async fn removing_a_passkey_waits_a_day_and_another_passkey_cancels_it() {
     );
 }
 
-/// Replacing the recovery code waits a day, the old code still working; rotating an
-/// organization's recovery key waits three days, the owner finishing it after.
+/// Replacing the recovery code waits a day, the old code still working.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn replacing_the_code_and_rotating_an_org_key_wait() {
+async fn replacing_the_code_waits() {
     let c = waiting_cluster().await;
     let (alice, mut pk) = signed_up(&c, 0, "alice").await;
     let first = alice
@@ -270,43 +267,4 @@ async fn replacing_the_code_and_rotating_an_org_key_wait() {
         .account_recovery_begin(second["code"].as_str().unwrap())
         .await
         .unwrap();
-
-    let seed = new_recovery_seed();
-    let org = alice
-        .orgs()
-        .create("Acme", Some(&recovery_public(&seed)), None)
-        .await
-        .map(wire)
-        .unwrap()["orgId"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let next = new_recovery_seed();
-    let set = alice
-        .orgs()
-        .recovery_set(&org, Some(Some(&recovery_public(&next))), Some(&mut pk))
-        .await
-        .map(wire)
-        .unwrap();
-    let ready = set["pending"]["readyAt"]
-        .as_u64()
-        .unwrap_or_else(|| panic!("{set}"));
-    assert_eq!(
-        ready - set["pending"]["startedAt"].as_u64().unwrap(),
-        RECOVERY_KEY_CHANGE_DELAY_SECS
-    );
-    let e = alice
-        .orgs()
-        .recovery_key_change_finish(&org)
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("CHANGE_NOT_READY"), "{e}");
-    let o = alice.orgs().get(&org, None, None).await.map(wire).unwrap();
-    assert_eq!(o["recovery"]["publicKey"], json!(recovery_public(&seed)));
-    assert_eq!(o["recovery"]["rotation"]["readyAt"], json!(ready));
-    advance(&c, RECOVERY_KEY_CHANGE_DELAY_SECS);
-    let _ok = alice.orgs().recovery_key_change_finish(&org).await.unwrap();
-    let o = alice.orgs().get(&org, None, None).await.map(wire).unwrap();
-    assert_eq!(o["recovery"]["publicKey"], json!(recovery_public(&next)));
-    assert!(o["recovery"].get("rotation").is_none(), "{o}");
 }

@@ -440,15 +440,13 @@ pub(super) struct RecoveryKeyBody {
 }
 
 /// Set, rotate or remove an organization's recovery key: the owner's, with a
-/// passkey assertion (412 first). A recovery under way is cancelled. Where
-/// `ChangeWaits` is active, rotating or removing a key the organization holds
-/// waits, and the answer names the change (`pending`).
+/// passkey assertion (412 first). A recovery under way is cancelled.
 async fn recovery_set(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(org): Path<String>,
     Json(body): Json<RecoveryKeyBody>,
-) -> ApiResult<Json<RecoveryKeySet>> {
+) -> ApiResult {
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
     crate::node::require_caught_up(node.sys_fresh().await)?;
@@ -469,7 +467,7 @@ async fn recovery_set(
     }
     let args = json!({ "publicKey": body.public_key });
     let consent = org_consent(&node, &p, &org, "__set_recovery_key", &args, body.confirm).await?;
-    let out = node
+    let _ok = node
         .sys_write(&SystemCmd::SetRecoveryKey {
             org,
             public_key: body.public_key,
@@ -478,11 +476,7 @@ async fn recovery_set(
             consent,
         })
         .await?;
-    Ok(Json(RecoveryKeySet {
-        pending: out
-            .get("pending")
-            .and_then(|p| serde_json::from_value(p.clone()).ok()),
-    }))
+    Ok(Json(json!({})))
 }
 
 #[derive(Deserialize)]
@@ -576,73 +570,6 @@ async fn change_finish(
 pub(super) fn change_not_ready(ready_at: u64) -> ApiError {
     crate::node::rejected(crate::system::CHANGE_NOT_READY)
         .with_details(json!({ "readyAt": ready_at }))
-}
-
-/// Cancel the rotation or removal of an organization's recovery key under way: the
-/// owner's, with a passkey assertion (412 first).
-async fn recovery_key_change_cancel(
-    State(node): State<Arc<Node>>,
-    headers: HeaderMap,
-    Path(org): Path<String>,
-    body: Option<Json<ConfirmOnlyBody>>,
-) -> ApiResult {
-    let p = holder(&node, &headers).await?;
-    let actor = p.account()?;
-    crate::node::require_caught_up(node.sys_fresh().await)?;
-    if node.sys_with_org(&org, |_, o| o.and_then(|o| o.role(&actor))) != Some(OrgRole::Owner) {
-        return Err(ApiError::forbidden(crate::system::OWNER_ONLY_RECOVERY));
-    }
-    let confirm = body.and_then(|Json(b)| b.confirm);
-    let consent = org_consent(
-        &node,
-        &p,
-        &org,
-        "__cancel_recovery_key_change",
-        &json!({}),
-        confirm,
-    )
-    .await?;
-    let _ok = node
-        .sys_write(&SystemCmd::CancelRecoveryKeyChange {
-            org,
-            actor,
-            consent,
-        })
-        .await?;
-    Ok(Json(json!({})))
-}
-
-/// Finish the rotation or removal of an organization's recovery key once its wait passed:
-/// the owner's, from a signed-in session; `409 CHANGE_NOT_READY` before then.
-async fn recovery_key_change_finish(
-    State(node): State<Arc<Node>>,
-    headers: HeaderMap,
-    Path(org): Path<String>,
-) -> ApiResult {
-    let p = holder(&node, &headers).await?;
-    let actor = p.account()?;
-    crate::node::require_caught_up(node.sys_fresh().await)?;
-    let (role, rotation) = node.sys_with_org(&org, |_, o| {
-        (
-            o.and_then(|o| o.role(&actor)),
-            o.and_then(|o| o.recovery.as_ref())
-                .and_then(|r| r.rotation.as_ref())
-                .map(|r| r.ready_at),
-        )
-    });
-    if role != Some(OrgRole::Owner) {
-        return Err(ApiError::forbidden(crate::system::OWNER_ONLY_RECOVERY));
-    }
-    let ready_at =
-        rotation.ok_or_else(|| crate::node::rejected(crate::system::NO_CHANGE_PENDING))?;
-    let at = recovery_now(&node);
-    if at < ready_at {
-        return Err(change_not_ready(ready_at));
-    }
-    let _ok = node
-        .sys_write(&SystemCmd::FinishRecoveryKeyChange { org, actor, at })
-        .await?;
-    Ok(Json(json!({})))
 }
 
 #[derive(Deserialize)]
@@ -788,14 +715,6 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/orgs/{org}/recovery/finish", post(recovery_finish))
         .route("/auth/changes/cancel", post(change_cancel))
         .route("/auth/changes/finish", post(change_finish))
-        .route(
-            "/orgs/{org}/recovery/rotation/cancel",
-            post(recovery_key_change_cancel),
-        )
-        .route(
-            "/orgs/{org}/recovery/rotation/finish",
-            post(recovery_key_change_finish),
-        )
 }
 
 /// `POST /auth/recovery`: the account's recovery code, shown once.
@@ -805,13 +724,4 @@ pub(super) struct RecoveryCode {
     /// The replacement under way, when it waits; left out when the code works now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending: Option<crate::types::PendingChangeView>,
-}
-
-/// `POST /orgs/{org}/recovery`: the key change under way, when it waits; `null` when it
-/// applied at once.
-#[derive(Debug, Serialize, Deserialize)]
-pub(super) struct RecoveryKeySet {
-    /// Left out when the key changed at once, so the answer is the `{}` it was before.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pending: Option<crate::types::PendingKeyChange>,
 }

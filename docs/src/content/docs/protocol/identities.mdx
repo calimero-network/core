@@ -570,32 +570,25 @@ someone out are slow and visible, and the ones that cut a thief off stay fast:
 | --- | --- | --- |
 | Remove a passkey (`DELETE /auth/passkeys/{cred}`) | 24 hours | `ACCOUNT_CHANGE_DELAY_SECS` |
 | Replace or remove the recovery code (`POST`, `DELETE /auth/recovery`) | 24 hours | `ACCOUNT_CHANGE_DELAY_SECS` |
-| Rotate or remove an organization's recovery key (`POST /orgs/{org}/recovery`) | 72 hours | `RECOVERY_KEY_CHANGE_DELAY_SECS`, equal to `RECOVERY_DELAY_SECS` |
 | Sign a device out (`DELETE /auth/sessions/{session}`, `/auth/logout-all`), revoke an API key, add a passkey, set a first code or key | none | |
 
-A change that waits is recorded under way (`Accounts::changes`, an
-organization's `recovery.rotation`) with the passkey (or owner) that started
-it, its `startedAt` and its `readyAt`; nothing of it applies before then: the
-passkey still signs in, the old code still starts a recovery, the old key
-still starts an organization's recovery. `/auth/me` shows the account's
-changes under way (`pendingChanges`, left out when none) to every signed-in device, as it shows
-`recoveryPending`; an organization's record shows its `rotation`. One change
-per passkey and one per code (or key) at a time: another is `409
+A change that waits is recorded under way (`Accounts::changes`) with the
+passkey that started it, its `startedAt` and its `readyAt`; nothing of it
+applies before then: the passkey still signs in, the old code still starts a
+recovery. `/auth/me` shows the account's changes under way (`pendingChanges`,
+left out when none) to every signed-in device, as it shows `recoveryPending`.
+One change per passkey and one per code at a time: another is `409
 CHANGE_PENDING`, and removals under way never leave the account without a
 passkey.
 
 Once `readyAt` passed, any signed-in session of the account finishes it
-(`POST /auth/changes/finish { change }`, the owner's for a key:
-`POST /orgs/{org}/recovery/rotation/finish`), with no passkey: one approved it
+(`POST /auth/changes/finish { change }`), with no passkey: one approved it
 when it started. Before then it is `409 CHANGE_NOT_READY` with
 `details.readyAt`. Until it finishes, another passkey of the account cancels it
 (`POST /auth/changes/cancel { change }`, `account:<a> / __cancel_change /
-{ change }`); the passkey a removal would take cannot save itself. The owner
-cancels a key change with a passkey (`org:<org> / __cancel_recovery_key_change
-/ {}`). Removing a passkey ends the changes it started; an account recovery's
-finish ends every change under way, and an organization recovery's finish ends
-the previous owner's key change. A key change finishes after a recovery started
-before it, so rotating the key no longer cancels a recovery at once.
+{ change }`); the passkey a removal would take cannot save itself. Removing a passkey ends
+the changes it started, and an account recovery's finish ends every change
+under way.
 
 Each rule is judged at the time the entry carries (the clock of the node that
 took the request, replicated with the command), as `RECOVERY_DELAY_SECS` is,
@@ -618,9 +611,6 @@ passkey, which no one added to it. From cluster version 1.0.2
   cancel.
 - An older passkey removes a newly added one at once, so the owner cuts off a
   passkey a thief just added without waiting.
-
-An organization's tenant group does not hold its owner's passkey times, so a
-key change is cancelled by any passkey of the owner.
 
 ## Security alerts
 
@@ -711,9 +701,9 @@ Code: `system/recovery.rs`, `api/recovery.rs`; the same `RECOVERY_DELAY_SECS` as
 
 ### Changes that wait and alerts
 
-Code: `system/accounts.rs` (`remove_passkey`, `cancel_account_change`, `finish_account_change`), `system/recovery.rs` (code and key changes), `api/recovery.rs` (`/auth/changes/*`, `/orgs/{org}/recovery/rotation/*`), `api/auth.rs` (`alert_list`).
+Code: `system/accounts.rs` (`remove_passkey`, `cancel_account_change`, `finish_account_change`), `system/recovery.rs` (code changes), `api/recovery.rs` (`/auth/changes/*`), `api/auth.rs` (`alert_list`).
 
-- `Accounts::changes` (`types::PendingChanges`) and `OrgRecovery::rotation` (`types::PendingKeyChange`) hold the changes under way; both are left out when empty, so earlier state reads and writes as it did.
+- `Accounts::changes` (`types::PendingChanges`) holds the changes under way; it is left out when empty, so earlier state reads and writes as it did.
 - The approving passkey is the credential of the consent `authorize` verified (`accounts::approving_passkey`); the times are the entries' `now` or `at`, taken from `recovery_now` as a recovery's are.
 - `SystemState::newly_added` and `passkey_added_at` judge the rank; `record_alert` writes `Accounts::alerts` only where `securityAlerts` is active.
 

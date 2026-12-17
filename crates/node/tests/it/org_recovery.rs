@@ -10,7 +10,7 @@ use calimero_client::types::OrgRole;
 use calimero_client::{Client, Request};
 use calimero_identity::recovery::{recovery_public, sign_recovery};
 use calimero_node::system::SystemCmd;
-use calimero_node::types::{RECOVERY_DELAY_SECS, RECOVERY_KEY_CHANGE_DELAY_SECS};
+use calimero_node::types::RECOVERY_DELAY_SECS;
 use serde_json::{json, Value};
 
 use crate::harness;
@@ -145,14 +145,6 @@ async fn an_owner_who_lost_every_passkey_recovers_the_org() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_wrong_seed_a_non_owner_a_rotated_seed_and_a_node_recover_nothing() {
     let c = Cluster::start(3).await;
-    // Changes wait from the cluster version that brings `ChangeWaits`.
-    c.nodes[0]
-        .as_ref()
-        .unwrap()
-        .node
-        .require_features(&[calimero_node::system::cluster_version::Feature::ChangeWaits])
-        .await
-        .unwrap();
     let (alice, mut apk) = signed_up(&c, 0, "alice").await;
     let (bob, mut bpk) = signed_up(&c, 1, "bob").await;
     let bob_id = account_of(&bob).await;
@@ -257,9 +249,9 @@ async fn a_wrong_seed_a_non_owner_a_rotated_seed_and_a_node_recover_nothing() {
     };
     assert!(node.sys_write(&forged_finish).await.is_err());
 
-    // A rotation waits: the recovery under way, older, stays until the owner cancels it.
+    // Rotation cancels the recovery under way and retires the old seed.
     let new_seed = [7_u8; 32];
-    let rotated = alice
+    let _ = alice
         .orgs()
         .recovery_set(
             &org,
@@ -267,19 +259,7 @@ async fn a_wrong_seed_a_non_owner_a_rotated_seed_and_a_node_recover_nothing() {
             Some(&mut apk),
         )
         .await
-        .map(wire)
         .unwrap();
-    assert!(rotated["pending"].is_object(), "{rotated}");
-    let o = alice.orgs().get(&org, None, None).await.map(wire).unwrap();
-    assert_eq!(o["recovery"]["pending"]["account"], json!(bob_id), "{o}");
-    let _ = alice
-        .orgs()
-        .recovery_cancel(&org, Some(&mut apk))
-        .await
-        .unwrap();
-    // Once its wait passed, the owner finishes it, which retires the old seed.
-    advance(&c, RECOVERY_KEY_CHANGE_DELAY_SECS);
-    let _ = alice.orgs().recovery_key_change_finish(&org).await.unwrap();
     let e = bob
         .orgs()
         .recovery_finish(&org, Some(&mut bpk))
@@ -295,15 +275,13 @@ async fn a_wrong_seed_a_non_owner_a_rotated_seed_and_a_node_recover_nothing() {
         json!(recovery_public(&new_seed))
     );
 
-    // Removing the key: nothing to recover with, once it finished.
+    // Removing the key: nothing to recover with.
     let _ = alice
         .orgs()
         .recovery_set(&org, Some(None), Some(&mut apk))
         .await
         .map(wire)
         .unwrap();
-    advance(&c, RECOVERY_KEY_CHANGE_DELAY_SECS);
-    let _ = alice.orgs().recovery_key_change_finish(&org).await.unwrap();
     let e = bob
         .start_recovery(&org, &bob_id, &new_seed)
         .await

@@ -261,18 +261,6 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             "__finish_recovery",
             &json!({ "org": org }),
         ),
-        SystemCmd::CancelRecoveryKeyChange {
-            org,
-            actor,
-            consent,
-        } => passkey_consent(
-            proofs,
-            actor,
-            consent,
-            &format!("org:{org}"),
-            "__cancel_recovery_key_change",
-            &json!({}),
-        ),
         SystemCmd::SetBackupKey {
             holder,
             public_key,
@@ -479,12 +467,6 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             ..
         } => cancel_recovery(state, &org, &account, &actor),
         SystemCmd::FinishRecovery { org, at, actor, .. } => finish_recovery(state, org, at, actor),
-        SystemCmd::CancelRecoveryKeyChange { org, actor, .. } => {
-            cancel_recovery_key_change(state, &org, &actor)
-        }
-        SystemCmd::FinishRecoveryKeyChange { org, actor, at } => {
-            finish_recovery_key_change(state, &org, &actor, at)
-        }
         // SAFETY: `SystemCmd::area` sends a command only to the module of
         // its area, and this match has an arm for each command of it.
         _ => unreachable!("a command of another area reached recovery::apply"),
@@ -841,9 +823,7 @@ fn finish_account_recovery(
 
 /// Set (or, with none, remove) an organization's recovery key: its owner's, and never
 /// removed while the organization owns a deployment that needs one. A new key, or none,
-/// ends a recovery under way with the old one. Where `ChangeWaits` is active, replacing or
-/// removing a key the organization holds waits
-/// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
+/// ends a recovery under way with the old one.
 fn set_recovery_key(
     state: &mut SystemState,
     org: &str,
@@ -852,11 +832,7 @@ fn set_recovery_key(
     actor: &str,
 ) -> Result<Value, Rejection> {
     let keeps_key = public_key.is_none() && !state.may_remove_recovery(org);
-    let waits = state.cluster_brings(Feature::ChangeWaits);
-    let recovery = public_key
-        .clone()
-        .map(|key| recovery_key_of(key, at))
-        .transpose()?;
+    let recovery = public_key.map(|key| recovery_key_of(key, at)).transpose()?;
     let organization = state.orgs.records.get_mut(org).ok_or(NO_SUCH_ORG)?;
     if organization.role(actor) != Some(OrgRole::Owner) {
         return Err(OWNER_ONLY_RECOVERY.into());
@@ -864,71 +840,7 @@ fn set_recovery_key(
     if keeps_key {
         return Err(RECOVERY_KEY_REQUIRED);
     }
-    if let Some(current) = organization.recovery.as_mut().filter(|_| waits) {
-        if current.rotation.is_some() {
-            return Err(CHANGE_PENDING);
-        }
-        let rotation = crate::types::PendingKeyChange {
-            public_key,
-            by: actor.to_owned(),
-            started_at: at,
-            ready_at: at.saturating_add(crate::types::RECOVERY_KEY_CHANGE_DELAY_SECS),
-        };
-        let out = json!({ "pending": rotation });
-        current.rotation = Some(rotation);
-        return Ok(out);
-    }
     organization.recovery = recovery;
-    Ok(Value::Null)
-}
-
-/// Cancel the rotation or removal of an organization's recovery key under way: its owner's.
-fn cancel_recovery_key_change(
-    state: &mut SystemState,
-    org: &str,
-    actor: &str,
-) -> Result<Value, Rejection> {
-    let organization = state.orgs.records.get_mut(org).ok_or(NO_SUCH_ORG)?;
-    if organization.role(actor) != Some(OrgRole::Owner) {
-        return Err(OWNER_ONLY_RECOVERY.into());
-    }
-    let recovery = organization
-        .recovery
-        .as_mut()
-        .filter(|r| r.rotation.is_some())
-        .ok_or(NO_CHANGE_PENDING)?;
-    recovery.rotation = None;
-    Ok(Value::Null)
-}
-
-/// Finish the rotation or removal of an organization's recovery key once its wait passed,
-/// judged at `at`: its owner's. The new key, or none, ends a recovery under way with the old.
-fn finish_recovery_key_change(
-    state: &mut SystemState,
-    org: &str,
-    actor: &str,
-    at: u64,
-) -> Result<Value, Rejection> {
-    let may_remove = state.may_remove_recovery(org);
-    let organization = state.orgs.records.get_mut(org).ok_or(NO_SUCH_ORG)?;
-    if organization.role(actor) != Some(OrgRole::Owner) {
-        return Err(OWNER_ONLY_RECOVERY.into());
-    }
-    let rotation = organization
-        .recovery
-        .as_ref()
-        .and_then(|r| r.rotation.clone())
-        .ok_or(NO_CHANGE_PENDING)?;
-    if at < rotation.ready_at {
-        return Err(CHANGE_NOT_READY);
-    }
-    if rotation.public_key.is_none() && !may_remove {
-        return Err(RECOVERY_KEY_REQUIRED);
-    }
-    organization.recovery = rotation
-        .public_key
-        .map(|key| recovery_key_of(key, at))
-        .transpose()?;
     Ok(Value::Null)
 }
 
@@ -1013,8 +925,6 @@ fn finish_recovery(
         return Err(RECOVERY_NOT_READY);
     }
     recovery.pending = None;
-    // A key change the previous owner started ends with their ownership.
-    recovery.rotation = None;
     let previous: Vec<AccountId> = organization
         .members
         .iter()

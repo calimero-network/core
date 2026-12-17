@@ -351,14 +351,6 @@ async fn the_customer_list_pages_by_cursor() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_organization_deploys_only_holding_a_recovery_key() {
     let c = Cluster::start(3).await;
-    // Changes wait from the cluster version that brings `ChangeWaits`.
-    c.nodes[0]
-        .as_ref()
-        .unwrap()
-        .node
-        .require_features(&[calimero_node::system::cluster_version::Feature::ChangeWaits])
-        .await
-        .unwrap();
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
     let alice_id = account_of(&alice).await;
     let acme = org(&alice, "Acme").await;
@@ -391,16 +383,6 @@ async fn an_organization_deploys_only_holding_a_recovery_key() {
             .unwrap_err(),
     );
     recoverable(&alice, &mut alice_pk, &acme, [6; 32]).await;
-    // The rotation waits its days, then the owner finishes it.
-    let ms = i64::try_from(calimero_node::types::RECOVERY_KEY_CHANGE_DELAY_SECS * 1000).unwrap();
-    for r in c.nodes.iter().flatten() {
-        r.node.advance_clock(ms);
-    }
-    let _ok = alice
-        .orgs()
-        .recovery_key_change_finish(&acme)
-        .await
-        .unwrap();
     let o = alice.orgs().get(&acme, None, None).await.map(wire).unwrap();
     assert_eq!(
         o["recovery"]["publicKey"],

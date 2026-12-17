@@ -393,7 +393,7 @@ The signed-in account.
 | `account device list` (`ls`) | `GET /auth/me` | Its devices (passkeys) and the current one. |
 | `account device add --dev-passkey FILE --approve-with EXISTING [--origin URL]` | `/auth/passkeys/add/*` | Add a device: a new file passkey (development clusters), approved with a passkey file the account already has. `FILE` must not exist. |
 | `account device label CREDENTIAL LABEL` | `POST /auth/passkeys/{cred}` | Name a device; `""` clears the name. |
-| `account device revoke CREDENTIAL [--dev-passkey FILE]` | `DELETE /auth/passkeys/{cred}` | Remove a device; its sessions end. Approved with a passkey. From cluster version 1.0.2 the removal waits 24 hours and the answer names it (`pending`). |
+| `account device revoke CREDENTIAL [--dev-passkey FILE]` | `DELETE /auth/passkeys/{cred}` | Remove a device; its sessions end. Approved with a passkey. |
 | `account session list` (`ls`) | `GET /auth/sessions` | Its live sessions: the device each was opened with, the package and origin it is bound to, when it opened and was last active (to within about an hour), and the current one. |
 | `account session revoke SESSION` | `DELETE /auth/sessions/{session}` | End one session. |
 | `account activity [--after T]` | `GET /auth/activity` | What its devices did, newest first: the packages and origins each signed in to, and the changes each approved (needs a passkey session). |
