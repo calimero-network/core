@@ -1,7 +1,6 @@
 // The node's consent page. Everything shown comes from the node
 // (`GET /consent/{id}/model`); nothing here comes from the app. Text is set
 // with textContent only, so no value from a manifest can become markup.
-"use strict";
 (function () {
   var id = decodeURIComponent(location.pathname.split("/")[2] || "");
   var base = "/consent/" + encodeURIComponent(id);
@@ -11,12 +10,10 @@
   // Checks that call for care: listed under Details, and repeated up top.
   var cautions = [];
   var CHALLENGE_FRESH_MS = 4 * 60 * 1000; // the node keeps a passkey challenge 5 minutes
-  var INSTANT_MS = 1000; // a refusal sooner than this came back with no prompt shown
   // The approve challenge (the node's 412), asked before the click: browsers show
   // a passkey prompt only close to the click that asked for it.
   var challenge = null, asking = null, refresh = 0;
   // A prompt the browser refused without showing it: one more click asks again.
-  var AGAIN = {};
 
   function el(tag, text, cls) {
     var e = document.createElement(tag);
@@ -26,7 +23,6 @@
   }
   function add(parent, child) { parent.appendChild(child); return child; }
   function has(a) { return !!(a && a.length); }
-  function hostOf(u) { try { return new URL(u).host; } catch (e) { return String(u || ""); } }
   // A long value on one line, cut with an ellipsis; the full value is its
   // title and stays selectable.
   function value(v, wrap) {
@@ -656,31 +652,7 @@
     plainList(t, "Already approved", o.alreadyApproved);
   }
 
-  function b64urlToBytes(s) {
-    s = s.replace(/-/g, "+").replace(/_/g, "/");
-    while (s.length % 4) s += "=";
-    var bin = atob(s), out = new Uint8Array(bin.length);
-    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
-  }
-  function bytesToB64url(buf) {
-    var bytes = new Uint8Array(buf), bin = "";
-    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  }
-  function post(path, body) {
-    return fetch(base + path, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body || {}),
-      credentials: "omit",
-    }).then(function (r) { return r.json().then(function (j) { return { status: r.status, body: j }; }); });
-  }
-  function leave(url) {
-    var u = new URL(url);
-    if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error("bad redirect");
-    location.assign(u.href);
-  }
+  function post(path, body) { return postJson(base + path, body); }
   function busy(on, text) {
     $("approve").disabled = on || chosenOrg === ""; $("decline").disabled = on;
     $("status").textContent = text || "";
@@ -725,23 +697,19 @@
   // The passkey over `d`, then the approval. Called inside the click when `d` was ready.
   function ask(d) {
     step(2);
-    var started = Date.now();
-    return navigator.credentials.get({ publicKey: {
-      challenge: b64urlToBytes(d.challenge),
-      rpId: d.rpId,
-      allowCredentials: (d.allowCredentials || []).map(function (c) { return { type: "public-key", id: b64urlToBytes(c) }; }),
-      userVerification: "required",
-      timeout: 120000,
-    } }).then(function (cred) {
+    return passkeyPrompt(function () {
+      return navigator.credentials.get({ publicKey: {
+        challenge: b64urlToBytes(d.challenge),
+        rpId: d.rpId,
+        allowCredentials: (d.allowCredentials || []).map(function (c) { return { type: "public-key", id: b64urlToBytes(c) }; }),
+        userVerification: "required",
+        timeout: 120000,
+      } });
+    }).then(function (cred) {
       step(3);
       challenge = asking = null;
       clearTimeout(refresh);
-      return post("/approve", Object.assign({ confirm: { challengeId: d.challengeId, assertion: {
-        credentialId: bytesToB64url(cred.rawId),
-        authenticatorData: bytesToB64url(cred.response.authenticatorData),
-        clientDataJson: bytesToB64url(cred.response.clientDataJSON),
-        signature: bytesToB64url(cred.response.signature),
-      } } }, chosenOrg ? { org: chosenOrg } : {})).then(function (r) {
+      return post("/approve", Object.assign({ confirm: { challengeId: d.challengeId, assertion: assertionOf(cred) } }, chosenOrg ? { org: chosenOrg } : {})).then(function (r) {
         if (r.status === 200) return r;
         var code = r.body && r.body.error;
         if (code === "EXPIRED_CHALLENGE" || code === "UNKNOWN_CHALLENGE") {
@@ -750,8 +718,6 @@
         prepare();
         throw new Error((r.body && r.body.message) || "refused: " + r.status);
       });
-    }, function (e) {
-      throw e && e.name === "NotAllowedError" && Date.now() - started < INSTANT_MS ? AGAIN : e;
     });
   }
   function approve() {

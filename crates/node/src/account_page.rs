@@ -48,7 +48,7 @@ use url::Url;
 
 use crate::api::{AppOrigin, PageBinding};
 use crate::consent_page::{
-    self, answered, inline_page, is_request_id, new_request_id, page_post, serve_page,
+    self, answered, inline_page, is_request_id, new_request_id, page_post, page_script, serve_page,
 };
 use crate::error::ApiError;
 use crate::node::Node;
@@ -78,7 +78,7 @@ const PAGE_JS: &str = include_str!("account_page/page.js");
 /// The page, with the consent page's style and its own.
 static PAGE: LazyLock<(String, String)> = LazyLock::new(|| {
     let style = format!("{}\n{PAGE_CSS}", consent_page::PAGE_CSS);
-    inline_page(PAGE_HTML, &style, PAGE_JS)
+    inline_page(PAGE_HTML, &style, &page_script(PAGE_JS))
 });
 
 /// Whether the page signs a new account up or an existing one in.

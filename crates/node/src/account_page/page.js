@@ -3,12 +3,10 @@
 // with textContent only. The passkey is made and used on this origin, under
 // the cluster's rp-id; the session goes back to the app sealed to its key,
 // so this page never sees what it carries.
-"use strict";
 (function () {
   var id = decodeURIComponent(location.pathname.split("/")[2] || "");
   var base = "/account/" + encodeURIComponent(id);
   var $ = function (sel) { return document.getElementById(sel); };
-  var INSTANT_MS = 1000; // a refusal sooner than this came back with no prompt shown
   var model = null;
   // The ceremony asked before the click: browsers show a passkey prompt only
   // close to the click that asked for it.
@@ -16,33 +14,8 @@
   // A sign-up's confirmation, waiting for one more click.
   var confirming = null;
 
-  function hostOf(u) { try { return new URL(u).host; } catch (e) { return String(u || ""); } }
-  function b64urlToBytes(s) {
-    s = s.replace(/-/g, "+").replace(/_/g, "/");
-    while (s.length % 4) s += "=";
-    var bin = atob(s), out = new Uint8Array(bin.length);
-    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
-  }
-  function bytesToB64url(buf) {
-    var bytes = new Uint8Array(buf), bin = "";
-    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  }
-  function post(path, body) {
-    return fetch(base + path, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body || {}),
-      credentials: "omit",
-    }).then(function (r) { return r.json().then(function (j) { return { status: r.status, body: j }; }); });
-  }
+  function post(path, body) { return postJson(base + path, body); }
   function refused(r) { return new Error((r.body && r.body.message) || "refused: " + r.status); }
-  function leave(url) {
-    var u = new URL(url);
-    if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error("bad redirect");
-    location.assign(u.href);
-  }
   function busy(on, text) {
     $("go").disabled = on; $("cancel").disabled = on; $("name").disabled = on;
     $("status").textContent = text || "";
@@ -59,25 +32,10 @@
     p.catch(function () { if (beginning === p) beginning = null; });
     return (beginning = p);
   }
-  function assertion(cred) {
-    return {
-      credentialId: bytesToB64url(cred.rawId),
-      authenticatorData: bytesToB64url(cred.response.authenticatorData),
-      clientDataJson: bytesToB64url(cred.response.clientDataJSON),
-      signature: bytesToB64url(cred.response.signature),
-    };
-  }
-  function prompt(fn) {
-    var started = Date.now();
-    return fn().catch(function (e) {
-      if (e && e.name === "NotAllowedError" && Date.now() - started < INSTANT_MS) throw { again: true };
-      throw e;
-    });
-  }
   // The new passkey signs the account it creates (the node's 412).
   function confirm(c) {
     var d = c.details;
-    return prompt(function () {
+    return passkeyPrompt(function () {
       return navigator.credentials.get({ publicKey: {
         challenge: b64urlToBytes(d.challenge),
         rpId: d.rpId,
@@ -87,13 +45,13 @@
       } });
     }).then(function (cred) {
       confirming = null;
-      var body = Object.assign({}, c.finish, { confirm: { challengeId: d.challengeId, assertion: assertion(cred) } });
+      var body = Object.assign({}, c.finish, { confirm: { challengeId: d.challengeId, assertion: assertionOf(cred) } });
       return post("/finish", body);
     });
   }
   function create(b) {
     var o = b.options;
-    return prompt(function () {
+    return passkeyPrompt(function () {
       return navigator.credentials.create({ publicKey: {
         challenge: b64urlToBytes(o.challenge),
         rp: o.rp,
@@ -117,7 +75,7 @@
   }
   function signIn(b) {
     var o = b.options;
-    return prompt(function () {
+    return passkeyPrompt(function () {
       return navigator.credentials.get({ publicKey: {
         challenge: b64urlToBytes(o.challenge),
         rpId: o.rpId,
@@ -125,7 +83,7 @@
         timeout: o.timeout,
       } });
     }).then(function (cred) {
-      return post("/finish", { challengeId: b.challengeId, assertion: assertion(cred) });
+      return post("/finish", { challengeId: b.challengeId, assertion: assertionOf(cred) });
     });
   }
   function go() {
@@ -142,7 +100,7 @@
       finished();
       leave(r.body.redirect);
     }).catch(function (e) {
-      if (e && e.again) {
+      if (e === AGAIN) {
         $("go-label").textContent = "Confirm with your passkey";
         busy(false, "Your browser wants one more tap before it shows the passkey prompt.");
         return;
@@ -169,7 +127,7 @@
   function approve(r) {
     if (r.status !== 412) throw refused(r);
     var d = r.body.details;
-    return prompt(function () {
+    return passkeyPrompt(function () {
       return navigator.credentials.get({ publicKey: {
         challenge: b64urlToBytes(d.challenge),
         rpId: d.rpId,
@@ -177,14 +135,14 @@
         userVerification: "required",
         timeout: 120000,
       } });
-    }).then(function (cred) { return { challengeId: d.challengeId, assertion: assertion(cred) }; });
+    }).then(function (cred) { return { challengeId: d.challengeId, assertion: assertionOf(cred) }; });
   }
   function setupBusy(on, text) {
     ["recovery-go", "passkey-go", "continue"].forEach(function (k) { $(k).disabled = on; });
     $("status").textContent = text || "";
   }
   function setupFailed(e) {
-    if (e && e.again) { setupBusy(false, "Your browser wants one more tap before it shows the passkey prompt."); return; }
+    if (e === AGAIN) { setupBusy(false, "Your browser wants one more tap before it shows the passkey prompt."); return; }
     setupBusy(false, String((e && e.message) || e));
   }
   function recovery() {
@@ -206,7 +164,7 @@
     setupPost("passkey/begin").then(function (r) {
       if (r.status !== 200) throw refused(r);
       var o = r.body.options, challengeId = r.body.challengeId;
-      return prompt(function () {
+      return passkeyPrompt(function () {
         return navigator.credentials.create({ publicKey: {
           challenge: b64urlToBytes(o.challenge),
           rp: o.rp,

@@ -164,9 +164,16 @@ const PAGE_HTML: &str = include_str!("consent_page/page.html");
 pub(crate) const PAGE_CSS: &str = include_str!("consent_page/page.css");
 const PAGE_JS: &str = include_str!("consent_page/page.js");
 
+const COMMON_JS: &str = include_str!("consent_page/common.js");
+
 /// The page and its policy.
 static PAGE: LazyLock<(String, String)> =
-    LazyLock::new(|| inline_page(PAGE_HTML, PAGE_CSS, PAGE_JS));
+    LazyLock::new(|| inline_page(PAGE_HTML, PAGE_CSS, &page_script(PAGE_JS)));
+
+/// `js` after the script the node's pages share.
+pub(crate) fn page_script(js: &str) -> String {
+    format!("{COMMON_JS}\n{js}")
+}
 
 /// `html` with `style` and `script` inlined, and the policy that allows exactly those two by
 /// hash and nothing else.
