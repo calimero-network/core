@@ -242,7 +242,7 @@ pub(crate) async fn approve_upgrade(
     if class.is_green() {
         return Err(crate::node::rejected(crate::system::ONE_APPROVAL));
     }
-    let now = command_time(&node);
+    let now = command_time(node);
     // Another's live approval of this very move waits for its second, as `ApproveUpgrade`
     // refuses it where it applies.
     // The first approval is the `Updates` area's (root); whether its approver still

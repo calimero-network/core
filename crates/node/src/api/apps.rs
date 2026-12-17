@@ -554,7 +554,7 @@ async fn create_instance(
 ) -> Result<Value, ApiError> {
     // Release visibility, publisher and membership are read below: not from a lagging replica.
     node.require_fresh(None).await?;
-    let now = command_time(&node);
+    let now = command_time(node);
     let (bundle, compute_bundle, release) = match (&body.deployment, &body.unit_release) {
         // A unit's member: the release `unit_members` chose, nothing else.
         (_, Some(chosen)) => {
