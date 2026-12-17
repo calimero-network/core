@@ -3533,3 +3533,55 @@ fn a_deployments_managers_set_its_sign_up() {
     let _ok = m.run_unproven(delete_deployment("d", "alice")).unwrap();
     assert!(m.state.sign_up.deployments.is_empty());
 }
+
+/// A window a far-future sign-up pinned refuses honest ones; the manager's next setting starts
+/// the allowance's minute afresh and keeps the total.
+#[test]
+fn a_sign_up_setting_change_restarts_the_allowance_minute() {
+    use crate::system::{
+        deployment_sign_up_args, Admission, DeploymentSignUp, DeploymentSignUpPolicy,
+    };
+    let (mut m, mut alice, _bob) = two_accounts();
+    let _ok = m
+        .run_unproven(create_deployment(
+            "d",
+            super::Deployer::Account("alice".into()),
+            "alice",
+        ))
+        .unwrap();
+    let setting = DeploymentSignUp {
+        policy: DeploymentSignUpPolicy::Open,
+        per_minute: 1,
+        total: 50,
+    };
+    let set = |m: &mut SystemMachine, alice: &mut _| {
+        let c = consent(
+            alice,
+            "deployment:d",
+            "__set_sign_up",
+            &deployment_sign_up_args(&setting),
+        );
+        m.run(SystemCmd::SetDeploymentSignUp {
+            deployment: "d".into(),
+            sign_up: setting.clone(),
+            actor: "alice".into(),
+            consent: c,
+            standings: Vec::new(),
+        })
+        .unwrap()
+    };
+    let _v = set(&mut m, &mut alice);
+    let now = 1_000 * 60;
+    m.state
+        .count_sign_up(Some("d"), Admission::Open, now + 365 * 86_400);
+    let e = m
+        .state
+        .admits_through(Some("d"), Admission::Open, now)
+        .unwrap_err();
+    assert!(e.is_quota(), "{e}");
+    let _v = set(&mut m, &mut alice);
+    m.state
+        .admits_through(Some("d"), Admission::Open, now)
+        .unwrap();
+    assert_eq!(m.state.sign_up.deployments["d"].total, 1);
+}

@@ -800,6 +800,7 @@ deployment: a sign-up from one that names a deployment is refused
   `perMinute` in one minute, whatever the cluster's node count. A time
   before the minute counted last counts in that minute, so no time restarts
   the allowance; a later time moves the minute forward.
+  Changing the deployment's sign-up setting starts the allowance's minute afresh; the total stays.
 
 The node judges the same before the ceremony, on fresh state when it would
 refuse. What the log counts (`SignUps::deployments`: the accounts made

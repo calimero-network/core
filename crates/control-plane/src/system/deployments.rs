@@ -1498,7 +1498,7 @@ fn delete_deployment(
 }
 
 /// Set a deployment's sign-up setting: a manager of it. The accounts made through it so far
-/// still count against the new total.
+/// still count against the new total; the allowance's minute starts afresh.
 fn set_deployment_sign_up(
     state: &mut SystemState,
     deployment: String,
@@ -1514,6 +1514,11 @@ fn set_deployment_sign_up(
         .get_mut(&deployment)
         .ok_or(NO_SUCH_DEPLOYMENT)?;
     record.sign_up = Some(sign_up.clone());
+    // Undoes a minute a far-future stamp pushed forward; the total stays.
+    if let Some(mut made) = state.sign_up.deployments.get(&deployment).cloned() {
+        (made.minute, made.in_minute) = (0, 0);
+        let _prev = state.sign_up.deployments.insert(deployment.clone(), made);
+    }
     Ok(json!(DeploymentSignUpSet {
         deployment,
         sign_up
