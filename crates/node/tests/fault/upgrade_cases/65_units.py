@@ -22,6 +22,8 @@ BOOKING = "com.calimero.example.booking"
 KV_UNIT = "com.calimero.upgrade.kv-unit"
 GROWS = "com.calimero.upgrade.unit-grows"
 GROWS_KV = "com.calimero.upgrade.unit-grows-kv"
+GROWN = "com.calimero.upgrade.app-grows"
+GROWN_KV = "com.calimero.upgrade.app-grows-kv"
 
 
 def _create(p, name, package, version, org):
@@ -180,23 +182,29 @@ class UnitGainsMembers(DeepCase):
     verifies = ("the instance's release and `links`; the member's record (name, organization, owner); the member's "
                 "`unitOf` and the instance's `linked` through every node; a write the instance sends its member (xcall)")
 
+    package, kv_package, org_name = GROWS, GROWS_KV, "Growing Unit Org"
+
+    def upgrade(self, owner, org, app):
+        run = owner.raw("post", f"apps/{app}/upgrade-unit", {"version": "2.0.0"})
+        status = until("the unit's upgrade run finishes", lambda: _run_done(owner, org, run["runId"]), 90)
+        eq(run_apps(status, "failed"), [], "the growing unit's upgrade run failed nothing")
+
     def owner(self, w):
         return person(w, "wren")
 
     def populate(self, w):
         owner = self.owner(w)
-        uses = {"kv": {"package": GROWS_KV, "range": "^1", "version": "1.0.0"}}
-        for package, version, extra in ((GROWS_KV, "1.0.0", {}), (GROWS, "1.0.0", {}), (GROWS, "2.0.0", {"uses": uses})):
+        grows, grows_kv = self.package, self.kv_package
+        uses = {"kv": {"package": grows_kv, "range": "^1", "version": "1.0.0"}}
+        for package, version, extra in ((grows_kv, "1.0.0", {}), (grows, "1.0.0", {}), (grows, "2.0.0", {"uses": uses})):
             mpk = pack(owner, w, package, version, kv_component(w, f"{package}-{version}", self.since), extra)
             published, at = w.registry.publish(mpk)
             owner.raw("post", "packages/install", {"package": published, "version": at})
-        org = new_org(owner, "Growing Unit Org")
-        app = _create(owner, "grows", GROWS, "1.0.0", org)["appId"]
+        org = new_org(owner, self.org_name)
+        app = _create(owner, "grows", grows, "1.0.0", org)["appId"]
         check(not owner.get(f"apps/{app}").get("links"), "the instance of a release that creates no apps has none")
 
-        run = owner.raw("post", f"apps/{app}/upgrade-unit", {"version": "2.0.0"})
-        status = until("the unit's upgrade run finishes", lambda: _run_done(owner, org, run["runId"]), 90)
-        eq(run_apps(status, "failed"), [], "the growing unit's upgrade run failed nothing")
+        self.upgrade(owner, org, app)
         kv = (owner.get(f"apps/{app}").get("links") or {}).get("kv")
         check(kv, "the upgrade linked no kv")
         owner.call(app, "relay", {"app": kv, "key": "from-grows", "value": "hello"})
@@ -207,11 +215,11 @@ class UnitGainsMembers(DeepCase):
     def check(self, w, s):
         owner = self.owner(w)
         app, kv = s["app"], s["kv"]
-        eq(_release(owner, app), (GROWS, "2.0.0"), "the instance's release")
+        eq(_release(owner, app), (self.package, "2.0.0"), "the instance's release")
         eq(owner.get(f"apps/{app}").get("links"), {"kv": kv}, "the instance's links")
         member = owner.get(f"apps/{kv}")
         eq((member.get("name"), member.get("org"), member.get("owner"), _release(owner, kv)),
-           ("grows.kv", s["org"], owner.id, (GROWS_KV, "1.0.0")), "the member the upgrade created")
+           ("grows.kv", s["org"], owner.id, (self.kv_package, "1.0.0")), "the member the upgrade created")
         eq(owner.result(kv, "get", {"key": "from-grows"}), "hello", "the instance's write in its member")
         for n in w.members():
             eq(owner.result(kv, "unitOf", node=n), app, f"the member's unit through node {n}")
@@ -219,6 +227,20 @@ class UnitGainsMembers(DeepCase):
 
     def exercise(self, w, s):
         self.check(w, s)
+
+
+@case
+class AppGainsMembers(UnitGainsMembers):
+    name = "app-gains-members"
+    seeds = ("an instance of a release that creates no apps, upgraded alone (`POST /apps/{app}/upgrade`) to the "
+             "next release, whose `uses` creates a kv: the upgrade creates the kv and links it before the instance moves")
+    package, kv_package, org_name = GROWN, GROWN_KV, "Grown App Org"
+
+    def owner(self, w):
+        return person(w, "ivo")
+
+    def upgrade(self, owner, org, app):
+        owner.raw("post", f"apps/{app}/upgrade", {"version": "2.0.0"})
 
 
 def _delegation_required(f, what):

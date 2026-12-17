@@ -603,6 +603,7 @@ Code: `api/apps.rs`: `create_instance`, `unit_members`; `api/upgrades.rs`: `app_
   A failure before a member's own `CreateApp` (a concurrent upgrade linked its name first, `JOIN_NAME_TAKEN`) leaves the members it made for it standing on their own, as a create's failure does.
 - Only the instance's own new release creates members: a member that moves to a release creating apps of its own gets none until it is upgraded as a unit itself.
 - A spare member (an upgrade made it and was then refused or abandoned) holds the instance's automatic updates (`moves_members`) until it is deleted alone or a release uses its name again.
+- `POST /apps/{app}/upgrade` and an update on its own (`auto_upgrade`) judge and create them the same way first (`upgrades::adds_to`); the route's consent (`__upgrade`) then names them in `adds`.
 - Apply derives the apps from `links` (`upgrade_run_apps`); `run_may_move` and `UpgradeApp { run }` judge each by `UpgradeRun::target_of`.
 - A member upgraded alone outside its instance's range is `409 OUTSIDE_UNIT_RANGE` (`refuse_off_unit_range`).
 - `unit_plan` reads nothing of a target its account may not use: before any member, target or passkey it answers as `resolve_release` answers a missing release.

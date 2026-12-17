@@ -84,11 +84,27 @@ async fn a_unit_upgrades_on_the_page_in_one_approval() {
 /// when the owner lacks room, creates them on approval, and refuses a stale page.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_units_page_names_the_apps_its_upgrade_creates() {
+    page_names_the_apps_its_upgrade_creates(true).await;
+}
+
+/// A plain upgrade's page (`upgrade`) names the apps it creates first in the same way, and
+/// is stale the same way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_upgrades_page_names_the_apps_it_creates() {
+    page_names_the_apps_its_upgrade_creates(false).await;
+}
+
+/// Notes 2.0.0 uses kv and log, which notes 1.0.0 lacks: asked as `upgradeUnit` (`unit`) or
+/// `upgrade`, the page names both, a route upgrade that creates kv alone makes it stale, and
+/// a new page's approval creates log and moves notes.
+async fn page_names_the_apps_its_upgrade_creates(unit: bool) {
     let c = Cluster::start_with(3, |cfg| cfg.apps_domain = Some("localhost".into())).await;
     let (alice, alice_key) = signed_up(&c, 0, "alice").await;
     let _org = alice.orgs().create("alice org", None, None).await.unwrap();
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[37; 32]);
-    let (kv, log, index) = ("com.test.add-kv", "com.test.add-log", "com.test.add-index");
+    let (kv, index) = ("com.test.add-kv", "com.test.add-index");
+    // Its own name per variant: `break_init` holds for every cluster in this process.
+    let log = if unit { "com.test.add-log" } else { "com.test.plain-log" };
     let member = |package: &str| json!({ "package": package, "range": "^0.1", "version": "0.1.0" });
     let uses = Declares {
         uses: Some(json!({ "kv": member(kv), "log": member(log) })),
@@ -138,7 +154,7 @@ async fn a_units_page_names_the_apps_its_upgrade_creates() {
             let made = post(
             in_app,
             "consent/requests",
-            json!({ "kind": "upgradeUnit", "subject": { "app": notes, "toVersion": "2.0.0" }, "returnTo": back }),
+            json!({ "kind": if unit { "upgradeUnit" } else { "upgrade" }, "subject": { "app": notes, "toVersion": "2.0.0" }, "returnTo": back }),
         )
         .await
         .unwrap();
@@ -149,14 +165,14 @@ async fn a_units_page_names_the_apps_its_upgrade_creates() {
         format!("Creates {name} ({package} 0.1.0) for notes first, which it then uses.")
     };
 
-    // No room for both: no page is made, so no passkey is asked for.
+    // No room for all of them: no page is made, so no passkey is asked for.
     let ops = c.client(2);
     ops.use_api_key("ops-secret").await;
     crate::common::set_app_cap(&ops, 2).await;
     let e = post(
         &in_app,
         "consent/requests",
-        json!({ "kind": "upgradeUnit", "subject": { "app": notes, "toVersion": "2.0.0" }, "returnTo": back }),
+        json!({ "kind": if unit { "upgradeUnit" } else { "upgrade" }, "subject": { "app": notes, "toVersion": "2.0.0" }, "returnTo": back }),
     )
     .await
     .unwrap_err();
@@ -165,10 +181,12 @@ async fn a_units_page_names_the_apps_its_upgrade_creates() {
 
     let page = ask().await;
     let model = page.model().await;
-    assert_eq!(
-        model["headline"], "Upgrade notes and create the 3 app(s) it now uses, in one approval",
-        "{model}"
-    );
+    if unit {
+        assert_eq!(
+            model["headline"], "Upgrade notes and create the 3 app(s) it now uses, in one approval",
+            "{model}"
+        );
+    }
     for point in [
         creates("kv", kv),
         creates("kv.index", index),
@@ -180,10 +198,10 @@ async fn a_units_page_names_the_apps_its_upgrade_creates() {
         );
     }
     // What kv creates in turn is judged with it: index sends data out.
-    let unit = &model["unit"];
-    assert_eq!(unit["class"], "red", "{model}");
+    let class = &model["unit"];
+    assert_eq!(class["class"], "red", "{model}");
     assert!(
-        unit["reasons"]
+        class["reasons"]
             .as_array()
             .unwrap()
             .iter()
@@ -194,11 +212,24 @@ async fn a_units_page_names_the_apps_its_upgrade_creates() {
     // Meanwhile the route creates kv and log fails its `init`: the page is stale.
     let mut alice_route = SoftAuthenticator::with_key(&alice_in_app, "localhost", ORIGIN);
     calimero_node::testing::break_init(log, true);
-    let e = alice
-        .apps()
-        .upgrade_unit(&notes, "2.0.0", Some(&mut alice_route))
-        .await
-        .unwrap_err();
+    let e = if unit {
+        alice
+            .apps()
+            .upgrade_unit(&notes, "2.0.0", Some(&mut alice_route))
+            .await
+            .map(drop)
+    } else {
+        alice
+            .apps()
+            .upgrade(
+                &notes,
+                typed(json!({ "version": "2.0.0" })),
+                Some(&mut alice_route),
+            )
+            .await
+            .map(drop)
+    }
+    .unwrap_err();
     calimero_node::testing::break_init(log, false);
     assert_eq!(e.code(), Some("INIT_FAILED"), "{e}");
     let (code, refused) = page.post("approve", json!({})).await;

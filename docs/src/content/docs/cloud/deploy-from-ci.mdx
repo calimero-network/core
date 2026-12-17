@@ -66,7 +66,8 @@ Only push signed releases of that package to that app:
 
 - every other request with it, reads included, is refused `403
   UPGRADE_KEY_ONLY`; another app, a raw bundle, another package or another
-  signer is refused `403`;
+  signer is refused `403`, and so is a release that would create an app the
+  instance does not have yet: upgrade to that one with a passkey;
 - the rules for any upgrade still hold: the key's account must still be
   allowed to upgrade the app, release deadlines, deployer grants on a granted
   cluster, and an `owner` release is never moved to a `publisher` one;

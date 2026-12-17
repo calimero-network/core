@@ -63,6 +63,18 @@ fn release_of(
     key: &ed25519_dalek::SigningKey,
     uses: Value,
 ) -> Vec<u8> {
+    release_sending(package, version, wasm, key, uses, &[])
+}
+
+/// [`release_of`] declaring the `outbound` destinations it sends data to.
+fn release_sending(
+    package: &str,
+    version: &str,
+    wasm: &[u8],
+    key: &ed25519_dalek::SigningKey,
+    uses: Value,
+    outbound: &[&str],
+) -> Vec<u8> {
     let sha = |b: &[u8]| hex::encode(calimero_identity::sha256(b));
     let manifest = calimero_bundle::BundleManifest {
         version: "1.0".to_owned(),
@@ -86,7 +98,7 @@ fn release_of(
         links: None,
         frontend: None,
         frontend_aliases: Vec::new(),
-        outbound: Vec::new(),
+        outbound: outbound.iter().map(|o| (*o).to_owned()).collect(),
         secrets: None,
         uses: serde_json::from_value(uses).unwrap(),
         upgrades: None,
@@ -1244,4 +1256,93 @@ async fn an_update_that_would_move_the_units_members_waits_for_a_person() {
     assert_eq!(running(&alice, &member).await, "0.1.0");
     let waiting = get(&alice, &format!("apps/{app}/update")).await.unwrap();
     assert_eq!(waiting["available"]["version"], "0.2.0", "{waiting}");
+}
+
+/// An update whose release uses an app the instance lacks creates it on its own when the
+/// move stays green, linked before the instance moves; one whose new member sends data out
+/// is red, so it waits for a person and creates nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_update_creates_the_member_it_adds_on_its_own_unless_that_member_sends_data_out() {
+    shift_update_clock(0);
+    let c = Cluster::start(3).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[59; 32]);
+    let org = home_org(&alice).await;
+    let uses = |kv: &str| json!({ "kv": { "package": kv, "range": "^0.1", "version": "0.1.0" } });
+    let pairs = [
+        ("com.test.add-quiet", "com.test.add-quiet-kv", &[][..]),
+        (
+            "com.test.add-chatty",
+            "com.test.add-chatty-kv",
+            &["https://api.example.com/"][..],
+        ),
+    ];
+    let mut apps = Vec::new();
+    for (notes, kv, sends) in pairs {
+        for mpk in [
+            release_sending(kv, "0.1.0", &kv_wasm(), &publisher, Value::Null, sends),
+            release_of(notes, "0.1.0", &kv_wasm(), &publisher, Value::Null),
+        ] {
+            let _ = alice.packages().upload(mpk, None).await.unwrap();
+        }
+        let app = alice
+            .apps()
+            .create(typed(
+                json!({ "name": notes, "package": notes, "version": "0.1.0", "org": org }),
+            ))
+            .await
+            .unwrap()
+            .app_id;
+        apps.push(app);
+    }
+    let _set = alice
+        .transport()
+        .confirmed(
+            Request::new(Method::POST, format!("orgs/{org}/upgrade-policy").as_str())
+                .json(json!({ "policy": { "autoApply": "noDestinations", "holdHours": 24 } })),
+            &mut alice_pk,
+        )
+        .await
+        .unwrap();
+    for (notes, kv, _) in pairs {
+        let mpk = release_of(
+            notes,
+            "0.2.0",
+            &variant(&kv_wasm(), notes),
+            &publisher,
+            uses(kv),
+        );
+        let _ = alice.packages().upload(mpk, None).await.unwrap();
+    }
+    let (quiet, chatty) = (&apps[0], &apps[1]);
+    for (app, class) in [(quiet, "green"), (chatty, "red")] {
+        let update = get_until(&alice, &format!("apps/{app}/update"), 15, |u| {
+            u["available"]["version"] == "0.2.0"
+        })
+        .await;
+        assert_eq!(update["available"]["class"], class, "{update}");
+    }
+
+    shift_update_clock(DAY + 600);
+    passes_until(
+        &c,
+        || async { running(&alice, quiet).await == "0.2.0" },
+        "the green update that adds a member never applied",
+    )
+    .await;
+    let moved = get(&alice, &format!("apps/{quiet}")).await.unwrap();
+    let kv = moved["links"]["kv"]
+        .as_str()
+        .expect("the member it created");
+    assert_eq!(running(&alice, kv).await, "0.1.0");
+    for _ in 0..3 {
+        let _ = pass(&c).await;
+    }
+    let held = get(&alice, &format!("apps/{chatty}")).await.unwrap();
+    assert_eq!(held["release"]["version"], "0.1.0", "{held}");
+    assert!(
+        held["links"].is_null(),
+        "a held update created its member: {held}"
+    );
+    shift_update_clock(0);
 }

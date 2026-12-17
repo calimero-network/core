@@ -786,16 +786,21 @@ async fn an_upgrade_creates_the_members_its_new_release_uses() {
     let member = |package: &str| json!({ "package": package, "range": "^0.1", "version": "0.1.0" });
     let uses =
         json!({ "kv": member("com.calimero.add-kv"), "log": member("com.calimero.add-log") });
-    for (package, version, u) in [
-        ("com.calimero.add-kv", "0.1.0", Value::Null),
-        ("com.calimero.add-log", "0.1.0", Value::Null),
-        ("com.calimero.add-notes", "0.1.0", Value::Null),
-        ("com.calimero.add-notes", "0.2.0", uses),
+    for (package, version, u, sends) in [
+        ("com.calimero.add-kv", "0.1.0", Value::Null, &[][..]),
+        (
+            "com.calimero.add-log",
+            "0.1.0",
+            Value::Null,
+            &[SENDS_TO][..],
+        ),
+        ("com.calimero.add-notes", "0.1.0", Value::Null, &[]),
+        ("com.calimero.add-notes", "0.2.0", uses, &[]),
     ] {
         let _ = alice
             .packages()
             .upload(
-                mpk_using(package, version, &kv_wasm(), &publisher, &[], u),
+                mpk_using(package, version, &kv_wasm(), &publisher, sends, u),
                 None,
             )
             .await
@@ -862,6 +867,15 @@ async fn an_upgrade_creates_the_members_its_new_release_uses() {
     assert_eq!(record["release"]["version"], json!("0.2.0"), "{record}");
     assert_eq!(record["links"]["kv"], json!(kv), "{record}");
     let log = record["links"]["log"].as_str().unwrap().to_owned();
+    // Logged as judged before log existed: log joins, sending data out.
+    assert!(
+        record["lastUpgrade"]["reasons"]
+            .as_array()
+            .is_some_and(|rs| rs
+                .iter()
+                .any(|r| r["code"] == "memberAdded" && r["member"] == "log")),
+        "{record}"
+    );
     assert_eq!(
         strong_view(&alice, &notes, "linked", json!({ "name": "log" })).await,
         json!(log)
@@ -1095,6 +1109,90 @@ async fn a_deployment_instance_gains_a_member_under_its_offer() {
     assert_eq!(member["release"]["package"], json!(vault), "{member}");
 }
 
+/// `POST /apps/{app}/upgrade` also creates the members the new release uses that the app
+/// lacks, linked before it moves; with no room for one, the app stays where it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_plain_upgrade_creates_the_members_its_new_release_uses() {
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[37; 32]);
+    let c = Cluster::start(3).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
+    let uses = json!({ "kv": { "package": "com.calimero.plain-kv", "range": "^0.1", "version": "0.1.0" } });
+    for (package, version, u, sends) in [
+        (
+            "com.calimero.plain-kv",
+            "0.1.0",
+            Value::Null,
+            &[SENDS_TO][..],
+        ),
+        ("com.calimero.plain-notes", "0.1.0", Value::Null, &[]),
+        ("com.calimero.plain-notes", "0.2.0", uses, &[]),
+    ] {
+        let _ = alice
+            .packages()
+            .upload(
+                mpk_using(package, version, &kv_wasm(), &publisher, sends, u),
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    let notes = alice
+        .apps()
+        .create(typed(
+            json!({ "name": "notes", "package": "com.calimero.plain-notes", "version": "0.1.0" }),
+        ))
+        .await
+        .map(wire)
+        .unwrap()["appId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let ops = c.client(1);
+    ops.use_api_key("ops-secret").await;
+    let upgrade = || typed(json!({ "version": "0.2.0" }));
+
+    crate::common::set_app_cap(&ops, 1).await;
+    let e = alice
+        .apps()
+        .upgrade(&notes, upgrade(), Some(&mut pk))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("QUOTA_EXCEEDED"), "{e}");
+    let record = alice.apps().get(&notes).await.map(wire).unwrap();
+    assert_eq!(record["release"]["version"], json!("0.1.0"), "{record}");
+    assert!(record["links"].is_null(), "{record}");
+
+    crate::common::set_app_cap(&ops, 100).await;
+    let _ = alice
+        .apps()
+        .upgrade(&notes, upgrade(), Some(&mut pk))
+        .await
+        .unwrap();
+    let record = alice.apps().get(&notes).await.map(wire).unwrap();
+    assert_eq!(record["release"]["version"], json!("0.2.0"), "{record}");
+    // Logged as judged before kv existed: kv joins, sending data out.
+    let logged = &record["lastUpgrade"];
+    assert_eq!(logged["class"], "red", "{record}");
+    assert!(
+        logged["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["code"] == "memberAdded" && r["member"] == "kv"),
+        "{record}"
+    );
+    let kv = record["links"]["kv"].as_str().unwrap().to_owned();
+    assert_eq!(
+        strong_view(&alice, &notes, "linked", json!({ "name": "kv" })).await,
+        json!(kv)
+    );
+    assert_eq!(
+        strong_view(&alice, &kv, "unitOf", json!({})).await,
+        json!(notes)
+    );
+}
+
 /// Until every node supports `unitJoin`, an upgrade that would create a member is
 /// refused `409 FEATURE_NOT_ACTIVE` before a passkey is asked for, and creates nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -1137,6 +1235,12 @@ async fn an_upgrade_that_adds_a_member_waits_for_every_node_to_join_units() {
     let e = alice
         .apps()
         .upgrade_unit(&notes, "0.2.0", None)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("FEATURE_NOT_ACTIVE"), "{e}");
+    let e = alice
+        .apps()
+        .upgrade(&notes, typed(json!({ "version": "0.2.0" })), None)
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("FEATURE_NOT_ACTIVE"), "{e}");

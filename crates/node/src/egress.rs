@@ -220,7 +220,7 @@ async fn placed(
 
 /// The update of `app` to `version` of the package it runs, classified: with `whole_unit`, the instance's members move to the
 /// releases the target's `uses` pick for them (`POST /apps/{app}/upgrade-unit`), else they
-/// stay where they are (`POST /apps/{app}/upgrade`). `None` when the instance runs no
+/// stay where they are (`POST /apps/{app}/upgrade`); either way the members it lacks join. `None` when the instance runs no
 /// package release.
 pub(crate) async fn update(
     node: &Node,
@@ -240,13 +240,13 @@ pub(crate) async fn update(
         service: running.at.service.clone(),
         compute: false,
     };
-    let moves = if whole_unit {
-        unit_members(node, &target, &app.owner, app.deployment.as_deref())
-            .await?
-            .members
-    } else {
-        BTreeMap::new()
-    };
+    // Either upgrade creates the members the target uses that the instance lacks.
+    let mut moves = unit_members(node, &target, &app.owner, app.deployment.as_deref())
+        .await?
+        .members;
+    if !whole_unit {
+        moves.retain(|name, _| !app.links.contains_key(name));
+    }
     let Some(after) = placed(node, app, Some((&target, &moves))).await? else {
         return Ok(None);
     };
