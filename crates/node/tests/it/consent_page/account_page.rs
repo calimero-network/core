@@ -829,3 +829,27 @@ async fn the_account_page_finishes_only_the_sign_in_it_began() {
     assert_eq!(code, 400, "{refused}");
     assert_eq!(refused["error"], "WRONG_CHALLENGE", "{refused}");
 }
+
+/// A passkey removed from the account no longer signs in on the account page: the finish is
+/// refused and the app is given no session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_removed_passkey_cannot_sign_in_on_the_account_page() {
+    let (c, alice, mut alice_pk, _app_origin, back) = served().await;
+    let mut extra = SoftAuthenticator::new("localhost", ORIGIN);
+    let cred = alice.add_passkey(&mut extra, &mut alice_pk).await.unwrap();
+    let _ok = alice
+        .auth()
+        .passkey_remove(&cred, Some(&mut alice_pk))
+        .await
+        .unwrap();
+
+    let keys = HandoffKeys::new();
+    let made = request(&c, &keys, &back, "signIn", json!({}))
+        .await
+        .unwrap();
+    let url = made["url"].as_str().unwrap().to_owned();
+    let mut removed = SoftAuthenticator::with_key(&extra, "localhost", &origin(&url));
+    let (code, refused) = sign_in_on_page(&Page::new(&url), &mut removed).await;
+    assert!(code >= 400, "{code} {refused}");
+    assert!(refused.get("redirect").is_none(), "{refused}");
+}
