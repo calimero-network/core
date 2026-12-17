@@ -47,7 +47,9 @@ use serde_json::{json, Value};
 use url::Url;
 
 use crate::api::{AppOrigin, PageBinding};
-use crate::consent_page::{self, answered, inline_page, is_request_id, page_post, serve_page};
+use crate::consent_page::{
+    self, answered, inline_page, is_request_id, new_request_id, page_post, serve_page,
+};
 use crate::error::ApiError;
 use crate::node::Node;
 use crate::types::now_secs;
@@ -191,7 +193,7 @@ impl AccountRequests {
             };
             let _displaced = open.remove(&oldest);
         }
-        let id = format!("{node_id}.{}", b64url(&random::<16>()));
+        let id = new_request_id(node_id);
         let _prev = open.insert(id.clone(), req);
         Ok(id)
     }

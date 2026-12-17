@@ -786,7 +786,7 @@ impl ConsentRequests {
                 "too many consent requests on this node; try again shortly",
             ));
         }
-        let id = format!("{node_id}.{}", b64url(&random::<16>()));
+        let id = new_request_id(node_id);
         let _prev = open.insert(id.clone(), req);
         Ok(id)
     }
@@ -860,6 +860,11 @@ impl ConsentRequests {
 
 fn unknown_request() -> ApiError {
     ApiError::not_found("unknown or expired consent request; ask the app to start again")
+}
+
+/// A fresh request id, shaped as [`is_request_id`] reads it.
+pub(crate) fn new_request_id(node_id: u64) -> String {
+    format!("{node_id}.{}", b64url(&random::<16>()))
 }
 
 /// Whether `id` is shaped like a request id this cluster issues
