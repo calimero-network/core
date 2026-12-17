@@ -596,7 +596,13 @@ Code: `api/apps.rs`: `create_instance`, `unit_members`; `api/upgrades.rs`: `app_
 #### Upgrading a unit
 
 - `POST /apps/{app}/upgrade-unit` starts a run whose consent (`org:<org> / __upgrade_unit / { app, package, version, targets, adds }`) names each member's release (`UpgradeRun::targets`, `RunTarget`) and each member it creates (`adds`).
-- A member the target release creates that the instance lacks (`UnitPlan::adds`) is created first, each linked in the entry that creates it (`CreateApp { join }`, gated by `unitJoin`); a failure leaves the instance on its release, and a retry creates only the members still missing.
+- A member the target release creates that the instance lacks (`UnitPlan::adds`) is created first, each linked in the entry that creates it (`CreateApp { join }`, gated by `unitJoin`), with organization access only (`grants: org`), whatever else the instance grants.
+- Before the passkey, `api::judge_adds` judges every app the adds create, each add and what its release creates in turn: `UNIT_TOO_DEEP`, `SystemState::create_refusal` on each would-be record, placement (`place_for`), and the owner's app quota for all of them at once.
+  The class (`egress::placed`) and the consent page's "Creates…" points count the same subtree.
+- An added member whose `init` fails (or never starts) is deleted with its link and its own members (`drop_joined`, only the app that call made); the instance stays on its release, and a retry creates only the members still missing.
+  A failure before a member's own `CreateApp` (a concurrent upgrade linked its name first, `JOIN_NAME_TAKEN`) leaves the members it made for it standing on their own, as a create's failure does.
+- Only the instance's own new release creates members: a member that moves to a release creating apps of its own gets none until it is upgraded as a unit itself.
+- A spare member (an upgrade made it and was then refused or abandoned) holds the instance's automatic updates (`moves_members`) until it is deleted alone or a release uses its name again.
 - Apply derives the apps from `links` (`upgrade_run_apps`); `run_may_move` and `UpgradeApp { run }` judge each by `UpgradeRun::target_of`.
 - A member upgraded alone outside its instance's range is `409 OUTSIDE_UNIT_RANGE` (`refuse_off_unit_range`).
 - `unit_plan` reads nothing of a target its account may not use: before any member, target or passkey it answers as `resolve_release` answers a missing release.

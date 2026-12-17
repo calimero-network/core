@@ -226,7 +226,11 @@ detail.
      range its instance takes it with (`409 OUTSIDE_UNIT_RANGE`). A new release
      that creates a member the instance does not have creates it in the same
      upgrade, linked before the instance moves, so the new code never runs
-     without it.
+     without it. Such a member gets organization access only, whoever else the
+     instance grants. Every app the upgrade would create, and what each creates
+     in turn, is checked before the passkey (the app quota, nesting depth,
+     placement); one whose `init` fails is deleted again and the instance stays
+     where it was, so the same upgrade can be retried.
 
    A package of several services (each app instance runs one of them, named by
    `meroctl instance create --service NAME`) gives each with `--service

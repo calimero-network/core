@@ -180,39 +180,42 @@ class UnitGainsMembers(DeepCase):
     verifies = ("the instance's release and `links`; the member's record (name, organization, owner); the member's "
                 "`unitOf` and the instance's `linked` through every node; a write the instance sends its member (xcall)")
 
+    def owner(self, w):
+        return person(w, "wren")
+
     def populate(self, w):
-        gil = person(w, "gil")
+        owner = self.owner(w)
         uses = {"kv": {"package": GROWS_KV, "range": "^1", "version": "1.0.0"}}
         for package, version, extra in ((GROWS_KV, "1.0.0", {}), (GROWS, "1.0.0", {}), (GROWS, "2.0.0", {"uses": uses})):
-            mpk = pack(gil, w, package, version, kv_component(w, f"{package}-{version}", self.since), extra)
+            mpk = pack(owner, w, package, version, kv_component(w, f"{package}-{version}", self.since), extra)
             published, at = w.registry.publish(mpk)
-            gil.raw("post", "packages/install", {"package": published, "version": at})
-        org = new_org(gil, "Growing Unit Org")
-        app = _create(gil, "grows", GROWS, "1.0.0", org)["appId"]
-        check(not gil.get(f"apps/{app}").get("links"), "the instance of a release that creates no apps has none")
+            owner.raw("post", "packages/install", {"package": published, "version": at})
+        org = new_org(owner, "Growing Unit Org")
+        app = _create(owner, "grows", GROWS, "1.0.0", org)["appId"]
+        check(not owner.get(f"apps/{app}").get("links"), "the instance of a release that creates no apps has none")
 
-        run = gil.raw("post", f"apps/{app}/upgrade-unit", {"version": "2.0.0"})
-        status = until("the unit's upgrade run finishes", lambda: _run_done(gil, org, run["runId"]), 90)
+        run = owner.raw("post", f"apps/{app}/upgrade-unit", {"version": "2.0.0"})
+        status = until("the unit's upgrade run finishes", lambda: _run_done(owner, org, run["runId"]), 90)
         eq(run_apps(status, "failed"), [], "the growing unit's upgrade run failed nothing")
-        kv = (gil.get(f"apps/{app}").get("links") or {}).get("kv")
+        kv = (owner.get(f"apps/{app}").get("links") or {}).get("kv")
         check(kv, "the upgrade linked no kv")
-        gil.call(app, "relay", {"app": kv, "key": "from-grows", "value": "hello"})
+        owner.call(app, "relay", {"app": kv, "key": "from-grows", "value": "hello"})
         until("the instance's write lands in its member",
-              lambda: eq(gil.result(kv, "get", {"key": "from-grows"}), "hello", "the relayed write"))
+              lambda: eq(owner.result(kv, "get", {"key": "from-grows"}), "hello", "the relayed write"))
         return {"org": org, "app": app, "kv": kv}
 
     def check(self, w, s):
-        gil = person(w, "gil")
+        owner = self.owner(w)
         app, kv = s["app"], s["kv"]
-        eq(_release(gil, app), (GROWS, "2.0.0"), "the instance's release")
-        eq(gil.get(f"apps/{app}").get("links"), {"kv": kv}, "the instance's links")
-        member = gil.get(f"apps/{kv}")
-        eq((member.get("name"), member.get("org"), member.get("owner"), _release(gil, kv)),
-           ("grows.kv", s["org"], gil.id, (GROWS_KV, "1.0.0")), "the member the upgrade created")
-        eq(gil.result(kv, "get", {"key": "from-grows"}), "hello", "the instance's write in its member")
+        eq(_release(owner, app), (GROWS, "2.0.0"), "the instance's release")
+        eq(owner.get(f"apps/{app}").get("links"), {"kv": kv}, "the instance's links")
+        member = owner.get(f"apps/{kv}")
+        eq((member.get("name"), member.get("org"), member.get("owner"), _release(owner, kv)),
+           ("grows.kv", s["org"], owner.id, (GROWS_KV, "1.0.0")), "the member the upgrade created")
+        eq(owner.result(kv, "get", {"key": "from-grows"}), "hello", "the instance's write in its member")
         for n in w.members():
-            eq(gil.result(kv, "unitOf", node=n), app, f"the member's unit through node {n}")
-            eq(gil.result(app, "linked", {"name": "kv"}, node=n), kv, f"the instance's `linked` through node {n}")
+            eq(owner.result(kv, "unitOf", node=n), app, f"the member's unit through node {n}")
+            eq(owner.result(app, "linked", {"name": "kv"}, node=n), kv, f"the instance's `linked` through node {n}")
 
     def exercise(self, w, s):
         self.check(w, s)
