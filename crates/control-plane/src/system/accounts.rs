@@ -52,7 +52,7 @@ pub struct Accounts {
     )]
     pub changes: TrackedMap<AccountId, crate::types::PendingChanges>,
     /// Each account's security alerts, oldest first, the last [`crate::types::ALERTS_KEPT`]
-    /// (`SecurityAlerts`,
+    /// (`ChangeWaits`,
     /// [Security alerts](https://calimero-network.github.io/core/protocol/identities/#security-alerts)).
     /// Written at apply from entries that carry their time; left out when empty, as
     /// `activity`.
@@ -657,7 +657,7 @@ fn add_passkey(
 
 /// Remove a passkey (never the last) with every session it opened: a removed device keeps no
 /// session. Where `ChangeWaits` is active it waits instead, unless an older passkey removes one
-/// added within the wait (`PasskeyRank`)
+/// added within the wait
 /// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
 fn remove_passkey(
     state: &mut SystemState,
@@ -671,9 +671,7 @@ fn remove_passkey(
         return drop_passkey(state, account, credential_id, now, by);
     }
     let approver = by.clone().unwrap_or_default();
-    let at_once = state.cluster_brings(Feature::PasskeyRank)
-        && state.outranks_new(account, &approver, credential_id, now);
-    if at_once {
+    if state.outranks_new(account, &approver, credential_id, now) {
         return drop_passkey(state, account, credential_id, now, by);
     }
     let pending = state
@@ -781,8 +779,8 @@ fn drop_passkey(
     Ok(Value::Null)
 }
 
-/// Cancel a change under way, with a passkey of the account other than one it removes; where
-/// `PasskeyRank` is active, one added neither within the wait nor after the change started
+/// Cancel a change under way, with a passkey of the account other than one it removes, added
+/// neither within the wait nor after the change started
 /// ([Older passkeys outrank newer ones](https://calimero-network.github.io/core/protocol/identities/#older-passkeys-outrank-newer-ones)).
 fn cancel_account_change(
     state: &mut SystemState,
@@ -813,9 +811,7 @@ fn cancel_account_change(
         }
         AccountChange::RecoveryCode => pending.code.as_ref().ok_or(NO_CHANGE_PENDING)?.started_at,
     };
-    if state.cluster_brings(Feature::PasskeyRank)
-        && state.too_new_to_cancel(account, &by, started_at, at)
-    {
+    if state.too_new_to_cancel(account, &by, started_at, at) {
         return Err(PASSKEY_TOO_NEW);
     }
     state.forget_change(account, change);
@@ -1075,7 +1071,7 @@ impl SystemState {
     }
 
     /// Records a security alert for `account` at `at`, approved by passkey `by` (none for a
-    /// recovery code's or a finish's), where `SecurityAlerts` is active; none at time 0 (an
+    /// recovery code's or a finish's), where `ChangeWaits` is active; none at time 0 (an
     /// earlier release's entry) or for an account the state does not hold.
     pub(super) fn record_alert(
         &mut self,
@@ -1084,7 +1080,7 @@ impl SystemState {
         by: Option<String>,
         what: SecurityEvent,
     ) {
-        if !self.cluster_brings(Feature::SecurityAlerts)
+        if !self.cluster_brings(Feature::ChangeWaits)
             || !self.accounts.records.contains_key(account)
         {
             return;

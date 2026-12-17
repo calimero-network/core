@@ -640,8 +640,7 @@ pub(super) fn finish_code_change(
 }
 
 /// Cancel the recovery under way for `account` that would add `credential_id`: a passkey the
-/// account holds; where `PasskeyRank` is active, not one added within the change wait, and
-/// where `RecoveryBeatsNewerCancel` is, not one added after the recovery started
+/// account holds, not one added within the change wait or after the recovery started
 /// ([Older passkeys outrank newer ones](https://calimero-network.github.io/core/protocol/identities/#older-passkeys-outrank-newer-ones)).
 fn cancel_account_recovery(
     state: &mut SystemState,
@@ -660,11 +659,9 @@ fn cancel_account_recovery(
         return Err(NO_ACCOUNT_RECOVERY_PENDING.into());
     };
     let by = super::accounts::approving_passkey(consent).unwrap_or_default();
-    if state.cluster_brings(Feature::PasskeyRank) && state.newly_added(account, &by, at) {
-        return Err(PASSKEY_TOO_NEW);
-    }
-    if state.cluster_brings(Feature::RecoveryBeatsNewerCancel)
-        && state.passkey_added_at(account, &by) > pending.started_at
+    if state.cluster_brings(Feature::ChangeWaits)
+        && (state.newly_added(account, &by, at)
+            || state.passkey_added_at(account, &by) > pending.started_at)
     {
         return Err(PASSKEY_TOO_NEW);
     }

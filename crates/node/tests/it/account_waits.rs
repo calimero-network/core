@@ -36,7 +36,7 @@ async fn waiting_cluster() -> Cluster {
         .nodes
         .iter()
         .flatten()
-        .all(|n| n.node.sys(|s| s.cluster_brings(Feature::SecurityAlerts)))
+        .all(|n| n.node.sys(|s| s.cluster_brings(Feature::ChangeWaits)))
     {
         assert!(
             std::time::Instant::now() < deadline,

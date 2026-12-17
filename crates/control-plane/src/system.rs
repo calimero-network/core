@@ -7543,7 +7543,7 @@ pub enum SystemCmd {
         account: AccountId,
         credential_id: String,
         consent: Value,
-        /// When it was asked (Unix seconds): the time `PasskeyRank` judges the
+        /// When it was asked (Unix seconds): the time `ChangeWaits` judges the
         /// cancelling passkey's age at. Outside what the passkey signs; an older
         /// release ignores it, and 0 (an earlier release's entry) is unknown.
         #[serde(default, skip_serializing_if = "is_zero")]

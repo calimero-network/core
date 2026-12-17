@@ -602,7 +602,7 @@ the order they were added). A passkey is newly added for
 `ACCOUNT_CHANGE_DELAY_SECS` after that, unless it is the passkey the account
 was created with, which no one added to it: a sign-up stamps it with the
 account's creation time, and a passkey added at or before that is never new. From cluster version 1.0.2
-(`passkeyRank`, `recoveryBeatsNewerCancel`):
+(`changeWaits`):
 
 - A newly added passkey removes an older one, replaces the code and cancels a
   recovery only with the wait: its removals wait, and its cancels are `403
@@ -615,7 +615,7 @@ account's creation time, and a passkey added at or before that is never new. Fro
 
 ## Security alerts
 
-From cluster version 1.0.2 (`securityAlerts`), each account keeps a feed of
+From cluster version 1.0.2 (`changeWaits`), each account keeps a feed of
 changes to its security (`Accounts::alerts`, the last `ALERTS_KEPT`, 100),
 written where the entries apply with the time each carries and the passkey that
 approved it: `passkeyAdded`, `passkeyRemovalPending`, `passkeyRemovalCancelled`,
@@ -706,7 +706,7 @@ Code: `system/accounts.rs` (`remove_passkey`, `cancel_account_change`, `finish_a
 
 - `Accounts::changes` (`types::PendingChanges`) holds the changes under way; it is left out when empty, so earlier state reads and writes as it did.
 - The approving passkey is the credential of the consent `authorize` verified (`accounts::approving_passkey`); the times are the entries' `now` or `at`, taken from `recovery_now` as a recovery's are.
-- `SystemState::newly_added` and `passkey_added_at` judge the rank; `record_alert` writes `Accounts::alerts` only where `securityAlerts` is active.
+- `SystemState::newly_added` and `passkey_added_at` judge the rank; `record_alert` writes `Accounts::alerts` only where `changeWaits` is active.
 
 ### Members' security
 

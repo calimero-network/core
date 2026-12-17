@@ -1,7 +1,6 @@
 //! Changes that wait, the rank between an account's passkeys and its security alerts
 //! ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)):
-//! the accounts and recovery areas where `ChangeWaits`, `PasskeyRank`,
-//! `RecoveryBeatsNewerCancel` and `SecurityAlerts` are active, and as before below them.
+//! the accounts and recovery areas where `ChangeWaits` is active, and as before below it.
 
 use super::*;
 use crate::system::accounts::{CANCELS_OWN_REMOVAL, LAST_PASSKEY};
