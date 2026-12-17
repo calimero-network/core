@@ -32,7 +32,7 @@ use crate::system::{
     compare_versions, BundleSource, MethodCaps, PackageRef, PackageVersion, SystemCmd, SystemState,
     Visibility, OPERATOR,
 };
-use crate::types::{now_secs, Components};
+use crate::types::Components;
 
 pub(crate) mod recipes;
 
@@ -344,7 +344,7 @@ impl Node {
     /// ([`crate::system::SystemState::install_stalled`]); `InstallPackage`
     /// asks again at apply.
     fn refuse_stalled_install(&self, actor: &str, key: (&str, &str)) -> Result<(), ApiError> {
-        match self.sys(|s| s.install_stalled(actor, key, now_secs())) {
+        match self.sys(|s| s.install_stalled(actor, key, crate::api::command_time(self))) {
             Some(stall) => Err(crate::node::stalled(&stall)),
             None => Ok(()),
         }
@@ -362,7 +362,7 @@ impl Node {
         let judged = crate::system::SystemState::judged_orgs(
             self.deployment_standings(&[actor], None, &[]).await,
         );
-        if self.sys(|s| s.may_deploy_with(actor, now_secs(), &judged)) {
+        if self.sys(|s| s.may_deploy_with(actor, crate::api::command_time(self), &judged)) {
             return Ok(());
         }
         Err(crate::node::not_a_deployer())

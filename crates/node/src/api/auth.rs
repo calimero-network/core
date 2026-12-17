@@ -158,7 +158,7 @@ async fn begin_rp_id(node: &Node, origin: Option<&str>) -> Result<String, ApiErr
 async fn refuse_sign_up(node: &Node, invite: Option<&str>) -> Result<(), ApiError> {
     node.api_limits.sign_ups().check(Instant::now())?;
     let key = invite.map(crate::proof::invite_key);
-    let now = now_secs();
+    let now = command_time(node);
     let judge = |s: &SystemState| s.admits_key(key.as_deref().map(|k| (k, now))).map(|_| ());
     // An organization invite on its tenant group is judged
     // there, where its uses and expiry are: root knows only that it exists.
@@ -360,7 +360,7 @@ async fn register_finish(
     let account = Account {
         account_id: typed_id::<32>(),
         name,
-        created_at: now_secs(),
+        created_at: command_time(&node),
         passkeys: vec![cred.clone()],
         passkey_labels: std::collections::BTreeMap::new(),
         aliases: std::collections::BTreeMap::new(),

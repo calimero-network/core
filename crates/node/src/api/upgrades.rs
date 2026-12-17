@@ -300,7 +300,13 @@ pub(crate) async fn upgrade_app(
     }
     let may = || {
         node.sys(|s| {
-            s.upgrades_outside_offers(&app, &account, release.as_ref(), &bundle, now_secs())
+            s.upgrades_outside_offers(
+                &app,
+                &account,
+                release.as_ref(),
+                &bundle,
+                command_time(node),
+            )
         })
     };
     if !may() {
@@ -313,7 +319,7 @@ pub(crate) async fn upgrade_app(
         return Err(crate::node::rejected("unknown bundle"));
     }
     refuse_off_unit_range(node, &app, release.as_ref()).await?;
-    let now = now_secs();
+    let now = command_time(node);
     if !node.sys(|s| {
         let to = s.governing(release.as_ref(), &bundle, now);
         s.upgrade_keeps_authority(s.governing_release(&app), to)
@@ -367,7 +373,10 @@ pub(crate) async fn upgrade_app(
         // The upgrade key's own signature over this exact upgrade, judged
         // here as `authorize` judges it where it applies.
         Some((key, k)) => {
-            let refused = node.sys(|s| s.key_may_upgrade(k, &app_id, &bundle, now_secs()).err());
+            let refused = node.sys(|s| {
+                s.key_may_upgrade(k, &app_id, &bundle, command_time(node))
+                    .err()
+            });
             if let Some(e) = refused {
                 return Err(ApiError::forbidden(e));
             }
@@ -1801,7 +1810,7 @@ pub(crate) async fn unit_gate(node: &Node, plan: &UnitPlan, account: &str) -> Re
     })
     .map_err(crate::node::rejected)?;
     let class = class_of(node, &plan.app.app_id, Some(&plan.target), true).await;
-    let now = now_secs();
+    let now = command_time(node);
     node.sys(|s| {
         s.update_gate(
             &plan.app,
@@ -2008,7 +2017,7 @@ pub(crate) async fn update_view(
     // The policy in force, the live first approvals of this app's updates, and how many
     // approvals the available one needs: two for a red (or unclassified) one where the
     // policy asks for a second approver.
-    let now = now_secs();
+    let now = command_time(node);
     let (policy, source) = node.sys(|s| s.upgrade_policy_of(&app));
     let pending = node.sys(|s| pending_approvals(s, &app, now));
     if let Some(a) = available.as_mut() {

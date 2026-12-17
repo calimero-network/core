@@ -1514,7 +1514,7 @@ async fn invite_list(
     p.beyond_instance(&node)?;
     let account = p.account()?;
     crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
-    let now = now_secs();
+    let now = command_time(&node);
     let org_rec = node.org_of(&org);
     // A package-bound session reads an organization of its package only, and
     // there only the invites naming its package's teams alone.

@@ -1025,7 +1025,7 @@ async fn deployment_list(
     p.unbound()?;
     let account = p.account()?;
     let _caught_up = node.sys_fresh_from(p.sys_index).await;
-    let now = now_secs();
+    let now = command_time(&node);
     // Every owner a deployment names, every owner one is offered to, and who offered it:
     // an organization's standing is read for the accounts named only, and an offer is
     // listed once its offerer is judged a manager of the owner (`hands_over_with`).
