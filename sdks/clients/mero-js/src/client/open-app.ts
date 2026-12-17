@@ -296,6 +296,7 @@ async function run(host: OpenAppHost, win: OpenAppWindow | undefined, options: O
         mode: options.mode ?? 'signIn',
         ...(options.name ? { name: options.name } : {}),
         ...(options.invite ? { invite: options.invite } : {}),
+        ...(deployment ? { deployment } : {}),
       };
       const target = popup;
       try {

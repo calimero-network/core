@@ -90,9 +90,8 @@ export class AdmissionRequired extends CalimeroError {
  * A passkey held to another site ([Registered origins](https://calimero-network.github.io/core/protocol/identities/#registered-origins)):
  * a passkey made on an app's own page answers that site alone, so the cluster
  * refuses it elsewhere, the consent page included. The node answers it `401
- * UNAUTHENTICATED` "this passkey was registered for another site" at a
- * sign-in and `403 ASSERTION_REFUSED` at a confirmation; `status` and `code`
- * keep which. Never retried: sign in on the node's account page instead
+ * UNAUTHENTICATED` at a sign-in and `403 ASSERTION_REFUSED` at a confirmation,
+ * both with `details.reason` `SITE_PASSKEY`; `status` and `code` keep which. Never retried: sign in on the node's account page instead
  * (`client.openApp`, `client.openAccountPage`), whose passkey is the account's.
  */
 export class PasskeySiteRefused extends CalimeroError {
@@ -520,8 +519,8 @@ function retryAfterOf(details: Record<string, unknown>, header?: string | null):
   return undefined;
 }
 
-/** What the node says when a passkey is held to another site (core `api.rs`, `check_assertion_for`). */
-const ANOTHER_SITE = /registered for another site/;
+/** The `details.reason` the node gives a passkey held to another site (core `api.rs`). */
+const SITE_PASSKEY = 'SITE_PASSKEY';
 
 /**
  * The error for a refusal the node answered with `status` and `body` (its JSON
@@ -537,12 +536,12 @@ export function errorFrom(status: number, body: unknown, retryAfterHeader?: stri
   switch (`${status} ${code}`) {
     case '401 UNAUTHENTICATED':
       // A passkey held to another site: no refresh answers it.
-      if (ANOTHER_SITE.test(message)) return new PasskeySiteRefused(status, code, message, details);
+      if (details.reason === SITE_PASSKEY) return new PasskeySiteRefused(status, code, message, details);
       return new LoginRequired(message, details);
     case '403 ADMISSION_REQUIRED':
       return new AdmissionRequired(message, details);
     case '403 ASSERTION_REFUSED':
-      if (ANOTHER_SITE.test(message)) return new PasskeySiteRefused(status, code, message, details);
+      if (details.reason === SITE_PASSKEY) return new PasskeySiteRefused(status, code, message, details);
       return new CalimeroError(status, code, message, details);
     case '401 PASSKEY_UNKNOWN_HERE':
       return new PasskeyUnknownHere(message, details);

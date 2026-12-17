@@ -157,6 +157,7 @@ describe('openApp', () => {
       package: 'com.example.notes',
       returnTo: PAGE,
       mode: 'signIn',
+      deployment: 'dep1',
     });
     expect(h.installs).toHaveLength(0);
   });
@@ -247,6 +248,7 @@ describe('openApp', () => {
       mode: 'signUp',
       name: 'Ada',
       invite: 'tok',
+      deployment: 'dep1',
     });
   });
 
@@ -296,10 +298,11 @@ describe('workspace paths', () => {
 });
 
 describe('typed refusals', () => {
-  it('types a passkey held to another site', () => {
-    const site = errorFrom(401, { error: 'UNAUTHENTICATED', message: 'this passkey was registered for another site' });
-    expect(site).toBeInstanceOf(PasskeySiteRefused);
-    expect(errorFrom(403, { error: 'ASSERTION_REFUSED', message: 'this passkey was registered for another site' })).toBeInstanceOf(
+  it('types a passkey held to another site by its reason, not its wording', () => {
+    const details = { reason: 'SITE_PASSKEY' };
+    expect(errorFrom(401, { error: 'UNAUTHENTICATED', message: 'any words', details })).toBeInstanceOf(PasskeySiteRefused);
+    expect(errorFrom(403, { error: 'ASSERTION_REFUSED', message: 'any words', details })).toBeInstanceOf(PasskeySiteRefused);
+    expect(errorFrom(401, { error: 'UNAUTHENTICATED', message: 'registered for another site' })).not.toBeInstanceOf(
       PasskeySiteRefused,
     );
   });

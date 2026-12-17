@@ -1900,6 +1900,7 @@ async fn check_assertion_for(
                 .with_details(json!({ "reason": SITE_PASSKEY_REASON }))
         } else {
             ApiError::unauthenticated("this passkey was registered for another site")
+                .with_details(json!({ "reason": SITE_PASSKEY_REASON }))
         });
     }
     let rp = rp_with(base, app.as_ref());
@@ -2382,7 +2383,7 @@ async fn step_up(
         // The session was good: the approval was not. A `401` would be taken
         // for an expired session and the spent challenge sent again.
         if e.code == "UNAUTHENTICATED" {
-            ApiError::new(403, "ASSERTION_REFUSED", &e.message)
+            ApiError::new(403, "ASSERTION_REFUSED", &e.message).with_details(*e.details)
         } else {
             e
         }
