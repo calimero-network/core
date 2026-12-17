@@ -244,7 +244,6 @@ async fn exporter(
     let Some(account) = p.caller.account().map(str::to_owned) else {
         return Err(ApiError::unauthenticated("sign in to export"));
     };
-    crate::types::require_files_app(&app)?;
     require_caught_up(node.org_fresh(&app.org).await)?;
     if p.bound_app().is_some() || !may_handle_files(node, &app, Some(&account)) {
         return Err(ApiError::not_found("no such app"));

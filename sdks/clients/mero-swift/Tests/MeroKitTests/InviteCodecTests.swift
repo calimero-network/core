@@ -62,19 +62,14 @@ final class InviteCodecTests: XCTestCase {
 
     // MARK: Backward and defensive behaviour
 
-    func testDecodesTheLegacyBase64URLForm() {
+    func testRefusesTheOldUncompressedForms() {
         let json = #"{"invitation":{"group_id":"abc"}}"#
         var b64 = Data(json.utf8).base64EncodedString()
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_")
         while b64.hasSuffix("=") { b64.removeLast() }
-        XCTAssertEqual(InviteCodec.decode(token: b64), json)
-    }
-
-    func testDecodesUncompressedBase58() {
-        let json = #"{"invitation":{"group_id":"abc"}}"#
-        let token = InviteCodec.base58Encode(Data(json.utf8))
-        XCTAssertEqual(InviteCodec.decode(token: token), json)
+        XCTAssertNil(InviteCodec.decode(token: b64))
+        XCTAssertNil(InviteCodec.decode(token: InviteCodec.base58Encode(Data(json.utf8))))
     }
 
     func testDecodesRawJSON() {
@@ -83,8 +78,7 @@ final class InviteCodecTests: XCTestCase {
     }
 
     func testRejectsAShortAmbiguousStringRatherThanReturningMojibake() {
-        // "YQ" is valid base58 AND valid base64url; neither reading is JSON.
-        // Guessing would hand the caller two arbitrary bytes.
+        // "YQ" is valid base58 but does not inflate to JSON.
         XCTAssertNil(InviteCodec.decode(token: "YQ"))
         XCTAssertNil(InviteCodec.decode(token: "YWI"))
         XCTAssertNil(InviteCodec.decode(token: "not an invitation"))

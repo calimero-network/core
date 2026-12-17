@@ -9,8 +9,8 @@ import SeqDiagram from '../../../components/SeqDiagram.astro';
 
 An app instance runs one **bundle**: a `calimero:app` WebAssembly component
 named by `hex(SHA-256(wasm))`. A core module (an SDK 0.12 app, which ran on
-wasmer) is refused at upload, create and install (`400 UNSUPPORTED_BUNDLE`),
-and an instance the node left behind answers `410 UNSUPPORTED_ENGINE`. In production a bundle always comes out of a **package
+wasmer) is refused at upload, create and install (`400 UNSUPPORTED_BUNDLE`).
+In production a bundle always comes out of a **package
 release**: a signed `.mpk` (`calimero-bundle`) holding a `calimero:app`
 component built with `meroctl app build`, its manifest signed by its publisher
 with `meroctl app pack` (or `meroctl app sign`). See

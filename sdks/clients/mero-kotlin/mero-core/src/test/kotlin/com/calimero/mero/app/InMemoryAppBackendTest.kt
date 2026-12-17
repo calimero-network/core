@@ -6,7 +6,6 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
@@ -34,7 +33,6 @@ class InMemoryAppBackendTest {
             assertEquals(listOf(founded.orgId), organizations.map { it.id })
             assertEquals("Team", organizations.first().name)
             assertEquals(64, founded.orgId.length)
-            assertTrue(founded.haEnabled)
             assertEquals(listOf(Team(group, "general", listOf(instance), isPublic = true)), backend.listTeams(founded.orgId))
             assertEquals(listOf(instance), backend.listInstances(group))
             assertTrue("the creator is a member of what it creates", backend.isMember(instance))
@@ -55,23 +53,15 @@ class InMemoryAppBackendTest {
         }
 
     @Test
-    fun `joining gives a relayless account its relay`() =
+    fun `joining an organization reports the node and lists it`() =
         runBlocking {
             val backend = InMemoryAppBackend()
-            backend.hasRelay = false
             val organization = "7d".repeat(32)
-            try {
-                backend.contract.query("c", "get", JsonObject(emptyMap()))
-                fail("a relayless contract refuses")
-            } catch (_: SignedOutException) {
-            }
 
             val invitation = InMemoryAppBackend.invitation(organization)
             val joined = backend.joinOrganization(organization, invitation)
 
-            assertTrue(joined.published)
-            assertEquals("https://relay.test", joined.relayUrl)
-            assertTrue(backend.hasRelay)
+            assertEquals("https://node.test", joined.nodeUrl)
             assertEquals(listOf(organization), backend.listOrganizations().map { it.id })
             assertEquals(organization, invitation.orgId)
             assertEquals(invitation, OrgInvitation.decode(invitation.encoded()))

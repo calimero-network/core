@@ -21,7 +21,7 @@ export interface paths {
         put?: never;
         /**
          * Create an app instance
-         * @description From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed; `compute` says whether the app has a compute component.
+         * @description From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed; `compute` says whether the app has a compute component.
          *
          *     **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
          */
@@ -1419,7 +1419,7 @@ export interface paths {
         };
         /**
          * The caller's account
-         * @description The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none; `personal` is always false, kept for older clients), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state. The listing is read from root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
+         * @description The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state. The listing is read from root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -5546,12 +5546,11 @@ export interface components {
             cluster: string;
             passkeyTag: string;
         };
-        /** @description One organization of an [`AccountView`]: the caller's role; `personal` is always false (a 1.0 cluster has no personal organization), kept for older clients. */
+        /** @description One organization of an [`AccountView`]: the caller's role. */
         AccountOrg: {
             orgId: string;
             name: string;
             role: components["schemas"]["OrgRole"];
-            personal: boolean;
         };
         /** @description One passkey of an [`AccountView`]: its label, and when it was added and last signed in (`null`: before the node kept it). */
         AccountPasskey: {
@@ -6925,7 +6924,7 @@ export interface components {
             }[];
             next: string | null;
         };
-        /** @description An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to see: a member who does not manage its grants is answered neither (`grants` holds the others and their own). `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`. */
+        /** @description An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to see: a member who does not manage its grants is answered neither (`grants` holds the others and their own). `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`. */
         App: {
             appId: string;
             name: string;
@@ -6935,9 +6934,6 @@ export interface components {
             owner: string;
             org: string | null;
             grants: components["schemas"]["Grant"][];
-            confirmMethods: string[];
-            /** @enum {string} */
-            executor?: "component" | "wasmer";
             replicas: number[];
             /** Format: int64 */
             createdAt: number;
@@ -7063,7 +7059,7 @@ export interface components {
                 name: string;
             }[];
         };
-        /** @description An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key; `pipelines`, only on a key made on 1.0.0-rc.45 or earlier, holds it to its `methods` (none when `null`). */
+        /** @description An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key. */
         ApiKey: {
             keyId: string;
             account: string;
@@ -7080,7 +7076,6 @@ export interface components {
                 signer: string;
                 proofKey: string;
             };
-            pipelines?: string[];
         };
         /** @description An organization as `GET /orgs/{org}` answers it. `members` maps each account to its role, `capabilities` and `defaultCapabilities` are capability bits, `outboundApprovals` is keyed by package signer, `upgradeRuns` by run id; `recovery` is absent when the organization set no recovery key, `allApps` when no member gets every app added later. `allowGuests`: whether its instances take guests (its owner or an admin sets it, `POST /orgs/{org}/settings`). `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster (`POST /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its apps' own and the first approvals of red updates waiting for a second (absent when none). */
         Org: {
@@ -7122,7 +7117,6 @@ export interface components {
                 } | null;
             };
             allApps?: string[];
-            personal?: boolean;
             allowGuests?: boolean;
             allowPublicLinks?: boolean;
             egressOff?: boolean;
@@ -7278,7 +7272,6 @@ export interface components {
             /** @enum {string} */
             kind: "org";
             org: string;
-            personal?: boolean;
         } | {
             /** @enum {string} */
             kind: "account";
@@ -7580,7 +7573,7 @@ export interface operations {
                     "application/json": components["schemas"]["AppCreated"];
                 };
             };
-            /** @description `ACCESS_REMOVED`; `AMBIGUOUS_COMPUTE`; `BAD_REQUEST`: the request is malformed; `NOT_OFFERED`; `NO_SUCH_SERVICE`; `ORG_INSTANCE`; `ORG_REQUIRED`; `STANDALONE_INSTANCE`; `VERSION_REQUIRED`. `details` of `VERSION_REQUIRED`: a `VersionRequired`. */
+            /** @description `AMBIGUOUS_COMPUTE`; `BAD_REQUEST`: the request is malformed; `NOT_OFFERED`; `NO_SUCH_SERVICE`; `ORG_INSTANCE`; `ORG_REQUIRED`; `STANDALONE_INSTANCE`; `VERSION_REQUIRED`. `details` of `VERSION_REQUIRED`: a `VersionRequired`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10322,15 +10315,6 @@ export interface operations {
             };
             /** @description `NOT_FOUND`: no such object, or one the caller may not see */
             404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `UNSUPPORTED_ENGINE` */
-            410: {
                 headers: {
                     [name: string]: unknown;
                 };

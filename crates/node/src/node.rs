@@ -20,7 +20,7 @@ use crate::attest::{HttpAttestor, Mode, Policy};
 use crate::error::ApiError;
 use crate::membership::{grow_voters, PROMOTE_MAX_LAG, SYSTEM_VOTERS};
 use crate::system::{output, Rejection, SystemCmd, SystemMachine, SystemState};
-use crate::types::{AppRecord, Caller, Executor as Kind, NodeRecord, NodeRole};
+use crate::types::{AppRecord, Caller, NodeRecord, NodeRole};
 use crate::usage::{Meter, Usage};
 
 mod auto_updates;
@@ -52,9 +52,6 @@ pub use segments::{SegmentPin, SEGMENT_GRACE, SWEEP_EVERY};
 /// system group has caught up and names every app's bundle.
 pub const COMPONENT_CACHE_SWEEP_EVERY: std::time::Duration =
     std::time::Duration::from_secs(60 * 60);
-
-/// Where earlier releases kept full-text search indexes, derived data a node now deletes.
-const OLD_SEARCH_DIR: &str = "search";
 
 #[cfg(feature = "testing")]
 pub use component::ComputeLimits;
@@ -569,15 +566,6 @@ impl CallRequest {
             host: true,
             ..Self::new(app_id, method.to_owned(), args, caller)
         }
-    }
-}
-
-/// Deletes the full-text search indexes an earlier release left under `data_dir`.
-fn remove_old_search_indexes(data_dir: &std::path::Path) {
-    match std::fs::remove_dir_all(data_dir.join(OLD_SEARCH_DIR)) {
-        Ok(()) => info!("removed the full-text search indexes of an earlier release"),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => warn!(error_kind = ?e.kind(), "old full-text search indexes not removed"),
     }
 }
 
@@ -1342,7 +1330,6 @@ impl Node {
         check_sys_read_lease(config.sys_read_lease, &config.raft)?;
         std::fs::create_dir_all(&config.data_dir)?;
         crate::api::clear_leftovers(&config.data_dir);
-        remove_old_search_indexes(&config.data_dir);
         let receipt_key =
             crate::signing_key::load_or_create(&config.data_dir, &config.storage_key)?;
         let peer_transport = Arc::new(PeerTransport {
@@ -4193,17 +4180,13 @@ impl Node {
             if restoring.contains(&app.app_id) {
                 self.resume_restore(&app, &g);
             }
-            // An SDK 0.12 app runs nothing here, its init included. A component app
-            // may be given a bundle by an upgrade before its init applied (its init
+            // An app may be given a bundle by an upgrade before its init applied (its init
             // timed out), and still needs its init then, on that bundle.
             // A group being restored is seeded from its backup, never initialized.
-            let needs_init = app.executor == Kind::Component
-                && app.restore.is_none()
+            let needs_init = app.restore.is_none()
                 && g.read_local(|m, _| {
                     !m.state.initialized
-                        && (m.state.bundle.is_none()
-                            || (m.state.executor() == Some(Kind::Component)
-                                && m.state.init_error.is_none()))
+                        && (m.state.bundle.is_none() || m.state.init_error.is_none())
                 });
             // Its write is bounded (`init_component`), so an app group that cannot commit (a
             // leader that lost its quorum keeps leading) holds this pass no longer than
@@ -6399,9 +6382,9 @@ impl Node {
             return self.upgrade_local(g, req).await;
         }
         // What reaches here is one of the node's own commands: a component's calls
-        // are `call_component`'s, and an SDK 0.12 app runs nothing.
-        let executor = g.read_local(|m, _| m.state.executor());
-        if executor == Some(Kind::Component)
+        // are `call_component`'s.
+        let started = g.read_local(|m, _| m.state.started());
+        if started
             && req.host
             && matches!(
                 req.method.as_str(),
@@ -6410,27 +6393,20 @@ impl Node {
         {
             return self.component_blob_cmd(g, req).await;
         }
-        if executor == Some(Kind::Component)
-            && req.host
-            && matches!(req.method.as_str(), "__secret_set" | "__secret_clear")
-        {
+        if started && req.host && matches!(req.method.as_str(), "__secret_set" | "__secret_clear") {
             return self.component_secret_cmd(g, req).await;
         }
-        if executor == Some(Kind::Component)
+        if started
             && req.host
             && matches!(req.method.as_str(), "__job_cancel" | "__jobs_transferred")
         {
             return self.component_job_cancel_cmd(g, req).await;
         }
-        let why = match executor {
-            Some(Kind::Component) => COMPONENT_REFUSES,
-            _ => crate::app::WASMER_GONE,
-        };
         Ok(Applied {
             index: g.applied(),
             status: Status::AppError,
             result: Value::Null,
-            error: Value::String(why.into()),
+            error: Value::String(COMPONENT_REFUSES.into()),
             events: Vec::new(),
             conflict: false,
         })
@@ -6458,31 +6434,20 @@ impl Node {
             .get("migrate")
             .and_then(Value::as_str)
             .map(str::to_owned);
-        // Judged from the executor the app's state names, or, before its `init`
-        // applied (none named yet), the one the replicated app record names
-        // (decided once, at creation); and from the target's WASM.
-        let recorded = self
-            .sys(|s| s.apps.records.get(&req.app_id).map(|a| a.executor))
-            .unwrap_or(Kind::Wasmer);
-        let from = g.read_local(|m, _| m.state.executor()).unwrap_or(recorded);
-        let to = self
-            .executor_of(&bundle)
+        // Judged from the target's WASM: only a component runs.
+        let is_component = self
+            .bundle_is_component(&bundle)
             .await
             .map_err(|e| WriteError::Unavailable(e.message))?;
-        let refused = match (from, to) {
-            (Kind::Component, Kind::Component) => None,
-            (Kind::Wasmer, _) => Some(crate::app::WASMER_GONE.to_owned()),
-            (_, Kind::Wasmer) => Some(format!(
-                "upgrade refused: {bundle}: {}",
-                crate::error::UNSUPPORTED_BUNDLE
-            )),
-        };
-        if let Some(why) = refused {
+        if !is_component {
             return Ok(Applied {
                 index: g.applied(),
                 status: Status::AppError,
                 result: Value::Null,
-                error: Value::String(why),
+                error: Value::String(format!(
+                    "upgrade refused: {bundle}: {}",
+                    crate::error::UNSUPPORTED_BUNDLE
+                )),
                 events: Vec::new(),
                 conflict: false,
             });
@@ -6534,9 +6499,6 @@ impl Node {
             &keyed
         };
         let app = self.app(&req.app_id).await?;
-        if app.executor == Kind::Wasmer {
-            return Err(ApiError::unsupported_engine());
-        }
         // A component's calls are `call_component`'s (the API routes them there);
         // only the node's own commands reach here.
         if !req.host {
@@ -6607,9 +6569,6 @@ impl Node {
     /// further. The node's own commands (`req.host`) are the node's.
     pub async fn call_here_any(&self, req: &CallRequest) -> Result<Value, ApiError> {
         let app = self.app(&req.app_id).await?;
-        if app.executor == Kind::Wasmer {
-            return Err(ApiError::unsupported_engine());
-        }
         if !req.host {
             crate::types::require_app_component(&app)?;
             let (a, opened) = self.call_here_component(&app, req).await?;
@@ -6760,10 +6719,7 @@ impl Node {
         g: &Group<AppMachine>,
         req: &ViewRequest,
     ) -> Result<ViewAnswer, ApiError> {
-        if g.read_local(|m, _| m.state.executor()) == Some(Kind::Component) {
-            return self.view_local_component(g, req).await;
-        }
-        Err(ApiError::unsupported_engine())
+        self.view_local_component(g, req).await
     }
 
     /// Run a read-only method. Its writes, if any, are discarded. A view that answers a stream
@@ -6794,9 +6750,6 @@ impl Node {
         }
         let app = self.app(&req.app_id).await?;
         self.refuse_while_restoring(&app).await?;
-        if app.executor == Kind::Wasmer {
-            return Err(ApiError::unsupported_engine());
-        }
         if !matches!(
             req.method.as_str(),
             component::RUN_VIEW | component::JOB_RECEIPT_VIEW
@@ -7427,24 +7380,6 @@ mod retry_within_tests {
             })
             .await;
         assert!(failed.is_err() && (2..=4).contains(&calls), "{calls} calls");
-    }
-}
-
-#[cfg(test)]
-mod old_search_indexes_tests {
-    use super::{remove_old_search_indexes, OLD_SEARCH_DIR};
-
-    #[test]
-    fn the_old_search_directory_is_deleted_and_the_rest_of_the_data_dir_kept() {
-        let dir = tempfile::tempdir().unwrap();
-        let old = dir.path().join(OLD_SEARCH_DIR);
-        std::fs::create_dir_all(old.join("app")).unwrap();
-        std::fs::write(old.join("app/meta.json"), b"{}").unwrap();
-        std::fs::write(dir.path().join("kept"), b"").unwrap();
-        remove_old_search_indexes(dir.path());
-        assert!(!old.exists());
-        assert!(dir.path().join("kept").exists());
-        remove_old_search_indexes(dir.path());
     }
 }
 

@@ -54,9 +54,6 @@ streams (`events`, `presence_stream`), `verify_app_cluster`, `attestation`,
 the key helpers and the calls on any path (`get`, `post`, `post_confirmed`,
 ...). rc4 adds `use_passkey` and `use_operator_signer`.
 
-`POST /apps`' `confirmMethods` is not in core's document; send it with
-`client.post("apps", {...})`.
-
 | 1.0.0rc3 | 1.0.0rc4 |
 | --- | --- |
 | `activity(after)` | `client.auth.activity_list(...)` |

@@ -1,12 +1,10 @@
 //! Test guest: host work for little guest fuel. `reads` (a view) reads the key `big` as many
-//! times as `args` (u32 LE) says and returns the bytes it was handed (u64 LE); `searches` (a
-//! view) makes one `search.query` and one `search.query-any` and returns their errors, a line
-//! each (`ok` for an answer). `spin` (a view) reads `big` that many times, then counts
+//! times as `args` (u32 LE) says and returns the bytes it was handed (u64 LE). `spin` (a view) reads `big` that many times, then counts
 //! up for ever, printing the count every 65,536 steps: the run ends on its fuel, and its log
 //! says how far the guest got. `refused` (a call) makes that many synchronous xcalls whose
 //! 32 MiB arguments the host refuses. `shout` (a call) writes that many 64 KiB chunks to stdout and returns the bytes written.
 
-use calimero::app::{search, storage};
+use calimero::app::storage;
 
 wit_bindgen::generate!({
     path: "../../../../app-wit/wit",
@@ -14,7 +12,7 @@ wit_bindgen::generate!({
     generate_all,
 });
 
-const ABI_JSON: &[u8] = br#"{"abiVersion":1,"world":"calimero:app@1.1.0","methods":{"reads":{"kind":"view"},"searches":{"kind":"view"},"spin":{"kind":"view"},"refused":{"kind":"call"},"shout":{"kind":"call"}}}"#;
+const ABI_JSON: &[u8] = br#"{"abiVersion":1,"world":"calimero:app@1.2.0","methods":{"reads":{"kind":"view"},"spin":{"kind":"view"},"refused":{"kind":"call"},"shout":{"kind":"call"}}}"#;
 
 #[link_section = "calimero:abi"]
 #[used]
@@ -47,15 +45,6 @@ impl Guest for App {
                     bytes += storage::get(b"big").map_or(0, |v| v.len() as u64);
                 }
                 Ok(bytes.to_le_bytes().to_vec())
-            }
-            "searches" => {
-                let answers = [
-                    search::query("notes", "eggs", search::SearchMode::Words, 0, 100),
-                    search::query_any("notes", "eggs", 1, 0, 100),
-                ];
-                let lines: Vec<String> =
-                    answers.into_iter().map(|a| a.map_or_else(|e| e, |_| "ok".into())).collect();
-                Ok(lines.join("\n").into_bytes())
             }
             "spin" => {
                 for _ in 0..n {

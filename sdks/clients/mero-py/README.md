@@ -233,8 +233,7 @@ store = kv(Calimero.from_env())
 store.set("default", "flags/beta", json.dumps({"enabled": True}))
 ```
 
-The KV client now ships as `calimero-confidential-kv`.
-`Calimero.from_env().kv()` still works but is deprecated: it warns once per process and will be removed in a later release.
+The KV client ships as `calimero-confidential-kv`.
 
 The client is generated from the store's ABI. Every variable is in the
 [Confidential KV guide](https://calimero-network.github.io/core/clients/mero-py/guides/confidential-kv/).

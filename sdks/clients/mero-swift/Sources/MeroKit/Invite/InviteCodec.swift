@@ -12,7 +12,7 @@ import Foundation
 /// mero-stream, mero-chat, mero-design, mero-pixart, mero-calendar and mero-meet
 /// all emit. Compression is not cosmetic: the payload is JSON carrying 32-byte
 /// arrays rendered as decimal numbers, so it is enormously redundant. For a real
-/// invitation, plain base64url produces a ~930-character link and this produces
+/// invitation, plain base64url would produce a ~930-character link and this produces
 /// ~540.
 ///
 /// **On the deflate flavour.** `NSData.compressed(using: .zlib)` is *raw*
@@ -27,9 +27,8 @@ public enum InviteCodec {
     // MARK: Limits
 
     /// The longest token ``decode(token:)`` looks at, in UTF-8 bytes. A real
-    /// invitation is ~540 characters and the largest legacy form (base64url of
-    /// the JSON) under 4 KB; base58 decoding is quadratic in the token length,
-    /// so a pasted megabyte must be refused before it is decoded.
+    /// invitation is ~540 characters; base58 decoding is quadratic in the token
+    /// length, so a pasted megabyte must be refused before it is decoded.
     public static let maxTokenLength = 8 * 1024
 
     /// The most bytes ``decode(token:)`` inflates a token into. A real
@@ -143,18 +142,14 @@ public enum InviteCodec {
         return base58Encode(compressed)
     }
 
-    /// Decode any form a Calimero app has ever emitted, back to the JSON string:
+    /// Decode a token back to the JSON string:
     ///
     /// 1. `base58(deflate(JSON))` — what ``encode(json:)`` produces
-    /// 2. `base58(JSON)` — uncompressed, from older clients
-    /// 3. `base64url(JSON)` — what several web apps emitted before compressing
-    /// 4. raw JSON — hand-assembled, and useful when debugging
+    /// 2. raw JSON — hand-assembled, and useful when debugging
     ///
-    /// base58 is attempted first because the two alphabets overlap: a short
-    /// string can be valid in both and only one reading is right. Every branch
-    /// additionally requires the result to *look* like JSON before accepting it —
-    /// without that, a short base58 string decodes to arbitrary bytes and the
-    /// caller gets mojibake instead of a clear failure.
+    /// Every branch requires the result to *look* like JSON before accepting
+    /// it — without that, a short base58 string decodes to arbitrary bytes and
+    /// the caller gets mojibake instead of a clear failure.
     ///
     /// Returns nil when nothing decodes, so a malformed invitation fails loudly
     /// rather than reaching `JSONDecoder` as garbage. A token longer than
@@ -166,12 +161,7 @@ public enum InviteCodec {
 
         if looksLikeJSON(trimmed) { return trimmed }
 
-        if let raw = base58Decode(trimmed) {
-            if let inflated = inflate(raw), let text = utf8JSON(inflated) { return text }
-            if let text = utf8JSON(raw) { return text }
-        }
-
-        if let data = base64URLDecode(trimmed), let text = utf8JSON(data) { return text }
+        if let raw = base58Decode(trimmed), let inflated = inflate(raw), let text = utf8JSON(inflated) { return text }
 
         return nil
     }
@@ -206,13 +196,5 @@ public enum InviteCodec {
     private static func utf8JSON(_ data: Data) -> String? {
         guard let text = String(data: data, encoding: .utf8), looksLikeJSON(text) else { return nil }
         return text
-    }
-
-    private static func base64URLDecode(_ s: String) -> Data? {
-        var padded = s.replacingOccurrences(of: "-", with: "+")
-            .replacingOccurrences(of: "_", with: "/")
-        let remainder = padded.count % 4
-        if remainder != 0 { padded += String(repeating: "=", count: 4 - remainder) }
-        return Data(base64Encoded: padded)
     }
 }

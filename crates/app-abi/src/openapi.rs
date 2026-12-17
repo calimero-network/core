@@ -431,7 +431,6 @@ impl Ctx {
             ("401", "Unauthorized"),
             ("403", "Forbidden"),
             ("404", "NotFound"),
-            ("410", "Gone"),
         ] {
             let _ = responses.insert(status.into(), response_ref(name));
         }
@@ -722,7 +721,6 @@ fn responses(abi: &AppAbi) -> Value {
         "Unauthorized": api_error("No valid session or API key, and the method is not public."),
         "Forbidden": api_error("The caller may not call this method of this app (`FORBIDDEN`), or the app is read-only."),
         "NotFound": api_error("No such app here."),
-        "Gone": api_error("`UNSUPPORTED_ENGINE`: the app is an SDK 0.12 app, which this node no longer runs."),
         "RateLimited": api_error("`RATE_LIMITED`: a public method's rate, or the node's limits."),
         "Unavailable": api_error("`UNAVAILABLE` or `TIMEOUT`: retry with the same idempotency key."),
         "ConfirmRequired": {

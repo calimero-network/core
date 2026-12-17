@@ -875,7 +875,6 @@ fn machine_with_apps(quota: u64, apps: &[(&str, Option<&str>)]) -> SystemMachine
                 (*org).into(),
                 serde_json::from_value(json!({
                     "orgId": org, "name": org, "members": { "alice": "owner" }, "teams": {},
-                    "personal": *org == "p-alice",
                 }))
                 .unwrap(),
             );

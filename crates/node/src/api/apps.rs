@@ -321,7 +321,7 @@ pub(super) struct NewOrgBody {
 }
 
 #[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct CreateAppBody {
     #[serde(default)]
     name: String,
@@ -471,19 +471,7 @@ async fn app_create_here(
 ) -> ApiResult {
     let node = Arc::clone(node);
     let headers = headers.clone();
-    let raw: Value = serde_json::from_slice(&body)
-        .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
-    // The single access mode clients before 1.0.0-rc.33 sent is refused, never ignored:
-    // read as no grants it would admit the whole organization to an instance the client
-    // meant to keep to a few. Judged on the raw body, so `CreateAppBody` (and the API
-    // document clients are generated from) never names it.
-    if raw.get("access").is_some() {
-        return Err(ApiError::bad_request(
-            "ACCESS_REMOVED",
-            "`access` was replaced by `grants`: name who reaches the instance as a list of grants",
-        ));
-    }
-    let body: CreateAppBody = serde_json::from_value(raw)
+    let body: CreateAppBody = serde_json::from_slice(&body)
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
     if let Some(grants) = &body.grants {
         grants_fit(grants)?;
@@ -606,18 +594,14 @@ async fn create_instance(
     if body.deployment.is_none() {
         outside_offers(node, &owner, release.as_ref(), now).await?;
     }
-    // The executor is decided once, here, from the WASM the bundle names (a
-    // package's service, or the raw upload), and recorded with the app. A core
-    // module (an SDK 0.12 app) makes no app.
-    let executor = node.executor_of(&bundle).await?;
-    if executor != crate::types::Executor::Component {
+    // Only a component, from the WASM the bundle names (a package's service, or the raw
+    // upload), makes an app.
+    if !node.bundle_is_component(&bundle).await? {
         return Err(ApiError::unsupported_bundle());
     }
-    // A component's confirm methods are its ABI's, never the request's.
     if serde_json::to_vec(&body.init_args).map_or(0, |a| a.len()) > crate::node::MAX_ARGS_BYTES {
         return Err(crate::node::args_too_large());
     }
-    let confirm_methods: Vec<String> = Vec::new();
     // Every instance is in an organization: a unit's member joins its instance's, any
     // other goes where its release's instance mode says (`instance_org`).
     let org = match (&body.org, depth, chosen) {
@@ -777,8 +761,6 @@ async fn create_instance(
                 owner,
                 org,
                 access,
-                confirm_methods,
-                executor,
                 replicas,
                 created_at: now,
                 init_args,
@@ -1545,9 +1527,7 @@ async fn app_transfer(
             org,
         })
         .await?;
-    if app.executor == crate::types::Executor::Component {
-        node.end_transferred_jobs(&app_id).await;
-    }
+    node.end_transferred_jobs(&app_id).await;
     Ok(Json(done))
 }
 
@@ -1746,9 +1726,6 @@ async fn app_xcalls(
             "only the app's owner or an org admin reads its xcalls",
         ));
     }
-    if app.executor != crate::types::Executor::Component {
-        return Err(ApiError::unsupported_engine());
-    }
     let replica: crate::component::ReplicaXcalls =
         serde_json::from_value(node.app_xcalls(&app).await?)
             .map_err(|_| ApiError::unavailable("no replica answered"))?;
@@ -1784,9 +1761,6 @@ async fn app_abi(
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let _p = gate(&node, &headers, &app, "*", false).await?;
-    if app.executor != crate::types::Executor::Component {
-        return Err(ApiError::unsupported_engine());
-    }
     // The ABI the component embeds (its `calimero:abi` section), of the
     // bundle the app group runs.
     let bundle = node.running_bundle(&app);
@@ -1805,9 +1779,6 @@ async fn app_openapi(
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let _p = gate(&node, &headers, &app, "*", false).await?;
-    if app.executor != crate::types::Executor::Component {
-        return Err(ApiError::unsupported_engine());
-    }
     let bundle = node.running_bundle(&app);
     let wasm = node.bundle_wasm(&bundle).await?;
     let Some(abi) = crate::component::embedded_abi(&wasm) else {

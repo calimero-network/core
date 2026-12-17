@@ -2186,7 +2186,6 @@ pub(super) fn new_org(
         upgrade_runs: BTreeMap::new(),
         recovery: None,
         all_apps: BTreeSet::new(),
-        personal: false,
         allow_guests: true,
         allow_public_links: true,
         egress_off: false,

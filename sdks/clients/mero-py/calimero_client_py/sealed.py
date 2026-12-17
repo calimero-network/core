@@ -82,13 +82,12 @@ def _refusal(content: bytes) -> Tuple[str, str, Any]:
 def _app_error_sentence(details: Any) -> Optional[str]:
     """A sentence for the refusals every app shares: a KV's `NotGranted` and a
     `uses` link's `NotLinked`. The node puts the app's error in `details` as
-    `{code, fields}`; an older node nests it under `details.error`."""
+    `{code, fields}`."""
     if not isinstance(details, dict):
         return None
-    source = details if isinstance(details.get("code"), str) else details.get("error")
-    if not isinstance(source, dict) or not isinstance(source.get("fields"), dict):
+    if not isinstance(details.get("fields"), dict):
         return None
-    code, fields = source.get("code"), source["fields"]
+    code, fields = details.get("code"), details["fields"]
     bucket, need, name = fields.get("bucket"), fields.get("need"), fields.get("name")
     if code == "NotGranted" and isinstance(bucket, str) and isinstance(need, str):
         verb = RIGHT_VERBS.get(need)

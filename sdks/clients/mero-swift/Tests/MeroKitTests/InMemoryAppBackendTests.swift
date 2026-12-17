@@ -17,7 +17,6 @@ final class InMemoryAppBackendTests: XCTestCase {
         XCTAssertEqual(organizations.map(\.id), [founded.orgId])
         XCTAssertEqual(organizations.first?.name, "Team")
         XCTAssertEqual(founded.orgId.count, 64)
-        XCTAssertTrue(founded.haEnabled)
         let teams = try await backend.listTeams(orgId: founded.orgId)
         XCTAssertEqual(teams, [Team(groupId: group, name: "general", instanceIds: [instance])])
         let inGroup = try await backend.listInstances(groupId: group)
@@ -35,21 +34,13 @@ final class InMemoryAppBackendTests: XCTestCase {
             ])
     }
 
-    func testJoiningGivesARelaylessAccountItsRelay() async throws {
+    func testJoiningAnOrganizationReportsTheNodeAndListsIt() async throws {
         let backend = InMemoryAppBackend()
-        backend.hasRelay = false
         let organization = String(repeating: "7d", count: 32)
-        do {
-            _ = try await backend.contract.query(instanceId: "c", method: "get", args: [:])
-            XCTFail("a relayless contract refuses")
-        } catch is SignedOutError {}
-
         let invitation = InMemoryAppBackend.invitation(orgId: organization)
         let joined = try await backend.joinOrganization(orgId: organization, invitation: invitation)
 
-        XCTAssertTrue(joined.published)
-        XCTAssertEqual(joined.relayURL, "https://relay.test")
-        XCTAssertTrue(backend.hasRelay)
+        XCTAssertEqual(joined.nodeURL, "https://node.test")
         let ids = try await backend.listOrganizations().map(\.id)
         XCTAssertEqual(ids, [organization])
         XCTAssertEqual(invitation.orgId, organization)

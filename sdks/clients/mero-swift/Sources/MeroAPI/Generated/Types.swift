@@ -26,7 +26,7 @@ public protocol APIProtocol: Sendable {
     func appList(_ input: Operations.AppList.Input) async throws -> Operations.AppList.Output
     /// Create an app instance
     ///
-    /// From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed; `compute` says whether the app has a compute component.
+    /// From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed; `compute` says whether the app has a compute component.
     ///
     /// **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
     ///
@@ -694,7 +694,7 @@ public protocol APIProtocol: Sendable {
     func logoutAll(_ input: Operations.LogoutAll.Input) async throws -> Operations.LogoutAll.Output
     /// The caller's account
     ///
-    /// The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none; `personal` is always false, kept for older clients), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state. The listing is read from root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
+    /// The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state. The listing is read from root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -1673,7 +1673,7 @@ extension APIProtocol {
     }
     /// Create an app instance
     ///
-    /// From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed; `compute` says whether the app has a compute component.
+    /// From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed; `compute` says whether the app has a compute component.
     ///
     /// **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
     ///
@@ -3023,7 +3023,7 @@ extension APIProtocol {
     }
     /// The caller's account
     ///
-    /// The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none; `personal` is always false, kept for older clients), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state. The listing is read from root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
+    /// The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state. The listing is read from root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -9633,7 +9633,7 @@ public enum Components {
                 case passkeyTag
             }
         }
-        /// One organization of an [`AccountView`]: the caller's role; `personal` is always false (a 1.0 cluster has no personal organization), kept for older clients.
+        /// One organization of an [`AccountView`]: the caller's role.
         ///
         /// - Remark: Generated from `#/components/schemas/AccountOrg`.
         public struct AccountOrg: Codable, Hashable, Sendable {
@@ -9643,31 +9643,25 @@ public enum Components {
             public var name: Swift.String
             /// - Remark: Generated from `#/components/schemas/AccountOrg/role`.
             public var role: Components.Schemas.OrgRole
-            /// - Remark: Generated from `#/components/schemas/AccountOrg/personal`.
-            public var personal: Swift.Bool
             /// Creates a new `AccountOrg`.
             ///
             /// - Parameters:
             ///   - orgId:
             ///   - name:
             ///   - role:
-            ///   - personal:
             public init(
                 orgId: Swift.String,
                 name: Swift.String,
-                role: Components.Schemas.OrgRole,
-                personal: Swift.Bool
+                role: Components.Schemas.OrgRole
             ) {
                 self.orgId = orgId
                 self.name = name
                 self.role = role
-                self.personal = personal
             }
             public enum CodingKeys: String, CodingKey {
                 case orgId
                 case name
                 case role
-                case personal
             }
         }
         /// One passkey of an [`AccountView`]: its label, and when it was added and last signed in (`null`: before the node kept it).
@@ -15275,7 +15269,7 @@ public enum Components {
                 case next
             }
         }
-        /// An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to see: a member who does not manage its grants is answered neither (`grants` holds the others and their own). `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`.
+        /// An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to see: a member who does not manage its grants is answered neither (`grants` holds the others and their own). `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`.
         ///
         /// - Remark: Generated from `#/components/schemas/App`.
         public struct App: Codable, Hashable, Sendable {
@@ -15293,15 +15287,6 @@ public enum Components {
             public var org: Swift.String?
             /// - Remark: Generated from `#/components/schemas/App/grants`.
             public var grants: [Components.Schemas.Grant]
-            /// - Remark: Generated from `#/components/schemas/App/confirmMethods`.
-            public var confirmMethods: [Swift.String]
-            /// - Remark: Generated from `#/components/schemas/App/executor`.
-            @frozen public enum ExecutorPayload: String, Codable, Hashable, Sendable, CaseIterable {
-                case component = "component"
-                case wasmer = "wasmer"
-            }
-            /// - Remark: Generated from `#/components/schemas/App/executor`.
-            public var executor: Components.Schemas.App.ExecutorPayload?
             /// - Remark: Generated from `#/components/schemas/App/replicas`.
             public var replicas: [Swift.Int64]
             /// - Remark: Generated from `#/components/schemas/App/createdAt`.
@@ -15471,8 +15456,6 @@ public enum Components {
             ///   - owner:
             ///   - org:
             ///   - grants:
-            ///   - confirmMethods:
-            ///   - executor:
             ///   - replicas:
             ///   - createdAt:
             ///   - initArgs: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
@@ -15498,8 +15481,6 @@ public enum Components {
                 owner: Swift.String,
                 org: Swift.String? = nil,
                 grants: [Components.Schemas.Grant],
-                confirmMethods: [Swift.String],
-                executor: Components.Schemas.App.ExecutorPayload? = nil,
                 replicas: [Swift.Int64],
                 createdAt: Swift.Int64,
                 initArgs: OpenAPIRuntime.OpenAPIValueContainer? = nil,
@@ -15525,8 +15506,6 @@ public enum Components {
                 self.owner = owner
                 self.org = org
                 self.grants = grants
-                self.confirmMethods = confirmMethods
-                self.executor = executor
                 self.replicas = replicas
                 self.createdAt = createdAt
                 self.initArgs = initArgs
@@ -15553,8 +15532,6 @@ public enum Components {
                 case owner
                 case org
                 case grants
-                case confirmMethods
-                case executor
                 case replicas
                 case createdAt
                 case initArgs
@@ -16025,7 +16002,7 @@ public enum Components {
                 case orgs
             }
         }
-        /// An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key; `pipelines`, only on a key made on 1.0.0-rc.45 or earlier, holds it to its `methods` (none when `null`).
+        /// An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key.
         ///
         /// - Remark: Generated from `#/components/schemas/ApiKey`.
         public struct ApiKey: Codable, Hashable, Sendable {
@@ -16082,8 +16059,6 @@ public enum Components {
             }
             /// - Remark: Generated from `#/components/schemas/ApiKey/upgrades`.
             public var upgrades: Components.Schemas.ApiKey.UpgradesPayload?
-            /// - Remark: Generated from `#/components/schemas/ApiKey/pipelines`.
-            public var pipelines: [Swift.String]?
             /// Creates a new `ApiKey`.
             ///
             /// - Parameters:
@@ -16096,7 +16071,6 @@ public enum Components {
             ///   - allowConfirm:
             ///   - expiresAt:
             ///   - upgrades:
-            ///   - pipelines:
             public init(
                 keyId: Swift.String,
                 account: Swift.String,
@@ -16106,8 +16080,7 @@ public enum Components {
                 readOnly: Swift.Bool,
                 allowConfirm: Swift.Bool,
                 expiresAt: Swift.Int64,
-                upgrades: Components.Schemas.ApiKey.UpgradesPayload? = nil,
-                pipelines: [Swift.String]? = nil
+                upgrades: Components.Schemas.ApiKey.UpgradesPayload? = nil
             ) {
                 self.keyId = keyId
                 self.account = account
@@ -16118,7 +16091,6 @@ public enum Components {
                 self.allowConfirm = allowConfirm
                 self.expiresAt = expiresAt
                 self.upgrades = upgrades
-                self.pipelines = pipelines
             }
             public enum CodingKeys: String, CodingKey {
                 case keyId
@@ -16130,7 +16102,6 @@ public enum Components {
                 case allowConfirm
                 case expiresAt
                 case upgrades
-                case pipelines
             }
         }
         /// An organization as `GET /orgs/{org}` answers it. `members` maps each account to its role, `capabilities` and `defaultCapabilities` are capability bits, `outboundApprovals` is keyed by package signer, `upgradeRuns` by run id; `recovery` is absent when the organization set no recovery key, `allApps` when no member gets every app added later. `allowGuests`: whether its instances take guests (its owner or an admin sets it, `POST /orgs/{org}/settings`). `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster (`POST /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its apps' own and the first approvals of red updates waiting for a second (absent when none).
@@ -16331,8 +16302,6 @@ public enum Components {
             public var recovery: Components.Schemas.Org.RecoveryPayload?
             /// - Remark: Generated from `#/components/schemas/Org/allApps`.
             public var allApps: [Swift.String]?
-            /// - Remark: Generated from `#/components/schemas/Org/personal`.
-            public var personal: Swift.Bool?
             /// - Remark: Generated from `#/components/schemas/Org/allowGuests`.
             public var allowGuests: Swift.Bool?
             /// - Remark: Generated from `#/components/schemas/Org/allowPublicLinks`.
@@ -16552,7 +16521,6 @@ public enum Components {
             ///   - upgradeRuns:
             ///   - recovery:
             ///   - allApps:
-            ///   - personal:
             ///   - allowGuests:
             ///   - allowPublicLinks:
             ///   - egressOff:
@@ -16578,7 +16546,6 @@ public enum Components {
                 upgradeRuns: Components.Schemas.Org.UpgradeRunsPayload,
                 recovery: Components.Schemas.Org.RecoveryPayload? = nil,
                 allApps: [Swift.String]? = nil,
-                personal: Swift.Bool? = nil,
                 allowGuests: Swift.Bool? = nil,
                 allowPublicLinks: Swift.Bool? = nil,
                 egressOff: Swift.Bool? = nil,
@@ -16604,7 +16571,6 @@ public enum Components {
                 self.upgradeRuns = upgradeRuns
                 self.recovery = recovery
                 self.allApps = allApps
-                self.personal = personal
                 self.allowGuests = allowGuests
                 self.allowPublicLinks = allowPublicLinks
                 self.egressOff = egressOff
@@ -16631,7 +16597,6 @@ public enum Components {
                 case upgradeRuns
                 case recovery
                 case allApps
-                case personal
                 case allowGuests
                 case allowPublicLinks
                 case egressOff
@@ -18312,27 +18277,21 @@ public enum Components {
             public var kind: Components.Schemas.AppScopeOrg.KindPayload
             /// - Remark: Generated from `#/components/schemas/AppScopeOrg/org`.
             public var org: Swift.String
-            /// - Remark: Generated from `#/components/schemas/AppScopeOrg/personal`.
-            public var personal: Swift.Bool?
             /// Creates a new `AppScopeOrg`.
             ///
             /// - Parameters:
             ///   - kind:
             ///   - org:
-            ///   - personal:
             public init(
                 kind: Components.Schemas.AppScopeOrg.KindPayload,
-                org: Swift.String,
-                personal: Swift.Bool? = nil
+                org: Swift.String
             ) {
                 self.kind = kind
                 self.org = org
-                self.personal = personal
             }
             public enum CodingKeys: String, CodingKey {
                 case kind
                 case org
-                case personal
             }
         }
         /// - Remark: Generated from `#/components/schemas/AppScopeAccount`.
@@ -20761,7 +20720,7 @@ public enum Operations {
     }
     /// Create an app instance
     ///
-    /// From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed; `compute` says whether the app has a compute component.
+    /// From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed; `compute` says whether the app has a compute component.
     ///
     /// **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
     ///
@@ -20878,6 +20837,66 @@ public enum Operations {
                         case initArgs
                         case metadata
                         case deployment
+                    }
+                    public init(from decoder: any Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.name = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .name
+                        )
+                        self.bundle = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .bundle
+                        )
+                        self.package = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .package
+                        )
+                        self.version = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .version
+                        )
+                        self.service = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .service
+                        )
+                        self.org = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .org
+                        )
+                        self.newOrg = try container.decodeIfPresent(
+                            Operations.AppCreate.Input.Body.JsonPayload.NewOrgPayload.self,
+                            forKey: .newOrg
+                        )
+                        self.grants = try container.decodeIfPresent(
+                            [Components.Schemas.Grant].self,
+                            forKey: .grants
+                        )
+                        self.initArgs = try container.decodeIfPresent(
+                            OpenAPIRuntime.OpenAPIValueContainer.self,
+                            forKey: .initArgs
+                        )
+                        self.metadata = try container.decodeIfPresent(
+                            OpenAPIRuntime.OpenAPIValueContainer.self,
+                            forKey: .metadata
+                        )
+                        self.deployment = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .deployment
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "name",
+                            "bundle",
+                            "package",
+                            "version",
+                            "service",
+                            "org",
+                            "newOrg",
+                            "grants",
+                            "initArgs",
+                            "metadata",
+                            "deployment"
+                        ])
                     }
                 }
                 /// - Remark: Generated from `#/paths/apps/POST/requestBody/content/application\/json`.
@@ -32826,7 +32845,7 @@ public enum Operations {
     }
     /// The caller's account
     ///
-    /// The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none; `personal` is always false, kept for older clients), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state. The listing is read from root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
+    /// The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state. The listing is read from root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
     ///
     /// **Who:** signed in (a session or an API key).
     ///

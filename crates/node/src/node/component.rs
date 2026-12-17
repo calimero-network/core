@@ -75,7 +75,7 @@ use crate::error::ApiError;
 use crate::metrics::CallPhase;
 use crate::system::cluster_version::Feature;
 use crate::system::Declaration;
-use crate::types::{now_ms, AppRecord, Caller, Executor};
+use crate::types::{now_ms, AppRecord, Caller};
 use crate::usage::{Kind as RunKind, Meter};
 
 /// App time: this host's clock plus a shared offset. It stamps a
@@ -1151,10 +1151,12 @@ impl Node {
         self.engines.compute()
     }
 
-    /// The executor `bundle` runs on, from its WASM (the bytes of its package's
-    /// service, or of the raw upload).
-    pub async fn executor_of(&self, bundle: &str) -> Result<Executor, ApiError> {
-        Ok(crate::types::executor_of(&self.bundle_wasm(bundle).await?))
+    /// Whether `bundle`'s WASM (the bytes of its package's service, or of the raw upload)
+    /// is a component.
+    pub async fn bundle_is_component(&self, bundle: &str) -> Result<bool, ApiError> {
+        Ok(wasmparser::Parser::is_component(
+            &self.bundle_wasm(bundle).await?,
+        ))
     }
 
     /// The prepared component of `bundle`, preparing it on first use. A component
@@ -1204,7 +1206,6 @@ impl Node {
                     .values()
                     .chain(a.attached.values())
                     .filter_map(|t| s.apps.records.get(t))
-                    .filter(|t| t.executor == Executor::Component)
                     .cloned()
                     .collect()
             })
@@ -1222,9 +1223,6 @@ impl Node {
     /// Only such targets: preparing every hosted replica would hold compiled components no
     /// request may ever run. A prepare that fails is left for the first request to try again.
     pub(crate) fn warm_named_target(&self, app: &AppRecord) {
-        if app.executor != Executor::Component {
-            return;
-        }
         let named = self.sys(|s| {
             s.apps.records.values().any(|a| {
                 a.app_id != app.app_id
@@ -1880,9 +1878,7 @@ impl Node {
             .map(|a| {
                 a.iter()
                     .filter(|(_, g)| g.status().is_leader)
-                    .filter(|(_, g)| {
-                        g.read_local(|m, _| m.state.executor() == Some(Executor::Component))
-                    })
+                    .filter(|(_, g)| g.read_local(|m, _| m.state.started()))
                     .map(|(id, g)| (*id, Arc::clone(g)))
                     .collect()
             })
@@ -2717,13 +2713,9 @@ impl Node {
     /// whichever node answers: this node's replica once it applied the index the
     /// app's leader named ([`Self::usage_fresh_here`]), else a replica that did
     /// (`internal/usage`), else, best effort, the first replica's applied state
-    /// (this node's first). An app recorded before components (SDK 0.12, no longer
-    /// run) has none. See
+    /// (this node's first). See
     /// [Reads](https://calimero-network.github.io/core/protocol/reads/#usage).
     pub async fn app_usage(&self, app: &AppRecord) -> Result<UsageBook, ApiError> {
-        if app.executor != Executor::Component {
-            return Ok(UsageBook::default());
-        }
         let here = self.replica_group(app);
         let mut leader = None;
         if let Some(g) = &here {
@@ -2794,14 +2786,7 @@ impl Node {
     /// peer asks for in [`Self::refresh_usage`].
     #[must_use]
     pub fn replicas_usage_on(&self, day: u64) -> HashMap<String, DayUsage> {
-        let apps: Vec<AppRecord> = self.sys(|s| {
-            s.apps
-                .records
-                .values()
-                .filter(|a| a.executor == Executor::Component)
-                .cloned()
-                .collect()
-        });
+        let apps: Vec<AppRecord> = self.sys(|s| s.apps.records.values().cloned().collect());
         apps.iter()
             .filter_map(|a| {
                 let g = self.replica_group(a)?;
@@ -2897,10 +2882,7 @@ impl Node {
             s.apps
                 .records
                 .values()
-                .filter(|a| {
-                    a.executor == Executor::Component
-                        && crate::usage::Billed::of(s, a).developer == developer
-                })
+                .filter(|a| crate::usage::Billed::of(s, a).developer == developer)
                 .cloned()
                 .collect()
         })
@@ -4023,9 +4005,6 @@ impl Node {
         if let Some(why) = self.sys(|s| egress_refusal(s, source, &target.app_id)) {
             return Ok(Some(why.into()));
         }
-        if target.executor != Executor::Component {
-            return Ok(Some("the target app is not a component".into()));
-        }
         // As the person the sending run served, where they granted the source this method
         // of the target, judged now (a grant taken back since stops it); else as the app.
         // Judged before any bytes move: a refused message pushes nothing.
@@ -4887,14 +4866,10 @@ impl NodeXcall {
             return Err(xcall_failure(calimero_app_host::XCALL_SYNC_SELF));
         }
         let ok = self.node.sys(|s| {
-            s.apps
-                .records
-                .get(&target)
-                .is_some_and(|a| a.executor == Executor::Component)
-                && same_boundary(s, &self.source, &target)
+            s.apps.records.contains_key(&target) && same_boundary(s, &self.source, &target)
         });
         if !ok {
-            // One answer for missing, foreign and wasmer apps: nothing is revealed.
+            // One answer for missing, and foreign apps: nothing is revealed.
             return Err(xcall_failure("no such app in this organization"));
         }
         if let Some(why) = self.node.sys(|s| egress_refusal(s, &self.source, &target)) {
@@ -5122,9 +5097,6 @@ pub(crate) fn xcall_bytes_refusal(
     }
     if a.org != b.org {
         return Some("the apps are not in the same organization");
-    }
-    if b.executor != Executor::Component {
-        return Some("the target app is not a component");
     }
     if !(a.links.values().chain(a.attached.values())).any(|t| *t == b.app_id) {
         return Some("the sending release's uses does not name the target");

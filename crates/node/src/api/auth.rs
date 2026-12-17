@@ -1516,7 +1516,6 @@ async fn me(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<Json
                     org_id: o.org_id.clone(),
                     name: o.name.clone(),
                     role,
-                    personal: o.personal,
                 })
             })
             .collect();
@@ -1564,8 +1563,8 @@ async fn me(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<Json
     }))
 }
 
-/// Closed: a field the node does not read (such as the `pipelines` scope of earlier releases)
-/// is refused rather than dropped, which would widen the key.
+/// Closed: a field the node does not read is refused rather than dropped, which would widen
+/// the key.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ApiKeyBody {
@@ -2048,7 +2047,6 @@ async fn apikey_create_here(node: &Arc<Node>, headers: &HeaderMap, body: ApiKeyB
         label: body.label,
         apps: body.apps,
         methods: body.methods,
-        legacy_pipelines: None,
         read_only: body.read_only,
         allow_confirm: body.allow_confirm,
         expires_at: now_secs()
@@ -2765,14 +2763,13 @@ pub(super) struct AccountPasskey {
     last_sign_in_at: Option<u64>,
 }
 
-/// One organization of an [`AccountView`]: the caller's role, and whether it is a personal one.
+/// One organization of an [`AccountView`]: the caller's role.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct AccountOrg {
     org_id: String,
     name: String,
     role: OrgRole,
-    personal: bool,
 }
 
 /// `GET /auth/usage`: what the account uses against the quotas, and its developer usage today

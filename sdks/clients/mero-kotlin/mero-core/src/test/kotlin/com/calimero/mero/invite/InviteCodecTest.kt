@@ -45,18 +45,11 @@ class InviteCodecTest {
     }
 
     @Test
-    fun `decodes the legacy base64url form`() {
+    fun `refuses the old uncompressed forms`() {
         val json = """{"invitation":{"group_id":"abc"}}"""
-        val encoder = Base64.getUrlEncoder().withoutPadding()
-        val b64 = encoder.encodeToString(json.toByteArray(Charsets.UTF_8))
-        assertEquals(json, InviteCodec.decode(b64))
-    }
-
-    @Test
-    fun `decodes uncompressed base58`() {
-        val json = """{"invitation":{"group_id":"abc"}}"""
-        val token = InviteCodec.base58Encode(json.toByteArray(Charsets.UTF_8))
-        assertEquals(json, InviteCodec.decode(token))
+        val bytes = json.toByteArray(Charsets.UTF_8)
+        assertNull(InviteCodec.decode(Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)))
+        assertNull(InviteCodec.decode(InviteCodec.base58Encode(bytes)))
     }
 
     @Test
@@ -66,7 +59,7 @@ class InviteCodecTest {
 
     @Test
     fun `rejects a short ambiguous string rather than returning mojibake`() {
-        // "YQ" is valid base58 AND valid base64url; neither reading is JSON.
+        // "YQ" is valid base58 but does not inflate to JSON.
         assertNull(InviteCodec.decode("YQ"))
         assertNull(InviteCodec.decode("YWI"))
         assertNull(InviteCodec.decode("not an invitation"))
@@ -85,10 +78,10 @@ class InviteCodecTest {
 
     @Test
     fun `a real invitation is well under the caps`() {
-        // An organization invitation exactly as a live node returned it.
+        // An organization invitation payload of the current shape.
         val json =
-            checkNotNull(this::class.java.classLoader?.getResourceAsStream("fixtures/invitation-rc32.json")) {
-                "fixtures/invitation-rc32.json missing"
+            checkNotNull(this::class.java.classLoader?.getResourceAsStream("fixtures/invitation.json")) {
+                "fixtures/invitation.json missing"
             }.bufferedReader().use { it.readText() }
         val token = InviteCodec.encode(json)
         assertTrue(token.toByteArray(Charsets.UTF_8).size < InviteCodec.MAX_TOKEN_LENGTH / 4)

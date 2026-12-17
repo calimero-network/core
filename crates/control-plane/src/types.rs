@@ -473,23 +473,12 @@ pub struct AppRecord {
     pub bundle: String,
     pub owner: AccountId,
     /// The organization the app belongs to. Every app has one: an app made
-    /// without naming one is in its owner's personal organization
-    /// ([`Org::personal`]). Apps outside any organization were removed in a
-    /// hard cutover (1.0.0-rc.20).
+    /// without naming one is in an organization its owner names. Apps outside
+    /// any organization were removed in a hard cutover (1.0.0-rc.20).
     pub org: OrgId,
     /// Who reaches it ([`Access`]), as `grants`.
     #[serde(default, rename = "grants")]
     pub access: Access,
-    /// Methods that needed a fresh passkey assertion (`#[app::confirm]`), as an
-    /// SDK 0.12 app's record names them; read by nothing now (a component's come
-    /// from its ABI), kept so a record writes as it read.
-    #[serde(default)]
-    pub confirm_methods: Vec<String>,
-    /// The executor its bundle runs on, decided once from the bundle's WASM when
-    /// the app is created: a component. Absent (a record written before components
-    /// existed): wasmer, an SDK 0.12 app this node no longer runs.
-    #[serde(default, skip_serializing_if = "Executor::is_wasmer")]
-    pub executor: Executor,
     pub replicas: Vec<u64>,
     pub created_at: u64,
     /// The arguments `init` ran with (JSON; `null` for none, then left out as it is written,
@@ -648,28 +637,6 @@ impl PendingRestore {
     #[must_use]
     pub const fn awaits_backup(&self) -> bool {
         self.seed.is_none()
-    }
-}
-
-/// Which executor runs an app's code.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Executor {
-    /// An SDK 0.12 core module, which ran on wasmer. This node has no wasmer: such
-    /// an app is listed and can be deleted, and every call, view and upgrade of it
-    /// is `410 UNSUPPORTED_ENGINE` (`calimero_node::error::ApiError::unsupported_engine`).
-    /// The default, as a record from before components names it by omission.
-    #[default]
-    Wasmer,
-    /// A `calimero:app` component (the v2 SDK), on wasmtime through the host
-    /// core (`calimero-app-host`).
-    Component,
-}
-
-impl Executor {
-    #[must_use]
-    pub fn is_wasmer(&self) -> bool {
-        *self == Self::Wasmer
     }
 }
 
@@ -992,16 +959,9 @@ pub struct ApiKeyRecord {
     /// `None` = every app the account can reach.
     #[serde(default)]
     pub apps: Option<Vec<AppId>>,
-    /// `None` = every method, or no method on a key with [`Self::legacy_pipelines`].
+    /// `None` = every method.
     #[serde(default)]
     pub methods: Option<Vec<String>>,
-    /// The `pipelines` scope a key made on 1.0.0-rc.45 or earlier is stored with. The node
-    /// runs no pipelines, so it grants nothing and stays a restriction: the key calls only its
-    /// `methods` and no other route
-    /// ([What is deprecated or cut over now](https://calimero-network.github.io/core/operate/compatibility/#what-is-deprecated-or-cut-over-now)).
-    /// No key is made with it; it is written back wherever it is set.
-    #[serde(default, rename = "pipelines", skip_serializing_if = "Option::is_none")]
-    pub legacy_pipelines: Option<Vec<String>>,
     #[serde(default)]
     pub read_only: bool,
     #[serde(default)]
@@ -1017,23 +977,15 @@ impl ApiKeyRecord {
     /// Whether the key may call `method`; `*` in its methods is any.
     #[must_use]
     pub fn calls(&self, method: &str) -> bool {
-        self.methods.as_ref().map_or(!self.pipeline_scoped(), |m| {
-            m.iter().any(|x| x == method || x == "*")
-        })
+        self.methods
+            .as_ref()
+            .is_none_or(|m| m.iter().any(|x| x == method || x == "*"))
     }
 
-    /// Whether the key carries a pipeline scope ([`Self::legacy_pipelines`]): it reaches
-    /// an app's calls of its `methods` and nothing else.
-    #[must_use]
-    pub const fn pipeline_scoped(&self) -> bool {
-        self.legacy_pipelines.is_some()
-    }
-
-    /// Whether the key is held to some methods, by `methods` or a pipeline scope: it
-    /// changes no settings and installs nothing.
+    /// Whether the key is held to some methods: it changes no settings and installs nothing.
     #[must_use]
     pub const fn method_scoped(&self) -> bool {
-        self.methods.is_some() || self.pipeline_scoped()
+        self.methods.is_some()
     }
 }
 
@@ -1247,9 +1199,6 @@ pub mod caps {
     pub const JOIN_OPEN_TEAMS: u32 = 1 << 2;
     pub const MANAGE_MEMBERS: u32 = 1 << 3;
     pub const MANAGE_PACKAGE: u32 = 1 << 4;
-    /// The capability's name before the glossary's: the same bit.
-    #[deprecated(note = "renamed MANAGE_PACKAGE")]
-    pub const MANAGE_APPLICATION: u32 = MANAGE_PACKAGE;
     /// Create a top-level team without being an admin.
     pub const CREATE_TEAM: u32 = 1 << 5;
     /// Delete a team (and what it holds) without being an admin.
@@ -1396,15 +1345,6 @@ pub struct Org {
     /// empty, so an organization from before writes as it did.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub all_apps: std::collections::BTreeSet<AccountId>,
-    /// Made for one account to hold its instances (`CreateOrg { personal }`):
-    /// an instance created without naming an organization goes to its
-    /// owner's personal organization, made the first time. An account owns
-    /// at most one, and it does not count against `maxOrgsPerAccount`. It is
-    /// an organization like any other otherwise (its owner may invite
-    /// people). Left out when false, so an organization from before writes
-    /// as it did.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub personal: bool,
     /// Whether its instances may take guests ([`crate::system::SystemState::guest_reaches`]):
     /// the organization's switch, beside each release's (`PackageVersion::guests`); the
     /// stricter wins. Set by its owner or an admin (`SystemCmd::SetOrgSettings`). Left out
@@ -1776,7 +1716,6 @@ impl Org {
             upgrade_runs: BTreeMap::new(),
             recovery: None,
             all_apps: std::collections::BTreeSet::new(),
-            personal: self.personal,
             allow_guests: self.allow_guests,
             allow_public_links: self.allow_public_links,
             egress_off: false,

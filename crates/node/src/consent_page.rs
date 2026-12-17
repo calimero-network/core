@@ -1600,8 +1600,8 @@ fn scope_of(
 /// How the scope reads in a sentence: "the organization Acme", "your apps".
 fn scope_words(scope: &Value) -> String {
     match scope["name"].as_str() {
-        Some(name) if scope["personal"] != json!(true) => format!("the organization {name}"),
-        _ => "your own apps".to_owned(),
+        Some(name) => format!("the organization {name}"),
+        None => "your own apps".to_owned(),
     }
 }
 

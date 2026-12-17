@@ -13,6 +13,7 @@ records one too.
 
 1.0.0 (#5896, first released as 1.0.0-rc.42) restarted every stored format at 1, so no
 release candidate before it is read.
+1.0.0-rc.47 (the search interface leaves the WIT) dropped 1.0.0-rc.42's, whose app imports it.
 
 The pull request that pins a release in `.github/upgrade-from` adds its directory:
 `upgrade-from-pin.yml` records it with the release's own linux x86_64 binaries when it

@@ -39,8 +39,6 @@ export interface CreateAppInput {
   org?: string;
   /** Who reaches it: `org`, `team`, `account` and `anyone` grants (absent: the organization; empty: the owner alone). */
   grants?: AppGrant[];
-  /** Methods that need the caller's passkey on every call. */
-  confirmMethods?: string[];
   initArgs?: unknown;
 }
 

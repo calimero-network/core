@@ -594,7 +594,7 @@ async fn an_old_clients_access_field_is_refused_not_read_as_no_grants() {
         .await
         .map(wire)
         .unwrap()["orgId"]);
-    // Sent raw, as an older client sends it: the typed request has no `access` to send.
+    // Sent raw: the typed request has no `access` to send, and the body refuses a field it does not name.
     let refused_create = alice
         .transport()
         .json(
@@ -607,7 +607,7 @@ async fn an_old_clients_access_field_is_refused_not_read_as_no_grants() {
         .unwrap_err();
     assert_eq!(
         refused_create.code(),
-        Some("ACCESS_REMOVED"),
+        Some("BAD_REQUEST"),
         "{refused_create}"
     );
     let apps = alice

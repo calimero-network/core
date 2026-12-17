@@ -5953,8 +5953,7 @@ impl SystemState {
     /// [`Self::may_reach`] for a signed-in `a`: [`Grant::Anyone`] admits every account.
     /// Someone outside the organization reaches it as a guest
     /// ([`Self::guest_reaches`]: named here, or on the instance whose unit made it, while both
-    /// switches allow), or, named in an organization flagged personal, as a personal app's list
-    /// did. A member reaches it as its owner (while in a team it admits, when it admits teams
+    /// switches allow), or not at all. A member reaches it as its owner (while in a team it admits, when it admits teams
     /// only) or through a grant: the organization (an `app_only` guest of it never), a team
     /// they are in, or their name; a name, and the owner of an instance only names admit, only
     /// while they are in the package's app team where it has one.
@@ -5971,7 +5970,7 @@ impl SystemState {
             return false;
         };
         if o.role(a).is_none() {
-            return (o.personal && app.access.names(a)) || self.guest_reaches(app, a, org);
+            return self.guest_reaches(app, a, org);
         }
         let in_app_team = || {
             self.app_team_of(app, org)
@@ -6678,10 +6677,6 @@ pub fn api_key_args(
     // the bytes it did before upgrade keys.
     if let (Some(scope), Some(obj)) = (&record.upgrades, args.as_object_mut()) {
         let _prev = obj.insert("upgrades".to_owned(), json!(scope));
-    }
-    // Likewise a pipeline scope, which only a key made on 1.0.0-rc.45 or earlier carries.
-    if let (Some(pipelines), Some(obj)) = (&record.legacy_pipelines, args.as_object_mut()) {
-        let _prev = obj.insert("pipelines".to_owned(), json!(pipelines));
     }
     // Likewise `then`, stated only by a key made with follow-up calls.
     if let Some(obj) = args.as_object_mut().filter(|_| !then.is_empty()) {

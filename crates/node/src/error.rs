@@ -109,13 +109,6 @@ impl ApiError {
         Self::new(500, "INTERNAL", message)
     }
 
-    /// `410 UNSUPPORTED_ENGINE`: the app is an SDK 0.12 (wasmer) app, which this
-    /// node no longer runs. It can be listed and deleted, nothing else.
-    #[must_use]
-    pub fn unsupported_engine() -> Self {
-        Self::new(410, "UNSUPPORTED_ENGINE", crate::app::WASMER_GONE)
-    }
-
     /// `422 NO_APP_COMPONENT`: the app has a compute component only, so there is
     /// nothing to call, view, initialise or tick.
     #[must_use]

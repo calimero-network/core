@@ -305,7 +305,6 @@ fn ops_answers_answer_as_before() {
 #[test]
 fn report_and_restore_answers_answer_as_before() {
     for scope in [
-        json!({ "kind": "org", "org": "o", "personal": true }),
         json!({ "kind": "org", "org": "o" }),
         json!({ "kind": "account" }),
     ] {

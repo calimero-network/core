@@ -337,9 +337,6 @@ async fn intents(
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, &body.method, true).await?;
-    if app.executor != crate::types::Executor::Component {
-        return Err(ApiError::unsupported_engine());
-    }
     component_intents(&node, &app, p, body).await
 }
 
@@ -667,7 +664,6 @@ async fn app_method(
     let _judged = stated_budget(body.max_usage.as_ref())?;
     let app = node.app(&node.canonical_app_id(&app_id)).await?;
     let view = bytes.is_none()
-        && app.executor == crate::types::Executor::Component
         && node
             .prepared_for(&node.running_bundle(&app))
             .await
@@ -707,9 +703,6 @@ async fn app_run(
 ) -> ApiResult {
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
-    if app.executor != crate::types::Executor::Component {
-        return Err(ApiError::not_found("no such run"));
-    }
     let p = gate(&node, &headers, &app, "*", false).await?;
     let files = may_handle_files(&node, &app, p.caller.account());
     let answer = node
@@ -736,9 +729,6 @@ async fn app_runs(
 ) -> ApiResult {
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
-    if app.executor != crate::types::Executor::Component {
-        return Err(ApiError::not_found("no such run"));
-    }
     let p = gate(&node, &headers, &app, "*", false).await?;
     let files = may_handle_files(&node, &app, p.caller.account());
     let limit = q.limit()?;

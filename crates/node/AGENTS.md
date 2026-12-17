@@ -19,13 +19,9 @@ that implements it. A module's own detail is in its `//!` doc. Read
 - **`base_index` refuses a stale diff.** An entry names the app's last entry it built on
   (`AppState::last_index`); a deposed leader's entry commits as a no-op `conflict`, and
   `Node::call` runs the call again.
-- **One engine** (`types::Executor`). An app is a `calimero:app` component (built with
-  `calimero-sdk`) on wasmtime, through the host core (`node/component.rs`, `component.rs`). The
-  executor is fixed when the app is created and recorded in its group's state.
-- **SDK 0.12 apps (wasmer) are gone.** A core-module bundle is refused `400 UNSUPPORTED_BUNDLE`;
-  an existing wasmer app is listed and deletable, every other route answers
-  `410 UNSUPPORTED_ENGINE`, and its log entries apply as no-ops (`AppMachine::unsupported`).
-  `Executor::Wasmer` stays only so records written before still read (no executor = wasmer).
+- **One engine.** An app is a `calimero:app` component (built with
+  `calimero-sdk`) on wasmtime, through the host core (`node/component.rs`, `component.rs`).
+- **SDK 0.12 apps (wasmer) are gone.** A core-module bundle is refused `400 UNSUPPORTED_BUNDLE`.
 - **The system group** (group 1; its state and rules are `calimero-control-plane`'s, re-exported as
   `system`, which `system.rs` here runs in the log) holds the fleet, app directory, bundles and
   releases, accounts and credentials, organizations, teams, invites and used proofs.

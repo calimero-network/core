@@ -27,8 +27,7 @@ fn exports_only_run() {
 fn has_no_state_xcall_runs_or_http() {
     let imports = Wit::load().imports("compute");
     for interface in [
-        "storage", "rebuild", "xcall", "context", "events", "action", "search", "crypto", "bytes",
-        "runs",
+        "storage", "rebuild", "xcall", "context", "events", "action", "crypto", "bytes", "runs",
     ] {
         assert!(!imports.contains(&app_interface(interface)), "{interface}");
     }

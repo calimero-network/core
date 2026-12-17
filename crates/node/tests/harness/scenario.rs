@@ -1541,11 +1541,6 @@ impl<'a> Runner<'a> {
             ("init_args", "initArgs", init),
             ("org", "org", step.get("org").cloned()),
             ("grants", "grants", grants),
-            (
-                "confirm_methods",
-                "confirmMethods",
-                step.get("confirm_methods").cloned(),
-            ),
         ] {
             if step.contains_key(key) {
                 let _p = opts.insert(field.into(), v.unwrap_or(Value::Null));
@@ -1556,7 +1551,7 @@ impl<'a> Runner<'a> {
 
     /// `POST /apps` from a bundle with the step's options, as the scenario
     /// wrote them: a raw request, since a scenario may send what the route's
-    /// type does not name (`confirmMethods`, which the node ignores).
+    /// type does not name.
     async fn create_from_bundle(
         &self,
         cl: &Client,

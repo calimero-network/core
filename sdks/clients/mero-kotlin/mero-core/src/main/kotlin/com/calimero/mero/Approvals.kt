@@ -172,7 +172,7 @@ suspend fun <T> allPages(fetch: suspend (cursor: String?) -> Pair<List<T>, Strin
         val (page, next) = fetch(cursor)
         items += page
         cursor = next
-        check(cursor == null || seen.add(cursor)) { "the node repeated cursor $cursor (a node of an older release ignores cursor)" }
+        check(cursor == null || seen.add(cursor)) { "the node repeated cursor $cursor" }
     } while (cursor != null)
     return items
 }
@@ -1071,10 +1071,6 @@ object OrgCapabilities {
     /** Upgrade the organization's apps, start org upgrade runs, approve outbound hosts. */
     const val MANAGE_PACKAGE: Int = 1 shl 4
 
-    /** The name before the glossary's: the same bit. */
-    @Deprecated("renamed MANAGE_PACKAGE", ReplaceWith("MANAGE_PACKAGE"))
-    const val MANAGE_APPLICATION: Int = MANAGE_PACKAGE
-
     /** Create a top-level team without being an admin. */
     const val CREATE_TEAM: Int = 1 shl 5
 
@@ -1101,7 +1097,6 @@ object OrgCapabilities {
             "JOIN_OPEN_TEAMS" to JOIN_OPEN_TEAMS,
             "MANAGE_MEMBERS" to MANAGE_MEMBERS,
             "MANAGE_PACKAGE" to MANAGE_PACKAGE,
-            "MANAGE_APPLICATION" to MANAGE_PACKAGE,
             "CREATE_TEAM" to CREATE_TEAM,
             "DELETE_TEAM" to DELETE_TEAM,
             "MANAGE_VISIBILITY" to MANAGE_VISIBILITY,

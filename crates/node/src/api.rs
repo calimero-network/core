@@ -1148,22 +1148,11 @@ async fn holder(node: &Node, headers: &HeaderMap) -> Result<Principal, ApiError>
 }
 
 /// Who is calling, refusing a key made for one thing: an upgrade key upgrades one app
-/// (`POST /apps/{app}/upgrade`, [`credential`]) and a pipeline-scoped key
-/// ([`ApiKeyRecord::pipeline_scoped`]) calls its methods ([`gate`]); both are refused
-/// everywhere else, reads included.
+/// (`POST /apps/{app}/upgrade`, [`credential`]); it is refused everywhere else, reads included.
 async fn principal(node: &Node, headers: &HeaderMap) -> Result<Option<Principal>, ApiError> {
     let p = credential(node, headers).await?;
     if p.as_ref().is_some_and(Principal::upgrade_key) {
         return Err(upgrade_key_only());
-    }
-    // A key stored with a pipeline scope calls its methods through `gate` and does nothing else.
-    if p.as_ref()
-        .and_then(|p| p.api_key.as_ref())
-        .is_some_and(ApiKeyRecord::pipeline_scoped)
-    {
-        return Err(ApiError::forbidden(
-            "this API key has a pipeline scope: it calls only the methods it names",
-        ));
     }
     // A visitor's credential opens its instance's public methods (`gate`) and nothing else.
     if p.as_ref()
@@ -2679,8 +2668,7 @@ fn grants_admit(
     let account_reaches = match (account, org.as_ref()) {
         (Some(a), Some(o)) if o.role(a).is_none() && !app.access.anyone() => {
             let holder = guest_holder_of(node, &app);
-            (o.personal && app.access.names(a))
-                || (holder.access.names(a) && node.sys(|s| s.guests_allowed(&holder, Some(o))))
+            holder.access.names(a) && node.sys(|s| s.guests_allowed(&holder, Some(o)))
         }
         _ => node.sys(|s| s.may_reach(&app, account, org.as_ref())),
     };
@@ -3113,10 +3101,7 @@ async fn scope_report(
             },
         };
         let scope = match org {
-            Some(o) => AppScope::Org {
-                org: o.to_owned(),
-                personal: None,
-            },
+            Some(o) => AppScope::Org { org: o.to_owned() },
             None => AppScope::Account,
         };
         AppsReport {
@@ -3145,17 +3130,12 @@ pub(crate) struct AppsReport {
     next: Option<String>,
 }
 
-/// The scope whose approvals cover an app: an organization (`personal: true` for its owner's
-/// personal one), or the account's own apps.
+/// The scope whose approvals cover an app: an organization, or the account's own apps.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum AppScope {
     /// An organization's apps.
-    Org {
-        org: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        personal: Option<bool>,
-    },
+    Org { org: String },
     /// The account's own apps, wherever they are.
     Account,
 }

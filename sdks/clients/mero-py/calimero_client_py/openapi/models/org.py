@@ -52,7 +52,6 @@ class Org:
             upgrade_runs (OrgUpgradeRuns):
             recovery (Union[Unset, OrgRecovery]):
             all_apps (Union[Unset, list[str]]):
-            personal (Union[Unset, bool]):
             allow_guests (Union[Unset, bool]):
             allow_public_links (Union[Unset, bool]):
             egress_off (Union[Unset, bool]):
@@ -85,7 +84,6 @@ class Org:
     upgrade_runs: "OrgUpgradeRuns"
     recovery: Union[Unset, "OrgRecovery"] = UNSET
     all_apps: Union[Unset, list[str]] = UNSET
-    personal: Union[Unset, bool] = UNSET
     allow_guests: Union[Unset, bool] = UNSET
     allow_public_links: Union[Unset, bool] = UNSET
     egress_off: Union[Unset, bool] = UNSET
@@ -141,8 +139,6 @@ class Org:
         all_apps: Union[Unset, list[str]] = UNSET
         if not isinstance(self.all_apps, Unset):
             all_apps = self.all_apps
-
-        personal = self.personal
 
         allow_guests = self.allow_guests
 
@@ -209,8 +205,6 @@ class Org:
             field_dict["recovery"] = recovery
         if all_apps is not UNSET:
             field_dict["allApps"] = all_apps
-        if personal is not UNSET:
-            field_dict["personal"] = personal
         if allow_guests is not UNSET:
             field_dict["allowGuests"] = allow_guests
         if allow_public_links is not UNSET:
@@ -281,8 +275,6 @@ class Org:
             recovery = OrgRecovery.from_dict(_recovery)
 
         all_apps = cast(list[str], d.pop("allApps", UNSET))
-
-        personal = d.pop("personal", UNSET)
 
         allow_guests = d.pop("allowGuests", UNSET)
 
@@ -366,7 +358,6 @@ class Org:
             upgrade_runs=upgrade_runs,
             recovery=recovery,
             all_apps=all_apps,
-            personal=personal,
             allow_guests=allow_guests,
             allow_public_links=allow_public_links,
             egress_off=egress_off,

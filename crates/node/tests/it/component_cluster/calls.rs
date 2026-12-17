@@ -215,13 +215,10 @@ async fn confirm_methods_need_a_fresh_passkey() {
         .map(|b| b.hash)
         .unwrap();
     let app = alice
-        .transport()
-        .json(
-            Request::new(Method::POST, "apps")
-                .json(json!({ "name": "kv", "bundle": &bundle, "confirmMethods": ["clear"] })),
-        )
+        .apps()
+        .create(typed(json!({ "name": "kv", "bundle": &bundle })))
         .await
-        .map(|v| v["appId"].as_str().unwrap_or_default().to_owned())
+        .map(|a| a.app_id)
         .unwrap();
     let _r = alice
         .apps()

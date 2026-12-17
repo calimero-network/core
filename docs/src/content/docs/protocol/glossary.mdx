@@ -191,8 +191,7 @@ methods, read-only, and relaying confirmations.
 **Step-up** — A fresh passkey assertion with user verification over one exact
 action: a confirm method, an upgrade, an approval, deleting an organization.
 
-**Confirm method** — An app method (`#[app::confirm]`, listed in
-`confirmMethods`) that runs only with a step-up; the assertion is logged as
+**Confirm method** — An app method (`#[app::confirm]`, marked `confirm` in the ABI) that runs only with a step-up; the assertion is logged as
 **consent**.
 
 **Caller** — Who a run is for: an account, an API key's account, the public,

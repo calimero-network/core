@@ -138,7 +138,6 @@ class InMemoryAppBackendGapsTest {
 private class MinimalBackend : MeroInstanceBackend {
     override val account = ""
     override val contract: InstanceContract = SignedOutInstanceContract
-    override val hasRelay = false
     override val canSubscribe = false
 
     override suspend fun listOrganizations(): List<Organization> = emptyList()
@@ -151,7 +150,7 @@ private class MinimalBackend : MeroInstanceBackend {
 
     override suspend fun joinInstance(instanceId: String) = Unit
 
-    override suspend fun foundOrganization(name: String): AppFoundedOrganization = AppFoundedOrganization("", false)
+    override suspend fun foundOrganization(name: String): AppFoundedOrganization = AppFoundedOrganization("")
 
     override suspend fun createTeam(
         orgId: String,
@@ -171,7 +170,7 @@ private class MinimalBackend : MeroInstanceBackend {
     override suspend fun joinOrganization(
         orgId: String,
         invitation: OrgInvitation,
-    ): AppJoinedOrganization = AppJoinedOrganization(orgId, false, "")
+    ): AppJoinedOrganization = AppJoinedOrganization(orgId)
 
     override fun events(instanceId: String): Flow<AppInstanceEvent> = emptyFlow()
 }

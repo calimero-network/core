@@ -1,32 +1,25 @@
-"""`Calimero.from_env()`: a client from a service's environment, and `kv()`: the
-generated Confidential KV client on it."""
+"""`Calimero.from_env()`: a client from a service's environment."""
 
 import os
-import warnings
-from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Tuple
+from typing import Any, Dict, Mapping, Tuple
 
 from ..client import Client
-
-if TYPE_CHECKING:
-    from .kv.client import KvClient
 
 __all__ = ["Calimero"]
 
 PROFILE = (
     "locked-read-only"  # the default: the release image profile a production node runs
 )
-_kv_warned = False  # warn once per process
 
 
 class Calimero:
     """A client signed in with `CALIMERO_API_KEY` to `CALIMERO_CLUSTER` (or the
     dev node `CALIMERO_NODE_URL`), trusting the `CALIMERO_TEE_PROFILE` image
     (default `locked-read-only`) of releases from `CALIMERO_MIN_RELEASE`;
-    `client` is it, for every route `kv()` does not cover."""
+    `client` is it."""
 
-    def __init__(self, client: Client, store: Optional[str] = None):
+    def __init__(self, client: Client):
         self.client = client
-        self._store = store
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> "Calimero":
@@ -39,34 +32,7 @@ class Calimero:
         else:
             client = Client(node_url, **policy)
         client.use_api_key(api_key)
-        return cls(client, env.get("CALIMERO_KV_STORE") or None)
-
-    def kv(self, store: Optional[str] = None) -> "KvClient":
-        """The Confidential KV `store` (its app id; default `CALIMERO_KV_STORE`).
-
-        .. deprecated::
-            Use `kv(Calimero.from_env())` from `calimero_confidential_kv`.
-        """
-        global _kv_warned
-        if not _kv_warned:
-            _kv_warned = True
-            warnings.warn(
-                "Calimero.kv() is deprecated: use"
-                " `from calimero_confidential_kv import kv; kv(Calimero.from_env())`"
-                " instead",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-        # The generated client imports `calimero`, which imports this package.
-        from .kv.client import KvClient
-
-        store = store or self._store
-        if not store:
-            raise ValueError(
-                "CALIMERO_KV_STORE is not set: set it to the store's app id,"
-                " or pass one to kv()"
-            )
-        return KvClient(self.client, store)
+        return cls(client)
 
 
 def _settings(env: Mapping[str, str]) -> Tuple[Any, Any, str, Dict[str, Any]]:

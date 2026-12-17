@@ -43,7 +43,7 @@ made, so two racing creates cannot both exceed a quota. Nothing about the
 app's state exists until its own group forms on the replicas and its first
 leader runs `init`, which is why the answer waits for that entry.
 
-`POST /apps { name, package+version | bundle, service?, initArgs?, org?, access?, confirmMethods?, metadata? }`
+`POST /apps { name, package+version | bundle, service?, initArgs?, org?, grants?, metadata? }`
 by a passkey session, an unscoped API key, or (for its own package) a
 package-bound session:
 

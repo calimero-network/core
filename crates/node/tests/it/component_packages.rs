@@ -17,7 +17,7 @@ use std::time::Duration;
 use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::Client;
 use calimero_identity::testing::SoftAuthenticator;
-use calimero_node::types::{Components, Executor};
+use calimero_node::types::Components;
 use common::{
     home_org, mpk_named_service, mpk_needing, mpk_parts, mpk_with, signed_up, typed, wire, Cluster,
     PUBLISHER,
@@ -84,8 +84,6 @@ async fn run_rooms_from(c: &Cluster, owner: &Client, package: &str, version: &st
         .map(wire)
         .unwrap();
     let app = created["appId"].as_str().unwrap().to_owned();
-    let record = c.nodes[0].as_ref().unwrap().node.app(&app).await.unwrap();
-    assert_eq!(record.executor, Executor::Component, "a component package");
     let added = owner
         .apps()
         .call(
@@ -131,16 +129,15 @@ async fn run_rooms_from(c: &Cluster, owner: &Client, package: &str, version: &st
     // Every replica runs it on its component executor.
     for i in 0..3 {
         let node = &c.nodes[i].as_ref().unwrap().node;
-        let executor = crate::harness::poll::found(
+        let _started = crate::harness::poll::found(
             crate::harness::poll::EVENTUALLY,
             &format!("node {i} hosts the app"),
             || {
                 node.hosted(&app)
-                    .and_then(|g| g.read_local(|m, _| m.state.executor()))
+                    .and_then(|g| g.read_local(|m, _| m.state.started().then_some(())))
             },
         )
         .await;
-        assert_eq!(executor, Executor::Component, "node {i}");
     }
 }
 

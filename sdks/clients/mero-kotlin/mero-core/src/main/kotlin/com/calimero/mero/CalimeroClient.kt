@@ -1068,7 +1068,6 @@ class CalimeroClient(
         source: AppSource,
         org: String? = null,
         grants: List<AppGrant>? = null,
-        confirmMethods: List<String>? = null,
         initArgs: JsonElement? = null,
         metadata: JsonElement? = null,
     ): String {
@@ -1088,9 +1087,7 @@ class CalimeroClient(
                         metadata = metadata,
                     )
             }
-        // `confirmMethods` is not in core's OpenAPI document, so the generated request has no field for it.
-        val extra = confirmMethods?.let { list -> buildJsonObject { put("confirmMethods", JsonArray(list.map(::JsonPrimitive))) } }
-        return (raw(defaultApi.apps.appCreateRequestConfig(request), extra = extra) as JsonObject).string("appId").orEmpty()
+        return (raw(defaultApi.apps.appCreateRequestConfig(request)) as JsonObject).string("appId").orEmpty()
     }
 
     /**

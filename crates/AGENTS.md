@@ -47,8 +47,7 @@ list with more detail: [crate guide](../docs/src/content/docs/contribute/crate-g
 SDK 0.12 (the 0.x `calimero-sdk`, `calimero-storage`, `calimero-runtime` on wasmer, and
 its `wasm-abi/1` schema, `calimero-wasm-abi`) is gone, and its crate name now belongs to
 the component SDK above; the
-node refuses its bundles and answers `410 UNSUPPORTED_ENGINE` for an app it left behind
-([node](node/AGENTS.md), "SDK 0.12 apps").
+node refuses its bundles ([node](node/AGENTS.md), "SDK 0.12 apps").
 
 ## Shared types
 

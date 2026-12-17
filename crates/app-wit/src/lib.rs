@@ -11,7 +11,7 @@
 /// The `calimero:app` package version, as in `package calimero:app@…;` of the WIT.
 macro_rules! app_version {
     () => {
-        "1.1.0"
+        "1.2.0"
     };
 }
 
@@ -68,8 +68,11 @@ pub const WORLD: &str = app!("app");
 /// The world of a component holding only an app's compute methods, run on job nodes.
 pub const COMPUTE_WORLD: &str = app!("compute");
 
-/// The last patch of the 1.0 minor; a 1.1 host still links its components, but not `rebuild`.
+/// The last patch of the 1.0 minor; a 1.2 host still links its components, but not `rebuild`.
 pub const LAST_1_0_PATCH: u32 = 8;
+
+/// The last patch of the 1.1 minor; a 1.2 host still links its components.
+pub const LAST_1_1_PATCH: u32 = 0;
 
 /// Most bytes one `wasi:random` call returns; the host refuses more and the SDK asks in pieces.
 pub const MAX_RANDOM_BYTES_PER_CALL: usize = 1024 * 1024;
@@ -105,7 +108,6 @@ const ALLOWED_IMPORTS: &[&str] = with_guest_wasi![
     app!("storage"),
     app!("context"),
     app!("events"),
-    app!("search"),
     app!("crypto"),
     app!("bytes"),
     app!("files"),
@@ -163,10 +165,10 @@ pub fn stubbed_imports() -> &'static [&'static str] {
 }
 
 /// Whether an ABI's `world` names the compute world at this crate's patch or an older one,
-/// or at any patch of the 1.0 minor.
+/// or at any patch of the 1.0 or 1.1 minor.
 ///
-/// A patch only adds to the world, and the 1.1 minor changed only `rebuild`, which the compute
-/// world lacks, so an older compute component still runs; a newer patch, a later minor, or a
+/// A patch only adds to the world, and the 1.1 and 1.2 minors changed only `rebuild` and
+/// `search`, which the compute world lacks, so an older compute component still runs; a newer patch, a later minor, or a
 /// release candidate's `0.y.z` world (`calimero:app/compute@0.7.0`) does not.
 #[must_use]
 pub fn names_compute_world(world: &str) -> bool {
@@ -189,4 +191,5 @@ pub fn names_compute_world(world: &str) -> bool {
     };
     (w_major, w_minor) == (major, minor) && w_patch <= newest
         || (w_major, w_minor) == (1, 0) && w_patch <= LAST_1_0_PATCH
+        || (w_major, w_minor) == (1, 1) && w_patch == LAST_1_1_PATCH
 }

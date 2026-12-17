@@ -93,9 +93,9 @@ Each of the four boxes is a `RunPhase`; `observe_phases` is told how long each t
 ### Imports and the ABI
 
 - A component may import exactly `allowed_imports()` (app world) or `compute_allowed_imports()` (compute world), plus `stubbed_imports()`, from `calimero-app-wit`.
-- An older patch of a listed interface is accepted too: any `wasi:*` at `0.2.z` (z ≤ 12; Rust std imports the stubs at 0.2.9) and any `calimero:app/*` at `1.1.z` (z ≤ the current patch), so an app built before a patch keeps installing and running; wasmtime links by semver within the minor. `calimero:app/*` at `1.0.z` (z ≤ 8) links too, except `rebuild`, which the 1.1 minor changed: `ForbiddenImport`. A component of an earlier version (`0.y.z`, the release candidates') is refused.
+- An older patch of a listed interface is accepted too: any `wasi:*` at `0.2.z` (z ≤ 12; Rust std imports the stubs at 0.2.9) and any `calimero:app/*` at `1.2.z` (z ≤ the current patch), so an app built before a patch keeps installing and running; wasmtime links by semver within the minor. `calimero:app/*` at `1.1.0` and `1.0.z` (z ≤ 8) link too, except `rebuild` at `1.0.z`, which the 1.1 minor changed: `ForbiddenImport`; so is any `search`, which 1.2 removed. A component of an earlier version (`0.y.z`, the release candidates') is refused.
 - `wasi:random/insecure` and everything else: `ForbiddenImport`. Then `NoAbi` or `BadAbi`.
-- The ABI's `world` must name the engine's world. `calimero_app_wit::names_compute_world` takes the compute world at any 1.1 patch up to this one or any 1.0 patch, so a compute component built before a patch bump still prepares on a job node after the upgrade; one that names the earlier minor (`calimero:app/compute@0.7.0`) is refused.
+- The ABI's `world` must name the engine's world. `calimero_app_wit::names_compute_world` takes the compute world at any 1.2 patch up to this one, 1.1.0 or any 1.0 patch, so a compute component built before a patch bump still prepares on a job node after the upgrade; one that names the earlier minor (`calimero:app/compute@0.7.0`) is refused.
 - More than `MAX_MEMORIES` defined memories: `Compile`, before anything is compiled.
 - `abi_of(component)` makes every one of these checks and returns the ABI **without compiling**: the node reads a compute component's methods and caps with it (`caps_of_component`; test `compute::abi_of_reads_a_compute_components_abi_without_compiling_it`).
 
@@ -131,7 +131,7 @@ Resource drops are not wrapped: what they owe is paid at the next call or when t
 
 A run the epoch stopped (`Trap::Interrupt` from its deadline, or `Cancelled` from the cancel flag) reports its whole `budget.fuel` as `Usage.fuel` (`settle_fuel`, `stopped_by_epoch`): wasmtime keeps the fuel a function burns in a local and does not write it back to the store before the epoch handler traps, so `get_fuel` would show what the store held at the last host call or entry. Test: `limits::a_loop_the_epoch_stops_reports_its_whole_fuel_budget`.
 
-Tests (`tests/engine/host_fuel.rs`, guest `tests/guests/host_work`): `reading_megabytes_of_state_costs_fuel`, `a_component_importing_search_links_and_every_query_answers_it_moved`, `a_read_costs_what_the_fuel_table_says`, `a_guest_cannot_spend_fuel_its_host_calls_already_owe`, `refused_xcall_arguments_cost_fuel`, `stdout_costs_fuel_after_the_log_is_full`.
+Tests (`tests/engine/host_fuel.rs`, guest `tests/guests/host_work`): `reading_megabytes_of_state_costs_fuel`, `a_read_costs_what_the_fuel_table_says`, `a_guest_cannot_spend_fuel_its_host_calls_already_owe`, `refused_xcall_arguments_cost_fuel`, `stdout_costs_fuel_after_the_log_is_full`.
 
 ### Status mapping
 

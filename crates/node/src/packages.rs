@@ -498,9 +498,9 @@ impl Node {
             };
             let hash = hex::encode(calimero_identity::sha256(&bytes));
             // Refuse what no app could run before anything is recorded: a core
-            // module (an SDK 0.12 service) is `400 UNSUPPORTED_BUNDLE`, a component
-            // must pass the engine's prepare.
-            if crate::types::executor_of(&bytes) != crate::types::Executor::Component {
+            // module is `400 UNSUPPORTED_BUNDLE`, a component must pass the engine's
+            // prepare.
+            if !wasmparser::Parser::is_component(&bytes) {
                 return Err(of_service(ApiError::unsupported_bundle(), &service, false));
             }
             let (main, bytes) = self

@@ -784,7 +784,8 @@ fn fill_remaining_areas(s: &mut SystemState) {
 /// under the names they had as `SystemState`'s own: one entry in each map, and each small
 /// field set, are the same bytes as before the areas owned them, so a store or snapshot
 /// written before reads back as it was. The digest was taken on the code before the move, then
-/// once more for 1.0.0's hard cutover, whose app record leaves out a null `initArgs`.
+/// once more for 1.0.0's hard cutover, whose app record leaves out a null `initArgs`, and a third time when it dropped
+/// `executor` and `confirmMethods`.
 #[test]
 fn the_remaining_areas_rows_are_the_bytes_they_were_before_the_areas_owned_them() {
     let rows = added_rows(fill_remaining_areas);
@@ -799,7 +800,7 @@ fn the_remaining_areas_rows_are_the_bytes_they_were_before_the_areas_owned_them(
         (rows.len(), hex::encode(digest.finish())),
         (
             56,
-            "7dd8a3c79d09d561fbb8aa2be17aff1fbbc82644407b8835a667b1a218c20e6d".to_owned()
+            "9253165ace6312d762c76f4ff3b6141b3216db8d693284c2a7a17fd6e7f4dfd9".to_owned()
         )
     );
 }

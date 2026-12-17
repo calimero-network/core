@@ -1,15 +1,8 @@
-//! An app group: the app's state, its recent events and, for an app the node
-//! no longer runs, the state it left.
+//! An app group: the app's state and its recent events.
 //!
 //! An app is a `calimero:app` component on wasmtime ([`crate::component`]): the
 //! leader runs a call against the applied state and appends the result as one
 //! entry; every replica applies the result, and none re-executes.
-//!
-//! An app created before this release may be an SDK 0.12 core module, which ran
-//! on wasmer ([`crate::types::Executor::Wasmer`]). This node has no wasmer: such
-//! an app's state still opens, it is listed and it can be deleted, but it runs
-//! nothing (`410 UNSUPPORTED_ENGINE`), and an entry of its format applies as a
-//! no-op on every replica alike.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -24,10 +17,6 @@ use crate::types::{AppId, EventRecord};
 
 /// Idempotency retention's classes and floors (`crate::idempotency`).
 pub use crate::idempotency::{IDEMPOTENCY_MIN_KEEP, IDEMPOTENCY_TTL_MS, NODE_KEY_PREFIX};
-
-/// What a node without wasmer answers for an SDK 0.12 app: every call, view and
-/// upgrade of one ([`crate::types::Executor::Wasmer`]).
-pub const WASMER_GONE: &str = "this app is an SDK 0.12 (wasmer) app, which this node no longer runs; rebuild it with calimero-sdk and create it again";
 
 /// Events kept for resuming subscriptions.
 pub const EVENT_RING: usize = 10_000;
@@ -80,9 +69,6 @@ pub struct Applied {
 /// disk is an HMAC; see `calimero_log::store::hide`); the rest are the node's
 /// bookkeeping.
 pub(crate) mod rows {
-    /// An SDK 0.12 app's storage (wasmer apps are gone: nothing writes it).
-    #[cfg(test)]
-    pub const KV: u8 = b'k';
     /// The [`super::Head`].
     pub const HEAD: &[u8] = b"h";
     /// Event `n`: `e ‖ n`.
@@ -132,14 +118,8 @@ impl KvView {
     }
 }
 
-use crate::idempotency::Ring;
-
 /// What an app's state machine keeps besides its storage: small, rewritten
 /// with every entry.
-///
-/// `pending`, `timer_ticks` and `expiry` are an SDK 0.12 app's (its follow-ups,
-/// timer ticks and idempotency rings): carried as they were so its state still
-/// reads and writes the same, never acted on.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Head {
@@ -149,24 +129,10 @@ struct Head {
     init_error: Option<Value>,
     last_index: u64,
     #[serde(default)]
-    pending: BTreeMap<u64, Value>,
-    #[serde(default)]
-    next_pending: u64,
-    #[serde(default)]
-    timer_ticks: BTreeMap<String, u64>,
-    #[serde(default)]
     events_first: u64,
     #[serde(default)]
     events_next: u64,
-    #[serde(default)]
-    expiry: [Ring; 2],
-    #[serde(default)]
-    newest_ts_ms: u64,
-    /// The executor the app's `init` entry chose. Absent in a state written
-    /// before components existed: wasmer ([`AppState::executor`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    executor: Option<crate::types::Executor>,
-    /// A component's host records; absent for an SDK 0.12 app.
+    /// A component's host records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     component: Option<crate::component::ComponentHead>,
 }
@@ -189,33 +155,15 @@ pub struct AppState {
     pub last_index: u64,
     events_first: u64,
     events_next: u64,
-    /// An SDK 0.12 app's rows of [`Head`], kept as they were.
-    legacy: Legacy,
-    /// The executor the `init` entry recorded; see [`Self::executor`].
-    pub executor: Option<crate::types::Executor>,
     /// A component's host records and its storage in memory.
     pub component: crate::component::ComponentState,
 }
 
-/// The parts of [`Head`] only an SDK 0.12 app wrote.
-#[derive(Clone, Debug, Default)]
-struct Legacy {
-    pending: BTreeMap<u64, Value>,
-    next_pending: u64,
-    timer_ticks: BTreeMap<String, u64>,
-    expiry: [Ring; 2],
-    newest_ts_ms: u64,
-}
-
 impl AppState {
-    /// The executor the app's entries are applied with: the one its `init`
-    /// recorded; wasmer for an app initialized before components existed;
-    /// `None` before `init` applied.
+    /// Whether an `init` or an upgrade has applied: the app has a bundle to run.
     #[must_use]
-    pub fn executor(&self) -> Option<crate::types::Executor> {
-        self.executor.or_else(|| {
-            (self.bundle.is_some() || self.initialized).then_some(crate::types::Executor::Wasmer)
-        })
+    pub const fn started(&self) -> bool {
+        self.bundle.is_some()
     }
 
     fn head(&self) -> Head {
@@ -224,16 +172,9 @@ impl AppState {
             initialized: self.initialized,
             init_error: self.init_error.clone(),
             last_index: self.last_index,
-            pending: self.legacy.pending.clone(),
-            next_pending: self.legacy.next_pending,
-            timer_ticks: self.legacy.timer_ticks.clone(),
             events_first: self.events_first,
             events_next: self.events_next,
-            expiry: self.legacy.expiry,
-            newest_ts_ms: self.legacy.newest_ts_ms,
-            executor: self.executor,
-            component: (self.executor == Some(crate::types::Executor::Component))
-                .then(|| self.component.head.clone()),
+            component: self.started().then(|| self.component.head.clone()),
         }
     }
 
@@ -242,16 +183,8 @@ impl AppState {
         self.initialized = h.initialized;
         self.init_error = h.init_error;
         self.last_index = h.last_index;
-        self.legacy = Legacy {
-            pending: h.pending,
-            next_pending: h.next_pending,
-            timer_ticks: h.timer_ticks,
-            expiry: h.expiry,
-            newest_ts_ms: h.newest_ts_ms,
-        };
         self.events_first = h.events_first;
         self.events_next = h.events_next;
-        self.executor = h.executor;
         self.component.head = h.component.unwrap_or_default();
     }
 }
@@ -345,23 +278,22 @@ impl AppMachine {
         out
     }
 
-    /// Whether `id` is a blob of this app (a sealed file included). An SDK 0.12
-    /// app holds none: it runs nothing that could open one.
+    /// Whether `id` is a blob of this app (a sealed file included).
     #[must_use]
     pub fn holds_blob(&self, id: &[u8; 32]) -> bool {
-        self.is_component() && self.state.component.blobs.records.contains_key(id)
+        self.state.started() && self.state.component.blobs.records.contains_key(id)
     }
 
     /// Whether a sealed file of this app lists the segment with hex hash `hash`.
     #[must_use]
     pub fn holds_segment(&self, hash: &str) -> bool {
-        self.is_component() && self.state.component.blobs.holds_segment(hash)
+        self.state.started() && self.state.component.blobs.holds_segment(hash)
     }
 
     /// The segments the sealed files of this app list.
     #[must_use]
     pub fn listed_segments(&self) -> Vec<String> {
-        if !self.is_component() {
+        if !self.state.started() {
             return Vec::new();
         }
         self.state
@@ -370,10 +302,6 @@ impl AppMachine {
             .listed_segments()
             .cloned()
             .collect()
-    }
-
-    fn is_component(&self) -> bool {
-        self.state.executor() == Some(crate::types::Executor::Component)
     }
 
     /// Whether `id` is one of a component app's sealed files, which only its code reads.
@@ -415,7 +343,7 @@ impl AppMachine {
     /// SDK 0.12 app's is not read: it is reported empty.
     #[must_use]
     pub fn storage_stats(&self) -> StorageStats {
-        if !self.is_component() {
+        if !self.state.started() {
             return StorageStats::default();
         }
         let kv = &self.state.component.kv;
@@ -448,27 +376,11 @@ impl AppMachine {
 
     /// When the app last committed a write (Unix milliseconds, the entry's
     /// timestamp: [`crate::component::ComponentHead::last_write_ms`]); `None`
-    /// before its first, and for an SDK 0.12 app.
+    /// before its first.
     #[must_use]
     pub fn last_write_ms(&self) -> Option<u64> {
         let ms = self.state.component.head.last_write_ms;
-        (self.is_component() && ms > 0).then_some(ms)
-    }
-
-    /// What applying an entry of an app this node does not run answers: nothing
-    /// changes but the app's position in its log, the same on every replica.
-    fn unsupported(index: u64) -> Vec<u8> {
-        applied_bytes(
-            index,
-            &Applied {
-                index,
-                status: Status::AppError,
-                result: Value::Null,
-                error: Value::String(WASMER_GONE.into()),
-                events: Vec::new(),
-                conflict: false,
-            },
-        )
+        (self.state.started() && ms > 0).then_some(ms)
     }
 }
 
@@ -504,25 +416,11 @@ impl Machine for AppMachine {
     }
 
     fn apply(&mut self, index: u64, command: &[u8], tx: &mut StateTx<'_>) -> Vec<u8> {
-        use crate::types::Executor as Kind;
-        // Each entry is applied with the executor the app's state names; before
-        // `init`, the entry itself names it. An SDK 0.12 app's entries (its
-        // state names wasmer, or, before its `init` applied, the entry is not a
-        // component's) change nothing.
-        let component = match self.state.executor() {
-            Some(Kind::Component) => true,
-            Some(Kind::Wasmer) => false,
-            None => crate::component::ComponentCmd::is_component(command),
-        };
         let blobs_before = self.state.component.blobs.visible_changes;
         let bundle_before = self.state.bundle.clone();
         self.changed_keys.clear();
         self.state.component.tables.forget_fault();
-        let out = if component {
-            self.apply_component(tx, index, command)
-        } else {
-            Self::unsupported(index)
-        };
+        let out = self.apply_component(tx, index, command);
         // The rows the entry wrote to the node's tables join its batch; a row it could not
         // read or write fails it.
         self.state.component.tables.flush(tx);
@@ -566,7 +464,7 @@ impl Machine for AppMachine {
             Some(state) => crate::component::tables::AppTables::open(state)?,
             None => crate::component::tables::AppTables::default(),
         };
-        if self.is_component() {
+        if self.state.started() {
             if let Some(state) = self.state.kv.state.clone() {
                 self.state.component.load(&state)?;
             }
@@ -667,89 +565,15 @@ mod tests {
         (engine, m)
     }
 
-    fn apply(m: &mut AppMachine, index: u64, cmd: &Value) -> Applied {
-        let state = m.state.kv.state.clone().unwrap();
-        let mut tx = StateTx::new(&state);
-        let out = m.apply(index, &serde_json::to_vec(cmd).unwrap(), &mut tx);
-        tx.commit().unwrap();
-        serde_json::from_slice(&out).unwrap()
-    }
-
-    /// An SDK 0.12 app's entries, as merod before this release logged them: its
-    /// `init`, a call writing a key and an event, an upgrade.
-    fn wasmer_entries() -> Vec<Value> {
-        let outcome = serde_json::json!({
-            "status": "ok",
-            "diff": [{ "key": [97], "value": [49] }],
-            "events": [["set", "a"]],
-        });
-        vec![
-            serde_json::json!({ "op": "init", "bundle": "abc", "baseIndex": 0, "outcome": outcome }),
-            serde_json::json!({ "op": "call", "method": "set", "args": null,
-                "caller": { "kind": "account", "account": "acct" }, "idempotencyKey": "k",
-                "tsMs": 1000, "baseIndex": 1, "outcome": outcome }),
-            serde_json::json!({ "op": "upgrade", "bundle": "def", "baseIndex": 2, "outcome": outcome }),
-            serde_json::json!({ "op": "done", "seqs": [0] }),
-        ]
-    }
-
-    /// A node without wasmer applies an SDK 0.12 app's entries (a replica catching up
-    /// on a log an older merod wrote) as no-ops: nothing is written but the app's
-    /// position, every replica answers the same, and none panics.
+    /// An entry that is no JSON at all stops the group on it: never a panic.
     #[test]
-    fn an_sdk_0_12_apps_entries_apply_as_no_ops() {
-        let run = || {
-            let dir = tempfile::tempdir().unwrap();
-            let (engine, mut m) = machine(&dir);
-            let answers: Vec<Applied> = wasmer_entries()
-                .iter()
-                .enumerate()
-                .map(|(i, cmd)| apply(&mut m, i as u64 + 1, cmd))
-                .collect();
-            (engine, dir, m, answers)
-        };
-        let (_e1, _d1, m, answers) = run();
-        for a in &answers {
-            assert_eq!(a.status, Status::AppError);
-            assert_eq!(a.error, Value::String(WASMER_GONE.into()));
-            assert!(!a.conflict);
-            assert!(a.events.is_empty());
-        }
-        assert_eq!(m.state.last_index, 4);
-        assert_eq!(m.state.bundle, None, "no wasmer entry took effect");
-        assert!(!m.state.initialized);
-        assert!(m.events_from(0).is_empty());
-        let mut keys = 0;
-        m.state
-            .kv
-            .group()
-            .unwrap()
-            .scan_hidden(rows::KV, |_k, _v| {
-                keys += 1;
-                Ok(true)
-            })
-            .unwrap();
-        assert_eq!(keys, 0, "the call's diff was not written");
-        // A second replica fed the same entries answers alike.
-        let (_e2, _d2, _m2, again) = run();
-        assert_eq!(
-            serde_json::to_value(&answers).unwrap(),
-            serde_json::to_value(&again).unwrap()
-        );
-    }
-
-    /// An entry that is no JSON at all applies the same way: never a panic.
-    #[test]
-    fn a_malformed_entry_applies_as_a_no_op() {
+    fn a_malformed_entry_stops_the_group() {
         let dir = tempfile::tempdir().unwrap();
         let (_engine, mut m) = machine(&dir);
         let state = m.state.kv.state.clone().unwrap();
         let mut tx = StateTx::new(&state);
-        let out = m.apply(1, b"\xff not json", &mut tx);
-        tx.commit().unwrap();
-        let a: Applied = serde_json::from_slice(&out).unwrap();
-        assert_eq!(a.status, Status::AppError);
-        assert_eq!(m.state.last_index, 1);
+        let _out = m.apply(1, b"\xff not json", &mut tx);
+        assert!(tx.failed());
     }
 
     /// An answer that did not serialize was sent as empty bytes, with

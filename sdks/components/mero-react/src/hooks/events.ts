@@ -32,9 +32,6 @@ export interface AppEvent {
   data: unknown;
 }
 
-/** @deprecated The 0.x name; events are {@link AppEvent}s now. */
-export type SubscriptionEventData = AppEvent;
-
 export interface SubscriptionOptions {
   /**
    * Where to start: a log index to replay from (`0` is the whole history), or

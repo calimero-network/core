@@ -175,11 +175,7 @@ def test_sign_up_deploy_call_view_confirm(cluster, wasm):
     assert s["accountId"] == me["accountId"]
 
     bundle = alice.json.packages.bundle_put(body=wasm)["hash"]
-    # `confirmMethods` is not in core's document for `POST /apps`, so the
-    # facade cannot send it: the generic path call does.
-    app = alice.post(
-        "apps", {"name": "kv", "bundle": bundle, "confirmMethods": ["clear"]}
-    )["appId"]
+    app = alice.json.apps.create(name="kv", bundle=bundle)["appId"]
 
     r = alice.json.apps.call(
         app=app, method="set", args={"key": "a", "value": "1"}, idempotency_key="k1"

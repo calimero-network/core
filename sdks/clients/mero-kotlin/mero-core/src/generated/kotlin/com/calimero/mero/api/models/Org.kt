@@ -52,7 +52,6 @@ import kotlinx.serialization.Contextual
  * @param upgradeRuns 
  * @param recovery 
  * @param allApps 
- * @param personal 
  * @param allowGuests 
  * @param allowPublicLinks 
  * @param egressOff 
@@ -108,9 +107,6 @@ data class Org (
 
     @SerialName(value = "allApps")
     val allApps: kotlin.collections.List<kotlin.String>? = null,
-
-    @SerialName(value = "personal")
-    val personal: kotlin.Boolean? = null,
 
     @SerialName(value = "allowGuests")
     val allowGuests: kotlin.Boolean? = null,

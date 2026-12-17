@@ -451,13 +451,11 @@ function record(value: unknown): Record<string, unknown> {
 
 /**
  * The app's code and named fields. The node puts them in `details` as
- * `{ code, fields }`; an older node nests the app's error under `details.error`.
- * Positional payloads (`"0"`, `"1"`) are never read as fields.
+ * `{ code, fields }`. Positional payloads (`"0"`, `"1"`) are never read as fields.
  */
 function appErrorOf(details: Record<string, unknown>): { appCode: string; fields: Record<string, unknown> } {
-  const source = typeof details.code === 'string' ? details : record(details.error);
-  const appCode = typeof source.code === 'string' ? source.code : '';
-  return { appCode, fields: { ...record(source.fields) } };
+  const appCode = typeof details.code === 'string' ? details.code : '';
+  return { appCode, fields: { ...record(details.fields) } };
 }
 
 /** A sentence for the refusals every app shares: a KV's `NotGranted` and a `uses` link's `NotLinked`. */

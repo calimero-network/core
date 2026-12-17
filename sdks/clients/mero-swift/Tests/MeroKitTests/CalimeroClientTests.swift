@@ -178,10 +178,12 @@ final class CalimeroClientTests: XCTestCase {
         XCTAssertEqual(
             (error(409, "RELEASE_DEADLINE", ["release": "2.3.110"]) as? ReleaseDeadlineError)?.release, "2.3.110")
         XCTAssertEqual((error(422, "TRAP", ["kind": "OutOfFuel"]) as? TrapError)?.kind, "OutOfFuel")
-        let app =
-            error(422, "APP_ERROR", ["index": 1, "error": ["code": "Taken", "fields": ["name": "x"]]]) as? AppError
+        let app = error(422, "APP_ERROR", ["index": 1, "code": "Taken", "fields": ["name": "x"]]) as? AppError
         XCTAssertEqual(app?.appCode, "Taken")
         XCTAssertEqual(app?.fields["name"], "x")
+        let nested = error(422, "APP_ERROR", ["error": ["code": "Taken", "fields": ["name": "x"]]]) as? AppError
+        XCTAssertEqual(nested?.appCode, "")
+        XCTAssertEqual(nested?.fields, [:])
         let flat = error(422, "APP_ERROR", ["code": "Forbidden", "fields": ["0": "positional"]]) as? AppError
         XCTAssertEqual(flat?.appCode, "Forbidden")
         let unavailable = errorFrom(status: 503, body: ["error": "UNAVAILABLE"], retryAfter: "2") as? UnavailableError

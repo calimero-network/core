@@ -49,7 +49,6 @@ from .app_deleted import AppDeleted
 from .app_entry import AppEntry
 from .app_error import AppError
 from .app_event import AppEvent
-from .app_executor import AppExecutor
 from .app_invite_create_body import AppInviteCreateBody
 from .app_invite_list import AppInviteList
 from .app_invite_made import AppInviteMade
@@ -826,7 +825,6 @@ __all__ = (
     "AppEntry",
     "AppError",
     "AppEvent",
-    "AppExecutor",
     "AppInviteCreateBody",
     "AppInviteList",
     "AppInviteMade",

@@ -1,15 +1,11 @@
 //! The component executor's side of an app group: what a `calimero:app` component's
 //! entries are, and how a replica applies them.
 //!
-//! An app runs on one executor, chosen once from its bundle's WASM when the app is
-//! created ([`crate::types::Executor`]) and recorded by its `init` entry in the
-//! group's state. A component (the v2 SDK) runs on wasmtime through the host core
+//! An app is a `calimero:app` component (the v2 SDK), run on wasmtime through the host core
 //! (`calimero-app-host`); the leader appends `{ call, outcome { status, result,
 //! error, diff, events, logs } }` and every replica applies the diff, never
 //! re-executing. The entries here ([`ComponentCmd`]) are a format of their own,
-//! applied to a keyspace of their own (`app::rows::CKV`), so a replica never
-//! applies a component's diff to an SDK 0.12 app's state (which no longer runs,
-//! [`crate::app::WASMER_GONE`]) or the other way round.
+//! applied to a keyspace of their own (`app::rows::CKV`).
 //!
 //! Storage: the component's keys are hidden rows of the group's state (sealed, keyed by an
 //! HMAC), and a replica keeps them in memory too, ordered, as a persistent map ([`Kv`]): a run
@@ -941,8 +937,7 @@ pub enum ComponentCmd {
 }
 
 impl ComponentCmd {
-    /// Whether `command` is a component's `init` entry, which is what decides an
-    /// app group's executor before anything else applied.
+    /// Whether `command` is a component's `init` entry.
     #[must_use]
     pub fn is_init(command: &[u8]) -> bool {
         #[derive(Deserialize)]
@@ -952,20 +947,6 @@ impl ComponentCmd {
         entry_body(command)
             .and_then(|b| crate::stored::read::<Op>(b).ok())
             .is_some_and(|o| o.op == "componentInit")
-    }
-
-    /// Whether `command` is any component entry: before the group's state names an
-    /// executor, a component's entry (its `init`, or an upgrade taken while its
-    /// init had not applied) is what names it.
-    #[must_use]
-    pub fn is_component(command: &[u8]) -> bool {
-        #[derive(Deserialize)]
-        struct Op {
-            op: String,
-        }
-        entry_body(command)
-            .and_then(|b| crate::stored::read::<Op>(b).ok())
-            .is_some_and(|o| o.op.starts_with("component"))
     }
 }
 
@@ -1994,7 +1975,6 @@ impl AppMachine {
                         self.state.component.head.compute_bundle = before_compute;
                     } else {
                         self.state.component.head.usage.note(ts_ms, &outcome.usage);
-                        self.state.executor = Some(crate::types::Executor::Component);
                         self.state.bundle = Some(bundle);
                         self.state.component.head.job_delivery = job_delivery;
                         self.state.component.head.install_ts_ms = ts_ms;
@@ -2024,8 +2004,6 @@ impl AppMachine {
                     (jobs::Acting::SYSTEM, None, &[], &[]),
                 );
                 if !a.conflict {
-                    // Taken before `init` applied: the entry names the executor.
-                    self.state.executor = Some(crate::types::Executor::Component);
                     self.state.bundle = Some(bundle);
                     self.state.component.head.compute_bundle = compute_bundle;
                     self.state.component.head.job_delivery = job_delivery;
@@ -4779,10 +4757,7 @@ mod tests {
         let mut fresh = AppMachine::new("app".into());
         calimero_log::Machine::attach(&mut fresh, r.engine.group_state(5));
         calimero_log::Machine::restore(&mut fresh, &[]).unwrap();
-        assert_eq!(
-            fresh.state.executor,
-            Some(crate::types::Executor::Component)
-        );
+        assert!(fresh.state.started());
         assert_eq!(fresh.state.component.head, r.machine.state.component.head);
         assert_eq!(fresh.state.component.kv, r.machine.state.component.kv);
         assert!(fresh

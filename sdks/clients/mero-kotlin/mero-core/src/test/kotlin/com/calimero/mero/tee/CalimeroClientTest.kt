@@ -1108,6 +1108,14 @@ class CalimeroClientTest {
     }
 
     @Test
+    fun `an app error nested under details error is not read`() {
+        val error =
+            errorFrom(422, Json.parseToJsonElement("""{"error":"APP_ERROR","message":"taken","details":{"error":{"code":"Taken","fields":{"name":"ada"}}}}"""))
+        assertEquals("", (error as AppError).appCode)
+        assertTrue(error.fields.isEmpty())
+    }
+
+    @Test
     fun `a soft passkey signs assertions its registered key verifies`() =
         runBlocking {
             val passkey = SoftPasskey("localhost", "http://localhost:3000")

@@ -41,7 +41,7 @@ STAND_IN = "app_error (stand-in)"
             {"code": "NotLinked", "fields": {"name": "calendar"}},
             "This app isn't connected to its calendar yet.",
         ),
-        # An older node nests the app's error under `details.error`.
+        # Only `details.code` and `details.fields` are read, not a nested error.
         (
             {
                 "error": {
@@ -49,7 +49,7 @@ STAND_IN = "app_error (stand-in)"
                     "fields": {"bucket": "b", "need": "read"},
                 }
             },
-            "You can't view bucket b.",
+            STAND_IN,
         ),
         ({"code": "NotGranted", "fields": {"bucket": "b", "need": "purge"}}, STAND_IN),
         ({"code": "NotGranted", "fields": {"bucket": "b", "need": ["read"]}}, STAND_IN),

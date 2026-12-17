@@ -53,8 +53,6 @@ describe('the package root', () => {
       'DEFAULT_DIRECTORY',
       'DEFAULT_ORG_CAPABILITIES',
       'Calimero',
-      'KvClient',
-      'Kv',
     ]) {
       expect(root, name).toHaveProperty(name);
     }

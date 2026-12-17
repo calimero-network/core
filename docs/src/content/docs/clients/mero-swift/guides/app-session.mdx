@@ -33,7 +33,7 @@ What the backend's calls take and answer, and the 1.0 concept behind each:
 | instance (`instanceId`) | app instance (its app id) |
 | `query` / `execute` | `POST /apps/{app}/views` / `intents` |
 | `OrgInvitation(orgId, token, instanceId?, name?)` | invite token `inv_…` |
-| `hasRelay`, `canSubscribe` | always `true` once signed in |
+| `canSubscribe` | always `true` once signed in |
 
 `createServiceInstance(groupId:applicationId:service:name:initArgs:)` creates one
 service of a multi-service package (`package#service`). Signed out, the

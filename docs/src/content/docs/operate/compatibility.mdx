@@ -29,7 +29,7 @@ Changing a number is a change to this page, to `MIN_DEPRECATION_RELEASES` and `M
 | Surface | Version now | Where it is declared | Who reads it |
 | --- | --- | --- | --- |
 | Node release (`merod`, `meroctl`, the SDK) | `1.0.0`, cut `1.0.0-rc.46` | the release `X.Y.Z` in `[workspace.metadata.workspaces] version` in `Cargo.toml`; each cut is named `X.Y.Z-rc.N` by `release.yml` ([RELEASING.md](https://github.com/calimero-network/core/blob/master/RELEASING.md#how-a-release-is-cut)); `--version` prints the cut as build metadata, `1.0.0+rc.46` | mdma (`release_compat`), the attestation (`--min-release`), a bundle's `minRuntimeVersion` |
-| App world (WIT) | `calimero:app@1.1.0` | `crates/app-wit/wit/calimero-app.wit` | The engine: a component importing `calimero:app/*@1.1.z` with `z` up to the world's links, or `calimero:app/*@1.0.z` up to `1.0.8` except `rebuild`; anything else is refused at install |
+| App world (WIT) | `calimero:app@1.2.0` | `crates/app-wit/wit/calimero-app.wit` | The engine: a component importing `calimero:app/*@1.2.z` with `z` up to the world's, `calimero:app/*@1.1.0`, or `calimero:app/*@1.0.z` up to `1.0.8` except `rebuild`, links; anything else (any `search`, an interface the world lacks) is refused at install |
 | App ABI | `abiVersion` 1 | the SDK's `ABI_VERSION` (`crates/sdk-macros`), the host's `SUPPORTED_ABI_VERSIONS` (`crates/app-host`) | The host, when it loads a component's ABI |
 | App package (`.mpk`) | manifest `version` `1.0`, `minRuntimeVersion` | the bundle's `manifest.json` (`crates/bundle`) | The node at install: it refuses a package whose `minRuntimeVersion` is above its release |
 | Node API | none in the path | the routes of `crates/node/src/api.rs` and `api/`; deprecations in `crates/node/api-deprecations.toml` | mero-js, calimero-client-py, `meroctl`, app frontends |
@@ -42,7 +42,7 @@ Changing a number is a change to this page, to `MIN_DEPRECATION_RELEASES` and `M
 ## Guarantees
 
 **Apps.** A component built with release `x`'s SDK (its WIT and ABI) installs
-and runs on every later node release with the same WIT minor (`1.1.*` today), or the earlier 1.0 minor when the changed interface (`rebuild`) is not imported
+and runs on every later node release with the same WIT minor (`1.2.*` today), the earlier 1.1 minor, or the 1.0 minor when the changed interface (`rebuild`) is not imported
 and an ABI version the host still supports. A WIT minor bump or a dropped ABI
 version is a hard cutover.
 CI runs the previous release's own app bundle on every PR.
@@ -79,8 +79,17 @@ Before the freeze there is no baseline, and the release candidates carry the cut
 
 Core's full-text search is removed; it moved to Confidential Docs (its `$text` / `$search` queries).
 `#[table(search = [..])]` is a compile error that says so, and `Table::search`, `SearchOpts`, `SearchMode`, `Found`, `SearchResults` and `env::search_query` are gone.
-The WIT `search` interface stays at its version, so a component built against it still installs and runs; every query answers `"full-text search moved to Confidential Docs"`.
-A node deletes the indexes an earlier release left under `<data dir>/search` when it starts.
+The WIT `search` interface is gone from `calimero:app` 1.2.0: a component importing it at any version is refused at install.
+Components built on 1.1.z or 1.0.z without it still install and run (1.0.z without `rebuild`).
+
+**Pre-1.0 leftovers are gone.**
+Every cluster is created afresh at 1.0.0, so no earlier data, entry, peer or component reaches them:
+
+- `personal` of an organization, of `GET /auth/me`'s organizations and of an apps report's `scope`, and the personal-organization access branch.
+- `pipelines` of an API key, and the restriction it kept.
+- `executor` and `confirmMethods` of an app, `410 UNSUPPORTED_ENGINE`, and the app head's SDK 0.12 rows; a component's entry is the only kind an app group applies.
+- `400 ACCESS_REMOVED`: `POST /apps` refuses a field it does not name (`400 BAD_REQUEST`), `access` included.
+- `MANAGE_APPLICATION`, the old name of `MANAGE_PACKAGE`.
 
 **Pipelines run outside the node.** The node has no pipeline engine; the pipeline runner is an app-level service.
 These are gone:
@@ -89,7 +98,7 @@ These are gone:
 - Reserved methods `__pipeline_start`, `__pipeline_cancel`, `__pipeline_input` and `__pipeline_settings`, and views `__pipeline_run` and `__pipeline_settings`.
 - Commands: `meroctl pipeline ...`, `meroctl cloud compute pipeline ...`, `meroctl package pipelines`, `meroctl app pack --pipeline` and `--service-pipeline`, and `meroctl account api-key create --pipelines`.
 - API keys: the `pipelines` scope, with its `PIPELINE_KEY_ONLY`, `BAD_PIPELINE_SCOPE` and `KEY_UPLOAD_LIMIT` errors.
-  A key stored with that scope (a log entry, snapshot or backup of 1.0.0-rc.45 or earlier) keeps it as a restriction: it calls only the methods it names (none, if it names none) and is refused on every other route, as it was; `POST /auth/apikeys` refuses a body that asks for it (`400 BAD_REQUEST`).
+  `POST /auth/apikeys` refuses a body that asks for the scope (`400 BAD_REQUEST`), and a key stored with it (a log entry, snapshot or backup of 1.0.0-rc.45 or earlier) is read without it.
 - Packages: the manifest's `pipelines` field and `pipelines/*.yaml` files (`PipelineRef`, module pinning, `MODULE_IN_USE`) and releases that ship only pipelines; `recipes` are unchanged.
 - Files and SDK: run-scoped files (`FileSeal.scope`), the step cache, step proofs and the node's pipeline receipts, `resultDays` retention, and `calimero_sdk::pipeline`.
 

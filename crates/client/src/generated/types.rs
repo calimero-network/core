@@ -2698,14 +2698,13 @@ pub struct SignUpPublic {
     pub extra: Map<String, Value>,
 }
 
-/// One organization of an [`AccountView`]: the caller's role; `personal` is always false (a 1.0 cluster has no personal organization), kept for older clients.
+/// One organization of an [`AccountView`]: the caller's role.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AccountOrg {
     #[serde(rename = "orgId")]
     pub org_id: String,
     pub name: String,
     pub role: OrgRole,
-    pub personal: bool,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -5850,44 +5849,6 @@ pub struct UpgradeRunPage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum AppExecutor {
-    /// `component`.
-    Component,
-    /// `wasmer`.
-    Wasmer,
-    /// A value this client does not know yet.
-    Other(String),
-}
-
-impl AppExecutor {
-    /// The value on the wire.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::Component => "component",
-            Self::Wasmer => "wasmer",
-            Self::Other(s) => s,
-        }
-    }
-}
-
-impl Serialize for AppExecutor {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(self.as_str())
-    }
-}
-
-impl<'de> Deserialize<'de> for AppExecutor {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(match String::deserialize(d)?.as_str() {
-            "component" => Self::Component,
-            "wasmer" => Self::Wasmer,
-            other => Self::Other(other.to_owned()),
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum AppComponents {
     /// `computeOnly`.
     ComputeOnly,
@@ -5953,7 +5914,7 @@ pub struct AppLineage {
     pub extra: Map<String, Value>,
 }
 
-/// An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to see: a member who does not manage its grants is answered neither (`grants` holds the others and their own). `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`.
+/// An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to see: a member who does not manage its grants is answered neither (`grants` holds the others and their own). `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct App {
     #[serde(rename = "appId")]
@@ -5964,10 +5925,6 @@ pub struct App {
     pub owner: String,
     pub org: Option<String>,
     pub grants: Vec<Grant>,
-    #[serde(rename = "confirmMethods")]
-    pub confirm_methods: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub executor: Option<AppExecutor>,
     pub replicas: Vec<u64>,
     #[serde(rename = "createdAt")]
     pub created_at: u64,
@@ -6321,7 +6278,7 @@ pub struct ApiKeyUpgrades {
     pub extra: Map<String, Value>,
 }
 
-/// An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key; `pipelines`, only on a key made on 1.0.0-rc.45 or earlier, holds it to its `methods` (none when `null`).
+/// An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ApiKey {
     #[serde(rename = "keyId")]
@@ -6338,8 +6295,6 @@ pub struct ApiKey {
     pub expires_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upgrades: Option<ApiKeyUpgrades>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pipelines: Option<Vec<String>>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -6517,8 +6472,6 @@ pub struct Org {
     #[serde(rename = "allApps")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub all_apps: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub personal: Option<bool>,
     #[serde(rename = "allowGuests")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_guests: Option<bool>,
@@ -6820,11 +6773,7 @@ pub struct OutboundApproval {
 #[serde(tag = "kind")]
 pub enum AppScope {
     #[serde(rename = "org")]
-    Org {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        personal: Option<bool>,
-        org: String,
-    },
+    Org { org: String },
     #[serde(rename = "account")]
     Account,
 }
@@ -7422,6 +7371,7 @@ pub struct AppCreateRequestNewOrg {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AppCreateRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,

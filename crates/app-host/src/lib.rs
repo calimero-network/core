@@ -49,7 +49,6 @@ pub use core::file_ops::{ReaderId, WriterId};
 pub use core::run_limit::{
     RunLimit, RunLimitKind, ENTRY_TOO_LARGE, MAX_RUN_BYTES, MAX_WRITES, TOO_MANY_WRITES,
 };
-pub use core::search_ops::SEARCH_MOVED;
 pub use core::storage::{
     CursorId, MAX_KEY_BYTES, MAX_OPEN_CURSORS, MAX_RANGE_BATCH, MAX_RANGE_BATCH_BYTES,
 };

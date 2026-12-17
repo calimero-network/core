@@ -349,13 +349,10 @@ public final class AppError: CalimeroError, @unchecked Sendable {
     public let fields: [String: JSONValue]
 
     public init(_ message: String, details: [String: JSONValue] = [:]) {
-        // The node puts the app's error in `details` as `{ code, fields }`; an
-        // older node nests it under `details.error`. Positional payloads
-        // (`"0"`, `"1"`) are never read as fields.
-        let source: [String: JSONValue] =
-            details["code"]?.stringValue != nil ? details : (details["error"]?.objectValue ?? [:])
-        appCode = source["code"]?.stringValue ?? ""
-        fields = source["fields"]?.objectValue ?? [:]
+        // The node puts the app's error in `details` as `{ code, fields }`.
+        // Positional payloads (`"0"`, `"1"`) are never read as fields.
+        appCode = details["code"]?.stringValue ?? ""
+        fields = details["fields"]?.objectValue ?? [:]
         super.init(status: 422, code: "APP_ERROR", message: message, details: details)
     }
 }

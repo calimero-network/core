@@ -120,7 +120,7 @@ jobs:
         run: pytest tests/ -v --tb=short
 
       - name: Compile the examples
-        run: python -m py_compile examples/*.py abi-codegen/examples/generated_client/*.py
+        run: python -m py_compile examples/*.py
 
       - name: Build the sdist and this platform's wheel
         run: |
@@ -142,32 +142,6 @@ jobs:
         run: |
           "$RUNNER_TEMP/wheel-venv/bin/python" smoke.py
           "$RUNNER_TEMP/wheel-venv/bin/mypy" --strict --follow-untyped-imports ../golden/*.py
-
-  abi-codegen:
-    name: mero-py abi-codegen
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    defaults:
-      run:
-        working-directory: sdks/clients/mero-py/abi-codegen
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-
-      - name: Install it
-        run: pip install -e . pytest==9.1.1 pytest-cov==7.1.0
-
-      - name: Run its tests
-        run: pytest
 
   # The sdist carries the core crates the extension builds from (path
   # dependencies: maturin copies them in, with core's root Cargo.toml for
@@ -209,7 +183,7 @@ jobs:
   build-source:
     name: mero-py sdist
     if: inputs.publish
-    needs: [test, abi-codegen, sdist]
+    needs: [test, sdist]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -254,7 +228,7 @@ jobs:
   build-wheels:
     name: mero-py wheel (${{ matrix.name }})
     if: inputs.publish
-    needs: [test, abi-codegen, sdist]
+    needs: [test, sdist]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions:

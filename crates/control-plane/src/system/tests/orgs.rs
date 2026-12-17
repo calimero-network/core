@@ -67,9 +67,6 @@ fn leaving_an_open_team_sticks_until_someone_lets_you_back_in() {
 #[test]
 fn manage_package_lets_a_member_approve_outbound_but_not_upgrade() {
     use crate::types::caps::MANAGE_PACKAGE;
-    // A grant written under the old name is the same bit.
-    #[allow(deprecated)]
-    const OLD_NAME: u32 = crate::types::caps::MANAGE_APPLICATION;
     let mut m = SystemMachine::default();
     let _ok = m.run_authorized(genesis(all(Authority::Owner))).unwrap();
     for who in ["alice", "bob", "carol", "dave", "erin", "frank"] {
@@ -83,7 +80,7 @@ fn manage_package_lets_a_member_approve_outbound_but_not_upgrade() {
                 "alice": "owner", "bob": "member", "carol": "member",
                 "dave": "admin", "frank": "member"
             },
-            "capabilities": { "bob": OLD_NAME },
+            "capabilities": { "bob": MANAGE_PACKAGE },
             "teams": { "t": {
                 "teamId": "t", "name": "T", "join": "invite",
                 "members": { "frank": false },
@@ -3123,7 +3120,7 @@ fn a_deleted_organization_counts_against_its_owner_while_its_group_is_dropped() 
         .orgs
         .records
         .values()
-        .filter(|o| !o.personal && o.role("alice") == Some(OrgRole::Owner))
+        .filter(|o| o.role("alice") == Some(OrgRole::Owner))
         .count();
     m.state.fleet.quotas.max_orgs_per_account = u32::try_from(owned + 1).unwrap();
     let create = |id: &str, at: u64| SystemCmd::CreateOrg {

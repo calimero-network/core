@@ -142,7 +142,6 @@ async fn permitted(
 async fn files_app(node: &Node, p: &Principal, app_id: &str) -> Result<AppRecord, ApiError> {
     let app = node.app(&node.canonical_app_id(app_id)).await?;
     p.within(node, &app)?;
-    crate::types::require_files_app(&app)?;
     Ok(app)
 }
 
