@@ -208,18 +208,16 @@ function hasAccountReturn(href: string): boolean {
 
 function hasConsentReturn(href: string): boolean {
   try {
-    return new URL(href).searchParams.has('request_id');
+    return consentReturn(href) !== null;
   } catch {
     return false;
   }
 }
 
-/** The account page's `404`: a node without the page, unless it is the package the node does not know. */
+/** The account page's `404`: a node without the page answers with no `NOT_FOUND` body; one that has it refuses the package with that code. */
 function unavailable(error: unknown): unknown {
-  if (error instanceof NotFound || (error instanceof CalimeroError && error.status === 404)) {
-    const e = error as CalimeroError;
-    if (/package/i.test(e.message)) return error;
-    return new AccountPageUnavailable(e.message, e.details);
+  if (error instanceof CalimeroError && error.status === 404 && !(error instanceof NotFound)) {
+    return new AccountPageUnavailable(error.message, error.details);
   }
   return error;
 }
@@ -255,7 +253,7 @@ async function run(host: OpenAppHost, win: OpenAppWindow | undefined, options: O
   const mobile = win?.matchMedia?.(MOBILE_QUERY).matches ?? false;
   const wantsPopup = options.display === 'popup' || (options.display !== 'redirect' && !mobile);
   const fromAccountPage = hasAccountReturn(href);
-  const fromConsent = !fromAccountPage && consentReturn(href) !== null;
+  const fromConsent = !fromAccountPage && hasConsentReturn(href);
   // The node's page sent the person back into the flow's popup: the opener reads this URL, so
   // it is left as it is (reading it here would take the return off it first).
   if ((fromAccountPage || fromConsent) && win?.name === POPUP_NAME && win.opener) {

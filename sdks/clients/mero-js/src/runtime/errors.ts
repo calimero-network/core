@@ -15,6 +15,7 @@
  */
 
 const RIGHT_VERBS = new Map([['read', 'view'], ['write', 'edit'], ['admin', 'manage']]); // a KV right as its sentence says it
+const SITE_PASSKEY = 'SITE_PASSKEY'; // the `details.reason` of a passkey held to another site
 
 export class CalimeroError extends Error {
   constructor(
@@ -518,9 +519,6 @@ function retryAfterOf(details: Record<string, unknown>, header?: string | null):
   }
   return undefined;
 }
-
-/** The `details.reason` the node gives a passkey held to another site (core `api.rs`). */
-const SITE_PASSKEY = 'SITE_PASSKEY';
 
 /**
  * The error for a refusal the node answered with `status` and `body` (its JSON

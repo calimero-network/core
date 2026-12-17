@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 
 import {
   AccountPageUnavailable,
-  NotFound,
   PasskeySiteRefused,
   errorFrom,
 } from '../runtime/errors.js';
@@ -273,8 +272,15 @@ describe('openApp', () => {
   });
 
   it('throws a typed error against a node without the account page', async () => {
-    const h = harness({ accountPage: async () => Promise.reject(new NotFound('')) });
+    const h = harness({ accountPage: async () => Promise.reject(errorFrom(404, '')) });
     await expect(openApp(h.host)).rejects.toBeInstanceOf(AccountPageUnavailable);
+    expect(h.popups[0].closed).toBe(true);
+  });
+
+  it('passes on any refusal the node itself gave', async () => {
+    const refused = errorFrom(404, { error: 'NOT_FOUND', message: 'no such origin' });
+    const h = harness({ accountPage: async () => Promise.reject(refused) });
+    await expect(openApp(h.host)).rejects.toBe(refused);
     expect(h.popups[0].closed).toBe(true);
   });
 
