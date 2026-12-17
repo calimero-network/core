@@ -956,7 +956,8 @@ pub enum Activity {
 }
 
 /// Records `entry` in an account's activity `log`, dropping the oldest past
-/// [`ACTIVITY_KEPT`]. A sign-in that repeats the newest entry's passkey, app
+/// [`ACTIVITY_KEPT`]: a sign-in or an approval first, so they never push out a change to the
+/// account's security. A sign-in that repeats the newest entry's passkey, app
 /// and origin only moves its time, so signing in again to one app keeps the
 /// rest. An entry with no time (0) records nothing.
 pub fn record_activity(log: &mut std::collections::VecDeque<ActivityEntry>, entry: ActivityEntry) {
@@ -974,7 +975,11 @@ pub fn record_activity(log: &mut std::collections::VecDeque<ActivityEntry>, entr
     }
     log.push_back(entry);
     while log.len() > ACTIVITY_KEPT {
-        let _oldest = log.pop_front();
+        let routine = |e: &ActivityEntry| {
+            matches!(e.what, Activity::SignIn { .. } | Activity::Approval { .. })
+        };
+        let oldest = log.iter().position(routine).unwrap_or(0);
+        let _dropped = log.remove(oldest);
     }
 }
 

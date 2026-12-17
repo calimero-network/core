@@ -578,3 +578,33 @@ fn state_from_before_the_waits_reads_and_writes_as_before() {
     let restored: SystemState = serde_json::from_value(now.clone()).unwrap();
     assert_eq!(serde_json::to_value(&restored).unwrap(), now);
 }
+
+/// Sign-ins past the log's size push out older sign-ins, never the changes to the account's
+/// security, and the log stays bounded.
+#[test]
+fn sign_ins_do_not_push_security_entries_out_of_the_activity() {
+    let (mut m, mut alice, _bob, _carol) = waiting_cluster();
+    let (_phone, _cred) = add_device(&mut m, &mut alice, T0);
+    for i in 0..crate::types::ACTIVITY_KEPT * 2 {
+        m.state.record_activity(
+            "alice",
+            crate::types::ActivityEntry {
+                at: T0 + 1 + i as u64,
+                passkey: alice.credential_id(),
+                what: Activity::SignIn {
+                    app: Some(format!("app{i}")),
+                    origin: None,
+                },
+            },
+        );
+    }
+    assert_eq!(security_kinds(&m), ["passkeyAdded"]);
+    let len = m
+        .state
+        .accounts
+        .activity
+        .get("alice")
+        .unwrap_or_default()
+        .len();
+    assert_eq!(len, crate::types::ACTIVITY_KEPT);
+}
