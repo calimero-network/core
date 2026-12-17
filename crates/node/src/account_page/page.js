@@ -1,8 +1,5 @@
-// The node's account page. Everything shown comes from the node
-// (`GET /account/{id}/model`); nothing here comes from the app. Text is set
-// with textContent only. The passkey is made and used on this origin, under
-// the cluster's rp-id; the session goes back to the app sealed to its key,
-// so this page never sees what it carries.
+// The node's account page: everything shown comes from `GET /account/{id}/model`, set with
+// textContent only; the session goes back to the app sealed, so this page never sees it.
 (function () {
   var id = decodeURIComponent(location.pathname.split("/")[2] || "");
   var base = "/account/" + encodeURIComponent(id);

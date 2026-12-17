@@ -1,35 +1,6 @@
-//! The account page: where a person an app sends to the node signs up (or signs in) with a
-//! passkey that belongs to the account, not to the app's site, and is handed back to the app
-//! with a session bound to the app's package.
+//! The account page: where an app sends a person to sign up or in with a passkey held to no site.
 //!
 //! Spec: [The account page](https://calimero-network.github.io/core/protocol/consent-page/#the-account-page)
-//!
-//! A passkey made on an app's own page is held to that site (`Account::passkey_sites`): the
-//! page is the publisher's code, which may run a software authenticator, so the passkey answers
-//! there alone and never on the cluster's own pages, the consent page included. An account
-//! whose only passkey was made inside an app could then approve nothing. Here the ceremony runs
-//! on the node's own origin, under the cluster's rp-id, so the passkey is held to no site.
-//!
-//! 1. **Request.** The app asks `POST /account/requests { package, returnTo, holderKey,
-//!    sealKey, mode, invite?, name? }` (no session). `returnTo` must be an origin the cluster
-//!    serves the package on or registered for it (`consent_page::package_return_to`); a sign-up is judged
-//!    by the sign-up policy and this node's pace of sign-ups first. The request is held in this
-//!    node's memory for [`ACCOUNT_REQUEST_TTL`] and answered `{ requestId, url, expiresAt }`.
-//! 2. **Page.** `GET /account/{id}` on this node's own origin: static, compiled into the node,
-//!    under the consent page's headers. It shows which app sent the person and the cluster.
-//! 3. **Ceremony.** `POST /account/{id}/begin` and `/finish` run the sign-up (with its `412`
-//!    confirmation) or the sign-in of `/auth/passkey/*` with no origin, against the node's own
-//!    origins only, so no site is recorded; a passkey held to a site is refused.
-//! 4. **Handoff.** The session opens bound to the package (and to its registered origin when
-//!    `returnTo` is one) and to `holderKey`; the account, the session and its refresh token are
-//!    sealed to `sealKey` ([`seal`], HKDF info [`SEAL_INFO`]) and the page navigates to
-//!    `returnTo#state=<requestId>&box=<sealed>`. A sign-in's request is then gone: it is
-//!    used once.
-//! 5. **Setup.** A sign-up's finish also answers a setup key, to the page alone. Before it
-//!    goes back, the page offers a recovery code (`setup/recovery`) and a second passkey
-//!    (`setup/passkey/begin`, `/finish`), each approved with the new passkey on the node's
-//!    own origin as on the consent page; `setup/done` (or [`ACCOUNT_REQUEST_TTL`]) ends the
-//!    request. No ceremony runs on it again.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
@@ -49,27 +20,18 @@ use url::Url;
 use crate::api::{AppOrigin, PageBinding};
 use crate::consent_page::{
     self, answered, inline_page, is_request_id, new_request_id, page_post, page_script, serve_page,
+    MAX_INVITE_TOKEN_BYTES,
 };
 use crate::error::ApiError;
 use crate::node::Node;
 use crate::types::now_secs;
 
-/// How long an account request waits for its page.
-pub const ACCOUNT_REQUEST_TTL: u64 = 10 * 60;
-/// The most account requests one node holds at once.
-pub const MAX_ACCOUNT_REQUESTS: usize = 1_000;
-/// The largest body `POST /account/requests` and the page's posts take.
-pub const MAX_ACCOUNT_BODY_BYTES: usize = 64 * 1024;
-/// The longest invite token a request carries.
-const MAX_INVITE_BYTES: usize = 128;
-/// The bytes of a seal key: an uncompressed P-256 point.
-const SEAL_KEY_BYTES: usize = 65;
-/// The HKDF info the handoff's key is derived under: the served-page handoff's box
-/// (`ServedPageHandoff` in mero-swift, `ServedPage` in mero-kotlin) under its own label, so
-/// neither handoff's box opens as the other's.
-pub const SEAL_INFO: &str = "calimero.account-page.v1";
-/// The version of the sealed answer's JSON (`v`).
-const SEALED_VERSION: u32 = 1;
+pub const ACCOUNT_REQUEST_TTL: u64 = 10 * 60; // how long a request waits for its page
+pub const MAX_ACCOUNT_REQUESTS: usize = 1_000; // requests one node holds at once
+pub const MAX_ACCOUNT_BODY_BYTES: usize = 64 * 1024; // the largest body a request or page post takes
+const SEAL_KEY_BYTES: usize = 65; // an uncompressed P-256 point
+pub const SEAL_INFO: &str = "calimero.account-page.v1"; // HKDF label, apart from the served-page handoff's
+const SEALED_VERSION: u32 = 1; // the sealed answer's JSON `v`
 
 const PAGE_HTML: &str = include_str!("account_page/page.html");
 const PAGE_CSS: &str = include_str!("account_page/page.css");
@@ -172,10 +134,8 @@ impl AccountRequests {
         open
     }
 
-    /// Keep `req` under a new id, within [`MAX_ACCOUNT_REQUESTS`]. A request needs no session,
-    /// so a full node is never refused by a flood of them: the request closest to lapsing
-    /// makes room, one with a finish under way excepted, as a full pool of anonymous
-    /// ceremonies displaces its oldest.
+    /// Keep `req` under a new id. A full node displaces the request closest to lapsing, never
+    /// one finishing: requests need no session, so a flood must not lock others out.
     fn insert(&self, node_id: u64, req: AccountRequest, now: u64) -> Result<String, ApiError> {
         let mut open = self.open(now);
         if open.len() >= MAX_ACCOUNT_REQUESTS {
@@ -228,9 +188,8 @@ impl AccountRequests {
         Ok(r.challenge.replace(challenge))
     }
 
-    /// Start finishing ceremony `challenge`: refused unless it is the one the page began last
-    /// and no other finish is under way. The request is held until the answer settles it
-    /// ([`Finishing`]).
+    /// Start finishing ceremony `challenge`: only the one the page began last, one finish at
+    /// a time. The request is held until the answer settles it ([`Finishing`]).
     fn finish(&self, id: &str, challenge: &str, now: u64) -> Result<Finishing<'_>, ApiError> {
         let mut open = self.open(now);
         let r = Self::live(&mut open, id)?;
@@ -313,9 +272,8 @@ impl AccountRequests {
     }
 }
 
-/// A finish under way on a request. One that ends unsettled (its caller went away while it
-/// awaited, or an error left it early) lets the request go again, the page to begin again: a
-/// request held as finishing is never displaced from a full pool.
+/// A finish under way. One dropped unsettled lets the request go again, so a request is
+/// never held as finishing from a full pool's eviction.
 struct Finishing<'a> {
     requests: &'a AccountRequests,
     id: String,
@@ -352,10 +310,8 @@ fn finishing() -> ApiError {
 
 // ---------------------------------------------------------------- requests
 
-/// `POST /account/requests`: hold an account request and answer where its page is. No session:
-/// the person has none yet. Judged up front: the package and `returnTo` (one of its own
-/// origins the cluster serves or registered, so only the app's own page receives the answer), the keys' shapes, and
-/// for a sign-up the cluster's sign-up policy and this node's pace of sign-ups.
+/// `POST /account/requests`: hold a request and answer where its page is. No session; the
+/// package, `returnTo`, keys and sign-up policy are judged up front.
 pub async fn create(
     State(node): State<Arc<Node>>,
     body: Bytes,
@@ -376,7 +332,7 @@ pub async fn create(
     if body
         .invite
         .as_ref()
-        .is_some_and(|i| i.len() > MAX_INVITE_BYTES)
+        .is_some_and(|i| i.len() > MAX_INVITE_TOKEN_BYTES)
     {
         return Err(ApiError::bad_request(
             "BAD_REQUEST",
@@ -467,10 +423,8 @@ fn seal_key(raw: &str) -> Result<Vec<u8>, ApiError> {
 
 // ---------------------------------------------------------------- sealing
 
-/// `plain` sealed to `to` (an uncompressed P-256 point) as the served-page handoff seals:
-/// `base64url(epk ‖ iv ‖ ciphertext)`, ECDH P-256 with the fresh key `epk`, HKDF-SHA256
-/// (empty salt, info [`SEAL_INFO`], 32 bytes), AES-256-GCM with the UTF-8 `state` as
-/// additional data. Only the holder of `to`'s private key opens it, for that `state` alone.
+/// `plain` sealed to `to` as the served-page handoff seals: `base64url(epk ‖ iv ‖ ciphertext)`,
+/// ECDH P-256, HKDF-SHA256 under [`SEAL_INFO`], AES-256-GCM with `state` as additional data.
 pub fn seal(to: &[u8], state: &str, plain: &[u8]) -> Result<String, ApiError> {
     let failed = || ApiError::internal("could not seal the answer");
     let rng = ring::rand::SystemRandom::new();
@@ -579,9 +533,8 @@ enum SetupStep {
     Done,
 }
 
-/// Outside the sealed channel and CORS: `GET /account/{id}`, `GET /account/{id}/model`, and
-/// `POST /account/{id}/begin`, `/finish` and `/cancel` from the page itself. Everything else
-/// goes on to the node's routes (`POST /account/requests` among them, sealed).
+/// Outside the sealed channel and CORS: the page, its model and its posts. Everything else
+/// goes on to the node's routes.
 pub async fn layer(State(node): State<Arc<Node>>, req: Request, next: Next) -> Response {
     let path = req.uri().path().to_owned();
     let Some(rest) = path.strip_prefix("/account/") else {
@@ -696,9 +649,8 @@ async fn begin(node: &Node, id: &str, body: &[u8]) -> Result<Value, ApiError> {
     }
 }
 
-/// `POST /account/{id}/finish`: a sign-up's registration (answered `412`, its confirmation
-/// asked on the same page) or confirmation, or a sign-in's assertion. Once the session opens
-/// it is sealed for the app and the request is gone.
+/// `POST /account/{id}/finish`: a sign-up (its `412` confirmation on the same page) or a
+/// sign-in. Once the session opens it is sealed for the app and the request is gone.
 async fn finish(node: &Node, id: &str, body: &[u8]) -> Result<Value, ApiError> {
     let body: Value = serde_json::from_slice(body)
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
@@ -776,11 +728,8 @@ struct SetupBody {
     rest: serde_json::Map<String, Value>,
 }
 
-/// `POST /account/{id}/setup/{step}`: right after a first sign-up, on the page that made the
-/// account, its account actions. `recovery`: a recovery code (`412`, then the code once);
-/// `passkey/begin` and `passkey/finish`: a second passkey, approved with the first; `done`:
-/// the request is gone. Each approval is the account's passkey on the node's own origin, as
-/// on the consent page, which the page acts as ([`crate::consent_page::page_principal`]).
+/// `POST /account/{id}/setup/{step}`: a sign-up's recovery code or second passkey, approved
+/// with the passkey just made as on the consent page; `done` ends the request.
 async fn setup(node: &Node, id: &str, step: SetupStep, body: &[u8]) -> Result<Value, ApiError> {
     let body: SetupBody = serde_json::from_slice(body)
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
@@ -892,9 +841,7 @@ mod tests {
         assert_eq!(requests.open(now).len(), MAX_ACCOUNT_REQUESTS);
     }
 
-    /// A finish that ends without settling (its caller went away mid-finish, or the handoff
-    /// failed) lets its request go: else it stays held from the full pool's eviction until it
-    /// lapses, and a page can never begin again.
+    /// A finish that ends unsettled lets its request go: else the page can never begin again.
     #[test]
     fn a_finish_that_goes_away_lets_its_request_go() {
         let requests = AccountRequests::default();

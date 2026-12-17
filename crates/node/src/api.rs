@@ -768,8 +768,7 @@ async fn claimed_app(node: &Node, client_data_json: &str) -> Option<AppOrigin> {
     app_origin(node, &origin)
 }
 
-/// What a passkey held to an app's site is refused with on the cluster's own pages: it was
-/// made inside that app, whose page may hold its key, so it approves nothing here
+/// Why a passkey held to an app's site approves nothing on the cluster's own pages
 /// ([Accounts made on the account page](https://calimero-network.github.io/core/protocol/identities/#accounts-made-on-the-account-page)).
 const SITE_PASSKEY_ON_THE_CLUSTER: &str = "this passkey was made inside an app and answers only there; \
      create an account passkey on the account page (the app's \"Create account\" opens it), then try again";

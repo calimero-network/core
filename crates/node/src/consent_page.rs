@@ -142,7 +142,7 @@ pub const MAX_REQUESTED_PREFIXES: usize = 64;
 pub const MAX_CONSENT_BODY_BYTES: usize = 64 * 1024;
 /// The longest invite token an `acceptInvite` request may name (a token is
 /// `inv_` and 32 base64url characters).
-const MAX_INVITE_TOKEN_BYTES: usize = 128;
+pub(crate) const MAX_INVITE_TOKEN_BYTES: usize = 128;
 /// The most teams a `createInvite` request may name.
 const MAX_INVITE_TEAMS: usize = 64;
 /// How long an invite lives when a `createInvite` request names no
@@ -1202,11 +1202,8 @@ async fn allowed_return_to(
     }
 }
 
-/// `raw`, if it is an origin the cluster serves `package` on (its package or deployment host,
-/// a served custom domain) or one registered for it: the only pages that may collect a session
-/// the account page hands off. An origin a manifest merely names is not one: the cluster
-/// neither serves nor registered it. For a request no session made (the account page's).
-/// Answers the URL and the origin as a ceremony there would name it.
+/// `raw`, if the cluster serves `package` there or it is registered for it (a manifest's named
+/// origin is not enough): the only pages that may collect the account page's session.
 pub(crate) async fn package_return_to(
     node: &Node,
     package: &str,
@@ -1232,9 +1229,8 @@ fn return_to_refused(why: &str) -> ApiError {
     ApiError::bad_request("RETURN_TO_NOT_ALLOWED", &format!("returnTo {why}"))
 }
 
-/// `raw` as a URL a page may send the person back to: absolute, at most
-/// [`MAX_RETURN_TO_BYTES`], `https` (`http` only for localhost), with no credentials and no
-/// fragment.
+/// `raw` as a URL a page may send the person back to: absolute, bounded, `https` (`http` for
+/// localhost), with no credentials or fragment.
 fn return_to_url(raw: &str) -> Result<Url, ApiError> {
     if raw.len() > MAX_RETURN_TO_BYTES {
         return Err(return_to_refused(&format!(
@@ -1289,9 +1285,7 @@ async fn manifest_origins(
         .collect())
 }
 
-/// The newest release of `package` that `reader` reads; with no reader (a request no session
-/// made), the newest one open to anyone (public, or the operator's), as a sign-up's passkey
-/// is named.
+/// The newest release of `package` that `reader` reads; with none, the newest open to anyone.
 fn newest_for(node: &Node, reader: Option<&str>, package: &str) -> Option<PackageVersion> {
     node.sys(|s| match reader {
         Some(account) => s.newest_read(package, account, false).cloned(),

@@ -342,10 +342,8 @@ async fn register_finish(
         .map(Json)
 }
 
-/// A sign-up's finish and its `412` retry. `page`: the ceremony ran on the node's account
-/// page, so the passkey answers the node's own origins and is held to no site, and the
-/// session is the page's binding's (its package, origin and holder key), never the
-/// ceremony's origin's.
+/// A sign-up's finish and its `412` retry. On the account `page` the passkey is held to no
+/// site and the session takes the page's binding.
 async fn finish_registration(
     node: &Node,
     sealed: Option<SealedSession>,
@@ -380,9 +378,7 @@ async fn finish_registration(
     };
     // Begun on a node that did not bound it, perhaps (`internal/challenge/take`).
     account_name_fits(&name)?;
-    // Signing up on a package's frontend opens a session bound to it, and holds the passkey
-    // to that site. On the account page the passkey is the account's, made on the node's own
-    // origin, and the session is bound to the package that sent the person there.
+    // A frontend's sign-up holds the passkey to its site; the account page's is the account's.
     let (made_on, relying) = match page {
         Some(_) => (None, account_page_rp(node)),
         None => {
@@ -817,18 +813,14 @@ async fn login_finish(
 
 // ---------------------------------------------------------------- the account page
 
-/// What a ceremony on the node's account page binds its session to
-/// ([`crate::account_page`]): the package that sent the person there (and its registered
-/// origin, when it returns to one) and the app's holder key. The request fixed both; the
-/// ceremony's own origin is the node's.
+/// What the account page's session is bound to: the package that sent the person (and its
+/// registered origin) and the app's holder key ([`crate::account_page`]).
 pub(crate) struct PageBinding {
     pub(crate) from: AppOrigin,
     pub(crate) holder: String,
 }
 
-/// The relying party of an account page ceremony: the cluster's rp-id, and the node's own
-/// origins alone, which serve the page. Never an app's, so a passkey made or used there
-/// is one no app's page ran the ceremony for.
+/// The account page's relying party: the cluster's rp-id on the node's own origins, never an app's.
 fn account_page_rp(node: &Node) -> RelyingParty {
     RelyingParty {
         id: node.config.rp_id.clone(),
@@ -847,9 +839,8 @@ pub(crate) async fn account_page_register_begin(
     serde_json::to_value(begun).map_err(|e| ApiError::internal(&e.to_string()))
 }
 
-/// The account page's sign-up finish (`registration`, answered `412`) or its retry
-/// (`confirm`): a passkey held to no site, the account, and its first session bound to
-/// `page`. Answers the session as `/auth/passkey/register/finish` does.
+/// The account page's sign-up finish or its `412` retry, answered as
+/// `/auth/passkey/register/finish` is, with a session bound to `page`.
 pub(crate) async fn account_page_register_finish(
     node: &Node,
     body: Value,
@@ -939,9 +930,7 @@ pub(crate) async fn account_page_login_finish(
     serde_json::to_value(answer).map_err(|e| ApiError::internal(&e.to_string()))
 }
 
-/// The account page's add-passkey options, for the account it just signed up (`p`, the
-/// page acting for it): created on the node's own origin, so the new passkey is held to no
-/// site, like the first.
+/// The account page's add-passkey options for the account it just signed up (`p`).
 pub(crate) async fn account_page_add_passkey_begin(
     node: &Node,
     p: &Principal,
@@ -950,9 +939,7 @@ pub(crate) async fn account_page_add_passkey_begin(
     serde_json::to_value(begun).map_err(|e| ApiError::internal(&e.to_string()))
 }
 
-/// The account page's add-passkey finish: the registration made on the node's own origins,
-/// then (`412` first) approved with a passkey the account already has, as
-/// `/auth/passkeys/add/finish` does.
+/// The account page's add-passkey finish, as `/auth/passkeys/add/finish` is, on the node's own origins.
 pub(crate) async fn account_page_add_passkey_finish(
     node: &Node,
     p: &Principal,

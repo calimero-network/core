@@ -191,9 +191,7 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
         &axum::middleware::from_fn_with_state(Arc::clone(&node), consent_page::layer),
         app,
     );
-    // The account page, beside the consent page and like it: in the clear on the node's own
-    // origin and outside CORS
-    // ([The account page](https://calimero-network.github.io/core/protocol/consent-page/#the-account-page)).
+    // The account page, like the consent page, in the clear on the node's own origin and outside CORS.
     let app = tower::Layer::layer(
         &axum::middleware::from_fn_with_state(Arc::clone(&node), account_page::layer),
         app,
