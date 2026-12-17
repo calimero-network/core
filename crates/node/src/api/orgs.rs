@@ -1434,7 +1434,7 @@ async fn invite_redeem(
 /// Redeem invite `token` for `account`: `POST /invites/{token}/redeem`, and
 /// the consent page's `acceptInvite` once the person approved it there.
 pub(crate) async fn redeem_invite(node: &Node, account: String, token: &str) -> ApiResult {
-    let now = now_secs();
+    let now = command_time(node);
     // An instance invite makes the account a guest of that instance, never a member.
     let key = crate::proof::invite_key(token);
     if node.sys(|s| s.apps.app_invites.contains_key(&key)) {
