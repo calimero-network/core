@@ -17,7 +17,7 @@
 use super::*;
 use crate::proof::verify_consent;
 use crate::system::cluster_version::Feature;
-use crate::types::SecurityEvent;
+use crate::types::{AccountChange, SecurityEvent};
 
 /// The recovery area's tables. [`SystemState`] holds them flattened (`recovery`), so the
 /// state's rows and its JSON are what they were when these were its own fields: each keeps its
@@ -562,12 +562,12 @@ fn remove_account_recovery_key(
 
 /// Whether a code change under way for any account would set `recovery_key`.
 fn code_pending_anywhere(state: &SystemState, recovery_key: &str) -> bool {
-    state.accounts.changes.values().any(|changes| {
-        changes
-            .code
-            .as_ref()
-            .is_some_and(|code| code.recovery_key.as_deref() == Some(recovery_key))
-    })
+    state
+        .accounts
+        .changes
+        .values()
+        .flatten()
+        .any(|c| c.recovery_key.as_deref() == Some(recovery_key))
 }
 
 /// Start replacing (`Some`) or removing (`None`) an account's code: one change at a time.
@@ -578,35 +578,28 @@ fn start_code_change(
     by: Option<String>,
     at: u64,
 ) -> Result<Value, Rejection> {
-    let mut changes = state
-        .accounts
-        .changes
-        .get(account)
-        .cloned()
-        .unwrap_or_default();
-    if changes.code.is_some() {
+    if state
+        .pending_change(account, &AccountChange::RecoveryCode)
+        .is_some()
+    {
         return Err(CHANGE_PENDING);
     }
     let removal = recovery_key.is_none();
-    let ready_at = at.saturating_add(crate::types::ACCOUNT_CHANGE_DELAY_SECS);
-    changes.code = Some(crate::types::PendingCodeChange {
+    let pending = state.start_change(
+        account,
+        AccountChange::RecoveryCode,
+        by.clone().unwrap_or_default(),
+        at,
         recovery_key,
-        by: by.clone().unwrap_or_default(),
-        started_at: at,
-        ready_at,
-    });
-    let view = changes
-        .views()
-        .into_iter()
-        .find(|v| v.credential_id.is_none());
-    let _prev = state.accounts.changes.insert(account.to_owned(), changes);
+    );
+    let ready_at = pending.ready_at;
     state.record_alert(
         account,
         at,
         by,
         SecurityEvent::RecoveryCodeChangePending { ready_at, removal },
     );
-    Ok(json!({ "pending": view }))
+    Ok(json!({ "pending": pending }))
 }
 
 /// Finish a code change whose wait passed (`FinishAccountChange`): the new code replaces the
@@ -626,7 +619,7 @@ pub(super) fn finish_code_change(
     }) {
         return Err(CODE_IN_USE);
     }
-    state.forget_change(account, &crate::types::AccountChange::RecoveryCode);
+    state.forget_changes(account, |c| c.change == AccountChange::RecoveryCode);
     state.recovery.codes.retain(|_, holder| holder != account);
     let event = match recovery_key {
         Some(key) => {

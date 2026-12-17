@@ -537,17 +537,10 @@ async fn change_finish(
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     crate::node::require_caught_up(node.sys_fresh().await)?;
-    let ready_at = node.sys(|s| {
-        let changes = s.accounts.changes.get(&account)?;
-        match &body.change {
-            crate::types::AccountChange::RemovePasskey { credential_id } => {
-                changes.passkeys.get(credential_id).map(|c| c.ready_at)
-            }
-            crate::types::AccountChange::RecoveryCode => changes.code.as_ref().map(|c| c.ready_at),
-        }
-    });
-    let ready_at =
-        ready_at.ok_or_else(|| crate::node::rejected(crate::system::NO_CHANGE_PENDING))?;
+    let ready_at = node
+        .sys(|s| s.pending_change(&account, &body.change))
+        .map(|c| c.ready_at)
+        .ok_or_else(|| crate::node::rejected(crate::system::NO_CHANGE_PENDING))?;
     let at = recovery_now(&node);
     if at < ready_at {
         return Err(change_not_ready(ready_at));
@@ -723,5 +716,5 @@ pub(super) struct RecoveryCode {
     code: String,
     /// The replacement under way, when it waits; left out when the code works now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pending: Option<crate::types::PendingChangeView>,
+    pending: Option<crate::types::PendingChange>,
 }

@@ -704,7 +704,7 @@ Code: `system/recovery.rs`, `api/recovery.rs`; the same `RECOVERY_DELAY_SECS` as
 
 Code: `system/accounts.rs` (`remove_passkey`, `cancel_account_change`, `finish_account_change`), `system/recovery.rs` (code changes), `api/recovery.rs` (`/auth/changes/*`), `api/auth.rs` (`alert_list`).
 
-- `Accounts::changes` (`types::PendingChanges`) holds the changes under way; it is left out when empty, so earlier state reads and writes as it did.
+- `Accounts::changes` (a list of `types::PendingChange` per account) holds the changes under way; it is left out when empty, so earlier state reads and writes as it did.
 - The approving passkey is the credential of the consent `authorize` verified (`accounts::approving_passkey`); the times are the entries' `now` or `at`, taken from `recovery_now` as a recovery's are.
 - `SystemState::newly_added` and `passkey_added_at` judge the rank; `record_alert` writes `Accounts::alerts` only where `changeWaits` is active.
 

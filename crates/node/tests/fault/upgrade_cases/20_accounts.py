@@ -228,12 +228,12 @@ class ChangesThatWait(DeepCase):
         wes.raw("post", "auth/recovery", {})
         replaced = wes.raw("post", "auth/recovery", {})
         check(replaced.get("pending"), f"the second code waits: {replaced}")
-        return {"first": first, "kinds": ["removePasskey", "replaceRecoveryCode"]}
+        return {"first": first, "kinds": ["removePasskey", "recoveryCode"]}
 
     def check(self, w, s):
         wes = person(w, "wes")
         me = wes.get("auth/me")
-        eq(sorted(c["kind"] for c in me.get("pendingChanges", [])), sorted(s["kinds"]), "the changes under way")
+        eq(sorted(c["change"]["kind"] for c in me.get("pendingChanges", [])), sorted(s["kinds"]), "the changes under way")
         check(any(p["id"] == s["first"] for p in me["passkeys"]), "the first passkey stays until the removal finishes")
         eq(me["recoveryCode"], True, "recoveryCode")
         kinds = {a["kind"] for a in items(wes.get("auth/alerts"), "alerts")}

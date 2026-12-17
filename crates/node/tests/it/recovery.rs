@@ -262,8 +262,8 @@ async fn a_recovery_code_brings_back_an_account_after_the_delay_unless_cancelled
         .unwrap();
     // It waits a day, then any session of the account finishes it.
     assert_eq!(
-        removed["pending"]["kind"],
-        json!("removeRecoveryCode"),
+        removed["pending"]["change"]["kind"],
+        json!("recoveryCode"),
         "{removed}"
     );
     advance(&c, calimero_node::types::ACCOUNT_CHANGE_DELAY_SECS);

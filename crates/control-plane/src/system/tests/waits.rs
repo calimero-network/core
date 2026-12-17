@@ -185,7 +185,7 @@ fn removing_a_passkey_waits_a_day_then_finishes() {
     let out = remove(&mut m, &mut alice, &phone, SETTLED).unwrap();
     let ready = SETTLED + ACCOUNT_CHANGE_DELAY_SECS;
     assert_eq!(out["pending"]["readyAt"], json!(ready), "{out}");
-    assert_eq!(out["pending"]["kind"], json!("removePasskey"));
+    assert_eq!(out["pending"]["change"]["kind"], json!("removePasskey"));
     assert!(has_passkey(&m, &phone), "not removed before the wait");
     assert_eq!(
         remove(&mut m, &mut alice, &phone, SETTLED + 1).unwrap_err(),
@@ -283,13 +283,13 @@ fn a_newer_passkey_neither_cancels_nor_bypasses_the_wait() {
     assert_eq!(out, Value::Null, "at once");
     assert!(!has_passkey(&m, &thief_id));
     assert!(
-        !m.state
+        m.state
             .accounts
             .changes
             .get("alice")
             .unwrap()
-            .passkeys
-            .contains_key(&alice_id),
+            .iter()
+            .all(|c| c.change != removal(&alice_id)),
         "what the removed passkey approved ends with it"
     );
 }
@@ -370,11 +370,8 @@ fn replacing_the_code_waits_a_day_and_a_passkey_cancels_it() {
 
     let (_c2, second) = new_code();
     let out = set_code_at(&mut m, &mut phone, &second, SETTLED + 1).unwrap();
-    assert_eq!(
-        out["pending"]["kind"],
-        json!("replaceRecoveryCode"),
-        "{out}"
-    );
+    assert_eq!(out["pending"]["change"]["kind"], json!("recoveryCode"));
+    assert_eq!(out["pending"]["recoveryKey"], json!(second), "{out}");
     assert!(
         m.state.recovery.codes.contains_key(&first),
         "the old code still works"
@@ -420,7 +417,8 @@ fn replacing_the_code_waits_a_day_and_a_passkey_cancels_it() {
             at: ready + 1,
         })
         .unwrap();
-    assert_eq!(out["pending"]["kind"], json!("removeRecoveryCode"));
+    assert_eq!(out["pending"]["change"]["kind"], json!("recoveryCode"));
+    assert!(out["pending"].get("recoveryKey").is_none(), "{out}");
     assert!(m.state.recovery.codes.contains_key(&second));
     let _ok = finish(
         &mut m,
@@ -590,7 +588,7 @@ fn state_from_before_the_waits_reads_and_writes_as_before() {
     let _pending = remove(&mut m, &mut alice, &phone, SETTLED).unwrap();
     let now = serde_json::to_value(&m.state).unwrap();
     assert_eq!(
-        now["accountChanges"]["alice"]["passkeys"][&phone]["readyAt"],
+        now["accountChanges"]["alice"][0]["readyAt"],
         json!(SETTLED + ACCOUNT_CHANGE_DELAY_SECS)
     );
     let restored: SystemState = serde_json::from_value(now.clone()).unwrap();

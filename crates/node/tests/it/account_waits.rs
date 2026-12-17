@@ -93,7 +93,11 @@ async fn removing_a_passkey_waits_a_day_and_another_passkey_cancels_it() {
         .map(wire)
         .unwrap();
     let pending = &started["pending"];
-    assert_eq!(pending["kind"], json!("removePasskey"), "{started}");
+    assert_eq!(
+        pending["change"]["kind"],
+        json!("removePasskey"),
+        "{started}"
+    );
     assert_eq!(
         pending["readyAt"].as_u64().unwrap() - pending["startedAt"].as_u64().unwrap(),
         ACCOUNT_CHANGE_DELAY_SECS
@@ -239,8 +243,8 @@ async fn replacing_the_code_waits() {
         .map(wire)
         .unwrap();
     assert_eq!(
-        second["pending"]["kind"],
-        json!("replaceRecoveryCode"),
+        second["pending"]["change"]["kind"],
+        json!("recoveryCode"),
         "{second}"
     );
     // The old code still begins a recovery; the new one does not yet.

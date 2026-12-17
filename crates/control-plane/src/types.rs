@@ -1729,84 +1729,22 @@ pub enum AccountChange {
     RecoveryCode,
 }
 
-/// One change under way: the passkey that approved it, when it started and the earliest time
-/// it may finish (Unix seconds, the times the entries carry).
+/// One change of an account under way
+/// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)),
+/// as `/auth/me` and the route that started it answer it: the passkey that approved it, when
+/// it started and the earliest time it may finish (Unix seconds, the times the entries carry).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingChange {
+    pub change: AccountChange,
     /// The credential id of the passkey whose consent started it.
     pub by: String,
     pub started_at: u64,
     pub ready_at: u64,
-}
-
-/// A recovery code change under way: the code's new public key, or none for a removal.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PendingCodeChange {
+    /// A code replacement's public key, which names the code without revealing it; none for a
+    /// removal and for a passkey's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_key: Option<String>,
-    pub by: String,
-    pub started_at: u64,
-    pub ready_at: u64,
-}
-
-/// An account's changes under way
-/// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)):
-/// at most one per passkey and one for the code, so at most an account's passkeys plus one.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PendingChanges {
-    /// Passkey removals, by the credential id they remove.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub passkeys: BTreeMap<String, PendingChange>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub code: Option<PendingCodeChange>,
-}
-
-impl PendingChanges {
-    /// Whether nothing is under way.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.passkeys.is_empty() && self.code.is_none()
-    }
-
-    /// What `/auth/me` shows: every change under way, never a code's key.
-    #[must_use]
-    pub fn views(&self) -> Vec<PendingChangeView> {
-        let passkeys = self.passkeys.iter().map(|(id, c)| PendingChangeView {
-            kind: "removePasskey".into(),
-            credential_id: Some(id.clone()),
-            by: c.by.clone(),
-            started_at: c.started_at,
-            ready_at: c.ready_at,
-        });
-        let code = self.code.iter().map(|c| PendingChangeView {
-            kind: if c.recovery_key.is_some() {
-                "replaceRecoveryCode"
-            } else {
-                "removeRecoveryCode"
-            }
-            .into(),
-            credential_id: None,
-            by: c.by.clone(),
-            started_at: c.started_at,
-            ready_at: c.ready_at,
-        });
-        passkeys.chain(code).collect()
-    }
-}
-
-/// One change under way as `/auth/me` and the starting route answer it: `kind` is
-/// `removePasskey` (with `credentialId`), `replaceRecoveryCode` or `removeRecoveryCode`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PendingChangeView {
-    pub kind: String,
-    pub credential_id: Option<String>,
-    pub by: String,
-    pub started_at: u64,
-    pub ready_at: u64,
 }
 
 /// How many security alerts (`system::Accounts::alerts`) an account keeps: the oldest goes

@@ -17,7 +17,7 @@
 )]
 use super::*;
 use crate::system::cluster_version::Feature;
-use crate::types::SecurityEvent;
+use crate::types::{AccountChange, PendingChange, SecurityEvent, ACCOUNT_CHANGE_DELAY_SECS};
 
 /// The accounts area's tables. [`SystemState`] holds them flattened (`accounts`), so the
 /// state's rows and its JSON are what they were when these were its own fields: each keeps its
@@ -50,7 +50,7 @@ pub struct Accounts {
         default,
         skip_serializing_if = "rows::skip::empty_map"
     )]
-    pub changes: TrackedMap<AccountId, crate::types::PendingChanges>,
+    pub changes: TrackedMap<AccountId, Vec<crate::types::PendingChange>>,
     /// Each account's security alerts, oldest first, the last [`crate::types::ALERTS_KEPT`]
     /// (`ChangeWaits`,
     /// [Security alerts](https://calimero-network.github.io/core/protocol/identities/#security-alerts)).
@@ -674,15 +674,13 @@ fn remove_passkey(
     if state.outranks_new(account, &approver, credential_id, now) {
         return drop_passkey(state, account, credential_id, now, by);
     }
-    let pending = state
-        .accounts
-        .changes
-        .get(account)
-        .cloned()
-        .unwrap_or_default();
-    if pending.passkeys.contains_key(credential_id) {
+    let change = AccountChange::RemovePasskey {
+        credential_id: credential_id.to_owned(),
+    };
+    if state.pending_change(account, &change).is_some() {
         return Err(CHANGE_PENDING);
     }
+    let removals = state.passkey_removals_pending(account);
     let record = state.accounts.records.get(account).ok_or(UNKNOWN_ACCOUNT)?;
     if !record
         .passkeys
@@ -692,22 +690,11 @@ fn remove_passkey(
         return Err(NO_SUCH_PASSKEY);
     }
     // The passkeys left once every removal under way finishes: never none.
-    if record.passkeys.len() <= pending.passkeys.len() + 1 {
+    if record.passkeys.len() <= removals + 1 {
         return Err(LAST_PASSKEY);
     }
-    let change = crate::types::PendingChange {
-        by: approver,
-        started_at: now,
-        ready_at: now.saturating_add(crate::types::ACCOUNT_CHANGE_DELAY_SECS),
-    };
-    let ready_at = change.ready_at;
-    let mut changes = pending;
-    let _prev = changes.passkeys.insert(credential_id.to_owned(), change);
-    let view = changes
-        .views()
-        .into_iter()
-        .find(|v| v.credential_id.as_deref() == Some(credential_id));
-    let _prev = state.accounts.changes.insert(account.to_owned(), changes);
+    let pending = state.start_change(account, change, approver, now, None);
+    let ready_at = pending.ready_at;
     state.record_alert(
         account,
         now,
@@ -717,7 +704,7 @@ fn remove_passkey(
             ready_at,
         },
     );
-    Ok(json!({ "pending": view }))
+    Ok(json!({ "pending": pending }))
 }
 
 /// Take a passkey off the account at once (never the last), with every session it opened.
@@ -761,13 +748,10 @@ fn drop_passkey(
         state.sessions.revoke(&session, now);
     }
     // A removal under way for it ends with it, and so does every change it approved.
-    state.forget_change(
-        account,
-        &crate::types::AccountChange::RemovePasskey {
-            credential_id: credential_id.to_owned(),
-        },
-    );
-    state.forget_changes_by(account, credential_id);
+    state.forget_changes(account, |c| {
+        c.by == credential_id
+            || matches!(&c.change, AccountChange::RemovePasskey { credential_id: id } if id == credential_id)
+    });
     state.record_alert(
         account,
         now,
@@ -785,36 +769,22 @@ fn drop_passkey(
 fn cancel_account_change(
     state: &mut SystemState,
     account: &str,
-    change: &crate::types::AccountChange,
+    change: &AccountChange,
     consent: &Value,
     at: u64,
 ) -> Result<Value, Rejection> {
-    use crate::types::AccountChange;
     let by = approving_passkey(consent).unwrap_or_default();
-    let pending = state
-        .accounts
-        .changes
-        .get(account)
-        .cloned()
-        .unwrap_or_default();
-    let started_at = match change {
-        AccountChange::RemovePasskey { credential_id } => {
-            let started = pending
-                .passkeys
-                .get(credential_id)
-                .ok_or(NO_CHANGE_PENDING)?
-                .started_at;
-            if *credential_id == by {
-                return Err(CANCELS_OWN_REMOVAL);
-            }
-            started
-        }
-        AccountChange::RecoveryCode => pending.code.as_ref().ok_or(NO_CHANGE_PENDING)?.started_at,
-    };
+    let started_at = state
+        .pending_change(account, change)
+        .ok_or(NO_CHANGE_PENDING)?
+        .started_at;
+    if matches!(change, AccountChange::RemovePasskey { credential_id } if *credential_id == by) {
+        return Err(CANCELS_OWN_REMOVAL);
+    }
     if state.too_new_to_cancel(account, &by, started_at, at) {
         return Err(PASSKEY_TOO_NEW);
     }
-    state.forget_change(account, change);
+    state.forget_changes(account, |c| c.change == *change);
     let event = match change {
         AccountChange::RemovePasskey { credential_id } => SecurityEvent::PasskeyRemovalCancelled {
             credential_id: credential_id.clone(),
@@ -830,34 +800,21 @@ fn cancel_account_change(
 fn finish_account_change(
     state: &mut SystemState,
     account: &str,
-    change: &crate::types::AccountChange,
+    change: &AccountChange,
     at: u64,
 ) -> Result<Value, Rejection> {
-    use crate::types::AccountChange;
     let pending = state
-        .accounts
-        .changes
-        .get(account)
-        .cloned()
-        .unwrap_or_default();
+        .pending_change(account, change)
+        .ok_or(NO_CHANGE_PENDING)?;
+    if at < pending.ready_at {
+        return Err(CHANGE_NOT_READY);
+    }
     match change {
         AccountChange::RemovePasskey { credential_id } => {
-            let ready_at = pending
-                .passkeys
-                .get(credential_id)
-                .ok_or(NO_CHANGE_PENDING)?
-                .ready_at;
-            if at < ready_at {
-                return Err(CHANGE_NOT_READY);
-            }
             drop_passkey(state, account, credential_id, at, None)
         }
         AccountChange::RecoveryCode => {
-            let code = pending.code.ok_or(NO_CHANGE_PENDING)?;
-            if at < code.ready_at {
-                return Err(CHANGE_NOT_READY);
-            }
-            super::recovery::finish_code_change(state, account, code.recovery_key, at)
+            super::recovery::finish_code_change(state, account, pending.recovery_key, at)
         }
     }
 }
@@ -1039,33 +996,55 @@ impl SystemState {
         self.newly_added(account, by, at) || self.passkey_added_at(account, by) > started_at
     }
 
-    /// Drop `change` from `account`'s changes under way, and the account's row once none is
-    /// left.
-    pub(super) fn forget_change(&mut self, account: &str, change: &crate::types::AccountChange) {
-        let Some(changes) = self.accounts.changes.get_mut(account) else {
-            return;
-        };
-        match change {
-            crate::types::AccountChange::RemovePasskey { credential_id } => {
-                let _gone = changes.passkeys.remove(credential_id);
-            }
-            crate::types::AccountChange::RecoveryCode => changes.code = None,
-        }
-        if changes.is_empty() {
-            let _gone = self.accounts.changes.remove(account);
-        }
+    /// `account`'s `change` under way.
+    #[must_use]
+    pub fn pending_change(&self, account: &str, change: &AccountChange) -> Option<PendingChange> {
+        let all = self.accounts.changes.get(account)?;
+        all.iter().find(|c| c.change == *change).cloned()
     }
 
-    /// Drop every change under way for `account` that passkey `by` approved.
-    fn forget_changes_by(&mut self, account: &str, by: &str) {
-        let Some(changes) = self.accounts.changes.get_mut(account) else {
+    /// How many passkey removals `account` has under way.
+    fn passkey_removals_pending(&self, account: &str) -> usize {
+        let removal = |c: &&PendingChange| matches!(c.change, AccountChange::RemovePasskey { .. });
+        self.accounts
+            .changes
+            .get(account)
+            .map_or(0, |all| all.iter().filter(removal).count())
+    }
+
+    /// Record `change` of `account` as under way from `at`, approved by passkey `by`; a code
+    /// replacement names its new key.
+    pub(super) fn start_change(
+        &mut self,
+        account: &str,
+        change: AccountChange,
+        by: String,
+        at: u64,
+        recovery_key: Option<String>,
+    ) -> PendingChange {
+        let pending = PendingChange {
+            change,
+            by,
+            started_at: at,
+            ready_at: at.saturating_add(ACCOUNT_CHANGE_DELAY_SECS),
+            recovery_key,
+        };
+        self.accounts
+            .changes
+            .entry(account.to_owned())
+            .or_default()
+            .push(pending.clone());
+        pending
+    }
+
+    /// Drop the changes of `account` under way that `gone` names, and the account's row once
+    /// none is left.
+    pub(super) fn forget_changes(&mut self, account: &str, gone: impl Fn(&PendingChange) -> bool) {
+        let Some(all) = self.accounts.changes.get_mut(account) else {
             return;
         };
-        changes.passkeys.retain(|_, change| change.by != by);
-        if changes.code.as_ref().is_some_and(|code| code.by == by) {
-            changes.code = None;
-        }
-        if changes.is_empty() {
+        all.retain(|c| !gone(c));
+        if all.is_empty() {
             let _gone = self.accounts.changes.remove(account);
         }
     }

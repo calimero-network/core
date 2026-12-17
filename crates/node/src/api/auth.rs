@@ -1575,7 +1575,7 @@ async fn me(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<Json
             .changes
             .get(&account)
             .filter(|_| site.is_none())
-            .map(|c| c.views())
+            .cloned()
             .unwrap_or_default();
         let recovery = (
             site.is_none() && s.recovery.codes.values().any(|a| *a == account),
@@ -2839,7 +2839,7 @@ pub(super) struct AccountView {
     recovery_pending: Option<crate::types::AccountRecoveryPending>,
     /// Left out when none, so an account with none answers as before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pending_changes: Vec<crate::types::PendingChangeView>,
+    pending_changes: Vec<crate::types::PendingChange>,
 }
 
 /// What starting a change that may wait answers: the change under way, or `null` when it
@@ -2849,7 +2849,7 @@ pub(super) struct AccountView {
 pub(super) struct ChangeStarted {
     /// Left out when the change applied at once, so the answer is the `{}` it was before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) pending: Option<crate::types::PendingChangeView>,
+    pub(super) pending: Option<crate::types::PendingChange>,
 }
 
 impl ChangeStarted {
