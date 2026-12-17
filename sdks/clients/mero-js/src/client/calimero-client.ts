@@ -93,6 +93,7 @@ export {
   AdmissionRequired,
   PasskeySiteRefused,
   AccountPageUnavailable,
+  InstancesFull,
   QuotaExceeded,
   RecoveryNotReady,
   ReleaseDeadlineError,
@@ -1155,23 +1156,28 @@ export class CalimeroClient {
    * Open the web app this page is the frontend of, in one call: sign the
    * person in (or up) on the node's own account page
    * ({@link openAccountPage}; a popup on desktop, a redirect on a touch-first
-   * device or where the popup is blocked) and read their instances of the
-   * package (`GET /apps?package=`, every page). Needs a holder
-   * ({@link CalimeroClientOptions.holder}).
+   * device or where the popup is blocked), read their instances of the
+   * package (`GET /apps?package=`, every page), and when they have none, make
+   * one from the deployment on the consent page's install sheet
+   * (`install { package, deployment, name, newOrg }`), approved with the
+   * account's passkey. Needs a holder ({@link CalimeroClientOptions.holder}).
    *
    * Call it from the click that starts it, and again when the page loads:
    * after a redirect it answers `redirecting`, and on the page the person
-   * comes back to it reads the account page's return and goes on. Throws
-   * {@link AccountPageUnavailable} against a node without the account page.
-   * See {@link OpenAppResult}.
+   * comes back to it reads the account page's or consent page's return and
+   * goes on. Throws {@link AccountPageUnavailable} against a node without the
+   * account page. See {@link OpenAppResult}.
    */
   openApp(options: OpenAppOptions = {}): Promise<OpenAppResult> {
     return openApp(
       {
         session: () => this.session,
         package: this.package,
+        deployment: this.deployment,
         openAccountPage: (request, navigate) => this.openAccountPage(request, { navigate }),
         finishAccountPage: (href) => this.finishAccountPage(href === undefined ? {} : { href }),
+        openConsentPage: (request, navigate) => this.openConsentPage(request, { navigate }),
+        resumeConsent: (o) => this.resumeConsent(o),
         listApps: (pkg) => allPages((page) => this.apps.list({ package: pkg, ...pageParams(page) })),
       },
       options,

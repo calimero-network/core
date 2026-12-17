@@ -103,6 +103,17 @@ export class PasskeySiteRefused extends CalimeroError {
 }
 
 /**
+ * `409 INSTANCES_FULL`: the deployment holds as many instances as it may now
+ * (its cap, or its rate); nothing was created. Try again later.
+ */
+export class InstancesFull extends CalimeroError {
+  constructor(message: string, details: Record<string, unknown> = {}) {
+    super(409, 'INSTANCES_FULL', message || 'this deployment takes no more instances now', details);
+    this.name = 'InstancesFull';
+  }
+}
+
+/**
  * The node has no account page (`POST /account/requests` answered `404`): it
  * runs a release from before it. `client.openApp` cannot sign the person in
  * there; nothing was opened.
@@ -544,6 +555,8 @@ export function errorFrom(status: number, body: unknown, retryAfterHeader?: stri
     case '403 ASSERTION_REFUSED':
       if (ANOTHER_SITE.test(message)) return new PasskeySiteRefused(status, code, message, details);
       return new CalimeroError(status, code, message, details);
+    case '409 INSTANCES_FULL':
+      return new InstancesFull(message, details);
     case '401 PASSKEY_UNKNOWN_HERE':
       return new PasskeyUnknownHere(message, details);
     case '421 WRONG_NODE':

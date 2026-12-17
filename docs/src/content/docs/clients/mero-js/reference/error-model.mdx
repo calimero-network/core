@@ -17,6 +17,7 @@ typed error extends `CalimeroError`, so `instanceof CalimeroError` and its
 | `PasskeyUnknownHere` | `401 PASSKEY_UNKNOWN_HERE` | A sign-in (or confirmation) with a passkey no account of this cluster has: one made on another cluster under the same rp-id, or a removed one. Not refreshed for; offer sign-up here or the app link for the person's own cluster. See [Passkeys are per cluster](/clients/mero-js/get-started/authentication/#passkeys-are-per-cluster). |
 | `AdmissionRequired` | `403 ADMISSION_REQUIRED` | The deployment takes new accounts through its [sign-up gate](/protocol/consent-page/#sign-up-gates) first; the account page sends the person there (`details.gate`). |
 | `PasskeySiteRefused` | `401 UNAUTHENTICATED` or `403 ASSERTION_REFUSED` ("registered for another site") | A passkey made on an app's own page, which answers that site alone. Never retried: sign in on the node's account page (`openApp`), whose passkey is the account's. |
+| `InstancesFull` | `409 INSTANCES_FULL` | The deployment takes no more instances now; nothing was created. |
 | `AccountPageUnavailable` | `404` on `POST account/requests` | The node has no account page (an older release); `openApp` cannot sign in there. |
 | `WrongNode` | `421 WRONG_NODE` | This node's release may not serve the account, and the client knows no other node that took the request: use another node of the cluster. |
 | `NotFound` | `404 NOT_FOUND` | Does not exist for this caller: a missing app and one you may not reach answer alike. |

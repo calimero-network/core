@@ -54,6 +54,7 @@ export {
   AdmissionRequired,
   PasskeySiteRefused,
   AccountPageUnavailable,
+  InstancesFull,
   QuotaExceeded,
   RecoveryNotReady,
   ReleaseDeadlineError,
@@ -208,5 +209,14 @@ export type {
   AccountPageStarted,
   OpenAccountPageOptions,
 } from './account-page.js';
-export { MOBILE_QUERY, POPUP_FEATURES, POPUP_NAME, POPUP_POLL_MS, POPUP_TIMEOUT_MS } from './open-app.js';
+export {
+  MOBILE_QUERY,
+  POPUP_FEATURES,
+  POPUP_NAME,
+  POPUP_POLL_MS,
+  POPUP_TIMEOUT_MS,
+  withWorkspace,
+  workspaceFromPath,
+  workspaceSwitchUrl,
+} from './open-app.js';
 export type { OpenAppInstance, OpenAppOptions, OpenAppResult } from './open-app.js';
