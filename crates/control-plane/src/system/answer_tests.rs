@@ -201,10 +201,12 @@ fn deployment_answers_write_their_old_bytes() {
             owner: Deployer::Account("bob".to_owned()),
             from: Deployer::Org("o1".to_owned()),
             secrets_dropped: vec!["API_KEY".to_owned()],
+            gate_dropped: true,
         },
         &json!({
             "deployment": deployment, "owner": Deployer::Account("bob".to_owned()),
             "from": Deployer::Org("o1".to_owned()), "secretsDropped": vec!["API_KEY".to_owned()],
+            "gateDropped": true,
         }),
     );
     same(

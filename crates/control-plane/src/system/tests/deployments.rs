@@ -1963,6 +1963,13 @@ fn a_deployment_changes_hands_when_its_receiver_accepts() {
     let _ok = m
         .run_unproven(set_secret("d", "API_KEY", "dave-key", "dave"))
         .unwrap();
+    let _old = m.state.deployments.deployment_gates.insert(
+        "d".to_owned(),
+        crate::system::SignUpGate {
+            url: "https://gate.example/".to_owned(),
+            key: "A".repeat(43),
+        },
+    );
     let _ok = m
         .run_unproven(instance("i1", "bob", "b-1.0.0", Some("d")))
         .unwrap();
@@ -2076,6 +2083,8 @@ fn a_deployment_changes_hands_when_its_receiver_accepts() {
         .unwrap();
     assert_eq!(done["secretsDropped"], json!(["API_KEY"]), "{done}");
     assert!(!m.state.deployments.deployment_secrets.contains_key("d"));
+    assert_eq!(done["gateDropped"], json!(true), "{done}");
+    assert!(!m.state.deployments.deployment_gates.contains_key("d"));
     let d = &m.state.deployments.records["d"];
     assert_eq!(d.owner, org());
     assert_eq!(d.transfer, None);

@@ -3344,6 +3344,8 @@ pub struct DeploymentAccepted {
     pub from: Deployer,
     #[serde(rename = "secretsDropped")]
     pub secrets_dropped: Vec<String>,
+    #[serde(rename = "gateDropped")]
+    pub gate_dropped: bool,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

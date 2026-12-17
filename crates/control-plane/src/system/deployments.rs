@@ -174,7 +174,8 @@ pub struct DeploymentOffered {
     pub transfer: PendingTransfer,
 }
 
-/// What `AcceptDeployment` answers: its new and previous owner, and the secret names dropped.
+/// What `AcceptDeployment` answers: its new and previous owner, the secret names dropped,
+/// and whether a sign-up gate was.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeploymentAccepted {
@@ -182,6 +183,7 @@ pub struct DeploymentAccepted {
     pub owner: Deployer,
     pub from: Deployer,
     pub secrets_dropped: Vec<String>,
+    pub gate_dropped: bool,
 }
 
 /// What `CancelDeploymentTransfer` answers.
@@ -1476,11 +1478,17 @@ fn accept_deployment(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, R
         .remove(&deployment)
         .map(|held| held.into_keys().collect())
         .unwrap_or_default();
+    let gate_dropped = state
+        .deployments
+        .deployment_gates
+        .remove(&deployment)
+        .is_some();
     let out = json!(DeploymentAccepted {
         deployment: deployment.clone(),
         owner: to.clone(),
         from: from.clone(),
         secrets_dropped: dropped,
+        gate_dropped,
     });
     if let Some(record) = state.deployments.records.get_mut(&deployment) {
         record.owner = to;
