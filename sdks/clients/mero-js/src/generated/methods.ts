@@ -807,6 +807,13 @@ export function createRoutes(api: RouteClient) {
     },
     deployments: {
       /**
+       * Send a person to the account page.
+       *
+       * `POST /account/requests` (`account_page_create`). **Who:** anyone.
+       */
+      accountPageCreate: (args: operations['account_page_create']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['account_page_create']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/account/requests","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['account_page_create']['responses'][200]['content']['application/json']>,
+      /**
        * Create a deployment.
        *
        * `POST /deployments` (`deployment_create`). **Who:** an account holder (a passkey session not bound to an app's frontend).

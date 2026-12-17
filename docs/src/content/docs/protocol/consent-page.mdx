@@ -339,6 +339,102 @@ for an unbound session, one of the cluster's configured `--origins`. It must
 be `https` (`http` only for `localhost`), without credentials or a fragment,
 and at most 2 KiB. Otherwise `400 RETURN_TO_NOT_ALLOWED`.
 
+## The account page
+
+The consent page approves only with a passkey held to no site (see
+[Identities](/protocol/identities/#accounts-made-on-the-account-page)): a
+passkey made on an app's own page answers there alone, since that page is the
+publisher's code and may hold the key itself. An account whose only passkey
+was made inside an app could then approve nothing. So the node serves a second
+page beside this one, the **account page**, where an app's user signs up, and
+the account's first passkey is made on the node's own origin.
+
+1. **Request.** The app's page asks `POST /account/requests { package,
+   returnTo, holderKey, sealKey, mode: signUp | signIn, invite?, name?,
+   deployment? }`
+   inside the sealed channel, with no session (the person has none yet).
+   `returnTo` must be an origin the cluster serves the package on (its
+   package or deployment host, a served custom domain) or one registered for
+   it: those alone may collect the session it hands off. An origin the
+   package's manifest merely names, which a consent page may return to, is
+   refused here (`400 RETURN_TO_NOT_ALLOWED`). The request records the
+   deployment the person comes through: on a deployment's host that one (a
+   `deployment` named must be it), elsewhere one it names that offers the
+   package, so one app's page never speaks for another app's deployment
+   (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). A sign-up is judged by the cluster's sign-up policy (with `invite`)
+   and this node's pace of sign-ups before any page exists. The request is
+   held in this node's memory for ten minutes, at most 1,000 at once (a new one
+   displaces the one closest to lapsing, never one finishing, so requests no
+   session made cannot crowd others out), and is used once; the node answers `{ requestId, url, expiresAt }`.
+2. **Page.** `GET /account/{id}`: static HTML compiled into the node, under the
+   consent page's headers (hash-only CSP, `connect-src 'self'`,
+   `frame-ancestors 'none'`, `no-store`). It shows which app sent the person
+   (its display name and publisher, from its newest release open to anyone) and the
+   cluster's name; it reads `GET /account/{id}/model`.
+3. **Ceremony.** `POST /account/{id}/begin` and `/finish` run the passkey
+   sign-up of `/auth/passkey/register/*` (its `412` confirmation asked on the
+   same page) or the sign-in of `/auth/passkey/login/*` with no origin: the
+   cluster's rp-id, checked against the node's own origins alone, so the
+   passkey is held to no site. A passkey held to a site is refused there as on
+   the consent page. A finish names the ceremony the page began last, the only
+   one the node holds for it, and one finish runs at a time. The page's posts come from the node's own origin
+   (`Origin`, or `Sec-Fetch-Site: same-origin`).
+4. **Handoff.** The session opens bound to the package (and to `returnTo`'s
+   origin when it is a registered one) and to `holderKey`, the app's
+   non-extractable key, exactly as a sign-in on the app's own page would bind
+   it; the new passkey signs that binding with the account. The node seals
+   `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes,
+   package, mode }` to `sealKey` as the served-page handoff seals
+   (`base64url(epk ‖ iv ‖ ciphertext)`: ECDH P-256, HKDF-SHA256 with an empty
+   salt and info `calimero.account-page.v1`, AES-256-GCM with the request id as
+   additional data) and the page navigates to
+   `returnTo#state={requestId}&box={sealed}`; a cancel goes to
+   `returnTo#state={requestId}&cancelled=1`. The fragment reaches no server.
+   The same shape serves a redirect (mobile: the app's tab goes to the page
+   and comes back) and a popup (desktop: the popup comes back to `returnTo`,
+   same-origin with the app, which reads the fragment from it).
+5. **Setup.** After a sign-up, and before it goes back, the page offers a
+   recovery code and a second passkey; the person may skip both. The finish
+   answers the page (never the app) a setup key, and the request stays held
+   for another ten minutes for `POST /account/{id}/setup/recovery`,
+   `/setup/passkey/begin`, `/setup/passkey/finish` and `/setup/done`, each
+   naming `setupKey`. Each is an account action the page takes as the
+   consent page does: `412`, approved with the passkey just made on the
+   node's own origin, then `POST /auth/recovery`'s or
+   `POST /auth/passkeys/add/*`'s entry. The second passkey is held to no
+   site either. No ceremony runs on the request again; `done` ends it.
+
+The deployment a sign-up comes through is carried with the request and shown
+on the page; the cluster's sign-up policy still judges the sign-up alone. Once
+`register/*` takes a deployment (its own sign-up setting and allowance), the
+account page passes this one on (`account_page_register_begin` and
+`account_page_register_finish` in `api/auth.rs`), already checked to offer the
+package of the origin the session returns to.
+
+In mero-js, `client.openAccountPage({ package, returnTo, mode })` makes the
+seal key, asks for the request with the client's holder key and opens the
+page; `client.finishAccountPage()` on `returnTo` opens the box and uses the
+session.
+
+Why the handoff is safe:
+
+- Only the app's own page receives the answer: `returnTo` is an origin the
+  cluster serves it on or registered for it, and the box opens only with the private half of `sealKey`, which
+  never leaves that page.
+- A refresh token copied out of it does not refresh: it is bound to the
+  app's holder key, as every browser session is.
+- The session is package-bound, as one opened on the app's own page is: the
+  app gains nothing it could not get from an in-app sign-in.
+- The page approves nothing for the app: a request names no organization
+  and no step-up, and someone who drives the page with a software key only
+  makes an account of their own.
+
+A cluster whose nodes predate the account page answers `404` for
+`POST /account/requests`, so a client falls back to its in-app sign-up. The
+page writes only the entries an in-app sign-up or sign-in writes
+(`CreateAccount`, `CreateRefresh`), which every node applies alike, so it
+needs no cluster version of its own.
+
 ## What the page shows
 
 The page is written for the person who approves, not for an engineer. The
@@ -651,6 +747,27 @@ With `Config::attestation_verifier_url` (`merod --attestation-verifier-url`, che
 The page links to it (new tab, host shown as text, "check it opens there") and runs no check itself:
 a tampered node could fake any in-page verdict, so the check runs on the verifier's own origin.
 On mock attestation it says there is nothing to verify.
+
+### Account page
+
+Code: `account_page.rs` and `account_page/`; the ceremonies in `api/auth.rs`
+(`account_page_register_begin`, `account_page_register_finish`, `account_page_login_begin`,
+`account_page_login_finish`, `PageBinding`).
+
+`POST /account/requests` (`account_page::create`, sealed, no session) checks the keys' shapes
+(`proof::check_holder_key`; the seal key with a trial ECDH), `returnTo`
+(`consent_page::package_return_to`) and, for a sign-up, `api::refuse_sign_up`; the request
+(`AccountRequests`, `ACCOUNT_REQUEST_TTL`, `MAX_ACCOUNT_REQUESTS`) keeps the binding
+(`api::AppOrigin` of `returnTo`'s origin), the
+holder and seal keys and the challenge its page began last. `account_page::layer` serves
+`/account/{id}`, `/model`, `/begin`, `/finish` and `/cancel` in the clear beside
+`consent_page::layer`, with its headers (`consent_page::guarded`) and origin check
+(`consent_page::same_origin`); the ceremonies verify against `auth::account_page_rp` (the
+cluster's rp-id, `Node::api_origins` only) and record no `passkey_sites`. `account_page::seal`
+seals the session (`SEAL_INFO`). A sign-in's request is removed once its session opens; a
+sign-up's keeps its account and the hash of its setup key (`SignedUp`) for `account_page::setup`,
+which acts as `consent_page::page_principal` through `api::set_recovery_code` and
+`auth::account_page_add_passkey_begin` / `_finish`.
 
 ### Install and update pages
 

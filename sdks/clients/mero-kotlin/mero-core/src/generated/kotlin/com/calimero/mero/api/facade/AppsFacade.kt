@@ -710,7 +710,7 @@ class AppsFacade internal constructor(
         app: kotlin.String,
         passkey: PasskeyProvider? = null,
     ): UndoDone =
-        api(passkey, null, emptySet()).apps.appUndo(app = app, appUnlinkRequest = AppUnlinkRequest())
+        api(passkey, null, emptySet()).apps.appUndo(app = app, exportAppRequest = ExportAppRequest())
 
     /**
      * The upgrade an app may undo
@@ -746,7 +746,7 @@ class AppsFacade internal constructor(
         name: kotlin.String,
         passkey: PasskeyProvider? = null,
     ): kotlinx.serialization.json.JsonObject =
-        api(passkey, null, emptySet()).apps.appUnlink(app = app, name = name, appUnlinkRequest = AppUnlinkRequest())
+        api(passkey, null, emptySet()).apps.appUnlink(app = app, name = name, exportAppRequest = ExportAppRequest())
 
     /**
      * Whether an update is available for an app

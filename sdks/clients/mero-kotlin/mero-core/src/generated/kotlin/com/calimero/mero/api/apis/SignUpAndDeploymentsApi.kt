@@ -27,6 +27,8 @@ import java.io.IOException
 import okhttp3.Call
 import okhttp3.HttpUrl
 
+import com.calimero.mero.api.models.AccountPageCreateRequest
+import com.calimero.mero.api.models.AccountRequestMade
 import com.calimero.mero.api.models.AppOffered
 import com.calimero.mero.api.models.AppWithdrawn
 import com.calimero.mero.api.models.ConfirmOnly
@@ -85,6 +87,80 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
         val defaultBasePath: String by lazy {
             System.getProperties().getProperty(ApiClient.BASE_URL_KEY, "https://localhost:2428")
         }
+    }
+
+    /**
+     * POST /account/requests
+     * Send a person to the account page
+     * An app&#39;s page, with no session, asks the node to sign its user up (&#x60;signUp&#x60;) or in (&#x60;signIn&#x60;) on the node&#39;s own account page (&#x60;url&#x60;, at &#x60;/account/{request}&#x60;), where the passkey is made or used under the cluster&#39;s rp-id and held to no site, so it also approves on the consent page. &#x60;returnTo&#x60; must be an origin the cluster serves &#x60;package&#x60; on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (&#x60;400 RETURN_TO_NOT_ALLOWED&#x60;). &#x60;holderKey&#x60; (base64url of an uncompressed P-256 point, the app&#39;s non-extractable key) binds the session the page opens, which is bound to &#x60;package&#x60; (and to &#x60;returnTo&#x60;&#39;s origin when it is a registered one), as a sign-in on the app&#39;s own page is. &#x60;sealKey&#x60; (the same shape, a one-time key) is what the page seals the answer to: it sends the person to &#x60;returnTo#state&#x3D;{requestId}&amp;box&#x3D;{sealed}&#x60;, where &#x60;sealed&#x60; is &#x60;base64url(epk ‖ iv ‖ ciphertext)&#x60; of &#x60;{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }&#x60;, ECDH P-256, HKDF-SHA256 (empty salt, info &#x60;calimero.account-page.v1&#x60;), AES-256-GCM with the request id as additional data; a cancel sends &#x60;returnTo#state&#x3D;{requestId}&amp;cancelled&#x3D;1&#x60;. A sign-up is judged by the cluster&#39;s sign-up policy (with &#x60;invite&#x60;) and this node&#39;s pace of sign-ups first (&#x60;403 SIGN_UP_REFUSED&#x60;, &#x60;429 RATE_LIMITED&#x60;); &#x60;name&#x60; is the account&#39;s name the page starts with. &#x60;deployment&#x60; is the deployment the page comes through: on a deployment&#39;s host, that deployment (one named must be it); elsewhere one that offers &#x60;package&#x60; (&#x60;400 DEPLOYMENT_NOT_FOR_PACKAGE&#x60;). The request lives 10 minutes in this node&#39;s memory and is used once. 64 KiB at most.  **Who:** anyone.
+     * @param accountPageCreateRequest 
+     * @return AccountRequestMade
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun accountPageCreate(accountPageCreateRequest: AccountPageCreateRequest) : AccountRequestMade = withContext(Dispatchers.IO) {
+        val localVarResponse = accountPageCreateWithHttpInfo(accountPageCreateRequest = accountPageCreateRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as AccountRequestMade
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /account/requests
+     * Send a person to the account page
+     * An app&#39;s page, with no session, asks the node to sign its user up (&#x60;signUp&#x60;) or in (&#x60;signIn&#x60;) on the node&#39;s own account page (&#x60;url&#x60;, at &#x60;/account/{request}&#x60;), where the passkey is made or used under the cluster&#39;s rp-id and held to no site, so it also approves on the consent page. &#x60;returnTo&#x60; must be an origin the cluster serves &#x60;package&#x60; on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (&#x60;400 RETURN_TO_NOT_ALLOWED&#x60;). &#x60;holderKey&#x60; (base64url of an uncompressed P-256 point, the app&#39;s non-extractable key) binds the session the page opens, which is bound to &#x60;package&#x60; (and to &#x60;returnTo&#x60;&#39;s origin when it is a registered one), as a sign-in on the app&#39;s own page is. &#x60;sealKey&#x60; (the same shape, a one-time key) is what the page seals the answer to: it sends the person to &#x60;returnTo#state&#x3D;{requestId}&amp;box&#x3D;{sealed}&#x60;, where &#x60;sealed&#x60; is &#x60;base64url(epk ‖ iv ‖ ciphertext)&#x60; of &#x60;{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }&#x60;, ECDH P-256, HKDF-SHA256 (empty salt, info &#x60;calimero.account-page.v1&#x60;), AES-256-GCM with the request id as additional data; a cancel sends &#x60;returnTo#state&#x3D;{requestId}&amp;cancelled&#x3D;1&#x60;. A sign-up is judged by the cluster&#39;s sign-up policy (with &#x60;invite&#x60;) and this node&#39;s pace of sign-ups first (&#x60;403 SIGN_UP_REFUSED&#x60;, &#x60;429 RATE_LIMITED&#x60;); &#x60;name&#x60; is the account&#39;s name the page starts with. &#x60;deployment&#x60; is the deployment the page comes through: on a deployment&#39;s host, that deployment (one named must be it); elsewhere one that offers &#x60;package&#x60; (&#x60;400 DEPLOYMENT_NOT_FOR_PACKAGE&#x60;). The request lives 10 minutes in this node&#39;s memory and is used once. 64 KiB at most.  **Who:** anyone.
+     * @param accountPageCreateRequest 
+     * @return ApiResponse<AccountRequestMade?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun accountPageCreateWithHttpInfo(accountPageCreateRequest: AccountPageCreateRequest) : ApiResponse<AccountRequestMade?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = accountPageCreateRequestConfig(accountPageCreateRequest = accountPageCreateRequest)
+
+        return@withContext request<AccountPageCreateRequest, AccountRequestMade>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation accountPageCreate
+     *
+     * @param accountPageCreateRequest 
+     * @return RequestConfig
+     */
+    fun accountPageCreateRequestConfig(accountPageCreateRequest: AccountPageCreateRequest) : RequestConfig<AccountPageCreateRequest> {
+        val localVariableBody = accountPageCreateRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/account/requests",
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = false,
+            body = localVariableBody
+        )
     }
 
     /**

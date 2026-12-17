@@ -15,6 +15,15 @@ import struct Foundation.Date
 #endif
 /// A type that performs HTTP operations defined by the OpenAPI document.
 public protocol APIProtocol: Sendable {
+    /// Send a person to the account page
+    ///
+    /// An app's page, with no session, asks the node to sign its user up (`signUp`) or in (`signIn`) on the node's own account page (`url`, at `/account/{request}`), where the passkey is made or used under the cluster's rp-id and held to no site, so it also approves on the consent page. `returnTo` must be an origin the cluster serves `package` on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (`400 RETURN_TO_NOT_ALLOWED`). `holderKey` (base64url of an uncompressed P-256 point, the app's non-extractable key) binds the session the page opens, which is bound to `package` (and to `returnTo`'s origin when it is a registered one), as a sign-in on the app's own page is. `sealKey` (the same shape, a one-time key) is what the page seals the answer to: it sends the person to `returnTo#state={requestId}&box={sealed}`, where `sealed` is `base64url(epk ‖ iv ‖ ciphertext)` of `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }`, ECDH P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). The request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
+    ///
+    /// **Who:** anyone.
+    ///
+    /// - Remark: HTTP `POST /account/requests`.
+    /// - Remark: Generated from `#/paths//account/requests/post(account_page_create)`.
+    func accountPageCreate(_ input: Operations.AccountPageCreate.Input) async throws -> Operations.AccountPageCreate.Output
     /// Apps the caller reaches
     ///
     /// The instances the caller reaches; one an `anyone` grant admits is listed only to its owner. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag.
@@ -1654,6 +1663,23 @@ public protocol APIProtocol: Sendable {
 
 /// Convenience overloads for operation inputs.
 extension APIProtocol {
+    /// Send a person to the account page
+    ///
+    /// An app's page, with no session, asks the node to sign its user up (`signUp`) or in (`signIn`) on the node's own account page (`url`, at `/account/{request}`), where the passkey is made or used under the cluster's rp-id and held to no site, so it also approves on the consent page. `returnTo` must be an origin the cluster serves `package` on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (`400 RETURN_TO_NOT_ALLOWED`). `holderKey` (base64url of an uncompressed P-256 point, the app's non-extractable key) binds the session the page opens, which is bound to `package` (and to `returnTo`'s origin when it is a registered one), as a sign-in on the app's own page is. `sealKey` (the same shape, a one-time key) is what the page seals the answer to: it sends the person to `returnTo#state={requestId}&box={sealed}`, where `sealed` is `base64url(epk ‖ iv ‖ ciphertext)` of `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }`, ECDH P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). The request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
+    ///
+    /// **Who:** anyone.
+    ///
+    /// - Remark: HTTP `POST /account/requests`.
+    /// - Remark: Generated from `#/paths//account/requests/post(account_page_create)`.
+    public func accountPageCreate(
+        headers: Operations.AccountPageCreate.Input.Headers = .init(),
+        body: Operations.AccountPageCreate.Input.Body
+    ) async throws -> Operations.AccountPageCreate.Output {
+        try await accountPageCreate(Operations.AccountPageCreate.Input(
+            headers: headers,
+            body: body
+        ))
+    }
     /// Apps the caller reaches
     ///
     /// The instances the caller reaches; one an `anyone` grant admits is listed only to its owner. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag.
@@ -8875,6 +8901,37 @@ public enum Components {
             public enum CodingKeys: String, CodingKey {
                 case governance
                 case deadlines
+            }
+        }
+        /// `POST /account/requests`: the request, the account page to send the person to and when it lapses.
+        ///
+        /// - Remark: Generated from `#/components/schemas/AccountRequestMade`.
+        public struct AccountRequestMade: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AccountRequestMade/requestId`.
+            public var requestId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AccountRequestMade/url`.
+            public var url: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AccountRequestMade/expiresAt`.
+            public var expiresAt: Swift.Int64
+            /// Creates a new `AccountRequestMade`.
+            ///
+            /// - Parameters:
+            ///   - requestId:
+            ///   - url:
+            ///   - expiresAt:
+            public init(
+                requestId: Swift.String,
+                url: Swift.String,
+                expiresAt: Swift.Int64
+            ) {
+                self.requestId = requestId
+                self.url = url
+                self.expiresAt = expiresAt
+            }
+            public enum CodingKeys: String, CodingKey {
+                case requestId
+                case url
+                case expiresAt
             }
         }
         /// `POST /consent/requests`: the request, the page to send the person to, when it lapses and the code the page shows.
@@ -20610,6 +20667,240 @@ public enum Components {
 
 /// API operations, with input and output types, generated from `#/paths` in the OpenAPI document.
 public enum Operations {
+    /// Send a person to the account page
+    ///
+    /// An app's page, with no session, asks the node to sign its user up (`signUp`) or in (`signIn`) on the node's own account page (`url`, at `/account/{request}`), where the passkey is made or used under the cluster's rp-id and held to no site, so it also approves on the consent page. `returnTo` must be an origin the cluster serves `package` on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (`400 RETURN_TO_NOT_ALLOWED`). `holderKey` (base64url of an uncompressed P-256 point, the app's non-extractable key) binds the session the page opens, which is bound to `package` (and to `returnTo`'s origin when it is a registered one), as a sign-in on the app's own page is. `sealKey` (the same shape, a one-time key) is what the page seals the answer to: it sends the person to `returnTo#state={requestId}&box={sealed}`, where `sealed` is `base64url(epk ‖ iv ‖ ciphertext)` of `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }`, ECDH P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). The request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
+    ///
+    /// **Who:** anyone.
+    ///
+    /// - Remark: HTTP `POST /account/requests`.
+    /// - Remark: Generated from `#/paths//account/requests/post(account_page_create)`.
+    public enum AccountPageCreate {
+        public static let id: Swift.String = "account_page_create"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/account/requests/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AccountPageCreate.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AccountPageCreate.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.AccountPageCreate.Input.Headers
+            /// - Remark: Generated from `#/paths/account/requests/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json/package`.
+                    public var package: Swift.String
+                    /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json/returnTo`.
+                    public var returnTo: Swift.String
+                    /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json/holderKey`.
+                    public var holderKey: Swift.String
+                    /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json/sealKey`.
+                    public var sealKey: Swift.String
+                    /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json/mode`.
+                    @frozen public enum ModePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case signUp = "signUp"
+                        case signIn = "signIn"
+                    }
+                    /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json/mode`.
+                    public var mode: Operations.AccountPageCreate.Input.Body.JsonPayload.ModePayload
+                    /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json/invite`.
+                    public var invite: Swift.String?
+                    /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json/name`.
+                    public var name: Swift.String?
+                    /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json/deployment`.
+                    public var deployment: Swift.String?
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - package:
+                    ///   - returnTo:
+                    ///   - holderKey:
+                    ///   - sealKey:
+                    ///   - mode:
+                    ///   - invite:
+                    ///   - name:
+                    ///   - deployment:
+                    public init(
+                        package: Swift.String,
+                        returnTo: Swift.String,
+                        holderKey: Swift.String,
+                        sealKey: Swift.String,
+                        mode: Operations.AccountPageCreate.Input.Body.JsonPayload.ModePayload,
+                        invite: Swift.String? = nil,
+                        name: Swift.String? = nil,
+                        deployment: Swift.String? = nil
+                    ) {
+                        self.package = package
+                        self.returnTo = returnTo
+                        self.holderKey = holderKey
+                        self.sealKey = sealKey
+                        self.mode = mode
+                        self.invite = invite
+                        self.name = name
+                        self.deployment = deployment
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case package
+                        case returnTo
+                        case holderKey
+                        case sealKey
+                        case mode
+                        case invite
+                        case name
+                        case deployment
+                    }
+                    public init(from decoder: any Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.package = try container.decode(
+                            Swift.String.self,
+                            forKey: .package
+                        )
+                        self.returnTo = try container.decode(
+                            Swift.String.self,
+                            forKey: .returnTo
+                        )
+                        self.holderKey = try container.decode(
+                            Swift.String.self,
+                            forKey: .holderKey
+                        )
+                        self.sealKey = try container.decode(
+                            Swift.String.self,
+                            forKey: .sealKey
+                        )
+                        self.mode = try container.decode(
+                            Operations.AccountPageCreate.Input.Body.JsonPayload.ModePayload.self,
+                            forKey: .mode
+                        )
+                        self.invite = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .invite
+                        )
+                        self.name = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .name
+                        )
+                        self.deployment = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .deployment
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "package",
+                            "returnTo",
+                            "holderKey",
+                            "sealKey",
+                            "mode",
+                            "invite",
+                            "name",
+                            "deployment"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/content/application\/json`.
+                case json(Operations.AccountPageCreate.Input.Body.JsonPayload)
+            }
+            public var body: Operations.AccountPageCreate.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - headers:
+            ///   - body:
+            public init(
+                headers: Operations.AccountPageCreate.Input.Headers = .init(),
+                body: Operations.AccountPageCreate.Input.Body
+            ) {
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/account/requests/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/account/requests/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.AccountRequestMade)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.AccountRequestMade {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.AccountPageCreate.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.AccountPageCreate.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//account/requests/post(account_page_create)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.AccountPageCreate.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.AccountPageCreate.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
     /// Apps the caller reaches
     ///
     /// The instances the caller reaches; one an `anyone` grant admits is listed only to its owner. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag.

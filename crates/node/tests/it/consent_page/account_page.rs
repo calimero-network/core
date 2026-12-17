@@ -1,0 +1,927 @@
+//! The account page: an app sends its user to the node to sign up (or in) with a passkey held
+//! to no site, and gets back a session bound to its package and its holder key, sealed to a
+//! key only it holds. That passkey then approves on the consent page, where one made on the
+//! app's own page is refused.
+
+use calimero_client::Session;
+use ring::agreement;
+
+use super::*;
+use harness::ops_signed;
+
+/// The app's two keys: the non-extractable holder key its session is bound to, and the
+/// one-time key the answer is sealed to.
+struct HandoffKeys {
+    holder: ring::signature::EcdsaKeyPair,
+    holder_public: String,
+    seal: Option<agreement::EphemeralPrivateKey>,
+    seal_public: String,
+}
+
+impl HandoffKeys {
+    fn new() -> Self {
+        use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let holder =
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+                .unwrap();
+        let holder_public = calimero_identity::b64url(holder.public_key().as_ref());
+        let seal = agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &rng).unwrap();
+        let seal_public = calimero_identity::b64url(seal.compute_public_key().unwrap().as_ref());
+        Self {
+            holder,
+            holder_public,
+            seal: Some(seal),
+            seal_public,
+        }
+    }
+
+    /// The holder's proof for refresh token `token`, now.
+    fn proof(&self, token: &str) -> Value {
+        let hash = calimero_identity::b64url(&calimero_identity::sha256(token.as_bytes()));
+        let at = now();
+        let message = calimero_node::proof::refresh_holder_message(&hash, at);
+        let rng = ring::rand::SystemRandom::new();
+        let signature = self.holder.sign(&rng, &message).unwrap();
+        json!({ "at": at, "signature": calimero_identity::b64url(signature.as_ref()) })
+    }
+
+    /// Open the answer in `redirect`'s fragment, as the served-page handoff's opener does with
+    /// the account page's HKDF info; `None` when this key does not open it.
+    fn open(&mut self, redirect: &str) -> Option<Value> {
+        let fragment = url::Url::parse(redirect).unwrap().fragment()?.to_owned();
+        let pairs: std::collections::HashMap<String, String> =
+            url::form_urlencoded::parse(fragment.as_bytes())
+                .into_owned()
+                .collect();
+        let (state, sealed) = (pairs.get("state")?, pairs.get("box")?);
+        let bytes = calimero_identity::from_b64url(sealed).ok()?;
+        let (epk, rest) = bytes.split_at(65);
+        let (iv, ct) = rest.split_at(12);
+        let key = agreement::agree_ephemeral(
+            self.seal.take()?,
+            &agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, epk),
+            |shared| {
+                let prk = ring::hkdf::Salt::new(ring::hkdf::HKDF_SHA256, &[]).extract(shared);
+                let info = [calimero_node::account_page::SEAL_INFO.as_bytes()];
+                let okm = prk.expand(&info, &ring::aead::AES_256_GCM).ok()?;
+                Some(ring::aead::UnboundKey::from(okm))
+            },
+        )
+        .ok()??;
+        let mut ct = ct.to_vec();
+        let plain = ring::aead::LessSafeKey::new(key)
+            .open_in_place(
+                ring::aead::Nonce::try_assume_unique_for_key(iv).ok()?,
+                ring::aead::Aad::from(state.as_bytes()),
+                &mut ct,
+            )
+            .ok()?;
+        serde_json::from_slice(plain).ok()
+    }
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// `POST /account/requests` from the app's page, signed out: the answer or the refusal.
+#[allow(
+    clippy::result_large_err,
+    reason = "the client's own error, passed through for the test to read its status"
+)]
+async fn request(
+    c: &Cluster,
+    keys: &HandoffKeys,
+    back: &str,
+    mode: &str,
+    extra: Value,
+) -> Result<Value, calimero_client::Error> {
+    let mut body = json!({
+        "package": PACKAGE,
+        "returnTo": back,
+        "holderKey": keys.holder_public,
+        "sealKey": keys.seal_public,
+        "mode": mode,
+    });
+    for (k, v) in extra.as_object().unwrap() {
+        body[k] = v.clone();
+    }
+    post(&c.client(1), "account/requests", body).await
+}
+
+/// Sign up on the account page `url` with `pk` (made on the page's origin): the begin, the
+/// registration, its `412` and the confirmation. Answers the last reply.
+async fn sign_up_on_page(page: &Page, pk: &mut SoftAuthenticator) -> (u16, Value) {
+    let (code, begun) = page.post("begin", json!({})).await;
+    assert_eq!(code, 200, "{begun}");
+    let challenge =
+        calimero_identity::from_b64url(begun["options"]["challenge"].as_str().unwrap()).unwrap();
+    let finish = json!({
+        "challengeId": begun["challengeId"],
+        "registration": pk.register(&challenge),
+    });
+    let (code, asked) = page.post("finish", finish.clone()).await;
+    if code != 412 {
+        return (code, asked);
+    }
+    assert_eq!(asked["error"], "CONFIRM_REQUIRED", "{asked}");
+    let d = &asked["details"];
+    let challenge = calimero_identity::from_b64url(d["challenge"].as_str().unwrap()).unwrap();
+    let mut confirm = finish;
+    confirm["confirm"] =
+        json!({ "challengeId": d["challengeId"], "assertion": pk.assert(&challenge) });
+    page.post("finish", confirm).await
+}
+
+/// Sign in on the account page with `pk`: the begin and the assertion.
+async fn sign_in_on_page(page: &Page, pk: &mut SoftAuthenticator) -> (u16, Value) {
+    let (code, begun) = page.post("begin", json!({})).await;
+    assert_eq!(code, 200, "{begun}");
+    let challenge =
+        calimero_identity::from_b64url(begun["options"]["challenge"].as_str().unwrap()).unwrap();
+    page.post(
+        "finish",
+        json!({ "challengeId": begun["challengeId"], "assertion": pk.assert(&challenge) }),
+    )
+    .await
+}
+
+/// A cluster serving `PACKAGE` under the apps domain, its publisher Alice: Alice's client and
+/// passkey, the app's frontend origin and the `returnTo` its page names.
+async fn served() -> (
+    Cluster,
+    calimero_client::Client,
+    SoftAuthenticator,
+    String,
+    String,
+) {
+    let c = Cluster::start_with(3, |config| config.apps_domain = Some("localhost".into())).await;
+    publish(c).await
+}
+
+/// [`served`] on `c`.
+async fn publish(
+    c: Cluster,
+) -> (
+    Cluster,
+    calimero_client::Client,
+    SoftAuthenticator,
+    String,
+    String,
+) {
+    let (alice, alice_pk) = signed_up_or_invited(&c).await;
+    // In the operator's catalog, so anyone reads its name; its manifest names a frontend
+    // the cluster neither serves nor registered.
+    crate::package_origins::into_catalog(&c, notes_release("1.0.0")).await;
+    let port = url::Url::parse(&c.urls[1]).unwrap().port().unwrap();
+    let app_origin = format!(
+        "http://{}.localhost:{port}",
+        calimero_node::app_host::label(PACKAGE)
+    );
+    let back = format!("{app_origin}/1.0.0/");
+    (c, alice, alice_pk, app_origin, back)
+}
+
+/// Release `version` of `PACKAGE`, by the one publisher, its manifest naming
+/// [`NAMED_FRONTEND`].
+fn notes_release(version: &str) -> Vec<u8> {
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[41; 32]);
+    let (mpk, _) = release(
+        version,
+        &variant(&kv_wasm(), version),
+        &publisher,
+        &Declares {
+            frontend: Some(NAMED_FRONTEND),
+            ..Declares::default()
+        },
+    );
+    mpk
+}
+
+/// A frontend origin the release's manifest names, which the cluster neither serves nor
+/// registered.
+const NAMED_FRONTEND: &str = "https://notes.example";
+
+/// Alice, signed up on the console with an operator's invite (so a closed cluster takes her).
+async fn signed_up_or_invited(c: &Cluster) -> (calimero_client::Client, SoftAuthenticator) {
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let _i = invite(&ops, "sup_alice_00000000000").await;
+    let alice = c.client(0);
+    let mut pk = SoftAuthenticator::new("localhost", ORIGIN);
+    let _s = alice
+        .sign_up_invited(&mut pk, "alice", Some("sup_alice_00000000000"))
+        .await
+        .unwrap();
+    (alice, pk)
+}
+
+/// An operator's sign-up invite `token`, one use, an hour.
+async fn invite(ops: &calimero_client::Client, token: &str) -> Value {
+    let expires = (time::OffsetDateTime::now_utc() + time::Duration::hours(1))
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    ops_signed(
+        ops,
+        "ops/sign-up/invites",
+        json!({ "token": token, "uses": 1, "expiresAt": expires }),
+    )
+    .await
+    .unwrap()
+}
+
+/// The session in an opened answer, as the client keeps one.
+fn session_of(opened: &Value) -> Session {
+    Session {
+        account_id: opened["accountId"].as_str().unwrap().to_owned(),
+        session_token: opened["sessionToken"].as_str().unwrap().to_owned(),
+        expires_at: opened["expiresAt"].as_u64().unwrap(),
+        refresh_token: opened["refreshToken"].as_str().unwrap().to_owned(),
+    }
+}
+
+/// An app's user signs up on the node's account page, under the cluster's rp-id with no
+/// origin: the app opens the sealed answer with its seal key (and no other key opens it),
+/// uses the package-bound session, refreshes it only with its holder key, and the request is
+/// used once. The person comes from a deployment's host; from there that passkey then approves
+/// a new organization and an install from the deployment into a new organization on the
+/// consent page, and signs in through the account page again, from the package's host.
+/// A passkey made on the app's own page is refused on the consent page, `403
+/// ASSERTION_REFUSED`, with what to do, and on the account page.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_passkey_made_on_the_account_page_approves_on_the_consent_page() {
+    // Dense: the consent page's install into a new organization runs on the page's node, which
+    // a sparse cluster's client never reaches holding the new organization's copy.
+    let c = Cluster::start_dense_with(3, |cfg| cfg.apps_domain = Some("localhost".into())).await;
+    let (c, alice, mut alice_pk, app_origin, back) = publish(c).await;
+    let alice_id = account_of(&alice).await;
+    let d = alice
+        .deployments()
+        .create(
+            "notes",
+            typed(json!({ "account": alice_id })),
+            Some(&mut alice_pk),
+        )
+        .await
+        .map(wire)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _ok = alice
+        .deployments()
+        .offer(&d, "notes", PACKAGE, "1.0.0", Some(&mut alice_pk))
+        .await
+        .unwrap();
+    // The person arrives from the deployment's own host.
+    let port = url::Url::parse(&c.urls[1]).unwrap().port().unwrap();
+    let dep_origin = format!(
+        "http://{}.localhost:{port}",
+        calimero_node::app_host::deployment_label(&d)
+    );
+    let dep_back = format!("{dep_origin}/");
+
+    // A deployment's host speaks for that deployment alone; the package's host names one
+    // that offers the package, never another's.
+    let other_d = alice
+        .deployments()
+        .create(
+            "other",
+            typed(json!({ "account": alice_id })),
+            Some(&mut alice_pk),
+        )
+        .await
+        .map(wire)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let probe = HandoffKeys::new();
+    for (to, named) in [(&dep_back, &other_d), (&back, &other_d)] {
+        let e = request(&c, &probe, to, "signUp", json!({ "deployment": named }))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code(), Some("DEPLOYMENT_NOT_FOR_PACKAGE"), "{to}: {e}");
+    }
+    let named = request(&c, &probe, &back, "signUp", json!({ "deployment": d }))
+        .await
+        .unwrap();
+    let named = Page::new(named["url"].as_str().unwrap()).model().await;
+    assert_eq!(named["app"]["deployment"], json!(d), "{named}");
+
+    let mut keys = HandoffKeys::new();
+    let made = request(&c, &keys, &dep_back, "signUp", json!({ "name": "carol" }))
+        .await
+        .unwrap();
+    let id = made["requestId"].as_str().unwrap().to_owned();
+    let url = made["url"].as_str().unwrap().to_owned();
+    assert_eq!(
+        url,
+        format!("{}account/{id}", c.urls[1]),
+        "the node's own origin"
+    );
+    let page = Page::new(&url);
+    let model = page.model().await;
+    assert_eq!(model["mode"], "signUp", "{model}");
+    assert_eq!(model["app"]["package"], PACKAGE, "{model}");
+    assert_eq!(model["app"]["name"], "Notes", "{model}");
+    assert_eq!(model["app"]["publisher"], "Example", "{model}");
+    assert_eq!(model["app"]["returnOrigin"], dep_origin, "{model}");
+    assert_eq!(
+        model["app"]["deployment"],
+        json!(d),
+        "the host's deployment: {model}"
+    );
+    assert_eq!(model["name"], "carol", "{model}");
+
+    let page_origin = origin(&url);
+    let mut carol_pk = SoftAuthenticator::new("localhost", &page_origin);
+    let (code, done) = sign_up_on_page(&page, &mut carol_pk).await;
+    assert_eq!(code, 200, "{done}");
+    assert!(
+        done["setup"]["key"].is_string(),
+        "a sign-up offers setup: {done}"
+    );
+    let redirect = done["redirect"].as_str().unwrap();
+    assert!(
+        redirect.starts_with(&format!("{dep_back}#state={id}&box=")),
+        "{redirect}"
+    );
+
+    // Sealed to the app's key: another key does not open it, the app's does.
+    let mut other = HandoffKeys::new();
+    assert_eq!(other.open(redirect), None, "another key opens nothing");
+    let opened = keys.open(redirect).expect("the app's key opens it");
+    assert_eq!(opened["v"], 1, "{opened}");
+    assert_eq!(opened["package"], PACKAGE, "{opened}");
+    assert_eq!(
+        opened["nodeUrl"],
+        c.urls[1].trim_end_matches('/'),
+        "{opened}"
+    );
+    let session = session_of(&opened);
+    let claims = calimero_identity::peek_session(&session.session_token).unwrap();
+    assert_eq!(
+        (claims.app.as_deref(), claims.origin.as_deref()),
+        (Some(PACKAGE), None),
+        "bound to the package"
+    );
+    let in_app = c.client(1);
+    in_app.use_session(session.clone()).await;
+    let carol_id = account_of(&in_app).await;
+    assert_eq!(carol_id, session.account_id);
+
+    // Used once: the page and its ceremony are gone.
+    let r = page.http.get(&url).send().await.unwrap();
+    assert_eq!(r.status(), 404);
+    let (code, _) = page.post("begin", json!({})).await;
+    assert_eq!(code, 404, "a used request");
+
+    // The refresh token is the holder key's: another key's proof does not refresh it.
+    let token = session.refresh_token.clone();
+    let thief = HandoffKeys::new();
+    let e = post(
+        &c.client(2),
+        "auth/refresh",
+        json!({ "refreshToken": token, "holderProof": thief.proof(&token) }),
+    )
+    .await
+    .unwrap_err();
+    assert!(e.to_string().starts_with("401 BAD_HOLDER_PROOF"), "{e}");
+    let e = post(
+        &c.client(2),
+        "auth/refresh",
+        json!({ "refreshToken": token }),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        e.to_string().starts_with("401 HOLDER_PROOF_REQUIRED"),
+        "{e}"
+    );
+    let fresh = post(
+        &c.client(2),
+        "auth/refresh",
+        json!({ "refreshToken": token, "holderProof": keys.proof(&token) }),
+    )
+    .await
+    .unwrap();
+    assert!(fresh["sessionToken"].is_string(), "{fresh}");
+
+    // The account passkey approves on the consent page: a new organization...
+    let mut carol_page = SoftAuthenticator::with_key(&carol_pk, "localhost", &page_origin);
+    let (_model, args, result) = approved(
+        &c,
+        &in_app,
+        &dep_back,
+        "createOrg",
+        json!({ "name": "carol org" }),
+        &mut carol_page,
+    )
+    .await;
+    assert_eq!(args["__method"], "__create_org", "{args}");
+    assert!(result["outcome"]["orgId"].is_string(), "{result}");
+    // ...and an install from a deployment into a new organization.
+    let (_model, args, result) = approved(
+        &c,
+        &in_app,
+        &dep_back,
+        "install",
+        json!({ "package": PACKAGE, "deployment": d, "name": "notes", "newOrg": { "name": "Carol's" } }),
+        &mut carol_page,
+    )
+    .await;
+    assert_eq!(args["__method"], "__create_instance", "{args}");
+    let inst = result["outcome"]["appId"].as_str().unwrap().to_owned();
+    let at = |v: &Value| v["release"]["version"].clone();
+    let made = get_until(&in_app, &format!("apps/{inst}"), |a| {
+        a["deployment"] == json!(d)
+    })
+    .await;
+    assert_eq!(at(&made), "1.0.0", "{made}");
+
+    // ...and its update: the developer moves the deployment's offer to a new release, which
+    // moves no instance; Carol, its owner, approves the update sheet, and only then it moves.
+    crate::package_origins::into_catalog(&c, notes_release("2.0.0")).await;
+    let _ok = alice
+        .deployments()
+        .offer(&d, "notes", PACKAGE, "2.0.0", Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let u = get_until(&in_app, &format!("apps/{inst}/update"), |u| {
+        u["available"]["version"] == "2.0.0"
+    })
+    .await;
+    assert_eq!(u["available"]["source"], "deployment", "{u}");
+    assert_eq!(u["mayApprove"], json!(true), "{u}");
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let still = get(&in_app, &format!("apps/{inst}")).await.unwrap();
+    assert_eq!(
+        at(&still),
+        "1.0.0",
+        "not before its owner approves: {still}"
+    );
+    let (model, args, _) = approved(
+        &c,
+        &in_app,
+        &dep_back,
+        "upgrade",
+        json!({ "app": inst }),
+        &mut carol_page,
+    )
+    .await;
+    assert_eq!(model["upgrade"]["to"]["version"], "2.0.0", "{model}");
+    assert_eq!(args["__method"], "__upgrade", "{args}");
+    let moved = get_until(&in_app, &format!("apps/{inst}"), |a| at(a) == "2.0.0").await;
+    assert_eq!(moved["deployment"], json!(d), "{moved}");
+
+    // The same passkey signs in on the account page, and on the app's own page.
+    let mut keys = HandoffKeys::new();
+    let made = request(&c, &keys, &back, "signIn", json!({}))
+        .await
+        .unwrap();
+    let page = Page::new(made["url"].as_str().unwrap());
+    assert_eq!(page.model().await["mode"], "signIn");
+    let (code, done) = sign_in_on_page(&page, &mut carol_page).await;
+    assert_eq!(code, 200, "{done}");
+    assert_eq!(done.get("setup"), None, "a sign-in has no setup: {done}");
+    let opened = keys.open(done["redirect"].as_str().unwrap()).unwrap();
+    assert_eq!(opened["accountId"], json!(carol_id), "{opened}");
+    let mut on_app = SoftAuthenticator::with_key(&carol_page, "localhost", &app_origin);
+    let again = c.client(2).sign_in(&mut on_app).await.unwrap();
+    assert_eq!(again.account_id, carol_id);
+
+    // A passkey made on the app's own page answers there alone.
+    let dave_app = c.client(1);
+    let mut dave_pk = SoftAuthenticator::new("localhost", &app_origin);
+    let _s = dave_app
+        .sign_up_at(&mut dave_pk, "dave", Some(&app_origin))
+        .await
+        .unwrap();
+    let made = ask(&dave_app, &back, "createOrg", json!({ "name": "dave org" }))
+        .await
+        .unwrap();
+    let consent = Page::new(made["url"].as_str().unwrap());
+    let mut dave_page = SoftAuthenticator::with_key(&dave_pk, "localhost", &page_origin);
+    let ((code, refused), _) = consent.approve(&c, &mut dave_page).await;
+    assert_eq!(code, 403, "{refused}");
+    assert_eq!(refused["error"], "ASSERTION_REFUSED", "{refused}");
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("account page"),
+        "says what to do: {refused}"
+    );
+    let keys = HandoffKeys::new();
+    let made = request(&c, &keys, &back, "signIn", json!({}))
+        .await
+        .unwrap();
+    let page = Page::new(made["url"].as_str().unwrap());
+    let (code, refused) = sign_in_on_page(&page, &mut dave_page).await;
+    assert_eq!(code, 401, "a site's passkey on the account page: {refused}");
+}
+
+/// What the account page refuses before anything is held or spent: a `returnTo` that is not
+/// one of the package's own origins, an unknown package, malformed keys, a sign-in with a
+/// name. A request lapses after its time, a cancelled one is gone, and the page's posts come
+/// from the node's own origin alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_account_request_is_held_to_the_packages_own_origins() {
+    let (c, alice, _alice_pk, app_origin, back) = served().await;
+    let keys = HandoffKeys::new();
+    let code = |e: calimero_client::Error| e.code().map(str::to_owned).unwrap_or_default();
+    for bad in [
+        "https://evil.example/".to_owned(),
+        // Named by the manifest, but neither served nor registered: no session goes there.
+        format!("{NAMED_FRONTEND}/"),
+        // The cluster's own origin is not the app's.
+        format!("{ORIGIN}/"),
+        // Another package's host.
+        back.replace(
+            &calimero_node::app_host::label(PACKAGE),
+            &calimero_node::app_host::label("com.test.other"),
+        ),
+        format!("{back}#frag"),
+    ] {
+        let e = request(&c, &keys, &bad, "signUp", json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(code(e), "RETURN_TO_NOT_ALLOWED", "{bad}");
+    }
+    let e = request(
+        &c,
+        &keys,
+        &back,
+        "signUp",
+        json!({ "package": "com.test.nothing" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(status(&e), 404, "{e}");
+    let e = request(
+        &c,
+        &keys,
+        &back,
+        "signUp",
+        json!({ "sealKey": calimero_identity::b64url(&[4; 65]) }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(code(e), "BAD_SEAL_KEY");
+    let e = request(&c, &keys, &back, "signUp", json!({ "holderKey": "AAAA" }))
+        .await
+        .unwrap_err();
+    assert_eq!(code(e), "BAD_HOLDER_KEY");
+    let e = request(&c, &keys, &back, "signIn", json!({ "name": "x" }))
+        .await
+        .unwrap_err();
+    assert_eq!(status(&e), 400, "{e}");
+    let e = request(&c, &keys, &back, "signUp", json!({ "extra": 1 }))
+        .await
+        .unwrap_err();
+    assert_eq!(status(&e), 400, "unknown fields: {e}");
+
+    // A served path under the package's origin is its own.
+    let made = request(
+        &c,
+        &keys,
+        &format!("{app_origin}/1.0.0/?tab=2"),
+        "signUp",
+        json!({}),
+    )
+    .await
+    .unwrap();
+    let url = made["url"].as_str().unwrap().to_owned();
+    let page = Page::new(&url);
+    // The page: the node's static bytes under the consent page's policy, no app data.
+    let html = page.http.get(&url).send().await.unwrap();
+    assert_eq!(html.status(), 200);
+    let csp = html.headers()["content-security-policy"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    for want in [
+        "default-src 'none'",
+        "frame-ancestors 'none'",
+        "connect-src 'self'",
+        "form-action 'none'",
+        "script-src 'sha256-",
+        "style-src 'sha256-",
+    ] {
+        assert!(csp.contains(want), "{csp}");
+    }
+    assert!(!csp.contains("unsafe-inline"), "{csp}");
+    for (h, want) in [
+        ("x-frame-options", "DENY"),
+        ("cache-control", "no-store"),
+        ("referrer-policy", "no-referrer"),
+        ("x-content-type-options", "nosniff"),
+    ] {
+        assert_eq!(html.headers()[h], want, "{h}");
+    }
+    let body = html.text().await.unwrap();
+    assert!(!body.contains(PACKAGE), "static, no data");
+    // Only the node's own origins post to it.
+    let r = page
+        .http
+        .post(format!("{url}/begin"))
+        .header("origin", app_origin.as_str())
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 403, "the app's script cannot drive the page");
+    // A finish names the ceremony the page began.
+    let mut pk = SoftAuthenticator::new("localhost", &origin(&url));
+    let begun = alice
+        .auth()
+        .register_begin(Some("eve"), None, None)
+        .await
+        .unwrap();
+    let challenge =
+        calimero_identity::from_b64url(begun.options["challenge"].as_str().unwrap()).unwrap();
+    let (code_, wrong) = page
+        .post(
+            "finish",
+            json!({ "challengeId": begun.challenge_id, "registration": pk.register(&challenge) }),
+        )
+        .await;
+    assert_eq!(
+        (code_, wrong["error"].as_str()),
+        (400, Some("WRONG_CHALLENGE")),
+        "{wrong}"
+    );
+
+    // One ceremony at a time: a new begin supersedes the last, which the node forgets.
+    let held = |id: &str| {
+        c.nodes
+            .iter()
+            .flatten()
+            .any(|n| n.node.challenges.lock().unwrap().get(id).is_some())
+    };
+    let (_, first) = page.post("begin", json!({})).await;
+    let first = first["challengeId"].as_str().unwrap().to_owned();
+    assert!(held(&first));
+    let (_, second) = page.post("begin", json!({})).await;
+    assert!(!held(&first), "the superseded ceremony is gone");
+    let second = second["challengeId"].as_str().unwrap().to_owned();
+    assert!(held(&second));
+
+    // Cancelled: back to the app with nothing, and gone, its ceremony with it.
+    let (code_, cancelled) = page.post("cancel", json!({})).await;
+    assert_eq!(code_, 200, "{cancelled}");
+    let id = made["requestId"].as_str().unwrap();
+    assert_eq!(
+        cancelled["redirect"],
+        format!("{app_origin}/1.0.0/?tab=2#state={id}&cancelled=1")
+    );
+    let (code_, _) = page.post("begin", json!({})).await;
+    assert_eq!(code_, 404);
+    assert!(!held(&second), "a cancelled page's ceremony is gone");
+
+    // Lapsed: refused, nothing to sign.
+    let made = request(&c, &keys, &back, "signUp", json!({}))
+        .await
+        .unwrap();
+    let id = made["requestId"].as_str().unwrap();
+    for n in c.nodes.iter().flatten() {
+        n.node.account_requests.lapse(id);
+    }
+    let page = Page::new(made["url"].as_str().unwrap());
+    let (code_, _) = page.post("begin", json!({})).await;
+    assert_eq!(code_, 404, "a lapsed request");
+}
+
+/// The cluster's sign-up policy holds on the account page: a closed cluster refuses the
+/// request before any page, and takes it with an operator's sign-up invite, which the page's
+/// sign-up spends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_account_page_follows_the_sign_up_policy() {
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.apps_domain = Some("localhost".into());
+        cfg.governance.sign_up = calimero_node::system::SignUp::Closed;
+    })
+    .await;
+    let (c, _alice, _pk, _app_origin, back) = publish(c).await;
+    let keys = HandoffKeys::new();
+    let e = request(&c, &keys, &back, "signUp", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("SIGN_UP_REFUSED"), "{e}");
+    let e = request(
+        &c,
+        &keys,
+        &back,
+        "signUp",
+        json!({ "invite": "sup_made_up_00000000" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.code(), Some("SIGN_UP_REFUSED"), "{e}");
+
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let _i = invite(&ops, "sup_carol_00000000000").await;
+    let mut keys = HandoffKeys::new();
+    let made = request(
+        &c,
+        &keys,
+        &back,
+        "signUp",
+        json!({ "invite": "sup_carol_00000000000" }),
+    )
+    .await
+    .unwrap();
+    let url = made["url"].as_str().unwrap().to_owned();
+    let page = Page::new(&url);
+    assert_eq!(page.model().await["invited"], true);
+    let mut pk = SoftAuthenticator::new("localhost", &origin(&url));
+    let (code, done) = sign_up_on_page(&page, &mut pk).await;
+    assert_eq!(code, 200, "{done}");
+    assert!(keys.open(done["redirect"].as_str().unwrap()).is_some());
+
+    // The invite is spent: another request with it is refused.
+    let e = request(
+        &c,
+        &HandoffKeys::new(),
+        &back,
+        "signUp",
+        json!({ "invite": "sup_carol_00000000000" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.code(), Some("SIGN_UP_REFUSED"), "{e}");
+}
+
+/// Right after a sign-up, before it hands back, the account page offers a recovery code and a
+/// second passkey: each approved with the passkey just made, on the node's own origin, so the
+/// second passkey is held to no site either. Only the page that signed the account up holds
+/// the setup key (the app knows the request's id, never the key); `done` ends it, and the
+/// redirect is the one the finish answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_account_page_offers_a_recovery_code_and_a_second_passkey_after_sign_up() {
+    let (c, _alice, _alice_pk, _app_origin, back) = served().await;
+    let keys = HandoffKeys::new();
+    let made = request(&c, &keys, &back, "signUp", json!({ "name": "erin" }))
+        .await
+        .unwrap();
+    let url = made["url"].as_str().unwrap().to_owned();
+    let page = Page::new(&url);
+    let page_origin = origin(&url);
+    let mut pk = SoftAuthenticator::new("localhost", &page_origin);
+    let (code, done) = sign_up_on_page(&page, &mut pk).await;
+    assert_eq!(code, 200, "{done}");
+    let key = done["setup"]["key"].as_str().unwrap().to_owned();
+    let redirect = done["redirect"].as_str().unwrap().to_owned();
+
+    // Only with the page's key; never a ceremony again.
+    let (code, refused) = page
+        .post(
+            "setup/recovery",
+            json!({ "setupKey": calimero_identity::b64url(&[7; 32]) }),
+        )
+        .await;
+    assert_eq!(code, 403, "{refused}");
+    let (code, _) = page.post("begin", json!({})).await;
+    assert_eq!(code, 404, "the ceremony is over");
+    // Only from the node's own origin.
+    let r = page
+        .http
+        .post(format!("{url}/setup/recovery"))
+        .header("origin", "https://evil.example")
+        .json(&json!({ "setupKey": key }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 403);
+
+    // A recovery code: 412, the new passkey approves, the code is answered once.
+    let (code, asked) = page
+        .post("setup/recovery", json!({ "setupKey": key }))
+        .await;
+    assert_eq!(code, 412, "{asked}");
+    let d = &asked["details"];
+    let challenge = calimero_identity::from_b64url(d["challenge"].as_str().unwrap()).unwrap();
+    let (code, recovery) = page
+        .post(
+            "setup/recovery",
+            json!({ "setupKey": key, "confirm": { "challengeId": d["challengeId"], "assertion": pk.assert(&challenge) } }),
+        )
+        .await;
+    assert_eq!(code, 200, "{recovery}");
+    assert!(
+        recovery["code"].as_str().is_some_and(|c| !c.is_empty()),
+        "{recovery}"
+    );
+
+    // A second passkey: made on the page's origin, approved with the first.
+    let (code, begun) = page
+        .post("setup/passkey/begin", json!({ "setupKey": key }))
+        .await;
+    assert_eq!(code, 200, "{begun}");
+    assert_eq!(
+        begun["options"]["excludeCredentials"]
+            .as_array()
+            .map(Vec::len),
+        Some(1),
+        "{begun}"
+    );
+    let mut second = SoftAuthenticator::new("localhost", &page_origin);
+    let challenge =
+        calimero_identity::from_b64url(begun["options"]["challenge"].as_str().unwrap()).unwrap();
+    let finish = json!({
+        "setupKey": key,
+        "challengeId": begun["challengeId"],
+        "registration": second.register(&challenge),
+    });
+    let (code, asked) = page.post("setup/passkey/finish", finish.clone()).await;
+    assert_eq!(code, 412, "{asked}");
+    let d = &asked["details"];
+    let challenge = calimero_identity::from_b64url(d["challenge"].as_str().unwrap()).unwrap();
+    let mut confirm = finish;
+    confirm["confirm"] =
+        json!({ "challengeId": d["challengeId"], "assertion": pk.assert(&challenge) });
+    let (code, added) = page.post("setup/passkey/finish", confirm).await;
+    assert_eq!(code, 200, "{added}");
+    assert!(added["credentialId"].is_string(), "{added}");
+
+    // Done: back to the app with the session the finish sealed, and the request is gone.
+    let (code, finished) = page.post("setup/done", json!({ "setupKey": key })).await;
+    assert_eq!(code, 200, "{finished}");
+    assert_eq!(finished["redirect"], json!(redirect));
+    let (code, _) = page
+        .post("setup/recovery", json!({ "setupKey": key }))
+        .await;
+    assert_eq!(code, 404, "used once");
+    let mut keys = keys;
+    let opened = keys.open(&redirect).unwrap();
+
+    // Both passkeys are the account's, held to no site: each signs in on the cluster's own
+    // origin, and the account holds the recovery code.
+    for k in [&pk, &second] {
+        let mut on_cluster = SoftAuthenticator::with_key(k, "localhost", ORIGIN);
+        let console = c.client(0);
+        let s = console.sign_in(&mut on_cluster).await.unwrap();
+        assert_eq!(json!(s.account_id), opened["accountId"]);
+        let me = console.auth().me().await.map(wire).unwrap();
+        assert_eq!(me["recoveryCode"], true, "{me}");
+        assert_eq!(me["passkeys"].as_array().map(Vec::len), Some(2), "{me}");
+    }
+}
+
+/// The account page finishes only the sign-in ceremony it began: an assertion over a
+/// challenge begun anywhere else is refused there, whatever else the finish names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_account_page_finishes_only_the_sign_in_it_began() {
+    let (c, _alice, _alice_pk, _app_origin, back) = served().await;
+    let made = request(
+        &c,
+        &HandoffKeys::new(),
+        &back,
+        "signUp",
+        json!({ "name": "frank" }),
+    )
+    .await
+    .unwrap();
+    let url = made["url"].as_str().unwrap().to_owned();
+    let mut pk = SoftAuthenticator::new("localhost", &origin(&url));
+    let (code, done) = sign_up_on_page(&Page::new(&url), &mut pk).await;
+    assert_eq!(code, 200, "{done}");
+
+    let keys = HandoffKeys::new();
+    let made = request(&c, &keys, &back, "signIn", json!({}))
+        .await
+        .unwrap();
+    let page = Page::new(made["url"].as_str().unwrap());
+    let (code, ours) = page.post("begin", json!({})).await;
+    assert_eq!(code, 200, "{ours}");
+    // A sign-in begun outside the page, stating the same holder key.
+    let elsewhere = post(
+        &c.client(1),
+        "auth/passkey/login/begin",
+        json!({ "holderKey": keys.holder_public }),
+    )
+    .await
+    .unwrap();
+    let challenge =
+        calimero_identity::from_b64url(elsewhere["options"]["challenge"].as_str().unwrap())
+            .unwrap();
+    let (code, refused) = page
+        .post(
+            "finish",
+            json!({
+                "challengeId": elsewhere["challengeId"],
+                "confirm": { "challengeId": ours["challengeId"] },
+                "assertion": pk.assert(&challenge),
+            }),
+        )
+        .await;
+    assert_eq!(code, 400, "{refused}");
+    assert_eq!(refused["error"], "WRONG_CHALLENGE", "{refused}");
+}

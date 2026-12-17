@@ -161,7 +161,7 @@ const POLICY_FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 const MERO_TEE_RELEASES: &str = "https://github.com/calimero-network/mero-tee/releases/tag";
 
 const PAGE_HTML: &str = include_str!("consent_page/page.html");
-const PAGE_CSS: &str = include_str!("consent_page/page.css");
+pub(crate) const PAGE_CSS: &str = include_str!("consent_page/page.css");
 const PAGE_JS: &str = include_str!("consent_page/page.js");
 
 /// The page, with its style and script inlined, and the policy that allows
@@ -860,7 +860,7 @@ fn unknown_request() -> ApiError {
 
 /// Whether `id` is shaped like a request id this cluster issues
 /// (`{node}.{22 base64url characters}`), checked before any lookup.
-fn is_request_id(id: &str) -> bool {
+pub(crate) fn is_request_id(id: &str) -> bool {
     id.split_once('.').is_some_and(|(n, r)| {
         !n.is_empty()
             && n.bytes().all(|b| b.is_ascii_digit())
@@ -1166,20 +1166,7 @@ async fn allowed_return_to(
     package: Option<&str>,
     raw: &str,
 ) -> Result<Url, ApiError> {
-    let refuse =
-        |why: &str| ApiError::bad_request("RETURN_TO_NOT_ALLOWED", &format!("returnTo {why}"));
-    if raw.len() > MAX_RETURN_TO_BYTES {
-        return Err(refuse(&format!(
-            "is longer than {MAX_RETURN_TO_BYTES} bytes"
-        )));
-    }
-    let u = Url::parse(raw).map_err(|_| refuse("is not an absolute URL"))?;
-    let secure = u.scheme() == "https" || (u.scheme() == "http" && local_host(&u));
-    if !secure || !u.username().is_empty() || u.password().is_some() || u.fragment().is_some() {
-        return Err(refuse(
-            "must be https (http only for localhost), without credentials or a fragment",
-        ));
-    }
+    let u = return_to_url(raw)?;
     let origin = origin_of(&u);
     let allowed = match package {
         None => node
@@ -1187,28 +1174,90 @@ async fn allowed_return_to(
             .origins
             .iter()
             .any(|o| o.trim_end_matches('/') == origin),
-        Some(p) => {
-            crate::api::app_origin(node, &origin).is_some_and(|a| a.package == p)
-                || manifest_origins(node, account, p).await?.contains(&origin)
-        }
+        Some(p) => package_answers_at(node, account, p, &origin).await?,
     };
     if allowed {
         Ok(u)
     } else {
-        Err(refuse(
+        Err(return_to_refused(
             "must be the requesting app's own frontend origin (served, registered, or one its signed manifest names), \
              or the cluster's own origin",
         ))
     }
 }
 
-/// The frontend origins the newest release of `package` that `account` reads signs for.
+/// `raw`, if it is an origin the cluster serves `package` on (its package or deployment host,
+/// a served custom domain) or one registered for it: the only pages that may collect a session
+/// the account page hands off. An origin a manifest merely names is not one: the cluster
+/// neither serves nor registered it. For a request no session made (the account page's).
+/// Answers the URL and the origin as a ceremony there would name it.
+pub(crate) async fn package_return_to(
+    node: &Node,
+    package: &str,
+    raw: &str,
+) -> Result<(Url, crate::api::AppOrigin), ApiError> {
+    let u = return_to_url(raw)?;
+    let origin = origin_of(&u);
+    let ours = |node: &Node| crate::api::app_origin(node, &origin).filter(|a| a.package == package);
+    let found = match ours(node) {
+        Some(a) => Some(a),
+        None => {
+            // Installed or registered through another node a moment ago, perhaps.
+            let _caught_up = node.sys_fresh().await;
+            ours(node)
+        }
+    };
+    found.map(|a| (u, a)).ok_or_else(|| {
+        return_to_refused("must be an origin the cluster serves the app on or registered for it")
+    })
+}
+
+fn return_to_refused(why: &str) -> ApiError {
+    ApiError::bad_request("RETURN_TO_NOT_ALLOWED", &format!("returnTo {why}"))
+}
+
+/// `raw` as a URL a page may send the person back to: absolute, at most
+/// [`MAX_RETURN_TO_BYTES`], `https` (`http` only for localhost), with no credentials and no
+/// fragment.
+fn return_to_url(raw: &str) -> Result<Url, ApiError> {
+    if raw.len() > MAX_RETURN_TO_BYTES {
+        return Err(return_to_refused(&format!(
+            "is longer than {MAX_RETURN_TO_BYTES} bytes"
+        )));
+    }
+    let u = Url::parse(raw).map_err(|_| return_to_refused("is not an absolute URL"))?;
+    let secure = u.scheme() == "https" || (u.scheme() == "http" && local_host(&u));
+    if !secure || !u.username().is_empty() || u.password().is_some() || u.fragment().is_some() {
+        return Err(return_to_refused(
+            "must be https (http only for localhost), without credentials or a fragment",
+        ));
+    }
+    Ok(u)
+}
+
+/// Whether `origin` is one of `package`'s frontend origins: served or registered for it, or
+/// named by the newest release of it `reader` reads.
+async fn package_answers_at(
+    node: &Node,
+    reader: &str,
+    package: &str,
+    origin: &str,
+) -> Result<bool, ApiError> {
+    Ok(
+        crate::api::app_origin(node, origin).is_some_and(|a| a.package == package)
+            || manifest_origins(node, reader, package)
+                .await?
+                .contains(origin),
+    )
+}
+
+/// The frontend origins the newest release of `package` that `reader` reads signs for.
 async fn manifest_origins(
     node: &Node,
-    account: &str,
+    reader: &str,
     package: &str,
 ) -> Result<BTreeSet<String>, ApiError> {
-    let Some(latest) = node.sys(|s| s.newest_read(package, account, false).cloned()) else {
+    let Some(latest) = newest_for(node, Some(reader), package) else {
         return Ok(BTreeSet::new());
     };
     let facts = release_facts(node, package, &latest).await?;
@@ -1222,6 +1271,24 @@ async fn manifest_origins(
         .map(|u| origin_of(&u))
         .filter(|o| o != "null")
         .collect())
+}
+
+/// The newest release of `package` that `reader` reads; with no reader (a request no session
+/// made), the newest one open to anyone (public, or the operator's), as a sign-up's passkey
+/// is named.
+fn newest_for(node: &Node, reader: Option<&str>, package: &str) -> Option<PackageVersion> {
+    node.sys(|s| match reader {
+        Some(account) => s.newest_read(package, account, false).cloned(),
+        None => s
+            .packages
+            .records
+            .get(package)?
+            .latest_where(|v| {
+                v.installed_by_any(crate::system::OPERATOR)
+                    || v.visibility != Some(crate::system::Visibility::Private)
+            })
+            .cloned(),
+    })
 }
 
 // ---------------------------------------------------------------- creating
@@ -1437,7 +1504,7 @@ async fn hold(
     let now = now_secs();
     let expires_at = now + CONSENT_REQUEST_TTL;
     let (asker_name, asker_publisher) = match package.as_deref() {
-        Some(p) => package_names(node, &account, p).await,
+        Some(p) => package_names(node, Some(&account), p).await,
         None => (None, None),
     };
     let mut model = model;
@@ -1535,13 +1602,14 @@ pub fn confirmation_code(request_id: &str) -> String {
 }
 
 /// A package's display name and author, from the signed manifest of its newest release
-/// `account` reads; `None` for what it does not name, cannot be read now, or with none.
-async fn package_names(
+/// `reader` reads (none: its newest one open to anyone); `None` for what it does not name, cannot be
+/// read now, or with none.
+pub(crate) async fn package_names(
     node: &Node,
-    account: &str,
+    reader: Option<&str>,
     package: &str,
 ) -> (Option<String>, Option<String>) {
-    let Some(latest) = node.sys(|s| s.newest_read(package, account, false).cloned()) else {
+    let Some(latest) = newest_for(node, reader, package) else {
         return (None, None);
     };
     match release_facts(node, package, &latest).await {
@@ -3444,8 +3512,8 @@ pub async fn layer(State(node): State<Arc<Node>>, req: Request, next: Next) -> R
 /// posts a decision. Only the page's own script posts here, and a browser
 /// names the origin of a `fetch` POST; one that names none passes only as the
 /// browser's own same-origin request (`Sec-Fetch-Site: same-origin`).
-fn same_origin(node: &Node, headers: &HeaderMap) -> Result<(), ApiError> {
-    let refused = || ApiError::forbidden("not from this node's consent page");
+pub(crate) fn same_origin(node: &Node, headers: &HeaderMap) -> Result<(), ApiError> {
+    let refused = || ApiError::forbidden("not from this node's own page");
     let Some(origin) = headers.get(header::ORIGIN) else {
         let fetch_site = headers.get("sec-fetch-site").map(HeaderValue::as_bytes);
         return if fetch_site == Some(b"same-origin".as_slice()) {
@@ -3467,7 +3535,7 @@ fn same_origin(node: &Node, headers: &HeaderMap) -> Result<(), ApiError> {
 }
 
 /// The headers every page answer carries.
-fn guarded(mut resp: Response) -> Response {
+pub(crate) fn guarded(mut resp: Response) -> Response {
     let h = resp.headers_mut();
     for (k, v) in [
         (header::CACHE_CONTROL, "no-store"),
@@ -3892,7 +3960,7 @@ impl Acted {
 /// checks wait for it rather than run another round (`Node::sys_fresh_from`).
 /// The principal the page acts as for `account`: this node vouches for the account, as for
 /// a session it signed.
-fn page_principal(node: &Node, account: &str, sys_index: Option<u64>) -> Principal {
+pub(crate) fn page_principal(node: &Node, account: &str, sys_index: Option<u64>) -> Principal {
     Principal {
         caller: Caller::Account {
             account: account.to_owned(),
