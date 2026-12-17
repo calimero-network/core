@@ -45,6 +45,7 @@ use reqwest::header::{HeaderValue, CONTENT_TYPE, RETRY_AFTER};
 use reqwest::StatusCode;
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio::sync::Mutex;
 use url::Url;
 use zeroize::Zeroizing;
@@ -869,34 +870,20 @@ async fn refusal(response: reqwest::Response) -> eyre::Report {
     .into()
 }
 
-/// The code and message of a refusal's JSON body, in either envelope a node
-/// answers: `{status, error: "<code>", message}`, or the one nodes released
-/// before it answer, `{error: {code, message}}`. A cluster upgrades a node at
-/// a time, so each answer is read by its own shape.
-fn refusal_detail(body: &[u8]) -> (Option<String>, Option<String>) {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Error {
-        Code(String),
-        Nested {
-            code: Option<String>,
-            message: Option<String>,
-        },
-    }
-    #[derive(Deserialize)]
-    struct Body {
-        error: Option<Error>,
-        message: Option<String>,
-    }
-
-    let Ok(Body { error, message }) = serde_json::from_slice::<Body>(body) else {
-        return (None, None);
+/// The code, message and details of a refusal body in either envelope: `{error: "<code>", message}`
+/// or the older `{error: {code, message}}`; a cluster upgrades a node at a time.
+pub fn refusal_fields(v: &Value) -> (Option<&str>, Option<&str>, Option<&Value>) {
+    let (code, body) = match &v["error"] {
+        Value::Object(_) => (&v["error"]["code"], &v["error"]),
+        code => (code, v),
     };
-    match error {
-        Some(Error::Code(code)) => (Some(code), message),
-        Some(Error::Nested { code, message }) => (code, message),
-        None => (None, message),
-    }
+    (code.as_str(), body["message"].as_str(), body.get("details"))
+}
+
+fn refusal_detail(body: &[u8]) -> (Option<String>, Option<String>) {
+    let v = serde_json::from_slice(body).unwrap_or(Value::Null);
+    let (code, message, _) = refusal_fields(&v);
+    (code.map(str::to_owned), message.map(str::to_owned))
 }
 
 fn refusal_code(err: &eyre::Report) -> Option<&str> {

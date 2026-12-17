@@ -218,18 +218,12 @@ pub(crate) fn confirmation(details: &Value, passkey: &mut dyn Passkey) -> Result
     Ok(json!({ "challengeId": details["challengeId"], "assertion": assertion }))
 }
 
-/// The error a node's answer `status` with body `v` stands for: `v` is
-/// `{status, error: "<code>", message, details?}`, or the envelope nodes
-/// released before it refuse with, `{error: {code, message, details?}}`; a
-/// cluster upgrades a node at a time, so each answer is read by its own shape.
+/// The error a node's answer `status` with body `v` stands for, in either envelope.
 pub(crate) fn api_error(status: u16, v: &Value) -> Error {
-    let (code, v) = match &v["error"] {
-        Value::Object(_) => (&v["error"]["code"], &v["error"]),
-        code => (code, v),
-    };
-    let code = code.as_str().unwrap_or("ERROR").to_owned();
-    let message = v["message"].as_str().unwrap_or_default().to_owned();
-    let details = v.get("details").cloned().unwrap_or(Value::Null);
+    let (code, message, details) = calimero_sealed::client::refusal_fields(v);
+    let code = code.unwrap_or("ERROR").to_owned();
+    let message = message.unwrap_or_default().to_owned();
+    let details = details.cloned().unwrap_or(Value::Null);
     if status == 421 && code == "WRONG_NODE" {
         return Error::WrongNode { message, details };
     }
