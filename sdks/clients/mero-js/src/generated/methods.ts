@@ -590,14 +590,6 @@ export function createRoutes(api: RouteClient) {
       activityList: (args: NonNullable<operations['activity_list']['parameters']['query']> = {}, options?: MethodOptions): Promise<operations['activity_list']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/auth/activity","pathParams":[],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['activity_list']['responses'][200]['content']['application/json']>,
       /**
-       * The account's security alerts.
-       *
-       * `GET /auth/alerts` (`alert_list`). **Who:** a passkey session (an API key is refused).
-       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
-       */
-      alertList: (args: NonNullable<operations['alert_list']['parameters']['query']> = {}, options?: MethodOptions): Promise<operations['alert_list']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/auth/alerts","pathParams":[],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['alert_list']['responses'][200]['content']['application/json']>,
-      /**
        * Remove an alias.
        *
        * `DELETE /auth/aliases/{alias}` (`alias_delete`). **Who:** signed in (a session or an API key).
@@ -1673,23 +1665,6 @@ export function createRoutes(api: RouteClient) {
        */
       recoveryFinish: (args: operations['recovery_finish']['parameters']['path'] & Partial<NonNullable<operations['recovery_finish']['requestBody']>['content']['application/json']>, options?: MethodOptions): Promise<operations['recovery_finish']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/orgs/{org}/recovery/finish","pathParams":["org"],"query":[],"body":"fields","optionalBody":true,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['recovery_finish']['responses'][200]['content']['application/json']>,
-      /**
-       * Cancel a recovery key change.
-       *
-       * `POST /orgs/{org}/recovery/rotation/cancel` (`recovery_key_change_cancel`). **Who:** an account holder (a passkey session not bound to an app's frontend).
-       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
-       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
-       */
-      recoveryKeyChangeCancel: (args: operations['recovery_key_change_cancel']['parameters']['path'] & Partial<NonNullable<operations['recovery_key_change_cancel']['requestBody']>['content']['application/json']>, options?: MethodOptions): Promise<operations['recovery_key_change_cancel']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"POST","path":"/orgs/{org}/recovery/rotation/cancel","pathParams":["org"],"query":[],"body":"fields","optionalBody":true,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['recovery_key_change_cancel']['responses'][200]['content']['application/json']>,
-      /**
-       * Finish a recovery key change.
-       *
-       * `POST /orgs/{org}/recovery/rotation/finish` (`recovery_key_change_finish`). **Who:** an account holder (a passkey session not bound to an app's frontend).
-       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
-       */
-      recoveryKeyChangeFinish: (args: operations['recovery_key_change_finish']['parameters']['path'], options?: MethodOptions): Promise<operations['recovery_key_change_finish']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"POST","path":"/orgs/{org}/recovery/rotation/finish","pathParams":["org"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['recovery_key_change_finish']['responses'][200]['content']['application/json']>,
       /**
        * Set the organization's recovery key.
        *

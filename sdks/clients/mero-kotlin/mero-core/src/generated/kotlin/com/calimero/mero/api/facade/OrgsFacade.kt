@@ -745,44 +745,9 @@ class OrgsFacade internal constructor(
         api(passkey, null, emptySet()).organizations.recoveryFinish(org = org)
 
     /**
-     * Cancel a recovery key change
-     *
-     * The owner; `412` first.
-     *
-     * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
-     *
-     * `POST /orgs/{org}/recovery/rotation/cancel` (`recovery_key_change_cancel`).
-     *
-     * Answers `412 CONFIRM_REQUIRED` first: approved with [passkey], else the client's ([CalimeroClient.passkey]); with neither, [com.calimero.mero.ConfirmRequired] reaches the caller.
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun recoveryKeyChangeCancel(
-        org: kotlin.String,
-        passkey: PasskeyProvider? = null,
-    ): kotlinx.serialization.json.JsonObject =
-        api(passkey, null, emptySet()).organizations.recoveryKeyChangeCancel(org = org)
-
-    /**
-     * Finish a recovery key change
-     *
-     * The owner, once its `readyAt` passed: the new key (or none) replaces the old and ends a recovery under way with it. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.
-     *
-     * **Who:** an account holder (a passkey session not bound to an app's frontend).
-     *
-     * `POST /orgs/{org}/recovery/rotation/finish` (`recovery_key_change_finish`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun recoveryKeyChangeFinish(
-        org: kotlin.String,
-    ): kotlinx.serialization.json.JsonObject =
-        api(null, null, emptySet()).organizations.recoveryKeyChangeFinish(org = org)
-
-    /**
      * Set the organization's recovery key
      *
-     * Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up (rotating stays allowed). From cluster version 1.0.2 rotating or removing a key the organization holds waits 72 hours (`pending`, finished with `/orgs/{org}/recovery/rotation/finish`), and only then ends a recovery under way; `409 CHANGE_PENDING` while one is under way.
+     * Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up (rotating stays allowed).
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -796,7 +761,7 @@ class OrgsFacade internal constructor(
         org: kotlin.String,
         publicKey: com.calimero.mero.Explicit<kotlin.String>? = null,
         passkey: PasskeyProvider? = null,
-    ): RecoveryKeySet =
+    ): kotlinx.serialization.json.JsonObject =
         api(passkey, null, setOfNotNull("publicKey".takeIf { publicKey != null && publicKey.value == null })).organizations.recoverySet(org = org, recoveryKeyBody = RecoveryKeyBody(publicKey = publicKey?.value))
 
     /**

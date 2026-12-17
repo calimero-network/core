@@ -101,7 +101,6 @@ Generated from core's `docs/public/openapi.json`.
 | `account_recovery_finish(account_id=…, confirm=None)` | `POST /auth/recovery/finish` | Finish an account recovery. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 RECOVERY_NOT_READY`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `account_recovery_start(challenge_id, code, registration)` | `POST /auth/recovery/start` | Spend the recovery code. *Refusals:* `400 BAD_REGISTRATION`, `409 RECOVERY_PENDING`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `activity_list(cursor=…, limit=…)` | `GET /auth/activity` | What the account's passkeys did |
-| `alert_list(cursor=…, limit=…)` | `GET /auth/alerts` | The account's security alerts |
 | `alias_delete(alias)` | `DELETE /auth/aliases/{alias}` | Remove an alias |
 | `alias_get(alias)` | `GET /auth/aliases/{alias}` | Resolve an alias |
 | `alias_list(cursor=…, limit=…)` | `GET /auth/aliases` | The account's aliases |
@@ -255,9 +254,7 @@ Generated from core's `docs/public/openapi.json`.
 | `publisher_upgrade(org, package, version, migrate=…, confirm=None)` | `POST /orgs/{org}/packages/{package}/upgrade` | Upgrade every instance of a publisher's package. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `recovery_cancel(org, confirm=None)` | `POST /orgs/{org}/recovery/cancel` | Cancel an organization recovery. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `recovery_finish(org, confirm=None)` | `POST /orgs/{org}/recovery/finish` | Finish an organization recovery. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 RECOVERY_NOT_READY`, `415 UNSUPPORTED_MEDIA_TYPE` |
-| `recovery_key_change_cancel(org, confirm=None)` | `POST /orgs/{org}/recovery/rotation/cancel` | Cancel a recovery key change. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
-| `recovery_key_change_finish(org)` | `POST /orgs/{org}/recovery/rotation/finish` | Finish a recovery key change. *Refusals:* `409 CHANGE_NOT_READY`, `409 FEATURE_NOT_ACTIVE` |
-| `recovery_set(org, public_key=…, confirm=None)` | `POST /orgs/{org}/recovery` | Set the organization's recovery key. **passkey**. *Refusals:* `400 BAD_RECOVERY_KEY`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 CHANGE_PENDING`, `409 RECOVERY_KEY_REQUIRED`, `415 UNSUPPORTED_MEDIA_TYPE` |
+| `recovery_set(org, public_key=…, confirm=None)` | `POST /orgs/{org}/recovery` | Set the organization's recovery key. **passkey**. *Refusals:* `400 BAD_RECOVERY_KEY`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 RECOVERY_KEY_REQUIRED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `recovery_start(org, nonce, signature)` | `POST /orgs/{org}/recovery/start` | Start an organization recovery. *Refusals:* `403 WRONG_RECOVERY_KEY`, `409 RECOVERY_PENDING`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `release_approval(org, version, approved=…, confirm=None)` | `POST /orgs/{org}/releases` | Approve a mero-tee release for the organization's apps. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `remove_member(org, account, confirm=None)` | `DELETE /orgs/{org}/members/{account}` | Remove a member, or leave. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |

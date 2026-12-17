@@ -937,7 +937,7 @@ extension CalimeroClient {
 
         /// What the account's passkeys did: `GET /auth/activity` (`activity_list`).
         ///
-        /// Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.
+        /// Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. `next` is the `cursor` of the next page.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend).
         @discardableResult
@@ -945,19 +945,6 @@ extension CalimeroClient {
             let input = Operations.ActivityList.Input(query: .init(cursor: cursor, limit: limit))
             return try await client.perform { api in
                 try await api.activityList(input).ok.body.json
-            }
-        }
-
-        /// The account's security alerts: `GET /auth/alerts` (`alert_list`).
-        ///
-        /// Newest first, the last 100: passkeys added, removed or waiting to be, the recovery code set, replaced or removed, API keys made, recoveries started, cancelled or finished. Every passkey session reads them, one bound to an app's frontend included; never an API key, nor a session opened on an instance's own site. Kept from cluster version 1.0.2. There is no email: an account has no contact address, so clients show these.
-        ///
-        /// **Who:** a passkey session (an API key is refused).
-        @discardableResult
-        public func alertList(cursor: Swift.String? = nil, limit: Swift.Int64? = nil) async throws -> Components.Schemas.AlertList {
-            let input = Operations.AlertList.Input(query: .init(cursor: cursor, limit: limit))
-            return try await client.perform { api in
-                try await api.alertList(input).ok.body.json
             }
         }
 
@@ -2135,39 +2122,13 @@ extension CalimeroClient {
             }
         }
 
-        /// Cancel a recovery key change: `POST /orgs/{org}/recovery/rotation/cancel` (`recovery_key_change_cancel`).
-        ///
-        /// The owner; `412` first.
-        ///
-        /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
-        @discardableResult
-        public func recoveryKeyChangeCancel(org: Swift.String, passkey: (any PasskeyProvider)? = nil) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
-            let input = Operations.RecoveryKeyChangeCancel.Input(path: .init(org: org))
-            return try await client.perform(passkey: passkey) { api in
-                try await api.recoveryKeyChangeCancel(input).ok.body.json
-            }
-        }
-
-        /// Finish a recovery key change: `POST /orgs/{org}/recovery/rotation/finish` (`recovery_key_change_finish`).
-        ///
-        /// The owner, once its `readyAt` passed: the new key (or none) replaces the old and ends a recovery under way with it. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.
-        ///
-        /// **Who:** an account holder (a passkey session not bound to an app's frontend).
-        @discardableResult
-        public func recoveryKeyChangeFinish(org: Swift.String) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
-            let input = Operations.RecoveryKeyChangeFinish.Input(path: .init(org: org))
-            return try await client.perform { api in
-                try await api.recoveryKeyChangeFinish(input).ok.body.json
-            }
-        }
-
         /// Set the organization's recovery key: `POST /orgs/{org}/recovery` (`recovery_set`).
         ///
-        /// Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up (rotating stays allowed). From cluster version 1.0.2 rotating or removing a key the organization holds waits 72 hours (`pending`, finished with `/orgs/{org}/recovery/rotation/finish`), and only then ends a recovery under way; `409 CHANGE_PENDING` while one is under way.
+        /// Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up (rotating stays allowed).
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func recoverySet(org: Swift.String, publicKey: Swift.String?? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.RecoveryKeySet {
+        public func recoverySet(org: Swift.String, publicKey: Swift.String?? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
             let input = Operations.RecoverySet.Input(path: .init(org: org), body: .json(.init(publicKey: publicKey ?? nil)))
             var nulls: Set<String> = []
             if case .some(.none) = publicKey { nulls.insert("publicKey") }

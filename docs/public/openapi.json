@@ -10263,7 +10263,7 @@
         ],
         "x-calimero-group": "auth",
         "summary": "What the account's passkeys did",
-        "description": "Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend).",
+        "description": "Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. `next` is the `cursor` of the next page.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend).",
         "security": [
           {
             "session": []
@@ -10298,108 +10298,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ActivityList"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "`BAD_REQUEST`: the request is malformed",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-calimero-codes": [
-              "BAD_REQUEST"
-            ]
-          },
-          "401": {
-            "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-calimero-codes": [
-              "UNAUTHENTICATED"
-            ]
-          },
-          "403": {
-            "description": "`FORBIDDEN`: the credential may not do this (scope, role, governance, read-only)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-calimero-codes": [
-              "FORBIDDEN"
-            ]
-          },
-          "421": {
-            "description": "`WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-calimero-codes": [
-              "WRONG_NODE"
-            ]
-          }
-        }
-      }
-    },
-    "/auth/alerts": {
-      "get": {
-        "operationId": "alert_list",
-        "tags": [
-          "Accounts"
-        ],
-        "x-calimero-group": "auth",
-        "summary": "The account's security alerts",
-        "description": "Newest first, the last 100: passkeys added, removed or waiting to be, the recovery code set, replaced or removed, API keys made, recoveries started, cancelled or finished. Every passkey session reads them, one bound to an app's frontend included; never an API key, nor a session opened on an instance's own site. Kept from cluster version 1.0.2. There is no email: an account has no contact address, so clients show these.\n\n**Who:** a passkey session (an API key is refused).",
-        "security": [
-          {
-            "session": []
-          }
-        ],
-        "x-calimero-who": "a passkey session (an API key is refused)",
-        "x-calimero-sealed": true,
-        "parameters": [
-          {
-            "name": "cursor",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int64",
-              "minimum": 0
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AlertList"
                 }
               }
             }
@@ -29324,7 +29222,7 @@
         ],
         "x-calimero-group": "orgs",
         "summary": "Set the organization's recovery key",
-        "description": "Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up (rotating stays allowed). From cluster version 1.0.2 rotating or removing a key the organization holds waits 72 hours (`pending`, finished with `/orgs/{org}/recovery/rotation/finish`), and only then ends a recovery under way; `409 CHANGE_PENDING` while one is under way.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
+        "description": "Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up (rotating stays allowed).\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
         "security": [
           {
             "session": []
@@ -29360,7 +29258,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RecoveryKeySet"
+                  "type": "object"
                 }
               }
             }
@@ -29410,7 +29308,7 @@
             ]
           },
           "409": {
-            "description": "`CHANGE_PENDING`; `RECOVERY_KEY_REQUIRED`",
+            "description": "`RECOVERY_KEY_REQUIRED`",
             "content": {
               "application/json": {
                 "schema": {
@@ -29419,7 +29317,6 @@
               }
             },
             "x-calimero-codes": [
-              "CHANGE_PENDING",
               "RECOVERY_KEY_REQUIRED"
             ]
           },
@@ -29816,317 +29713,6 @@
             "x-calimero-codes": [
               "UNSUPPORTED_MEDIA_TYPE"
             ]
-          },
-          "421": {
-            "description": "`WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-calimero-codes": [
-              "WRONG_NODE"
-            ]
-          }
-        }
-      }
-    },
-    "/orgs/{org}/recovery/rotation/cancel": {
-      "post": {
-        "operationId": "recovery_key_change_cancel",
-        "tags": [
-          "Organizations"
-        ],
-        "x-calimero-group": "orgs",
-        "summary": "Cancel a recovery key change",
-        "description": "The owner; `412` first.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
-        "security": [
-          {
-            "session": []
-          }
-        ],
-        "x-calimero-who": "an account holder (a passkey session not bound to an app's frontend)",
-        "x-calimero-sealed": true,
-        "x-calimero-step-up": true,
-        "x-calimero-user-verification": "required",
-        "parameters": [
-          {
-            "name": "org",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ConfirmOnly"
-              }
-            }
-          },
-          "description": "May be absent."
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "`BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-calimero-codes": [
-              "BAD_REQUEST",
-              "EXPIRED_CHALLENGE",
-              "UNKNOWN_CHALLENGE"
-            ]
-          },
-          "401": {
-            "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-calimero-codes": [
-              "UNAUTHENTICATED"
-            ]
-          },
-          "403": {
-            "description": "`ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-calimero-codes": [
-              "ASSERTION_REFUSED",
-              "FORBIDDEN",
-              "SIGN_COUNT_REPLAYED"
-            ]
-          },
-          "404": {
-            "description": "`NOT_FOUND`: no such object, or one the caller may not see",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-calimero-codes": [
-              "NOT_FOUND"
-            ]
-          },
-          "409": {
-            "description": "`FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-calimero-codes": [
-              "FEATURE_NOT_ACTIVE"
-            ],
-            "x-calimero-details": {
-              "FEATURE_NOT_ACTIVE": {
-                "$ref": "#/components/schemas/FeatureNotActive"
-              }
-            }
-          },
-          "412": {
-            "description": "`CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-calimero-codes": [
-              "CONFIRM_REQUIRED"
-            ],
-            "x-calimero-details": {
-              "CONFIRM_REQUIRED": {
-                "$ref": "#/components/schemas/ConfirmRequired"
-              }
-            }
-          },
-          "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-calimero-codes": [
-              "TOO_LARGE"
-            ]
-          },
-          "415": {
-            "description": "`UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-calimero-codes": [
-              "UNSUPPORTED_MEDIA_TYPE"
-            ]
-          },
-          "421": {
-            "description": "`WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-calimero-codes": [
-              "WRONG_NODE"
-            ]
-          }
-        }
-      }
-    },
-    "/orgs/{org}/recovery/rotation/finish": {
-      "post": {
-        "operationId": "recovery_key_change_finish",
-        "tags": [
-          "Organizations"
-        ],
-        "x-calimero-group": "orgs",
-        "summary": "Finish a recovery key change",
-        "description": "The owner, once its `readyAt` passed: the new key (or none) replaces the old and ends a recovery under way with it. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend).",
-        "security": [
-          {
-            "session": []
-          }
-        ],
-        "x-calimero-who": "an account holder (a passkey session not bound to an app's frontend)",
-        "x-calimero-sealed": true,
-        "parameters": [
-          {
-            "name": "org",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "`BAD_REQUEST`: the request is malformed",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-calimero-codes": [
-              "BAD_REQUEST"
-            ]
-          },
-          "401": {
-            "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-calimero-codes": [
-              "UNAUTHENTICATED"
-            ]
-          },
-          "403": {
-            "description": "`FORBIDDEN`: the credential may not do this (scope, role, governance, read-only)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-calimero-codes": [
-              "FORBIDDEN"
-            ]
-          },
-          "404": {
-            "description": "`NOT_FOUND`: no such object, or one the caller may not see",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-calimero-codes": [
-              "NOT_FOUND"
-            ]
-          },
-          "409": {
-            "description": "`CHANGE_NOT_READY`; `FEATURE_NOT_ACTIVE`. `details` of `CHANGE_NOT_READY`: a `RecoveryNotReady`, `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-calimero-codes": [
-              "CHANGE_NOT_READY",
-              "FEATURE_NOT_ACTIVE"
-            ],
-            "x-calimero-details": {
-              "CHANGE_NOT_READY": {
-                "$ref": "#/components/schemas/RecoveryNotReady"
-              },
-              "FEATURE_NOT_ACTIVE": {
-                "$ref": "#/components/schemas/FeatureNotActive"
-              }
-            }
           },
           "421": {
             "description": "`WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent)",
@@ -39588,19 +39174,8 @@
       "PendingChange": {
         "type": "object",
         "properties": {
-          "kind": {
-            "type": "string",
-            "enum": [
-              "removePasskey",
-              "replaceRecoveryCode",
-              "removeRecoveryCode"
-            ]
-          },
-          "credentialId": {
-            "type": [
-              "string",
-              "null"
-            ]
+          "change": {
+            "$ref": "#/components/schemas/AccountChange"
           },
           "by": {
             "type": "string"
@@ -39614,47 +39189,18 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
-          }
-        },
-        "required": [
-          "kind",
-          "credentialId",
-          "by",
-          "startedAt",
-          "readyAt"
-        ],
-        "description": "A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `removePasskey` (with `credentialId`), `replaceRecoveryCode` or `removeRecoveryCode`; `by` is the passkey that started it (Unix seconds)."
-      },
-      "PendingKeyChange": {
-        "type": "object",
-        "properties": {
-          "publicKey": {
-            "type": [
-              "string",
-              "null"
-            ]
           },
-          "by": {
+          "recoveryKey": {
             "type": "string"
-          },
-          "startedAt": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          },
-          "readyAt": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
           }
         },
         "required": [
-          "publicKey",
+          "change",
           "by",
           "startedAt",
           "readyAt"
         ],
-        "description": "A rotation (`publicKey`) or removal (`null`) of an organization's recovery key under way: the owner who started it, when, and when it may finish (Unix seconds)."
+        "description": "A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `change` names it (`removePasskey` with `credentialId`, or `recoveryCode`, replaced when `recoveryKey` is the new code's public key, else removed); `by` is the passkey that started it; times are Unix seconds."
       },
       "AccountChange": {
         "oneOf": [
@@ -39705,107 +39251,6 @@
         },
         "description": "What a change that may wait answers: the change under way, left out when it applied at once (`{}`)."
       },
-      "RecoveryKeySet": {
-        "type": "object",
-        "properties": {
-          "pending": {
-            "$ref": "#/components/schemas/PendingKeyChange"
-          }
-        },
-        "description": "`POST /orgs/{org}/recovery`: the key change under way, left out when it applied at once (`{}`)."
-      },
-      "AlertList": {
-        "type": "object",
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/AlertView"
-            }
-          },
-          "next": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "items",
-          "next"
-        ],
-        "description": "`GET /auth/alerts`: the account's security alerts, newest first."
-      },
-      "AlertView": {
-        "type": "object",
-        "properties": {
-          "at": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          },
-          "passkey": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "kind": {
-            "type": "string",
-            "enum": [
-              "passkeyAdded",
-              "passkeyRemovalPending",
-              "passkeyRemovalCancelled",
-              "passkeyRemoved",
-              "recoveryCodeSet",
-              "recoveryCodeChangePending",
-              "recoveryCodeChangeCancelled",
-              "recoveryCodeReplaced",
-              "recoveryCodeRemoved",
-              "apiKeyCreated",
-              "recoveryStarted",
-              "recoveryCancelled",
-              "recoveryFinished"
-            ]
-          },
-          "credentialId": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "keyId": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "readyAt": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "minimum": 0
-          },
-          "removal": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "at",
-          "passkey",
-          "kind",
-          "credentialId",
-          "keyId",
-          "readyAt",
-          "removal"
-        ],
-        "description": "One security alert: when (Unix seconds), the passkey that approved it (`null` for what a recovery code or a finish after the wait did), its kind, and the fields its kind has, the others `null`: `credentialId` (passkey and recovery kinds), `keyId` (`apiKeyCreated`), `readyAt` (a change or recovery under way), `removal` (`recoveryCodeChangePending`)."
-      },
       "ActivityList": {
         "type": "object",
         "properties": {
@@ -39843,7 +39288,12 @@
             "type": "string",
             "enum": [
               "signIn",
-              "approval"
+              "approval",
+              "passkeyAdded",
+              "changeStarted",
+              "changeCancelled",
+              "changeApplied",
+              "recoveryStarted"
             ]
           },
           "app": {
@@ -39869,6 +39319,30 @@
               "string",
               "null"
             ]
+          },
+          "credentialId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "change": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AccountChange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "readyAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
           }
         },
         "required": [
@@ -39878,9 +39352,12 @@
           "app",
           "origin",
           "method",
-          "subject"
+          "subject",
+          "credentialId",
+          "change",
+          "readyAt"
         ],
-        "description": "One activity entry: a sign-in (its package and origin) or an approval (its method and subject), every key present, those its kind does not have `null`."
+        "description": "One activity entry: a sign-in (its package and origin), an approval (its method and subject) or, from cluster version 1.0.2, a change to the account's security: `passkeyAdded` (`credentialId`, the passkey added; `passkey` approved it), `changeStarted` (`change`, `readyAt`), `changeCancelled` and `changeApplied` (`change`; for one that waited, `passkey` is the one that started it), `recoveryStarted` (`readyAt`; `passkey` is the one it would add). Every key present, those its kind does not have `null`."
       },
       "AliasList": {
         "type": "object",
@@ -45264,9 +44741,6 @@
                   "startedAt",
                   "readyAt"
                 ]
-              },
-              "rotation": {
-                "$ref": "#/components/schemas/PendingKeyChange"
               }
             },
             "required": [
@@ -45428,7 +44902,7 @@
           "memberMetadata",
           "upgradeRuns"
         ],
-        "description": "An organization as `GET /orgs/{org}` answers it. `members` maps each account to its role, `capabilities` and `defaultCapabilities` are capability bits, `outboundApprovals` is keyed by package signer, `upgradeRuns` by run id; `recovery` is absent when the organization set no recovery key, and its `rotation` when no change of the key is under way, `allApps` when no member gets every app added later. `allowGuests`: whether its instances take guests (its owner or an admin sets it, `POST /orgs/{org}/settings`). `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster (`POST /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its apps' own and the first approvals of red updates waiting for a second (absent when none)."
+        "description": "An organization as `GET /orgs/{org}` answers it. `members` maps each account to its role, `capabilities` and `defaultCapabilities` are capability bits, `outboundApprovals` is keyed by package signer, `upgradeRuns` by run id; `recovery` is absent when the organization set no recovery key, `allApps` when no member gets every app added later. `allowGuests`: whether its instances take guests (its owner or an admin sets it, `POST /orgs/{org}/settings`). `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster (`POST /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its apps' own and the first approvals of red updates waiting for a second (absent when none)."
       },
       "Team": {
         "type": "object",

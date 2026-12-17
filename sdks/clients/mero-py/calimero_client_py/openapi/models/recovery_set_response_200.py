@@ -6,11 +6,11 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
-T = TypeVar("T", bound="RecoveryKeyChangeFinishResponse200")
+T = TypeVar("T", bound="RecoverySetResponse200")
 
 
 @_attrs_define
-class RecoveryKeyChangeFinishResponse200:
+class RecoverySetResponse200:
     """ """
 
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
@@ -25,10 +25,10 @@ class RecoveryKeyChangeFinishResponse200:
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
         d = dict(src_dict)
-        recovery_key_change_finish_response_200 = cls()
+        recovery_set_response_200 = cls()
 
-        recovery_key_change_finish_response_200.additional_properties = d
-        return recovery_key_change_finish_response_200
+        recovery_set_response_200.additional_properties = d
+        return recovery_set_response_200
 
     @property
     def additional_keys(self) -> list[str]:

@@ -29,23 +29,21 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `removePasskey` (with `credentialId`), `replaceRecoveryCode` or `removeRecoveryCode`; `by` is the passkey that started it (Unix seconds).
+ * A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `change` names it (`removePasskey` with `credentialId`, or `recoveryCode`, replaced when `recoveryKey` is the new code's public key, else removed); `by` is the passkey that started it; times are Unix seconds.
  *
- * @param kind 
- * @param credentialId 
+ * @param change A change of the account that waits: removing a passkey, or replacing or removing the recovery code.
  * @param by 
  * @param startedAt 
  * @param readyAt 
+ * @param recoveryKey 
  */
 @Serializable
 
 data class PendingChange (
 
-    @SerialName(value = "kind")
-    val kind: PendingChange.Kind,
-
-    @SerialName(value = "credentialId")
-    val credentialId: kotlin.String?,
+    /* A change of the account that waits: removing a passkey, or replacing or removing the recovery code. */
+    @Contextual @SerialName(value = "change")
+    val change: kotlinx.serialization.json.JsonElement?,
 
     @SerialName(value = "by")
     val by: kotlin.String,
@@ -54,21 +52,13 @@ data class PendingChange (
     val startedAt: kotlin.Long,
 
     @SerialName(value = "readyAt")
-    val readyAt: kotlin.Long
+    val readyAt: kotlin.Long,
+
+    @SerialName(value = "recoveryKey")
+    val recoveryKey: kotlin.String? = null
 
 ) {
 
-    /**
-     * 
-     *
-     * Values: REMOVE_PASSKEY,REPLACE_RECOVERY_CODE,REMOVE_RECOVERY_CODE
-     */
-    @Serializable
-    enum class Kind(val value: kotlin.String) {
-        @SerialName(value = "removePasskey") REMOVE_PASSKEY("removePasskey"),
-        @SerialName(value = "replaceRecoveryCode") REPLACE_RECOVERY_CODE("replaceRecoveryCode"),
-        @SerialName(value = "removeRecoveryCode") REMOVE_RECOVERY_CODE("removeRecoveryCode");
-    }
 
 }
 

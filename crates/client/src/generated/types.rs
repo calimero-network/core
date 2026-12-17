@@ -2831,74 +2831,18 @@ pub struct AccountView {
     pub extra: Map<String, Value>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum PendingChangeKind {
-    /// `removePasskey`.
-    RemovePasskey,
-    /// `replaceRecoveryCode`.
-    ReplaceRecoveryCode,
-    /// `removeRecoveryCode`.
-    RemoveRecoveryCode,
-    /// A value this client does not know yet.
-    Other(String),
-}
-
-impl PendingChangeKind {
-    /// The value on the wire.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::RemovePasskey => "removePasskey",
-            Self::ReplaceRecoveryCode => "replaceRecoveryCode",
-            Self::RemoveRecoveryCode => "removeRecoveryCode",
-            Self::Other(s) => s,
-        }
-    }
-}
-
-impl Serialize for PendingChangeKind {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(self.as_str())
-    }
-}
-
-impl<'de> Deserialize<'de> for PendingChangeKind {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(match String::deserialize(d)?.as_str() {
-            "removePasskey" => Self::RemovePasskey,
-            "replaceRecoveryCode" => Self::ReplaceRecoveryCode,
-            "removeRecoveryCode" => Self::RemoveRecoveryCode,
-            other => Self::Other(other.to_owned()),
-        })
-    }
-}
-
-/// A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `removePasskey` (with `credentialId`), `replaceRecoveryCode` or `removeRecoveryCode`; `by` is the passkey that started it (Unix seconds).
+/// A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `change` names it (`removePasskey` with `credentialId`, or `recoveryCode`, replaced when `recoveryKey` is the new code's public key, else removed); `by` is the passkey that started it; times are Unix seconds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PendingChange {
-    pub kind: PendingChangeKind,
-    #[serde(rename = "credentialId")]
-    pub credential_id: Option<String>,
+    pub change: AccountChange,
     pub by: String,
     #[serde(rename = "startedAt")]
     pub started_at: u64,
     #[serde(rename = "readyAt")]
     pub ready_at: u64,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-/// A rotation (`publicKey`) or removal (`null`) of an organization's recovery key under way: the owner who started it, when, and when it may finish (Unix seconds).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PendingKeyChange {
-    #[serde(rename = "publicKey")]
-    pub public_key: Option<String>,
-    pub by: String,
-    #[serde(rename = "startedAt")]
-    pub started_at: u64,
-    #[serde(rename = "readyAt")]
-    pub ready_at: u64,
+    #[serde(rename = "recoveryKey")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_key: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2927,126 +2871,6 @@ pub struct ChangeStarted {
     pub extra: Map<String, Value>,
 }
 
-/// `POST /orgs/{org}/recovery`: the key change under way, left out when it applied at once (`{}`).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct RecoveryKeySet {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pending: Option<PendingKeyChange>,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-/// `GET /auth/alerts`: the account's security alerts, newest first.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct AlertList {
-    pub items: Vec<AlertView>,
-    pub next: Option<String>,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum AlertViewKind {
-    /// `passkeyAdded`.
-    PasskeyAdded,
-    /// `passkeyRemovalPending`.
-    PasskeyRemovalPending,
-    /// `passkeyRemovalCancelled`.
-    PasskeyRemovalCancelled,
-    /// `passkeyRemoved`.
-    PasskeyRemoved,
-    /// `recoveryCodeSet`.
-    RecoveryCodeSet,
-    /// `recoveryCodeChangePending`.
-    RecoveryCodeChangePending,
-    /// `recoveryCodeChangeCancelled`.
-    RecoveryCodeChangeCancelled,
-    /// `recoveryCodeReplaced`.
-    RecoveryCodeReplaced,
-    /// `recoveryCodeRemoved`.
-    RecoveryCodeRemoved,
-    /// `apiKeyCreated`.
-    ApiKeyCreated,
-    /// `recoveryStarted`.
-    RecoveryStarted,
-    /// `recoveryCancelled`.
-    RecoveryCancelled,
-    /// `recoveryFinished`.
-    RecoveryFinished,
-    /// A value this client does not know yet.
-    Other(String),
-}
-
-impl AlertViewKind {
-    /// The value on the wire.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::PasskeyAdded => "passkeyAdded",
-            Self::PasskeyRemovalPending => "passkeyRemovalPending",
-            Self::PasskeyRemovalCancelled => "passkeyRemovalCancelled",
-            Self::PasskeyRemoved => "passkeyRemoved",
-            Self::RecoveryCodeSet => "recoveryCodeSet",
-            Self::RecoveryCodeChangePending => "recoveryCodeChangePending",
-            Self::RecoveryCodeChangeCancelled => "recoveryCodeChangeCancelled",
-            Self::RecoveryCodeReplaced => "recoveryCodeReplaced",
-            Self::RecoveryCodeRemoved => "recoveryCodeRemoved",
-            Self::ApiKeyCreated => "apiKeyCreated",
-            Self::RecoveryStarted => "recoveryStarted",
-            Self::RecoveryCancelled => "recoveryCancelled",
-            Self::RecoveryFinished => "recoveryFinished",
-            Self::Other(s) => s,
-        }
-    }
-}
-
-impl Serialize for AlertViewKind {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(self.as_str())
-    }
-}
-
-impl<'de> Deserialize<'de> for AlertViewKind {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(match String::deserialize(d)?.as_str() {
-            "passkeyAdded" => Self::PasskeyAdded,
-            "passkeyRemovalPending" => Self::PasskeyRemovalPending,
-            "passkeyRemovalCancelled" => Self::PasskeyRemovalCancelled,
-            "passkeyRemoved" => Self::PasskeyRemoved,
-            "recoveryCodeSet" => Self::RecoveryCodeSet,
-            "recoveryCodeChangePending" => Self::RecoveryCodeChangePending,
-            "recoveryCodeChangeCancelled" => Self::RecoveryCodeChangeCancelled,
-            "recoveryCodeReplaced" => Self::RecoveryCodeReplaced,
-            "recoveryCodeRemoved" => Self::RecoveryCodeRemoved,
-            "apiKeyCreated" => Self::ApiKeyCreated,
-            "recoveryStarted" => Self::RecoveryStarted,
-            "recoveryCancelled" => Self::RecoveryCancelled,
-            "recoveryFinished" => Self::RecoveryFinished,
-            other => Self::Other(other.to_owned()),
-        })
-    }
-}
-
-/// One security alert: when (Unix seconds), the passkey that approved it (`null` for what a recovery code or a finish after the wait did), its kind, and the fields its kind has, the others `null`: `credentialId` (passkey and recovery kinds), `keyId` (`apiKeyCreated`), `readyAt` (a change or recovery under way), `removal` (`recoveryCodeChangePending`).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct AlertView {
-    pub at: u64,
-    pub passkey: Option<String>,
-    pub kind: AlertViewKind,
-    #[serde(rename = "credentialId")]
-    pub credential_id: Option<String>,
-    #[serde(rename = "keyId")]
-    pub key_id: Option<String>,
-    #[serde(rename = "readyAt")]
-    pub ready_at: Option<u64>,
-    pub removal: Option<bool>,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
 /// `GET /auth/activity`: what the account's passkeys did, newest first.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ActivityList {
@@ -3063,6 +2887,16 @@ pub enum ActivityViewKind {
     SignIn,
     /// `approval`.
     Approval,
+    /// `passkeyAdded`.
+    PasskeyAdded,
+    /// `changeStarted`.
+    ChangeStarted,
+    /// `changeCancelled`.
+    ChangeCancelled,
+    /// `changeApplied`.
+    ChangeApplied,
+    /// `recoveryStarted`.
+    RecoveryStarted,
     /// A value this client does not know yet.
     Other(String),
 }
@@ -3074,6 +2908,11 @@ impl ActivityViewKind {
         match self {
             Self::SignIn => "signIn",
             Self::Approval => "approval",
+            Self::PasskeyAdded => "passkeyAdded",
+            Self::ChangeStarted => "changeStarted",
+            Self::ChangeCancelled => "changeCancelled",
+            Self::ChangeApplied => "changeApplied",
+            Self::RecoveryStarted => "recoveryStarted",
             Self::Other(s) => s,
         }
     }
@@ -3090,12 +2929,17 @@ impl<'de> Deserialize<'de> for ActivityViewKind {
         Ok(match String::deserialize(d)?.as_str() {
             "signIn" => Self::SignIn,
             "approval" => Self::Approval,
+            "passkeyAdded" => Self::PasskeyAdded,
+            "changeStarted" => Self::ChangeStarted,
+            "changeCancelled" => Self::ChangeCancelled,
+            "changeApplied" => Self::ChangeApplied,
+            "recoveryStarted" => Self::RecoveryStarted,
             other => Self::Other(other.to_owned()),
         })
     }
 }
 
-/// One activity entry: a sign-in (its package and origin) or an approval (its method and subject), every key present, those its kind does not have `null`.
+/// One activity entry: a sign-in (its package and origin), an approval (its method and subject) or, from cluster version 1.0.2, a change to the account's security: `passkeyAdded` (`credentialId`, the passkey added; `passkey` approved it), `changeStarted` (`change`, `readyAt`), `changeCancelled` and `changeApplied` (`change`; for one that waited, `passkey` is the one that started it), `recoveryStarted` (`readyAt`; `passkey` is the one it would add). Every key present, those its kind does not have `null`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ActivityView {
     pub at: u64,
@@ -3105,6 +2949,11 @@ pub struct ActivityView {
     pub origin: Option<String>,
     pub method: Option<String>,
     pub subject: Option<String>,
+    #[serde(rename = "credentialId")]
+    pub credential_id: Option<String>,
+    pub change: Option<AccountChange>,
+    #[serde(rename = "readyAt")]
+    pub ready_at: Option<u64>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -6585,8 +6434,6 @@ pub struct OrgRecovery {
     #[serde(rename = "setAt")]
     pub set_at: u64,
     pub pending: Option<OrgRecoveryPending>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rotation: Option<PendingKeyChange>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -6714,7 +6561,7 @@ pub struct OrgNewWorkStopped {
     pub extra: Map<String, Value>,
 }
 
-/// An organization as `GET /orgs/{org}` answers it. `members` maps each account to its role, `capabilities` and `defaultCapabilities` are capability bits, `outboundApprovals` is keyed by package signer, `upgradeRuns` by run id; `recovery` is absent when the organization set no recovery key, and its `rotation` when no change of the key is under way, `allApps` when no member gets every app added later. `allowGuests`: whether its instances take guests (its owner or an admin sets it, `POST /orgs/{org}/settings`). `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster (`POST /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its apps' own and the first approvals of red updates waiting for a second (absent when none).
+/// An organization as `GET /orgs/{org}` answers it. `members` maps each account to its role, `capabilities` and `defaultCapabilities` are capability bits, `outboundApprovals` is keyed by package signer, `upgradeRuns` by run id; `recovery` is absent when the organization set no recovery key, `allApps` when no member gets every app added later. `allowGuests`: whether its instances take guests (its owner or an admin sets it, `POST /orgs/{org}/settings`). `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster (`POST /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its apps' own and the first approvals of red updates waiting for a second (absent when none).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Org {
     #[serde(rename = "orgId")]

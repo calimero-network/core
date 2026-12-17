@@ -6,8 +6,14 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
-from ..models.pending_change_kind import PendingChangeKind
+from typing import cast
 from typing import cast, Union
+from typing import Union
+
+if TYPE_CHECKING:
+    from ..models.account_change_type_0 import AccountChangeType0
+    from ..models.account_change_type_1 import AccountChangeType1
+
 
 T = TypeVar("T", bound="PendingChange")
 
@@ -15,29 +21,35 @@ T = TypeVar("T", bound="PendingChange")
 @_attrs_define
 class PendingChange:
     """A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another
-    passkey cancels it (`POST /auth/changes/cancel`): `removePasskey` (with `credentialId`), `replaceRecoveryCode` or
-    `removeRecoveryCode`; `by` is the passkey that started it (Unix seconds).
+    passkey cancels it (`POST /auth/changes/cancel`): `change` names it (`removePasskey` with `credentialId`, or
+    `recoveryCode`, replaced when `recoveryKey` is the new code's public key, else removed); `by` is the passkey that
+    started it; times are Unix seconds.
 
         Attributes:
-            kind (PendingChangeKind):
-            credential_id (Union[None, str]):
+            change (Union['AccountChangeType0', 'AccountChangeType1']): A change of the account that waits: removing a
+                passkey, or replacing or removing the recovery code.
             by (str):
             started_at (int):
             ready_at (int):
+            recovery_key (Union[Unset, str]):
     """
 
-    kind: PendingChangeKind
-    credential_id: Union[None, str]
+    change: Union["AccountChangeType0", "AccountChangeType1"]
     by: str
     started_at: int
     ready_at: int
+    recovery_key: Union[Unset, str] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        kind = self.kind.value
+        from ..models.account_change_type_0 import AccountChangeType0
+        from ..models.account_change_type_1 import AccountChangeType1
 
-        credential_id: Union[None, str]
-        credential_id = self.credential_id
+        change: dict[str, Any]
+        if isinstance(self.change, AccountChangeType0):
+            change = self.change.to_dict()
+        else:
+            change = self.change.to_dict()
 
         by = self.by
 
@@ -45,31 +57,50 @@ class PendingChange:
 
         ready_at = self.ready_at
 
+        recovery_key = self.recovery_key
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
-                "kind": kind,
-                "credentialId": credential_id,
+                "change": change,
                 "by": by,
                 "startedAt": started_at,
                 "readyAt": ready_at,
             }
         )
+        if recovery_key is not UNSET:
+            field_dict["recoveryKey"] = recovery_key
 
         return field_dict
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
+        from ..models.account_change_type_0 import AccountChangeType0
+        from ..models.account_change_type_1 import AccountChangeType1
+
         d = dict(src_dict)
-        kind = PendingChangeKind(d.pop("kind"))
 
-        def _parse_credential_id(data: object) -> Union[None, str]:
-            if data is None:
-                return data
-            return cast(Union[None, str], data)
+        def _parse_change(
+            data: object,
+        ) -> Union["AccountChangeType0", "AccountChangeType1"]:
+            try:
+                if not isinstance(data, dict):
+                    raise TypeError()
+                componentsschemas_account_change_type_0 = AccountChangeType0.from_dict(
+                    data
+                )
 
-        credential_id = _parse_credential_id(d.pop("credentialId"))
+                return componentsschemas_account_change_type_0
+            except:  # noqa: E722
+                pass
+            if not isinstance(data, dict):
+                raise TypeError()
+            componentsschemas_account_change_type_1 = AccountChangeType1.from_dict(data)
+
+            return componentsschemas_account_change_type_1
+
+        change = _parse_change(d.pop("change"))
 
         by = d.pop("by")
 
@@ -77,12 +108,14 @@ class PendingChange:
 
         ready_at = d.pop("readyAt")
 
+        recovery_key = d.pop("recoveryKey", UNSET)
+
         pending_change = cls(
-            kind=kind,
-            credential_id=credential_id,
+            change=change,
             by=by,
             started_at=started_at,
             ready_at=ready_at,
+            recovery_key=recovery_key,
         )
 
         pending_change.additional_properties = d

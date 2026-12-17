@@ -36,7 +36,6 @@ import com.calimero.mero.api.models.AccountRecoveryStartRequest
 import com.calimero.mero.api.models.AccountUsage
 import com.calimero.mero.api.models.AccountView
 import com.calimero.mero.api.models.ActivityList
-import com.calimero.mero.api.models.AlertList
 import com.calimero.mero.api.models.AliasList
 import com.calimero.mero.api.models.AliasSetRequest
 import com.calimero.mero.api.models.AliasView
@@ -548,7 +547,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /auth/activity
      * What the account&#39;s passkeys did
-     * Newest first, the last 100: sign-ins (&#x60;app&#x60;, &#x60;origin&#x60;) and approvals (&#x60;method&#x60;, &#x60;subject&#x60;); &#x60;next&#x60; is the &#x60;cursor&#x60; of the next page.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * Newest first, the last 100: sign-ins (&#x60;app&#x60;, &#x60;origin&#x60;), approvals (&#x60;method&#x60;, &#x60;subject&#x60;) and, from cluster version 1.0.2, changes to the account&#39;s security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. &#x60;next&#x60; is the &#x60;cursor&#x60; of the next page.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
      * @param cursor  (optional)
      * @param limit  (optional)
      * @return ActivityList
@@ -581,7 +580,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /auth/activity
      * What the account&#39;s passkeys did
-     * Newest first, the last 100: sign-ins (&#x60;app&#x60;, &#x60;origin&#x60;) and approvals (&#x60;method&#x60;, &#x60;subject&#x60;); &#x60;next&#x60; is the &#x60;cursor&#x60; of the next page.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * Newest first, the last 100: sign-ins (&#x60;app&#x60;, &#x60;origin&#x60;), approvals (&#x60;method&#x60;, &#x60;subject&#x60;) and, from cluster version 1.0.2, changes to the account&#39;s security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. &#x60;next&#x60; is the &#x60;cursor&#x60; of the next page.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
      * @param cursor  (optional)
      * @param limit  (optional)
      * @return ApiResponse<ActivityList?>
@@ -622,90 +621,6 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
         return RequestConfig(
             method = RequestMethod.GET,
             path = "/auth/activity",
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
-     * GET /auth/alerts
-     * The account&#39;s security alerts
-     * Newest first, the last 100: passkeys added, removed or waiting to be, the recovery code set, replaced or removed, API keys made, recoveries started, cancelled or finished. Every passkey session reads them, one bound to an app&#39;s frontend included; never an API key, nor a session opened on an instance&#39;s own site. Kept from cluster version 1.0.2. There is no email: an account has no contact address, so clients show these.  **Who:** a passkey session (an API key is refused).
-     * @param cursor  (optional)
-     * @param limit  (optional)
-     * @return AlertList
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun alertList(cursor: kotlin.String? = null, limit: kotlin.Long? = null) : AlertList = withContext(Dispatchers.IO) {
-        val localVarResponse = alertListWithHttpInfo(cursor = cursor, limit = limit)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as AlertList
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * GET /auth/alerts
-     * The account&#39;s security alerts
-     * Newest first, the last 100: passkeys added, removed or waiting to be, the recovery code set, replaced or removed, API keys made, recoveries started, cancelled or finished. Every passkey session reads them, one bound to an app&#39;s frontend included; never an API key, nor a session opened on an instance&#39;s own site. Kept from cluster version 1.0.2. There is no email: an account has no contact address, so clients show these.  **Who:** a passkey session (an API key is refused).
-     * @param cursor  (optional)
-     * @param limit  (optional)
-     * @return ApiResponse<AlertList?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun alertListWithHttpInfo(cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<AlertList?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = alertListRequestConfig(cursor = cursor, limit = limit)
-
-        return@withContext request<Unit, AlertList>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation alertList
-     *
-     * @param cursor  (optional)
-     * @param limit  (optional)
-     * @return RequestConfig
-     */
-    fun alertListRequestConfig(cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
-        val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
-            .apply {
-                if (cursor != null) {
-                    put("cursor", listOf(cursor.toString()))
-                }
-                if (limit != null) {
-                    put("limit", listOf(limit.toString()))
-                }
-            }
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.GET,
-            path = "/auth/alerts",
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,

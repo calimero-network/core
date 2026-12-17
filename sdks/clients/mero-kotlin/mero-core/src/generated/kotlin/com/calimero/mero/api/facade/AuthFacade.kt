@@ -129,7 +129,7 @@ class AuthFacade internal constructor(
     /**
      * What the account's passkeys did
      *
-     * Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.
+     * Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. `next` is the `cursor` of the next page.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend).
      *
@@ -142,23 +142,6 @@ class AuthFacade internal constructor(
         limit: kotlin.Long? = null,
     ): ActivityList =
         api(null, null, emptySet()).accounts.activityList(cursor = cursor, limit = limit)
-
-    /**
-     * The account's security alerts
-     *
-     * Newest first, the last 100: passkeys added, removed or waiting to be, the recovery code set, replaced or removed, API keys made, recoveries started, cancelled or finished. Every passkey session reads them, one bound to an app's frontend included; never an API key, nor a session opened on an instance's own site. Kept from cluster version 1.0.2. There is no email: an account has no contact address, so clients show these.
-     *
-     * **Who:** a passkey session (an API key is refused).
-     *
-     * `GET /auth/alerts` (`alert_list`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun alertList(
-        cursor: kotlin.String? = null,
-        limit: kotlin.Long? = null,
-    ): AlertList =
-        api(null, null, emptySet()).accounts.alertList(cursor = cursor, limit = limit)
 
     /**
      * Remove an alias

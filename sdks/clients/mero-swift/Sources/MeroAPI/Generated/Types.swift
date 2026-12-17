@@ -609,22 +609,13 @@ public protocol APIProtocol: Sendable {
     func accountProofProve(_ input: Operations.AccountProofProve.Input) async throws -> Operations.AccountProofProve.Output
     /// What the account's passkeys did
     ///
-    /// Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.
+    /// Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. `next` is the `cursor` of the next page.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
     /// - Remark: HTTP `GET /auth/activity`.
     /// - Remark: Generated from `#/paths//auth/activity/get(activity_list)`.
     func activityList(_ input: Operations.ActivityList.Input) async throws -> Operations.ActivityList.Output
-    /// The account's security alerts
-    ///
-    /// Newest first, the last 100: passkeys added, removed or waiting to be, the recovery code set, replaced or removed, API keys made, recoveries started, cancelled or finished. Every passkey session reads them, one bound to an app's frontend included; never an API key, nor a session opened on an instance's own site. Kept from cluster version 1.0.2. There is no email: an account has no contact address, so clients show these.
-    ///
-    /// **Who:** a passkey session (an API key is refused).
-    ///
-    /// - Remark: HTTP `GET /auth/alerts`.
-    /// - Remark: Generated from `#/paths//auth/alerts/get(alert_list)`.
-    func alertList(_ input: Operations.AlertList.Input) async throws -> Operations.AlertList.Output
     /// The account's aliases
     ///
     /// **Who:** signed in (a session or an API key).
@@ -1324,7 +1315,7 @@ public protocol APIProtocol: Sendable {
     func orgPublisher(_ input: Operations.OrgPublisher.Input) async throws -> Operations.OrgPublisher.Output
     /// Set the organization's recovery key
     ///
-    /// Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up (rotating stays allowed). From cluster version 1.0.2 rotating or removing a key the organization holds waits 72 hours (`pending`, finished with `/orgs/{org}/recovery/rotation/finish`), and only then ends a recovery under way; `409 CHANGE_PENDING` while one is under way.
+    /// Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up (rotating stays allowed).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -1349,24 +1340,6 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /orgs/{org}/recovery/finish`.
     /// - Remark: Generated from `#/paths//orgs/{org}/recovery/finish/post(recovery_finish)`.
     func recoveryFinish(_ input: Operations.RecoveryFinish.Input) async throws -> Operations.RecoveryFinish.Output
-    /// Cancel a recovery key change
-    ///
-    /// The owner; `412` first.
-    ///
-    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
-    ///
-    /// - Remark: HTTP `POST /orgs/{org}/recovery/rotation/cancel`.
-    /// - Remark: Generated from `#/paths//orgs/{org}/recovery/rotation/cancel/post(recovery_key_change_cancel)`.
-    func recoveryKeyChangeCancel(_ input: Operations.RecoveryKeyChangeCancel.Input) async throws -> Operations.RecoveryKeyChangeCancel.Output
-    /// Finish a recovery key change
-    ///
-    /// The owner, once its `readyAt` passed: the new key (or none) replaces the old and ends a recovery under way with it. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.
-    ///
-    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
-    ///
-    /// - Remark: HTTP `POST /orgs/{org}/recovery/rotation/finish`.
-    /// - Remark: Generated from `#/paths//orgs/{org}/recovery/rotation/finish/post(recovery_key_change_finish)`.
-    func recoveryKeyChangeFinish(_ input: Operations.RecoveryKeyChangeFinish.Input) async throws -> Operations.RecoveryKeyChangeFinish.Output
     /// Start an organization recovery
     ///
     /// The recovery seed's signature handing the organization to the caller.
@@ -2905,7 +2878,7 @@ extension APIProtocol {
     }
     /// What the account's passkeys did
     ///
-    /// Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.
+    /// Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. `next` is the `cursor` of the next page.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -2916,23 +2889,6 @@ extension APIProtocol {
         headers: Operations.ActivityList.Input.Headers = .init()
     ) async throws -> Operations.ActivityList.Output {
         try await activityList(Operations.ActivityList.Input(
-            query: query,
-            headers: headers
-        ))
-    }
-    /// The account's security alerts
-    ///
-    /// Newest first, the last 100: passkeys added, removed or waiting to be, the recovery code set, replaced or removed, API keys made, recoveries started, cancelled or finished. Every passkey session reads them, one bound to an app's frontend included; never an API key, nor a session opened on an instance's own site. Kept from cluster version 1.0.2. There is no email: an account has no contact address, so clients show these.
-    ///
-    /// **Who:** a passkey session (an API key is refused).
-    ///
-    /// - Remark: HTTP `GET /auth/alerts`.
-    /// - Remark: Generated from `#/paths//auth/alerts/get(alert_list)`.
-    public func alertList(
-        query: Operations.AlertList.Input.Query = .init(),
-        headers: Operations.AlertList.Input.Headers = .init()
-    ) async throws -> Operations.AlertList.Output {
-        try await alertList(Operations.AlertList.Input(
             query: query,
             headers: headers
         ))
@@ -4326,7 +4282,7 @@ extension APIProtocol {
     }
     /// Set the organization's recovery key
     ///
-    /// Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up (rotating stays allowed). From cluster version 1.0.2 rotating or removing a key the organization holds waits 72 hours (`pending`, finished with `/orgs/{org}/recovery/rotation/finish`), and only then ends a recovery under way; `409 CHANGE_PENDING` while one is under way.
+    /// Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up (rotating stays allowed).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -4379,42 +4335,6 @@ extension APIProtocol {
             path: path,
             headers: headers,
             body: body
-        ))
-    }
-    /// Cancel a recovery key change
-    ///
-    /// The owner; `412` first.
-    ///
-    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
-    ///
-    /// - Remark: HTTP `POST /orgs/{org}/recovery/rotation/cancel`.
-    /// - Remark: Generated from `#/paths//orgs/{org}/recovery/rotation/cancel/post(recovery_key_change_cancel)`.
-    public func recoveryKeyChangeCancel(
-        path: Operations.RecoveryKeyChangeCancel.Input.Path,
-        headers: Operations.RecoveryKeyChangeCancel.Input.Headers = .init(),
-        body: Operations.RecoveryKeyChangeCancel.Input.Body? = nil
-    ) async throws -> Operations.RecoveryKeyChangeCancel.Output {
-        try await recoveryKeyChangeCancel(Operations.RecoveryKeyChangeCancel.Input(
-            path: path,
-            headers: headers,
-            body: body
-        ))
-    }
-    /// Finish a recovery key change
-    ///
-    /// The owner, once its `readyAt` passed: the new key (or none) replaces the old and ends a recovery under way with it. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.
-    ///
-    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
-    ///
-    /// - Remark: HTTP `POST /orgs/{org}/recovery/rotation/finish`.
-    /// - Remark: Generated from `#/paths//orgs/{org}/recovery/rotation/finish/post(recovery_key_change_finish)`.
-    public func recoveryKeyChangeFinish(
-        path: Operations.RecoveryKeyChangeFinish.Input.Path,
-        headers: Operations.RecoveryKeyChangeFinish.Input.Headers = .init()
-    ) async throws -> Operations.RecoveryKeyChangeFinish.Output {
-        try await recoveryKeyChangeFinish(Operations.RecoveryKeyChangeFinish.Input(
-            path: path,
-            headers: headers
         ))
     }
     /// Start an organization recovery
@@ -10055,90 +9975,47 @@ public enum Components {
                 case pendingChanges
             }
         }
-        /// A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `removePasskey` (with `credentialId`), `replaceRecoveryCode` or `removeRecoveryCode`; `by` is the passkey that started it (Unix seconds).
+        /// A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `change` names it (`removePasskey` with `credentialId`, or `recoveryCode`, replaced when `recoveryKey` is the new code's public key, else removed); `by` is the passkey that started it; times are Unix seconds.
         ///
         /// - Remark: Generated from `#/components/schemas/PendingChange`.
         public struct PendingChange: Codable, Hashable, Sendable {
-            /// - Remark: Generated from `#/components/schemas/PendingChange/kind`.
-            @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
-                case removePasskey = "removePasskey"
-                case replaceRecoveryCode = "replaceRecoveryCode"
-                case removeRecoveryCode = "removeRecoveryCode"
-            }
-            /// - Remark: Generated from `#/components/schemas/PendingChange/kind`.
-            public var kind: Components.Schemas.PendingChange.KindPayload
-            /// - Remark: Generated from `#/components/schemas/PendingChange/credentialId`.
-            public var credentialId: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/PendingChange/change`.
+            public var change: Components.Schemas.AccountChange
             /// - Remark: Generated from `#/components/schemas/PendingChange/by`.
             public var by: Swift.String
             /// - Remark: Generated from `#/components/schemas/PendingChange/startedAt`.
             public var startedAt: Swift.Int64
             /// - Remark: Generated from `#/components/schemas/PendingChange/readyAt`.
             public var readyAt: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/PendingChange/recoveryKey`.
+            public var recoveryKey: Swift.String?
             /// Creates a new `PendingChange`.
             ///
             /// - Parameters:
-            ///   - kind:
-            ///   - credentialId:
+            ///   - change:
             ///   - by:
             ///   - startedAt:
             ///   - readyAt:
+            ///   - recoveryKey:
             public init(
-                kind: Components.Schemas.PendingChange.KindPayload,
-                credentialId: Swift.String? = nil,
+                change: Components.Schemas.AccountChange,
                 by: Swift.String,
                 startedAt: Swift.Int64,
-                readyAt: Swift.Int64
+                readyAt: Swift.Int64,
+                recoveryKey: Swift.String? = nil
             ) {
-                self.kind = kind
-                self.credentialId = credentialId
+                self.change = change
                 self.by = by
                 self.startedAt = startedAt
                 self.readyAt = readyAt
+                self.recoveryKey = recoveryKey
             }
             public enum CodingKeys: String, CodingKey {
-                case kind
-                case credentialId
+                case change
                 case by
                 case startedAt
                 case readyAt
-            }
-        }
-        /// A rotation (`publicKey`) or removal (`null`) of an organization's recovery key under way: the owner who started it, when, and when it may finish (Unix seconds).
-        ///
-        /// - Remark: Generated from `#/components/schemas/PendingKeyChange`.
-        public struct PendingKeyChange: Codable, Hashable, Sendable {
-            /// - Remark: Generated from `#/components/schemas/PendingKeyChange/publicKey`.
-            public var publicKey: Swift.String?
-            /// - Remark: Generated from `#/components/schemas/PendingKeyChange/by`.
-            public var by: Swift.String
-            /// - Remark: Generated from `#/components/schemas/PendingKeyChange/startedAt`.
-            public var startedAt: Swift.Int64
-            /// - Remark: Generated from `#/components/schemas/PendingKeyChange/readyAt`.
-            public var readyAt: Swift.Int64
-            /// Creates a new `PendingKeyChange`.
-            ///
-            /// - Parameters:
-            ///   - publicKey:
-            ///   - by:
-            ///   - startedAt:
-            ///   - readyAt:
-            public init(
-                publicKey: Swift.String? = nil,
-                by: Swift.String,
-                startedAt: Swift.Int64,
-                readyAt: Swift.Int64
-            ) {
-                self.publicKey = publicKey
-                self.by = by
-                self.startedAt = startedAt
-                self.readyAt = readyAt
-            }
-            public enum CodingKeys: String, CodingKey {
-                case publicKey
-                case by
-                case startedAt
-                case readyAt
+                case recoveryKey
             }
         }
         /// A change of the account that waits: removing a passkey, or replacing or removing the recovery code.
@@ -10197,119 +10074,6 @@ public enum Components {
                 case pending
             }
         }
-        /// `POST /orgs/{org}/recovery`: the key change under way, left out when it applied at once (`{}`).
-        ///
-        /// - Remark: Generated from `#/components/schemas/RecoveryKeySet`.
-        public struct RecoveryKeySet: Codable, Hashable, Sendable {
-            /// - Remark: Generated from `#/components/schemas/RecoveryKeySet/pending`.
-            public var pending: Components.Schemas.PendingKeyChange?
-            /// Creates a new `RecoveryKeySet`.
-            ///
-            /// - Parameters:
-            ///   - pending:
-            public init(pending: Components.Schemas.PendingKeyChange? = nil) {
-                self.pending = pending
-            }
-            public enum CodingKeys: String, CodingKey {
-                case pending
-            }
-        }
-        /// `GET /auth/alerts`: the account's security alerts, newest first.
-        ///
-        /// - Remark: Generated from `#/components/schemas/AlertList`.
-        public struct AlertList: Codable, Hashable, Sendable {
-            /// - Remark: Generated from `#/components/schemas/AlertList/items`.
-            public var items: [Components.Schemas.AlertView]
-            /// - Remark: Generated from `#/components/schemas/AlertList/next`.
-            public var next: Swift.String?
-            /// Creates a new `AlertList`.
-            ///
-            /// - Parameters:
-            ///   - items:
-            ///   - next:
-            public init(
-                items: [Components.Schemas.AlertView],
-                next: Swift.String? = nil
-            ) {
-                self.items = items
-                self.next = next
-            }
-            public enum CodingKeys: String, CodingKey {
-                case items
-                case next
-            }
-        }
-        /// One security alert: when (Unix seconds), the passkey that approved it (`null` for what a recovery code or a finish after the wait did), its kind, and the fields its kind has, the others `null`: `credentialId` (passkey and recovery kinds), `keyId` (`apiKeyCreated`), `readyAt` (a change or recovery under way), `removal` (`recoveryCodeChangePending`).
-        ///
-        /// - Remark: Generated from `#/components/schemas/AlertView`.
-        public struct AlertView: Codable, Hashable, Sendable {
-            /// - Remark: Generated from `#/components/schemas/AlertView/at`.
-            public var at: Swift.Int64
-            /// - Remark: Generated from `#/components/schemas/AlertView/passkey`.
-            public var passkey: Swift.String?
-            /// - Remark: Generated from `#/components/schemas/AlertView/kind`.
-            @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
-                case passkeyAdded = "passkeyAdded"
-                case passkeyRemovalPending = "passkeyRemovalPending"
-                case passkeyRemovalCancelled = "passkeyRemovalCancelled"
-                case passkeyRemoved = "passkeyRemoved"
-                case recoveryCodeSet = "recoveryCodeSet"
-                case recoveryCodeChangePending = "recoveryCodeChangePending"
-                case recoveryCodeChangeCancelled = "recoveryCodeChangeCancelled"
-                case recoveryCodeReplaced = "recoveryCodeReplaced"
-                case recoveryCodeRemoved = "recoveryCodeRemoved"
-                case apiKeyCreated = "apiKeyCreated"
-                case recoveryStarted = "recoveryStarted"
-                case recoveryCancelled = "recoveryCancelled"
-                case recoveryFinished = "recoveryFinished"
-            }
-            /// - Remark: Generated from `#/components/schemas/AlertView/kind`.
-            public var kind: Components.Schemas.AlertView.KindPayload
-            /// - Remark: Generated from `#/components/schemas/AlertView/credentialId`.
-            public var credentialId: Swift.String?
-            /// - Remark: Generated from `#/components/schemas/AlertView/keyId`.
-            public var keyId: Swift.String?
-            /// - Remark: Generated from `#/components/schemas/AlertView/readyAt`.
-            public var readyAt: Swift.Int64?
-            /// - Remark: Generated from `#/components/schemas/AlertView/removal`.
-            public var removal: Swift.Bool?
-            /// Creates a new `AlertView`.
-            ///
-            /// - Parameters:
-            ///   - at:
-            ///   - passkey:
-            ///   - kind:
-            ///   - credentialId:
-            ///   - keyId:
-            ///   - readyAt:
-            ///   - removal:
-            public init(
-                at: Swift.Int64,
-                passkey: Swift.String? = nil,
-                kind: Components.Schemas.AlertView.KindPayload,
-                credentialId: Swift.String? = nil,
-                keyId: Swift.String? = nil,
-                readyAt: Swift.Int64? = nil,
-                removal: Swift.Bool? = nil
-            ) {
-                self.at = at
-                self.passkey = passkey
-                self.kind = kind
-                self.credentialId = credentialId
-                self.keyId = keyId
-                self.readyAt = readyAt
-                self.removal = removal
-            }
-            public enum CodingKeys: String, CodingKey {
-                case at
-                case passkey
-                case kind
-                case credentialId
-                case keyId
-                case readyAt
-                case removal
-            }
-        }
         /// `GET /auth/activity`: what the account's passkeys did, newest first.
         ///
         /// - Remark: Generated from `#/components/schemas/ActivityList`.
@@ -10335,7 +10099,7 @@ public enum Components {
                 case next
             }
         }
-        /// One activity entry: a sign-in (its package and origin) or an approval (its method and subject), every key present, those its kind does not have `null`.
+        /// One activity entry: a sign-in (its package and origin), an approval (its method and subject) or, from cluster version 1.0.2, a change to the account's security: `passkeyAdded` (`credentialId`, the passkey added; `passkey` approved it), `changeStarted` (`change`, `readyAt`), `changeCancelled` and `changeApplied` (`change`; for one that waited, `passkey` is the one that started it), `recoveryStarted` (`readyAt`; `passkey` is the one it would add). Every key present, those its kind does not have `null`.
         ///
         /// - Remark: Generated from `#/components/schemas/ActivityView`.
         public struct ActivityView: Codable, Hashable, Sendable {
@@ -10347,6 +10111,11 @@ public enum Components {
             @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
                 case signIn = "signIn"
                 case approval = "approval"
+                case passkeyAdded = "passkeyAdded"
+                case changeStarted = "changeStarted"
+                case changeCancelled = "changeCancelled"
+                case changeApplied = "changeApplied"
+                case recoveryStarted = "recoveryStarted"
             }
             /// - Remark: Generated from `#/components/schemas/ActivityView/kind`.
             public var kind: Components.Schemas.ActivityView.KindPayload
@@ -10358,6 +10127,12 @@ public enum Components {
             public var method: Swift.String?
             /// - Remark: Generated from `#/components/schemas/ActivityView/subject`.
             public var subject: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/ActivityView/credentialId`.
+            public var credentialId: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/ActivityView/change`.
+            public var change: Components.Schemas.AccountChange?
+            /// - Remark: Generated from `#/components/schemas/ActivityView/readyAt`.
+            public var readyAt: Swift.Int64?
             /// Creates a new `ActivityView`.
             ///
             /// - Parameters:
@@ -10368,6 +10143,9 @@ public enum Components {
             ///   - origin:
             ///   - method:
             ///   - subject:
+            ///   - credentialId:
+            ///   - change:
+            ///   - readyAt:
             public init(
                 at: Swift.Int64,
                 passkey: Swift.String,
@@ -10375,7 +10153,10 @@ public enum Components {
                 app: Swift.String? = nil,
                 origin: Swift.String? = nil,
                 method: Swift.String? = nil,
-                subject: Swift.String? = nil
+                subject: Swift.String? = nil,
+                credentialId: Swift.String? = nil,
+                change: Components.Schemas.AccountChange? = nil,
+                readyAt: Swift.Int64? = nil
             ) {
                 self.at = at
                 self.passkey = passkey
@@ -10384,6 +10165,9 @@ public enum Components {
                 self.origin = origin
                 self.method = method
                 self.subject = subject
+                self.credentialId = credentialId
+                self.change = change
+                self.readyAt = readyAt
             }
             public enum CodingKeys: String, CodingKey {
                 case at
@@ -10393,6 +10177,9 @@ public enum Components {
                 case origin
                 case method
                 case subject
+                case credentialId
+                case change
+                case readyAt
             }
         }
         /// `GET /auth/aliases`: the account's names for apps.
@@ -16538,7 +16325,7 @@ public enum Components {
                 case pipelines
             }
         }
-        /// An organization as `GET /orgs/{org}` answers it. `members` maps each account to its role, `capabilities` and `defaultCapabilities` are capability bits, `outboundApprovals` is keyed by package signer, `upgradeRuns` by run id; `recovery` is absent when the organization set no recovery key, and its `rotation` when no change of the key is under way, `allApps` when no member gets every app added later. `allowGuests`: whether its instances take guests (its owner or an admin sets it, `POST /orgs/{org}/settings`). `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster (`POST /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its apps' own and the first approvals of red updates waiting for a second (absent when none).
+        /// An organization as `GET /orgs/{org}` answers it. `members` maps each account to its role, `capabilities` and `defaultCapabilities` are capability bits, `outboundApprovals` is keyed by package signer, `upgradeRuns` by run id; `recovery` is absent when the organization set no recovery key, `allApps` when no member gets every app added later. `allowGuests`: whether its instances take guests (its owner or an admin sets it, `POST /orgs/{org}/settings`). `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster (`POST /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its apps' own and the first approvals of red updates waiting for a second (absent when none).
         ///
         /// - Remark: Generated from `#/components/schemas/Org`.
         public struct Org: Codable, Hashable, Sendable {
@@ -16711,31 +16498,25 @@ public enum Components {
                 }
                 /// - Remark: Generated from `#/components/schemas/Org/recovery/pending`.
                 public var pending: Components.Schemas.Org.RecoveryPayload.PendingPayload?
-                /// - Remark: Generated from `#/components/schemas/Org/recovery/rotation`.
-                public var rotation: Components.Schemas.PendingKeyChange?
                 /// Creates a new `RecoveryPayload`.
                 ///
                 /// - Parameters:
                 ///   - publicKey:
                 ///   - setAt:
                 ///   - pending:
-                ///   - rotation:
                 public init(
                     publicKey: Swift.String,
                     setAt: Swift.Int64,
-                    pending: Components.Schemas.Org.RecoveryPayload.PendingPayload? = nil,
-                    rotation: Components.Schemas.PendingKeyChange? = nil
+                    pending: Components.Schemas.Org.RecoveryPayload.PendingPayload? = nil
                 ) {
                     self.publicKey = publicKey
                     self.setAt = setAt
                     self.pending = pending
-                    self.rotation = rotation
                 }
                 public enum CodingKeys: String, CodingKey {
                     case publicKey
                     case setAt
                     case pending
-                    case rotation
                 }
             }
             /// - Remark: Generated from `#/components/schemas/Org/recovery`.
@@ -31656,7 +31437,7 @@ public enum Operations {
     }
     /// What the account's passkeys did
     ///
-    /// Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.
+    /// Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. `next` is the `cursor` of the next page.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -31750,145 +31531,6 @@ public enum Operations {
             /// - Throws: An error if `self` is not `.ok`.
             /// - SeeAlso: `.ok`.
             public var ok: Operations.ActivityList.Output.Ok {
-                get throws {
-                    switch self {
-                    case let .ok(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "ok",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case json
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "application/json":
-                    self = .json
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .json:
-                    return "application/json"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .json
-                ]
-            }
-        }
-    }
-    /// The account's security alerts
-    ///
-    /// Newest first, the last 100: passkeys added, removed or waiting to be, the recovery code set, replaced or removed, API keys made, recoveries started, cancelled or finished. Every passkey session reads them, one bound to an app's frontend included; never an API key, nor a session opened on an instance's own site. Kept from cluster version 1.0.2. There is no email: an account has no contact address, so clients show these.
-    ///
-    /// **Who:** a passkey session (an API key is refused).
-    ///
-    /// - Remark: HTTP `GET /auth/alerts`.
-    /// - Remark: Generated from `#/paths//auth/alerts/get(alert_list)`.
-    public enum AlertList {
-        public static let id: Swift.String = "alert_list"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/auth/alerts/GET/query`.
-            public struct Query: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/auth/alerts/GET/query/cursor`.
-                public var cursor: Swift.String?
-                /// - Remark: Generated from `#/paths/auth/alerts/GET/query/limit`.
-                public var limit: Swift.Int64?
-                /// Creates a new `Query`.
-                ///
-                /// - Parameters:
-                ///   - cursor:
-                ///   - limit:
-                public init(
-                    cursor: Swift.String? = nil,
-                    limit: Swift.Int64? = nil
-                ) {
-                    self.cursor = cursor
-                    self.limit = limit
-                }
-            }
-            public var query: Operations.AlertList.Input.Query
-            /// - Remark: Generated from `#/paths/auth/alerts/GET/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AlertList.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AlertList.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.AlertList.Input.Headers
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - query:
-            ///   - headers:
-            public init(
-                query: Operations.AlertList.Input.Query = .init(),
-                headers: Operations.AlertList.Input.Headers = .init()
-            ) {
-                self.query = query
-                self.headers = headers
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/auth/alerts/GET/responses/200/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/auth/alerts/GET/responses/200/content/application\/json`.
-                    case json(Components.Schemas.AlertList)
-                    /// The associated value of the enum case if `self` is `.json`.
-                    ///
-                    /// - Throws: An error if `self` is not `.json`.
-                    /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.AlertList {
-                        get throws {
-                            switch self {
-                            case let .json(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.AlertList.Output.Ok.Body
-                /// Creates a new `Ok`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.AlertList.Output.Ok.Body) {
-                    self.body = body
-                }
-            }
-            /// OK
-            ///
-            /// - Remark: Generated from `#/paths//auth/alerts/get(alert_list)/responses/200`.
-            ///
-            /// HTTP response code: `200 ok`.
-            case ok(Operations.AlertList.Output.Ok)
-            /// The associated value of the enum case if `self` is `.ok`.
-            ///
-            /// - Throws: An error if `self` is not `.ok`.
-            /// - SeeAlso: `.ok`.
-            public var ok: Operations.AlertList.Output.Ok {
                 get throws {
                     switch self {
                     case let .ok(response):
@@ -43902,7 +43544,7 @@ public enum Operations {
     }
     /// Set the organization's recovery key
     ///
-    /// Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up (rotating stays allowed). From cluster version 1.0.2 rotating or removing a key the organization holds waits 72 hours (`pending`, finished with `/orgs/{org}/recovery/rotation/finish`), and only then ends a recovery under way; `409 CHANGE_PENDING` while one is under way.
+    /// Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up (rotating stays allowed).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -43963,12 +43605,12 @@ public enum Operations {
                 /// - Remark: Generated from `#/paths/orgs/{org}/recovery/POST/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
                     /// - Remark: Generated from `#/paths/orgs/{org}/recovery/POST/responses/200/content/application\/json`.
-                    case json(Components.Schemas.RecoveryKeySet)
+                    case json(OpenAPIRuntime.OpenAPIObjectContainer)
                     /// The associated value of the enum case if `self` is `.json`.
                     ///
                     /// - Throws: An error if `self` is not `.json`.
                     /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.RecoveryKeySet {
+                    public var json: OpenAPIRuntime.OpenAPIObjectContainer {
                         get throws {
                             switch self {
                             case let .json(body):
@@ -44280,279 +43922,6 @@ public enum Operations {
             /// - Throws: An error if `self` is not `.ok`.
             /// - SeeAlso: `.ok`.
             public var ok: Operations.RecoveryFinish.Output.Ok {
-                get throws {
-                    switch self {
-                    case let .ok(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "ok",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case json
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "application/json":
-                    self = .json
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .json:
-                    return "application/json"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .json
-                ]
-            }
-        }
-    }
-    /// Cancel a recovery key change
-    ///
-    /// The owner; `412` first.
-    ///
-    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
-    ///
-    /// - Remark: HTTP `POST /orgs/{org}/recovery/rotation/cancel`.
-    /// - Remark: Generated from `#/paths//orgs/{org}/recovery/rotation/cancel/post(recovery_key_change_cancel)`.
-    public enum RecoveryKeyChangeCancel {
-        public static let id: Swift.String = "recovery_key_change_cancel"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/orgs/{org}/recovery/rotation/cancel/POST/path`.
-            public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/orgs/{org}/recovery/rotation/cancel/POST/path/org`.
-                public var org: Swift.String
-                /// Creates a new `Path`.
-                ///
-                /// - Parameters:
-                ///   - org:
-                public init(org: Swift.String) {
-                    self.org = org
-                }
-            }
-            public var path: Operations.RecoveryKeyChangeCancel.Input.Path
-            /// - Remark: Generated from `#/paths/orgs/{org}/recovery/rotation/cancel/POST/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.RecoveryKeyChangeCancel.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.RecoveryKeyChangeCancel.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.RecoveryKeyChangeCancel.Input.Headers
-            /// - Remark: Generated from `#/paths/orgs/{org}/recovery/rotation/cancel/POST/requestBody`.
-            @frozen public enum Body: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/orgs/{org}/recovery/rotation/cancel/POST/requestBody/content/application\/json`.
-                case json(Components.Schemas.ConfirmOnly)
-            }
-            public var body: Operations.RecoveryKeyChangeCancel.Input.Body?
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - path:
-            ///   - headers:
-            ///   - body:
-            public init(
-                path: Operations.RecoveryKeyChangeCancel.Input.Path,
-                headers: Operations.RecoveryKeyChangeCancel.Input.Headers = .init(),
-                body: Operations.RecoveryKeyChangeCancel.Input.Body? = nil
-            ) {
-                self.path = path
-                self.headers = headers
-                self.body = body
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/orgs/{org}/recovery/rotation/cancel/POST/responses/200/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/orgs/{org}/recovery/rotation/cancel/POST/responses/200/content/application\/json`.
-                    case json(OpenAPIRuntime.OpenAPIObjectContainer)
-                    /// The associated value of the enum case if `self` is `.json`.
-                    ///
-                    /// - Throws: An error if `self` is not `.json`.
-                    /// - SeeAlso: `.json`.
-                    public var json: OpenAPIRuntime.OpenAPIObjectContainer {
-                        get throws {
-                            switch self {
-                            case let .json(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.RecoveryKeyChangeCancel.Output.Ok.Body
-                /// Creates a new `Ok`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.RecoveryKeyChangeCancel.Output.Ok.Body) {
-                    self.body = body
-                }
-            }
-            /// OK
-            ///
-            /// - Remark: Generated from `#/paths//orgs/{org}/recovery/rotation/cancel/post(recovery_key_change_cancel)/responses/200`.
-            ///
-            /// HTTP response code: `200 ok`.
-            case ok(Operations.RecoveryKeyChangeCancel.Output.Ok)
-            /// The associated value of the enum case if `self` is `.ok`.
-            ///
-            /// - Throws: An error if `self` is not `.ok`.
-            /// - SeeAlso: `.ok`.
-            public var ok: Operations.RecoveryKeyChangeCancel.Output.Ok {
-                get throws {
-                    switch self {
-                    case let .ok(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "ok",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case json
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "application/json":
-                    self = .json
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .json:
-                    return "application/json"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .json
-                ]
-            }
-        }
-    }
-    /// Finish a recovery key change
-    ///
-    /// The owner, once its `readyAt` passed: the new key (or none) replaces the old and ends a recovery under way with it. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.
-    ///
-    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
-    ///
-    /// - Remark: HTTP `POST /orgs/{org}/recovery/rotation/finish`.
-    /// - Remark: Generated from `#/paths//orgs/{org}/recovery/rotation/finish/post(recovery_key_change_finish)`.
-    public enum RecoveryKeyChangeFinish {
-        public static let id: Swift.String = "recovery_key_change_finish"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/orgs/{org}/recovery/rotation/finish/POST/path`.
-            public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/orgs/{org}/recovery/rotation/finish/POST/path/org`.
-                public var org: Swift.String
-                /// Creates a new `Path`.
-                ///
-                /// - Parameters:
-                ///   - org:
-                public init(org: Swift.String) {
-                    self.org = org
-                }
-            }
-            public var path: Operations.RecoveryKeyChangeFinish.Input.Path
-            /// - Remark: Generated from `#/paths/orgs/{org}/recovery/rotation/finish/POST/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.RecoveryKeyChangeFinish.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.RecoveryKeyChangeFinish.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.RecoveryKeyChangeFinish.Input.Headers
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - path:
-            ///   - headers:
-            public init(
-                path: Operations.RecoveryKeyChangeFinish.Input.Path,
-                headers: Operations.RecoveryKeyChangeFinish.Input.Headers = .init()
-            ) {
-                self.path = path
-                self.headers = headers
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/orgs/{org}/recovery/rotation/finish/POST/responses/200/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/orgs/{org}/recovery/rotation/finish/POST/responses/200/content/application\/json`.
-                    case json(OpenAPIRuntime.OpenAPIObjectContainer)
-                    /// The associated value of the enum case if `self` is `.json`.
-                    ///
-                    /// - Throws: An error if `self` is not `.json`.
-                    /// - SeeAlso: `.json`.
-                    public var json: OpenAPIRuntime.OpenAPIObjectContainer {
-                        get throws {
-                            switch self {
-                            case let .json(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.RecoveryKeyChangeFinish.Output.Ok.Body
-                /// Creates a new `Ok`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.RecoveryKeyChangeFinish.Output.Ok.Body) {
-                    self.body = body
-                }
-            }
-            /// OK
-            ///
-            /// - Remark: Generated from `#/paths//orgs/{org}/recovery/rotation/finish/post(recovery_key_change_finish)/responses/200`.
-            ///
-            /// HTTP response code: `200 ok`.
-            case ok(Operations.RecoveryKeyChangeFinish.Output.Ok)
-            /// The associated value of the enum case if `self` is `.ok`.
-            ///
-            /// - Throws: An error if `self` is not `.ok`.
-            /// - SeeAlso: `.ok`.
-            public var ok: Operations.RecoveryKeyChangeFinish.Output.Ok {
                 get throws {
                     switch self {
                     case let .ok(response):

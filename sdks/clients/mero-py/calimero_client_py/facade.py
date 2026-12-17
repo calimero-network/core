@@ -21,7 +21,6 @@ from .openapi.api.accounts import account_recovery_cancel as _account_recovery_c
 from .openapi.api.accounts import account_recovery_finish as _account_recovery_finish
 from .openapi.api.accounts import account_recovery_start as _account_recovery_start
 from .openapi.api.accounts import activity_list as _activity_list
-from .openapi.api.accounts import alert_list as _alert_list
 from .openapi.api.accounts import alias_delete as _alias_delete
 from .openapi.api.accounts import alias_get as _alias_get
 from .openapi.api.accounts import alias_list as _alias_list
@@ -212,12 +211,6 @@ from .openapi.api.organizations import org_usage as _org_usage
 from .openapi.api.organizations import publisher_upgrade as _publisher_upgrade
 from .openapi.api.organizations import recovery_cancel as _recovery_cancel
 from .openapi.api.organizations import recovery_finish as _recovery_finish
-from .openapi.api.organizations import (
-    recovery_key_change_cancel as _recovery_key_change_cancel,
-)
-from .openapi.api.organizations import (
-    recovery_key_change_finish as _recovery_key_change_finish,
-)
 from .openapi.api.organizations import recovery_set as _recovery_set
 from .openapi.api.organizations import recovery_start as _recovery_start
 from .openapi.api.organizations import team_create as _team_create
@@ -2091,12 +2084,6 @@ _ACTIVITY_LIST = Operation(
     body="none",
     answer="json",
 )
-_ALERT_LIST = Operation(
-    _alert_list,
-    "alert_list",
-    body="none",
-    answer="json",
-)
 _ALIAS_DELETE = Operation(
     _alias_delete,
     "alias_delete",
@@ -2341,7 +2328,7 @@ class Auth(Group):
     def activity_list(self, *, cursor=UNSET, limit=UNSET):
         """What the account's passkeys did (`GET /auth/activity`, `activity_list`).
 
-        Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.
+        Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. `next` is the `cursor` of the next page.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -2352,21 +2339,6 @@ class Auth(Group):
         Returns: ActivityList
         """
         return self._run(_ACTIVITY_LIST, (), {"cursor": cursor, "limit": limit}, None)
-
-    def alert_list(self, *, cursor=UNSET, limit=UNSET):
-        """The account's security alerts (`GET /auth/alerts`, `alert_list`).
-
-        Newest first, the last 100: passkeys added, removed or waiting to be, the recovery code set, replaced or removed, API keys made, recoveries started, cancelled or finished. Every passkey session reads them, one bound to an app's frontend included; never an API key, nor a session opened on an instance's own site. Kept from cluster version 1.0.2. There is no email: an account has no contact address, so clients show these.
-
-        **Who:** a passkey session (an API key is refused).
-
-        Args:
-            cursor: query
-            limit: query
-
-        Returns: AlertList
-        """
-        return self._run(_ALERT_LIST, (), {"cursor": cursor, "limit": limit}, None)
 
     def alias_delete(self, *, alias):
         """Remove an alias (`DELETE /auth/aliases/{alias}`, `alias_delete`).
@@ -5010,19 +4982,6 @@ _RECOVERY_CANCEL = Operation(
 _RECOVERY_FINISH = Operation(
     _recovery_finish, "recovery_finish", body=ConfirmOnly, answer="json", confirm=True
 )
-_RECOVERY_KEY_CHANGE_CANCEL = Operation(
-    _recovery_key_change_cancel,
-    "recovery_key_change_cancel",
-    body=ConfirmOnly,
-    answer="json",
-    confirm=True,
-)
-_RECOVERY_KEY_CHANGE_FINISH = Operation(
-    _recovery_key_change_finish,
-    "recovery_key_change_finish",
-    body="none",
-    answer="json",
-)
 _RECOVERY_SET = Operation(
     _recovery_set, "recovery_set", body=RecoveryKeyBody, answer="json", confirm=True
 )
@@ -5673,39 +5632,10 @@ class Orgs(Group):
         """
         return self._run(_RECOVERY_FINISH, (org,), {}, {}, confirm=confirm)
 
-    def recovery_key_change_cancel(self, *, org, confirm=None):
-        """Cancel a recovery key change (`POST /orgs/{org}/recovery/rotation/cancel`, `recovery_key_change_cancel`).
-
-        The owner; `412` first.
-
-        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
-
-        Args:
-            org: path
-            confirm: a passkey for the step-up, a ready `confirm`, or False
-
-        Returns: RecoveryKeyChangeCancelResponse200
-        """
-        return self._run(_RECOVERY_KEY_CHANGE_CANCEL, (org,), {}, {}, confirm=confirm)
-
-    def recovery_key_change_finish(self, *, org):
-        """Finish a recovery key change (`POST /orgs/{org}/recovery/rotation/finish`, `recovery_key_change_finish`).
-
-        The owner, once its `readyAt` passed: the new key (or none) replaces the old and ends a recovery under way with it. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.
-
-        **Who:** an account holder (a passkey session not bound to an app's frontend).
-
-        Args:
-            org: path
-
-        Returns: RecoveryKeyChangeFinishResponse200
-        """
-        return self._run(_RECOVERY_KEY_CHANGE_FINISH, (org,), {}, None)
-
     def recovery_set(self, *, org, public_key=UNSET, confirm=None):
         """Set the organization's recovery key (`POST /orgs/{org}/recovery`, `recovery_set`).
 
-        Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up (rotating stays allowed). From cluster version 1.0.2 rotating or removing a key the organization holds waits 72 hours (`pending`, finished with `/orgs/{org}/recovery/rotation/finish`), and only then ends a recovery under way; `409 CHANGE_PENDING` while one is under way.
+        Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up (rotating stays allowed).
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -5714,7 +5644,7 @@ class Orgs(Group):
             public_key: body `publicKey`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
-        Returns: RecoveryKeySet
+        Returns: RecoverySetResponse200
         """
         return self._run(
             _RECOVERY_SET, (org,), {}, {"publicKey": public_key}, confirm=confirm

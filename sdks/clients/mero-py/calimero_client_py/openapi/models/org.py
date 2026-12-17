@@ -32,12 +32,11 @@ T = TypeVar("T", bound="Org")
 class Org:
     """An organization as `GET /orgs/{org}` answers it. `members` maps each account to its role, `capabilities` and
     `defaultCapabilities` are capability bits, `outboundApprovals` is keyed by package signer, `upgradeRuns` by run id;
-    `recovery` is absent when the organization set no recovery key, and its `rotation` when no change of the key is
-    under way, `allApps` when no member gets every app added later. `allowGuests`: whether its instances take guests
-    (its owner or an admin sets it, `POST /orgs/{org}/settings`). `egressOff`: its egress switch is off, so none of its
-    apps sends anything out of the cluster (`POST /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and
-    `pendingUpgrades`: its update policy, its apps' own and the first approvals of red updates waiting for a second
-    (absent when none).
+    `recovery` is absent when the organization set no recovery key, `allApps` when no member gets every app added later.
+    `allowGuests`: whether its instances take guests (its owner or an admin sets it, `POST /orgs/{org}/settings`).
+    `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster (`POST
+    /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its apps' own
+    and the first approvals of red updates waiting for a second (absent when none).
 
         Attributes:
             org_id (str):
