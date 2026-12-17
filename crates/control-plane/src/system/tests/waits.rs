@@ -545,18 +545,17 @@ fn below_the_feature_version_changes_apply_at_once() {
     assert!(m.state.recovery.codes.contains_key(&second));
     assert!(m.state.accounts.changes.is_empty());
     assert!(security_entries(&m).is_empty());
-    for cmd in [SystemCmd::FinishAccountChange {
+    let cmd = SystemCmd::FinishAccountChange {
         account: "alice".into(),
         change: AccountChange::RecoveryCode,
         at: 0,
-    }] {
-        assert_eq!(cmd.features(), vec![Feature::ChangeWaits]);
-        assert!(crate::system::cluster_version::check(
-            m.state.cluster_version.as_deref(),
-            &cmd.features()
-        )
-        .is_err());
-    }
+    };
+    assert_eq!(cmd.features(), vec![Feature::ChangeWaits]);
+    assert!(crate::system::cluster_version::check(
+        m.state.cluster_version.as_deref(),
+        &cmd.features()
+    )
+    .is_err());
 }
 
 /// State written before these tables reads with none and writes the same bytes; state
