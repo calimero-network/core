@@ -471,7 +471,13 @@ fn create_account(
             .credentials
             .insert(credential.id.clone(), account.account_id.clone());
     }
-    stamp_sign_up_times(&mut account, refresh.as_mut(), at);
+    let waits = state.cluster_brings(Feature::ChangeWaits);
+    let added = if waits && account.created_at > 0 {
+        account.created_at
+    } else {
+        at
+    };
+    stamp_sign_up_times(&mut account, refresh.as_mut(), at, added);
     // The session lives in its session group, where the node puts it
     // (`PutSession`); root records only the sign-in it made.
     let signed_in = refresh.as_ref().and_then(|grant| sign_in_of(&grant.record));
@@ -508,9 +514,14 @@ fn check_new_sign_up(
     Ok(())
 }
 
-/// The sign-up adds its passkey and signs in with it, at the time the entry
+/// The sign-up adds its passkey (`added`) and signs in with it at `at`, the time the entry
 /// carries (none: an earlier release's).
-fn stamp_sign_up_times(account: &mut Account, refresh: Option<&mut RefreshGrant>, at: u64) {
+fn stamp_sign_up_times(
+    account: &mut Account,
+    refresh: Option<&mut RefreshGrant>,
+    at: u64,
+    added: u64,
+) {
     account.passkey_times = BTreeMap::new();
     if at == 0 {
         return;
@@ -518,7 +529,7 @@ fn stamp_sign_up_times(account: &mut Account, refresh: Option<&mut RefreshGrant>
     let signs_in = refresh.is_some();
     for credential in &account.passkeys {
         let mut times = crate::types::PasskeyTimes {
-            added_at: Some(at),
+            added_at: Some(added),
             last_sign_in_at: None,
         };
         if signs_in {
@@ -990,16 +1001,18 @@ impl SystemState {
     }
 
     /// Whether `account`'s passkey `credential` was added within
-    /// [`crate::types::ACCOUNT_CHANGE_DELAY_SECS`] before `at`; never the account's first
-    /// passkey, which no one added to it
+    /// [`crate::types::ACCOUNT_CHANGE_DELAY_SECS`] before `at`; never the one the account was
+    /// created with, which no one added to it (it stamps the account's creation time)
     /// ([Older passkeys outrank newer ones](https://calimero-network.github.io/core/protocol/identities/#older-passkeys-outrank-newer-ones)).
     #[must_use]
     pub fn newly_added(&self, account: &str, credential: &str, at: u64) -> bool {
         let added = self.passkey_added_at(account, credential);
-        self.passkey_rank(account, credential)
-            .is_some_and(|(_, index)| index > 0)
-            && added > 0
-            && at < added.saturating_add(crate::types::ACCOUNT_CHANGE_DELAY_SECS)
+        let created = self
+            .accounts
+            .records
+            .get(account)
+            .map_or(0, |a| a.created_at);
+        added > created && at < added.saturating_add(crate::types::ACCOUNT_CHANGE_DELAY_SECS)
     }
 
     /// A passkey's rank, lower being older: when it was added, then its place among the

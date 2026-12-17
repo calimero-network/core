@@ -295,6 +295,64 @@ fn a_newer_passkey_neither_cancels_nor_bypasses_the_wait() {
     );
 }
 
+/// A passkey is new by when it was added, not by its place in the list: with every passkey
+/// before a thief's gone, the thief's is still new inside the wait.
+#[test]
+fn a_passkey_stays_new_when_every_older_one_is_gone() {
+    let (mut m, mut alice, _bob, _carol) = waiting_cluster();
+    let (_thief, thief) = add_device(&mut m, &mut alice, SETTLED);
+    let creation = alice.credential_id();
+    m.state
+        .accounts
+        .records
+        .get_mut("alice")
+        .unwrap()
+        .passkeys
+        .retain(|c| c.id != creation);
+    assert!(m.state.newly_added("alice", &thief, SETTLED + 1));
+    assert!(!m
+        .state
+        .newly_added("alice", &thief, SETTLED + ACCOUNT_CHANGE_DELAY_SECS));
+}
+
+/// The passkey an account is created with was never added to it: it stamps the account's own
+/// creation time, so it is never new, and one added after is.
+#[test]
+fn the_passkey_an_account_is_created_with_is_never_new() {
+    let (mut m, _alice, _bob, _carol) = waiting_cluster();
+    let mut dave = Soft::new("localhost", "http://localhost:3000");
+    let challenge = calimero_identity::random::<32>();
+    let rp = calimero_identity::RelyingParty {
+        id: "localhost".into(),
+        origins: vec!["http://localhost:3000".into()],
+        require_uv: false,
+    };
+    let cred = calimero_identity::verify_registration(&rp, &challenge, &dave.register(&challenge))
+        .unwrap();
+    let first = cred.id.clone();
+    let account: crate::types::Account = serde_json::from_value(json!({
+        "accountId": "dave", "name": "dave", "createdAt": T0, "passkeys": [cred],
+    }))
+    .unwrap();
+    let args = crate::system::account_args(&account, None);
+    let _ok = m
+        .run(SystemCmd::CreateAccount {
+            at: T0 + 7,
+            consent: consent(&mut dave, "account:dave", "__create_account", &args),
+            account,
+            invite: None,
+            refresh: None,
+        })
+        .unwrap();
+    let times = &m.state.accounts.records.get("dave").unwrap().passkey_times;
+    assert_eq!(
+        times[&first].added_at,
+        Some(T0),
+        "stamped with the creation time"
+    );
+    assert!(!m.state.newly_added("dave", &first, T0 + 8));
+}
+
 /// Replacing the code waits a day, the old code working until the finish; another passkey
 /// cancels it. Removing the code waits the same way; the first code does not wait.
 #[test]
