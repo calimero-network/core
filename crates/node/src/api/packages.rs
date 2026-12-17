@@ -315,13 +315,25 @@ async fn package_get(
     let account = principal.account()?;
     let frontend = principal.bound_app() == Some(package.as_str());
     node.sys_fresh_from(principal.sys_index).await;
+    package_page(&node, &package, &account, frontend, after.as_deref(), limit)
+}
+
+/// One page of `package`'s releases `who` may see, `404` when none.
+fn package_page(
+    node: &Node,
+    package: &str,
+    who: &str,
+    frontend: bool,
+    after: Option<&str>,
+    limit: usize,
+) -> ApiResult<Json<PackageVersions>> {
     node.sys(|s| {
         package_versions(
             s,
-            s.package_used(&package, &account, frontend)?,
-            &account,
+            s.package_used(package, who, frontend)?,
+            who,
             frontend,
-            after.as_deref(),
+            after,
             limit,
         )
     })
@@ -595,19 +607,14 @@ async fn ops_package_get(
     let (limit, after) = (q.limit()?, q.after()?);
     operator(&node, &headers)?;
     node.sys_fresh().await;
-    let who = crate::system::OPERATOR;
-    node.sys(|s| {
-        package_versions(
-            s,
-            s.package_used(&package, who, false)?,
-            who,
-            false,
-            after.as_deref(),
-            limit,
-        )
-    })
-    .map(Json)
-    .ok_or_else(|| ApiError::not_found("no such package"))
+    package_page(
+        &node,
+        &package,
+        crate::system::OPERATOR,
+        false,
+        after.as_deref(),
+        limit,
+    )
 }
 
 /// The operator uninstalls a package it installed.
