@@ -6,9 +6,9 @@ import json
 import time
 
 from rv2 import items
-from upgrade_deep import (DeepCase, anyone, check, decisions, eq, fixture, install, kv_wasm, people, person,
+from upgrade_deep import (DeepCase, anyone, check, decisions, eq, fixture, install, kv_wasm, ops, people, person,
                           refused, same_decisions)
-from upgrade_deep import not_covered
+from upgrade_deep import not_covered, until
 from upgrade_path import case
 
 
@@ -195,8 +195,55 @@ class RecoveryCode(DeepCase):
                 check(begun.get("challengeId"), f"recovery/begin on node {n}: {begun}")
 
     def exercise(self, w, s):
-        person(w, "rita").raw("delete", "auth/recovery")
-        s["removed"] = True
+        gone = person(w, "rita").raw("delete", "auth/recovery")
+        # From cluster version 1.0.2 a removal waits a day (`pending`): the code works until then.
+        s["removed"] = not (isinstance(gone, dict) and gone.get("pending"))
+        self.check(w, s)
+
+
+def _version(v):
+    return tuple(int(x) for x in v.split("-")[0].split("."))
+
+
+@case
+class ChangesThatWait(DeepCase):
+    name = "account-changes-that-wait"
+    since = "1.0.2"
+    area = "Accounts"
+    seeds = ("once the cluster version 1.0.2 is logged: a passkey added and used to remove the account's first "
+             "one, and the recovery code replaced, both waiting their day")
+    verifies = ("`/auth/me` lists both changes under way and keeps both passkeys and the old code; "
+                "`/auth/alerts` lists each change; on the new release the first passkey cancels the code change, "
+                "which leaves the removal alone")
+
+    def populate(self, w):
+        until("the cluster version that brings the waits is logged",
+              lambda: check(_version(ops(w, "GET", "ops/placement")["clusterVersion"] or "0.0.0") >= (1, 0, 2),
+                            "cluster version below 1.0.2"), timeout=120)
+        wes = person(w, "wes")
+        first = wes.get("auth/me")["passkeys"][0]["id"]
+        laptop = wes.home / "waits-laptop.json"
+        wes.cli("account", "device", "add", "--dev-passkey", str(laptop), "--approve-with", str(wes.passkey))
+        wes.cli("account", "device", "revoke", first, "--dev-passkey", str(laptop))
+        wes.raw("post", "auth/recovery", {})
+        replaced = wes.raw("post", "auth/recovery", {})
+        check(replaced.get("pending"), f"the second code waits: {replaced}")
+        return {"first": first, "kinds": ["removePasskey", "replaceRecoveryCode"]}
+
+    def check(self, w, s):
+        wes = person(w, "wes")
+        me = wes.get("auth/me")
+        eq(sorted(c["kind"] for c in me.get("pendingChanges", [])), sorted(s["kinds"]), "the changes under way")
+        check(any(p["id"] == s["first"] for p in me["passkeys"]), "the first passkey stays until the removal finishes")
+        eq(me["recoveryCode"], True, "recoveryCode")
+        kinds = {a["kind"] for a in items(wes.get("auth/alerts"), "alerts")}
+        check({"passkeyAdded", "passkeyRemovalPending", "recoveryCodeSet", "recoveryCodeChangePending"} <= kinds,
+              f"alerts: {kinds}")
+
+    def exercise(self, w, s):
+        wes = person(w, "wes")
+        wes.raw("post", "auth/changes/cancel", {"change": {"kind": "recoveryCode"}})
+        s["kinds"] = ["removePasskey"]
         self.check(w, s)
 
 

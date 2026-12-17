@@ -6,11 +6,11 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
-T = TypeVar("T", bound="PasskeyRemoveResponse200")
+T = TypeVar("T", bound="ChangeFinishResponse200")
 
 
 @_attrs_define
-class PasskeyRemoveResponse200:
+class ChangeFinishResponse200:
     """ """
 
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
@@ -25,10 +25,10 @@ class PasskeyRemoveResponse200:
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
         d = dict(src_dict)
-        passkey_remove_response_200 = cls()
+        change_finish_response_200 = cls()
 
-        passkey_remove_response_200.additional_properties = d
-        return passkey_remove_response_200
+        change_finish_response_200.additional_properties = d
+        return change_finish_response_200
 
     @property
     def additional_keys(self) -> list[str]:

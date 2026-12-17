@@ -708,7 +708,7 @@ a key on each. To get the account itself back, see
 
 | Step | Route | Who | Proof logged | Effect where it applies |
 | --- | --- | --- | --- | --- |
-| Set or rotate | `POST /orgs/{org}/recovery { publicKey }` (`null` removes; `412` first) | The owner | Passkey consent over `org:<org> / __set_recovery_key / { publicKey }` | `SetRecoveryKey`: replaces the key and cancels a pending recovery |
+| Set or rotate | `POST /orgs/{org}/recovery { publicKey }` (`null` removes; `412` first) | The owner | Passkey consent over `org:<org> / __set_recovery_key / { publicKey }` | `SetRecoveryKey`: replaces the key and cancels a pending recovery; from cluster version 1.0.2 a key the organization holds is replaced or removed only 72 hours later (`rotation`), when the owner finishes it (`POST /orgs/{org}/recovery/rotation/finish`; `.../rotation/cancel` stops it), so a recovery started before then finishes first ([Changes that wait](/protocol/identities/#changes-that-wait)) |
 | Set at creation | `POST /orgs { name, recoveryKey }` | The creator | The session, as for any new organization | The new organization holds the key |
 | Start | `POST /orgs/{org}/recovery/start { nonce, signature }` | Any signed-in account (the new one) | The seed's signature over `recovery_message(org, account, nonce)` | `StartRecovery`: `pending = { account, startedAt, readyAt = startedAt + 72 h }` |
 | Cancel | `POST /orgs/{org}/recovery/cancel` (`412` first) | The owner | Passkey consent over `__cancel_recovery / { account }` | `CancelRecovery`: nothing pending |

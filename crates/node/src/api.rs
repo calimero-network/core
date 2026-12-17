@@ -177,7 +177,10 @@ use {
         TeamUpdateBody,
     },
     packages::{AccountInstallBody, InstallBody, PublisherBody, UploadQuery},
-    recovery::{RecoveryBegin, RecoveryFinish, RecoveryKeyBody, RecoveryStart, RecoveryStartBody},
+    recovery::{
+        ChangeBody, ChangeFinishBody, RecoveryBegin, RecoveryFinish, RecoveryKeyBody,
+        RecoveryStart, RecoveryStartBody,
+    },
     sign_up::{OpsSignUpInviteBody, SignUpBody, SignUpInviteBody},
     update_policies::{UpgradeApprovalBody, UpgradePolicyBody},
     upgrades::{OpsUpgradeBody, OrgUpgradeBody, PublisherUpgradeBody},

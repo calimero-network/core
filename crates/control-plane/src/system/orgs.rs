@@ -1204,6 +1204,16 @@ pub fn tenant_marks_lag(org: &str, tenant: &SystemState, root: &SystemState) -> 
     })
 }
 
+/// Whether `tenant` would judge `cmd` by an apply rule ([`SystemCmd::tenant_rules`]) that
+/// root's cluster version brings and the tenant's own copy does not yet: a command its node
+/// must not let through until the tenant took root's version ([`tenant_marks_lag`]).
+#[must_use]
+pub fn tenant_misjudges(cmd: &SystemCmd, tenant: &SystemState, root: &SystemState) -> bool {
+    cmd.tenant_rules()
+        .iter()
+        .any(|rule| root.cluster_brings(*rule) && !tenant.cluster_brings(*rule))
+}
+
 pub(super) fn bind_tenant_group(state: &mut SystemState, org_id: &str) {
     use crate::system::shard;
     let gid = state.next_tenant_group.max(shard::TENANT_GROUP_BASE);

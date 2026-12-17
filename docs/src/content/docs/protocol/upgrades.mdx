@@ -865,6 +865,10 @@ the cluster's system log; the other nodes go on.
 | `lineageMove` | an `UpgradeApp` or `ApproveUpgrade` whose class says `movesLineage` | 1.0.2 |
 | `pageKeyRetention` | a call entry marked `pageKey` keeps a `page:` idempotency key as long as the key it wraps (an apply rule on the mark; nothing refused) | 1.0.1 |
 | `declaredXcalls` | a release's record keeps the methods it calls as the person (`uses.<ref>.methods`), and an outbox row records whether its sender's release lists its method (`declared`); the node refuses a listed method the person has not granted only once it is active, and below it the call runs as the app | 1.0.2 |
+| `changeWaits` | removing a passkey and replacing or removing the recovery code wait 24 hours, rotating or removing an organization's recovery key 72 hours (`CancelAccountChange`, `FinishAccountChange`, `CancelRecoveryKeyChange`, `FinishRecoveryKeyChange`; below it those are refused and the changes apply at once) | 1.0.2 |
+| `passkeyRank` | a passkey added within 24 hours cancels no change and no recovery, and only an older passkey removes a newly added one at once (an apply rule) | 1.0.2 |
+| `recoveryBeatsNewerCancel` | a passkey added after an account recovery started does not cancel it (an apply rule) | 1.0.2 |
+| `securityAlerts` | each account keeps a feed of changes to its security, `GET /auth/alerts` (an apply rule) | 1.0.2 |
 | `deploymentQuotaPayer` | the file, run and fuel quotas of a deployment's instances count against the deployment's owner, not the customer's organization, as one pool per developer, each customer capped at its own limit inside it; the entry that logs 1.0.2 sets each developer's limits to the sum of its customers' (an apply rule; nothing refused) | 1.0.2 |
 
 Until every registered node runs a release that brings `callEgressRows`, calls that open a file for a

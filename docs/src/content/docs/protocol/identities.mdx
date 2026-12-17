@@ -53,7 +53,7 @@ party id.
 | Sign in | `/auth/passkey/login/{begin,finish}` | A session for the passkey's account |
 | Add a device | `/auth/passkeys/add/{begin,finish}` (signed in; `finish` answers `412` and is approved by a passkey the account already has) | Another passkey on the account |
 | Recover (lost every passkey) | `/auth/recovery/{begin,start}` (signed out; the account's recovery code and a new passkey), then after 72 hours `/auth/recovery/finish` (the new passkey; `/auth/recovery/cancel` with an existing passkey stops it before) | The code spent and the passkey pending; at finish the passkey on the account, every earlier session and API key revoked, and a session ([Account recovery](#account-recovery)) |
-| Label or remove a device | `POST` / `DELETE /auth/passkeys/{cred}` (removal approved with a passkey, `412` first) | A label; or the passkey gone and its sessions revoked (the last passkey cannot be removed) |
+| Label or remove a device | `POST` / `DELETE /auth/passkeys/{cred}` (removal approved with a passkey, `412` first) | A label; or the passkey gone and its sessions revoked (the last passkey cannot be removed); from cluster version 1.0.2 the removal waits 24 hours ([Changes that wait](#changes-that-wait)) |
 
 A ceremony's challenge lives in the memory of the node that issued it, for 5
 minutes; its id names that node. It may finish on any node: that node takes
@@ -486,11 +486,11 @@ that redeems it is logged.
 
 | Step | Route | Who | Proof logged | Effect where it applies |
 | --- | --- | --- | --- | --- |
-| Make a code | `POST /auth/recovery` (`412` first) | The account, on an unbound passkey session | Passkey consent over `account:<a> / __set_recovery / { recoveryKey }` | `SetAccountRecoveryKey`: replaces any code the account had; the answer carries the code, once |
-| Remove it | `DELETE /auth/recovery` (`412` first) | The account | Consent over `account:<a> / __remove_recovery / {}` | `RemoveAccountRecoveryKey` |
+| Make a code | `POST /auth/recovery` (`412` first) | The account, on an unbound passkey session | Passkey consent over `account:<a> / __set_recovery / { recoveryKey }` | `SetAccountRecoveryKey`: replaces any code the account had (from cluster version 1.0.2, 24 hours later: [Changes that wait](#changes-that-wait)); the answer carries the code, once |
+| Remove it | `DELETE /auth/recovery` (`412` first) | The account | Consent over `account:<a> / __remove_recovery / {}` | `RemoveAccountRecoveryKey` (from cluster version 1.0.2, 24 hours later) |
 | Begin | `POST /auth/recovery/begin { code }` | Anyone, signed out | None (nothing is logged) | A passkey registration challenge for the account the code names |
 | Start | `POST /auth/recovery/start { challengeId, code, registration }` | Anyone, signed out | The code key's signature over `recover_message` | `StartAccountRecovery`: the code is spent; `accountRecoveries[a] = { credential, startedAt, readyAt }`; no passkey is added and no session opens |
-| Cancel | `POST /auth/recovery/cancel` (`412` first) | The account, with a passkey it already has | Consent over `account:<a> / __cancel_recovery / { credentialId }` | `CancelAccountRecovery`: the pending recovery goes; the code stays spent |
+| Cancel | `POST /auth/recovery/cancel` (`412` first) | The account, with a passkey it already has (from cluster version 1.0.2, one added before the recovery started and more than 24 hours ago: [Older passkeys outrank newer ones](#older-passkeys-outrank-newer-ones)) | Consent over `account:<a> / __cancel_recovery / { credentialId }` | `CancelAccountRecovery`: the pending recovery goes; the code stays spent |
 | Finish | `POST /auth/recovery/finish { accountId? }` (`412` first) | The new passkey, signed out, at or after `readyAt` | The new passkey's sign-in assertion over `session / __sign_in / sign_in_args(refresh)` | `FinishAccountRecovery`: the passkey is added; every session, refresh token and API key of the account is revoked; the new session's refresh token is recorded |
 
 `recover_message` is
@@ -557,6 +557,84 @@ itself once signed in (`DELETE /auth/apikeys/{key}`).
 | Someone who stole the code | Yes, unless the account acts within 72 hours | Every signed-in device sees `recoveryPending`; any passkey cancels |
 | The person, every passkey lost | Yes | Begin and start with the code and a new passkey, wait 72 hours, finish |
 | The person, code and passkeys lost | No | Nobody can |
+
+## Changes that wait
+
+One stolen passkey opens every app of the account, and every passkey used to
+count the same: a thief could add a passkey, replace the recovery code and
+remove the owner's passkeys within minutes, locking the owner out for good.
+From cluster version 1.0.2 (the `changeWaits` feature), the changes that lock
+someone out are slow and visible, and the ones that cut a thief off stay fast:
+
+| Change | Wait | Constant |
+| --- | --- | --- |
+| Remove a passkey (`DELETE /auth/passkeys/{cred}`) | 24 hours | `ACCOUNT_CHANGE_DELAY_SECS` |
+| Replace or remove the recovery code (`POST`, `DELETE /auth/recovery`) | 24 hours | `ACCOUNT_CHANGE_DELAY_SECS` |
+| Rotate or remove an organization's recovery key (`POST /orgs/{org}/recovery`) | 72 hours | `RECOVERY_KEY_CHANGE_DELAY_SECS`, equal to `RECOVERY_DELAY_SECS` |
+| Sign a device out (`DELETE /auth/sessions/{session}`, `/auth/logout-all`), revoke an API key, add a passkey, set a first code or key | none | |
+
+A change that waits is recorded under way (`Accounts::changes`, an
+organization's `recovery.rotation`) with the passkey (or owner) that started
+it, its `startedAt` and its `readyAt`; nothing of it applies before then: the
+passkey still signs in, the old code still starts a recovery, the old key
+still starts an organization's recovery. `/auth/me` shows the account's
+changes under way (`pendingChanges`, left out when none) to every signed-in device, as it shows
+`recoveryPending`; an organization's record shows its `rotation`. One change
+per passkey and one per code (or key) at a time: another is `409
+CHANGE_PENDING`, and removals under way never leave the account without a
+passkey.
+
+Once `readyAt` passed, any signed-in session of the account finishes it
+(`POST /auth/changes/finish { change }`, the owner's for a key:
+`POST /orgs/{org}/recovery/rotation/finish`), with no passkey: one approved it
+when it started. Before then it is `409 CHANGE_NOT_READY` with
+`details.readyAt`. Until it finishes, another passkey of the account cancels it
+(`POST /auth/changes/cancel { change }`, `account:<a> / __cancel_change /
+{ change }`); the passkey a removal would take cannot save itself. The owner
+cancels a key change with a passkey (`org:<org> / __cancel_recovery_key_change
+/ {}`). Removing a passkey ends the changes it started; an account recovery's
+finish ends every change under way, and an organization recovery's finish ends
+the previous owner's key change. A key change finishes after a recovery started
+before it, so rotating the key no longer cancels a recovery at once.
+
+Each rule is judged at the time the entry carries (the clock of the node that
+took the request, replicated with the command), as `RECOVERY_DELAY_SECS` is,
+never at apply. Below version 1.0.2 every change applies at once, as before.
+
+### Older passkeys outrank newer ones
+
+A passkey's rank is when it was added (`PasskeyTimes::added_at`; one added
+before the node kept the time ranks oldest; two added in one second rank in
+the order they were added). A passkey is newly added for
+`ACCOUNT_CHANGE_DELAY_SECS` after that, unless it is the account's first
+passkey, which no one added to it. From cluster version 1.0.2
+(`passkeyRank`, `recoveryBeatsNewerCancel`):
+
+- A newly added passkey removes an older one, replaces the code and cancels a
+  recovery only with the wait: its removals wait, and its cancels are `403
+  PASSKEY_TOO_NEW`.
+- A passkey added after a change or a recovery started does not cancel it,
+  however old it is by then (`403 PASSKEY_TOO_NEW`): a recovery beats a newer
+  cancel.
+- An older passkey removes a newly added one at once, so the owner cuts off a
+  passkey a thief just added without waiting.
+
+An organization's tenant group does not hold its owner's passkey times, so a
+key change is cancelled by any passkey of the owner.
+
+## Security alerts
+
+From cluster version 1.0.2 (`securityAlerts`), each account keeps a feed of
+changes to its security (`Accounts::alerts`, the last `ALERTS_KEPT`, 100),
+written where the entries apply with the time each carries and the passkey that
+approved it: `passkeyAdded`, `passkeyRemovalPending`, `passkeyRemovalCancelled`,
+`passkeyRemoved`, `recoveryCodeSet`, `recoveryCodeChangePending`,
+`recoveryCodeChangeCancelled`, `recoveryCodeReplaced`, `recoveryCodeRemoved`,
+`apiKeyCreated`, `recoveryStarted`, `recoveryCancelled` and `recoveryFinished`.
+`GET /auth/alerts` lists them, newest first, to every passkey session of the
+account, a package-bound one included, so any device the person is signed in on
+can show a change it did not make. Accounts have no contact address, so no
+alert is emailed; a client shows them.
 
 ## Backup keys
 
@@ -630,6 +708,14 @@ Code: `system/recovery.rs`, `api/recovery.rs`; the same `RECOVERY_DELAY_SECS` as
 - `FinishAccountRecovery` (`Pending::RecoverFinish`) is verified at apply under the pending credential, then calls `SystemState::revoke_account_sessions`.
   With `revoke_api_keys` (which the API sets) it also revokes the account's API keys; an entry without the flag replays keeping them.
   The new session is an `api::NewSession`, as `CreateRefresh`; `409 RECOVERY_NOT_READY` before `readyAt` on `app_clock`.
+
+### Changes that wait and alerts
+
+Code: `system/accounts.rs` (`remove_passkey`, `cancel_account_change`, `finish_account_change`), `system/recovery.rs` (code and key changes), `api/recovery.rs` (`/auth/changes/*`, `/orgs/{org}/recovery/rotation/*`), `api/auth.rs` (`alert_list`).
+
+- `Accounts::changes` (`types::PendingChanges`) and `OrgRecovery::rotation` (`types::PendingKeyChange`) hold the changes under way; both are left out when empty, so earlier state reads and writes as it did.
+- The approving passkey is the credential of the consent `authorize` verified (`accounts::approving_passkey`); the times are the entries' `now` or `at`, taken from `recovery_now` as a recovery's are.
+- `SystemState::newly_added` and `passkey_added_at` judge the rank; `record_alert` writes `Accounts::alerts` only where `securityAlerts` is active.
 
 ### Members' security
 

@@ -67,8 +67,8 @@ pub use deployments::{
     MAX_SECRET_USE_NOTES,
 };
 pub use fleet::{Fleet, PriceTable};
-pub use orgs::tenant_marks_lag;
 pub use orgs::Orgs;
+pub use orgs::{tenant_marks_lag, tenant_misjudges};
 pub use orgs::{
     InviteRedeemed, OrgCreated, OrgDeleted, OrgRenamed, OrgSettingsSet, TeamCreated, TeamDeleted,
 };
@@ -6364,6 +6364,7 @@ impl SystemCmd {
             Self::StartAccountRecovery { .. } => Area::Recovery,
             Self::CancelAccountRecovery { .. } => Area::Recovery,
             Self::FinishAccountRecovery { .. } => Area::Recovery,
+            Self::CancelAccountChange { .. } | Self::FinishAccountChange { .. } => Area::Accounts,
             Self::SetBackupKey { .. } => Area::Recovery,
             Self::ImportHolder { .. } => Area::Recovery,
             Self::CreateRefresh { .. } => Area::Sessions,
@@ -6449,6 +6450,9 @@ impl SystemCmd {
             Self::StartRecovery { .. } => Area::Recovery,
             Self::CancelRecovery { .. } => Area::Recovery,
             Self::FinishRecovery { .. } => Area::Recovery,
+            Self::CancelRecoveryKeyChange { .. } | Self::FinishRecoveryKeyChange { .. } => {
+                Area::Recovery
+            }
         }
     }
 
@@ -6492,6 +6496,8 @@ impl SystemCmd {
                 | Self::StartRecovery { .. }
                 | Self::CancelRecovery { .. }
                 | Self::FinishRecovery { .. }
+                | Self::CancelRecoveryKeyChange { .. }
+                | Self::FinishRecoveryKeyChange { .. }
         )
     }
 
@@ -6589,7 +6595,9 @@ impl SystemCmd {
             | Self::SetRecoveryKey { org, .. }
             | Self::StartRecovery { org, .. }
             | Self::CancelRecovery { org, .. }
-            | Self::FinishRecovery { org, .. } => Scope::Org(org.clone()),
+            | Self::FinishRecovery { org, .. }
+            | Self::CancelRecoveryKeyChange { org, .. }
+            | Self::FinishRecoveryKeyChange { org, .. } => Scope::Org(org.clone()),
             // Seeded into the organization's own tenant group.
             Self::SeedTenant { org, .. } => Scope::Org(org.org_id.clone()),
             Self::RestoreTenant { org, .. } => Scope::Org(org.clone()),
@@ -7506,6 +7514,11 @@ pub enum SystemCmd {
         /// The account's passkey consent over `{ recoveryKey }`
         /// (`account:<a> / __set_recovery`).
         consent: Value,
+        /// When it was asked (Unix seconds): where `ChangeWaits` is active, a
+        /// replacement waits from here. Outside what the passkey signs; an older
+        /// release ignores it, and 0 (an earlier release's entry) is unknown.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        at: u64,
     },
     /// Remove the account's recovery code.
     RemoveAccountRecoveryKey {
@@ -7513,6 +7526,9 @@ pub enum SystemCmd {
         /// The account's passkey consent (`account:<a> / __remove_recovery
         /// {}`).
         consent: Value,
+        /// When it was asked, as `SetAccountRecoveryKey`'s.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        at: u64,
     },
     /// Start recovering an account that lost its passkeys: spend the code
     /// `recovery_key` stands for and log `credential` as the passkey it may
@@ -7534,6 +7550,30 @@ pub enum SystemCmd {
         account: AccountId,
         credential_id: String,
         consent: Value,
+        /// When it was asked (Unix seconds): the time `PasskeyRank` judges the
+        /// cancelling passkey's age at. Outside what the passkey signs; an older
+        /// release ignores it, and 0 (an earlier release's entry) is unknown.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        at: u64,
+    },
+    /// Cancel `account`'s change under way (`ChangeWaits`): a passkey the account holds,
+    /// other than one the change removes, with its consent (`account:<a> / __cancel_change
+    /// / { change }`), judged at `at` by the passkeys' rank
+    /// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
+    CancelAccountChange {
+        account: AccountId,
+        change: crate::types::AccountChange,
+        consent: Value,
+        at: u64,
+    },
+    /// Finish `account`'s change under way once it is ready, judged at `at`: the passkey
+    /// goes with every session it opened, or the code is replaced or removed. No passkey:
+    /// one approved it when it started. The node writes it for a signed-in session of the
+    /// account.
+    FinishAccountChange {
+        account: AccountId,
+        change: crate::types::AccountChange,
+        at: u64,
     },
     /// Finish a recovery once its delay passed, judged at `at`: add the
     /// passkey the start logged, end every session the account had, revoke
@@ -8829,6 +8869,22 @@ pub enum SystemCmd {
         actor: AccountId,
         consent: Value,
     },
+    /// Cancel the rotation or removal of `org`'s recovery key under way (`ChangeWaits`):
+    /// the owner's, with their passkey consent (`org:<org> / __cancel_recovery_key_change /
+    /// {}`).
+    CancelRecoveryKeyChange {
+        org: OrgId,
+        actor: AccountId,
+        consent: Value,
+    },
+    /// Finish the rotation or removal of `org`'s recovery key once it is ready, judged at
+    /// `at`: the owner's, from a signed-in session. Like a rotation that does not wait, it
+    /// ends a recovery under way with the old key.
+    FinishRecoveryKeyChange {
+        org: OrgId,
+        actor: AccountId,
+        at: u64,
+    },
 }
 
 /// The longest passkey label or alias, in characters.
@@ -9294,6 +9350,26 @@ pub const RESTORE_BUNDLE_GONE: &str =
 /// A refusal: no recovery under way for that account.
 pub const NO_RECOVERY_PENDING: &str =
     "no recovery of this organization is under way for that account";
+/// A refusal: a change of that kind is under way already
+/// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
+pub const CHANGE_PENDING: Rejection = Rejection::new(
+    RejectionKind::ChangePending,
+    "a change of this kind is under way: cancel it or wait for it to finish",
+);
+/// A refusal: the change's wait has not passed.
+pub const CHANGE_NOT_READY: Rejection = Rejection::new(
+    RejectionKind::ChangeNotReady,
+    "the change may finish only once its wait has passed",
+);
+/// A refusal: no such change is under way.
+pub const NO_CHANGE_PENDING: Rejection =
+    Rejection::new(RejectionKind::NotFound, "no such change is under way");
+/// A refusal: the passkey is newer than what it would cancel
+/// ([Older passkeys outrank newer ones](https://calimero-network.github.io/core/protocol/identities/#older-passkeys-outrank-newer-ones)).
+pub const PASSKEY_TOO_NEW: Rejection = Rejection::new(
+    RejectionKind::PasskeyTooNew,
+    "a passkey added recently, or after this started, cannot cancel it: use an older passkey",
+);
 /// A refusal: the recovery's delay has not passed.
 pub const RECOVERY_NOT_READY: Rejection = Rejection::new(
     RejectionKind::RecoveryNotReady,
@@ -9311,6 +9387,7 @@ fn recovery_key_of(public_key: String, at: u64) -> Result<crate::types::OrgRecov
         public_key,
         set_at: at,
         pending: None,
+        rotation: None,
     })
 }
 

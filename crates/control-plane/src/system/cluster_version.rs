@@ -70,6 +70,24 @@ pub enum Feature {
     /// A deployment's instances count against its owner's per-payer quotas, each customer capped
     /// at its own limit inside the pool, seeded at the crossing with the sum (`quota_payer`). An apply rule.
     DeploymentQuotaPayer,
+    /// Removing a passkey and replacing or removing the recovery code wait
+    /// [`crate::types::ACCOUNT_CHANGE_DELAY_SECS`], and rotating or removing an organization's
+    /// recovery key [`crate::types::RECOVERY_KEY_CHANGE_DELAY_SECS`], each cancellable until it
+    /// finishes (`CancelAccountChange`, `FinishAccountChange`, `CancelRecoveryKeyChange`,
+    /// `FinishRecoveryKeyChange`); an older node applies them at once
+    /// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
+    ChangeWaits,
+    /// A passkey added within [`crate::types::ACCOUNT_CHANGE_DELAY_SECS`] cancels no change
+    /// and no recovery, and only an older passkey removes a newly added one at once. An apply
+    /// rule ([Older passkeys outrank newer ones](https://calimero-network.github.io/core/protocol/identities/#older-passkeys-outrank-newer-ones)).
+    PasskeyRank,
+    /// A passkey added after an account recovery started does not cancel it. An apply rule
+    /// ([Older passkeys outrank newer ones](https://calimero-network.github.io/core/protocol/identities/#older-passkeys-outrank-newer-ones)).
+    RecoveryBeatsNewerCancel,
+    /// Each account keeps a feed of changes to its security (`Accounts::alerts`), written at
+    /// apply; an older node keeps none. An apply rule
+    /// ([Security alerts](https://calimero-network.github.io/core/protocol/identities/#security-alerts)).
+    SecurityAlerts,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -88,6 +106,10 @@ pub const FEATURES: &[Feature] = &[
     Feature::LineageMove,
     Feature::DeclaredXcalls,
     Feature::DeploymentQuotaPayer,
+    Feature::ChangeWaits,
+    Feature::PasskeyRank,
+    Feature::RecoveryBeatsNewerCancel,
+    Feature::SecurityAlerts,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -112,6 +134,10 @@ impl Feature {
             Self::LineageMove => "lineageMove",
             Self::DeclaredXcalls => "declaredXcalls",
             Self::DeploymentQuotaPayer => "deploymentQuotaPayer",
+            Self::ChangeWaits => "changeWaits",
+            Self::PasskeyRank => "passkeyRank",
+            Self::RecoveryBeatsNewerCancel => "recoveryBeatsNewerCancel",
+            Self::SecurityAlerts => "securityAlerts",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -133,6 +159,11 @@ impl Feature {
             Self::PackageHandover | Self::LineageMove => "1.0.2",
             Self::DeclaredXcalls => "1.0.2",
             Self::DeploymentQuotaPayer => "1.0.2",
+            // Above 1.0.1, the newest release shipped.
+            Self::ChangeWaits
+            | Self::PasskeyRank
+            | Self::RecoveryBeatsNewerCancel
+            | Self::SecurityAlerts => "1.0.2",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -347,6 +378,19 @@ pub(super) fn apply(
 }
 
 impl SystemCmd {
+    /// The apply rules an organization's tenant group judges this command by, from its own
+    /// copy of the cluster version: a tenant behind root's would apply it by the rules before
+    /// them ([`super::tenant_misjudges`]).
+    #[must_use]
+    pub fn tenant_rules(&self) -> &'static [Feature] {
+        match self {
+            Self::SetRecoveryKey { .. }
+            | Self::CancelRecoveryKeyChange { .. }
+            | Self::FinishRecoveryKeyChange { .. } => &[Feature::ChangeWaits],
+            _ => &[],
+        }
+    }
+
     /// The features this entry uses: none for a shape every 1.0 release
     /// applies alike.
     #[must_use]
@@ -391,6 +435,10 @@ impl SystemCmd {
             {
                 vec![Feature::DeclaredXcalls]
             }
+            Self::CancelAccountChange { .. }
+            | Self::FinishAccountChange { .. }
+            | Self::CancelRecoveryKeyChange { .. }
+            | Self::FinishRecoveryKeyChange { .. } => vec![Feature::ChangeWaits],
             _ => Vec::new(),
         }
     }

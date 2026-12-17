@@ -29,6 +29,7 @@ mod harness;
 
 mod access_gate;
 mod account_proofs;
+mod account_waits;
 mod action_streams;
 mod activity;
 mod app_egress;

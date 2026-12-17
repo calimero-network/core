@@ -16,6 +16,8 @@
     reason = "the arms moved here from `system.rs` read its items"
 )]
 use super::*;
+use crate::system::cluster_version::Feature;
+use crate::types::SecurityEvent;
 
 /// The accounts area's tables. [`SystemState`] holds them flattened (`accounts`), so the
 /// state's rows and its JSON are what they were when these were its own fields: each keeps its
@@ -39,6 +41,23 @@ pub struct Accounts {
     pub credentials: Rows<CredentialRows>,
     /// API key hash -> record
     pub api_keys: TrackedMap<String, ApiKeyRecord>,
+    /// Each account's changes under way: passkey removals and a code change that finish once
+    /// their wait passed (`ChangeWaits`,
+    /// [Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
+    /// Left out when empty, so state from before reads and writes as it did.
+    #[serde(
+        rename = "accountChanges",
+        default,
+        skip_serializing_if = "rows::skip::empty_map"
+    )]
+    pub changes: TrackedMap<AccountId, crate::types::PendingChanges>,
+    /// Each account's security alerts, oldest first, the last [`crate::types::ALERTS_KEPT`]
+    /// (`SecurityAlerts`,
+    /// [Security alerts](https://calimero-network.github.io/core/protocol/identities/#security-alerts)).
+    /// Written at apply from entries that carry their time; left out when empty, as
+    /// `activity`.
+    #[serde(default, skip_serializing_if = "Rows::is_empty")]
+    pub alerts: Rows<AlertRows>,
 }
 
 /// [`Accounts::records`]'s table.
@@ -59,6 +78,15 @@ impl rows::Collection for ActivityRows {
     const NAME: &'static str = "activity";
     type Key = AccountId;
     type Value = VecDeque<crate::types::ActivityEntry>;
+    const FAMILY: Option<shard::Family> = Some(shard::Family::Accounts);
+}
+
+/// [`Accounts::alerts`]'s table.
+pub struct AlertRows;
+impl rows::Collection for AlertRows {
+    const NAME: &'static str = "security_alerts";
+    type Key = AccountId;
+    type Value = VecDeque<crate::types::SecurityAlert>;
     const FAMILY: Option<shard::Family> = Some(shard::Family::Accounts);
 }
 
@@ -87,8 +115,10 @@ impl Accounts {
     /// ([`SystemState::attach`]).
     pub(super) fn attach(&mut self, store: &rows::Store) {
         self.api_keys = TrackedMap::load(store, "api_keys");
+        self.changes = TrackedMap::load(store, "account_changes");
         self.records.attach(store.clone());
         self.activity.attach(store.clone());
+        self.alerts.attach(store.clone());
         self.credentials.attach(store.clone());
     }
 
@@ -96,13 +126,16 @@ impl Accounts {
     /// as they changed.
     pub(super) fn flush(&mut self, store: &mut rows::Store) {
         self.api_keys.flush("api_keys", store);
+        self.changes.flush("account_changes", store);
     }
 
     /// Every row of these tables, into `out` ([`SystemState::to_rows`]).
     pub(super) fn write(&self, out: &mut rows::Store) {
         self.api_keys.write_all("api_keys", out);
+        self.changes.write_all("account_changes", out);
         self.records.copy_rows(out);
         self.activity.copy_rows(out);
+        self.alerts.copy_rows(out);
         self.credentials.copy_rows(out);
     }
 }
@@ -134,7 +167,7 @@ const TOO_MANY_PASSKEYS: Rejection = Rejection::new(
     "an account holds at most 10 passkeys",
 );
 /// Removing an account's only passkey.
-const LAST_PASSKEY: Rejection =
+pub(super) const LAST_PASSKEY: Rejection =
     Rejection::new(RejectionKind::Rejected, "cannot remove the last passkey");
 /// A passkey the account does not hold.
 const NO_SUCH_PASSKEY: Rejection = Rejection::new(RejectionKind::Rejected, "no such passkey");
@@ -146,6 +179,12 @@ const NO_SUCH_KEY: Rejection = Rejection::new(RejectionKind::Rejected, "no such 
 const LABEL_TOO_LONG: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "a passkey label is at most 64 characters",
+);
+
+/// Cancelling a passkey's removal with that passkey.
+pub(super) const CANCELS_OWN_REMOVAL: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a passkey cannot cancel its own removal: use another passkey",
 );
 
 /// Most passkeys an account holds.
@@ -184,6 +223,18 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             consent,
             "__remove_passkey",
             &json!({ "credentialId": credential_id }),
+        ),
+        SystemCmd::CancelAccountChange {
+            account,
+            change,
+            consent,
+            ..
+        } => account_consent(
+            proofs,
+            account,
+            consent,
+            "__cancel_change",
+            &json!({ "change": change }),
         ),
         SystemCmd::CreateApiKey {
             hash,
@@ -334,14 +385,25 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             account,
             credential,
             at,
-            ..
-        } => add_passkey(state, account, credential, at),
+            consent,
+        } => add_passkey(state, account, credential, at, &consent),
         SystemCmd::RemovePasskey {
             account,
             credential_id,
             now,
-            ..
-        } => remove_passkey(state, &account, &credential_id, now),
+            consent,
+        } => remove_passkey(state, &account, &credential_id, now, &consent),
+        SystemCmd::CancelAccountChange {
+            account,
+            change,
+            consent,
+            at,
+        } => cancel_account_change(state, &account, &change, &consent, at),
+        SystemCmd::FinishAccountChange {
+            account,
+            change,
+            at,
+        } => finish_account_change(state, &account, &change, at),
         SystemCmd::NoteSignIn { record } => {
             note_sign_in(state, &record);
             Ok(Value::Null)
@@ -351,7 +413,12 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             count,
             ..
         } => set_sign_count(state, &credential_id, count),
-        SystemCmd::CreateApiKey { hash, record, .. } => create_api_key(state, hash, record),
+        SystemCmd::CreateApiKey {
+            hash,
+            record,
+            consent,
+            ..
+        } => create_api_key(state, hash, record, &consent),
         SystemCmd::RevokeApiKey { key_id, actor, .. } => {
             let before = state.accounts.api_keys.len();
             state
@@ -541,6 +608,7 @@ fn add_passkey(
     account: AccountId,
     credential: Credential,
     at: u64,
+    consent: &Value,
 ) -> Result<Value, Rejection> {
     if state.accounts.credentials.contains_key(&credential.id) {
         return Err(CREDENTIAL_REGISTERED);
@@ -562,21 +630,94 @@ fn add_passkey(
             },
         );
     }
+    let added = SecurityEvent::PasskeyAdded {
+        credential_id: credential.id.clone(),
+    };
+    record.passkeys.push(credential.clone());
+    drop(record);
     let _prev = state
         .accounts
         .credentials
-        .insert(credential.id.clone(), account);
-    record.passkeys.push(credential);
+        .insert(credential.id, account.clone());
+    let by = approving_passkey(consent);
+    state.record_alert(&account, at, by, added);
     Ok(Value::Null)
 }
 
-/// Remove a passkey (never the last) with every session it opened: a removed
-/// device keeps no session.
+/// Remove a passkey (never the last) with every session it opened: a removed device keeps no
+/// session. Where `ChangeWaits` is active it waits instead, unless an older passkey removes one
+/// added within the wait (`PasskeyRank`)
+/// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
 fn remove_passkey(
     state: &mut SystemState,
     account: &str,
     credential_id: &str,
     now: u64,
+    consent: &Value,
+) -> Result<Value, Rejection> {
+    let by = approving_passkey(consent);
+    if !state.cluster_brings(Feature::ChangeWaits) {
+        return drop_passkey(state, account, credential_id, now, by);
+    }
+    let approver = by.clone().unwrap_or_default();
+    let at_once = state.cluster_brings(Feature::PasskeyRank)
+        && state.outranks_new(account, &approver, credential_id, now);
+    if at_once {
+        return drop_passkey(state, account, credential_id, now, by);
+    }
+    let pending = state
+        .accounts
+        .changes
+        .get(account)
+        .cloned()
+        .unwrap_or_default();
+    if pending.passkeys.contains_key(credential_id) {
+        return Err(CHANGE_PENDING);
+    }
+    let record = state.accounts.records.get(account).ok_or(UNKNOWN_ACCOUNT)?;
+    if !record
+        .passkeys
+        .iter()
+        .any(|credential| credential.id == credential_id)
+    {
+        return Err(NO_SUCH_PASSKEY);
+    }
+    // The passkeys left once every removal under way finishes: never none.
+    if record.passkeys.len() <= pending.passkeys.len() + 1 {
+        return Err(LAST_PASSKEY);
+    }
+    let change = crate::types::PendingChange {
+        by: approver,
+        started_at: now,
+        ready_at: now.saturating_add(crate::types::ACCOUNT_CHANGE_DELAY_SECS),
+    };
+    let ready_at = change.ready_at;
+    let mut changes = pending;
+    let _prev = changes.passkeys.insert(credential_id.to_owned(), change);
+    let view = changes
+        .views()
+        .into_iter()
+        .find(|v| v.credential_id.as_deref() == Some(credential_id));
+    let _prev = state.accounts.changes.insert(account.to_owned(), changes);
+    state.record_alert(
+        account,
+        now,
+        by,
+        SecurityEvent::PasskeyRemovalPending {
+            credential_id: credential_id.to_owned(),
+            ready_at,
+        },
+    );
+    Ok(json!({ "pending": view }))
+}
+
+/// Take a passkey off the account at once (never the last), with every session it opened.
+fn drop_passkey(
+    state: &mut SystemState,
+    account: &str,
+    credential_id: &str,
+    now: u64,
+    by: Option<String>,
 ) -> Result<Value, Rejection> {
     let mut record = state
         .accounts
@@ -610,7 +751,108 @@ fn remove_passkey(
     for session in sessions {
         state.sessions.revoke(&session, now);
     }
+    // A removal under way for it ends with it, and so does every change it approved.
+    state.forget_change(
+        account,
+        &crate::types::AccountChange::RemovePasskey {
+            credential_id: credential_id.to_owned(),
+        },
+    );
+    state.forget_changes_by(account, credential_id);
+    state.record_alert(
+        account,
+        now,
+        by,
+        SecurityEvent::PasskeyRemoved {
+            credential_id: credential_id.to_owned(),
+        },
+    );
     Ok(Value::Null)
+}
+
+/// Cancel a change under way, with a passkey of the account other than one it removes; where
+/// `PasskeyRank` is active, one added neither within the wait nor after the change started
+/// ([Older passkeys outrank newer ones](https://calimero-network.github.io/core/protocol/identities/#older-passkeys-outrank-newer-ones)).
+fn cancel_account_change(
+    state: &mut SystemState,
+    account: &str,
+    change: &crate::types::AccountChange,
+    consent: &Value,
+    at: u64,
+) -> Result<Value, Rejection> {
+    use crate::types::AccountChange;
+    let by = approving_passkey(consent).unwrap_or_default();
+    let pending = state
+        .accounts
+        .changes
+        .get(account)
+        .cloned()
+        .unwrap_or_default();
+    let started_at = match change {
+        AccountChange::RemovePasskey { credential_id } => {
+            let started = pending
+                .passkeys
+                .get(credential_id)
+                .ok_or(NO_CHANGE_PENDING)?
+                .started_at;
+            if *credential_id == by {
+                return Err(CANCELS_OWN_REMOVAL);
+            }
+            started
+        }
+        AccountChange::RecoveryCode => pending.code.as_ref().ok_or(NO_CHANGE_PENDING)?.started_at,
+    };
+    if state.cluster_brings(Feature::PasskeyRank)
+        && state.too_new_to_cancel(account, &by, started_at, at)
+    {
+        return Err(PASSKEY_TOO_NEW);
+    }
+    state.forget_change(account, change);
+    let event = match change {
+        AccountChange::RemovePasskey { credential_id } => SecurityEvent::PasskeyRemovalCancelled {
+            credential_id: credential_id.clone(),
+        },
+        AccountChange::RecoveryCode => SecurityEvent::RecoveryCodeChangeCancelled,
+    };
+    state.record_alert(account, at, Some(by), event);
+    Ok(Value::Null)
+}
+
+/// Finish a change under way once its wait passed, judged at `at`: the passkey goes, or the
+/// code is replaced or removed.
+fn finish_account_change(
+    state: &mut SystemState,
+    account: &str,
+    change: &crate::types::AccountChange,
+    at: u64,
+) -> Result<Value, Rejection> {
+    use crate::types::AccountChange;
+    let pending = state
+        .accounts
+        .changes
+        .get(account)
+        .cloned()
+        .unwrap_or_default();
+    match change {
+        AccountChange::RemovePasskey { credential_id } => {
+            let ready_at = pending
+                .passkeys
+                .get(credential_id)
+                .ok_or(NO_CHANGE_PENDING)?
+                .ready_at;
+            if at < ready_at {
+                return Err(CHANGE_NOT_READY);
+            }
+            drop_passkey(state, account, credential_id, at, None)
+        }
+        AccountChange::RecoveryCode => {
+            let code = pending.code.ok_or(NO_CHANGE_PENDING)?;
+            if at < code.ready_at {
+                return Err(CHANGE_NOT_READY);
+            }
+            super::recovery::finish_code_change(state, account, code.recovery_key, at)
+        }
+    }
 }
 
 /// Record a passkey's signature counter. Counters only move forward,
@@ -649,13 +891,27 @@ fn create_api_key(
     state: &mut SystemState,
     hash: String,
     record: ApiKeyRecord,
+    consent: &Value,
 ) -> Result<Value, Rejection> {
     state.api_key_room(&record.account)?;
     if let Some(scope) = &record.upgrades {
         state.upgrade_key_fits(&record, scope)?;
     }
     let id = record.key_id.clone();
+    let account = record.account.clone();
     let _prev = state.accounts.api_keys.insert(hash, record);
+    // The time is the consent's: the key's record carries none.
+    let made = serde_json::from_value::<crate::proof::Consent>(consent.clone())
+        .ok()
+        .map(|c| (c.assertion.credential_id, c.at));
+    if let Some((passkey, at)) = made {
+        state.record_alert(
+            &account,
+            at,
+            Some(passkey),
+            SecurityEvent::ApiKeyCreated { key_id: id.clone() },
+        );
+    }
     Ok(json!({ "keyId": id }))
 }
 
@@ -713,7 +969,123 @@ fn set_passkey_label(
     Ok(Value::Null)
 }
 
+/// The passkey whose consent `consent` is: `authorize` verified it against the account's
+/// passkeys before the entry applies. None for an entry with no consent (a test's).
+pub(super) fn approving_passkey(consent: &Value) -> Option<String> {
+    serde_json::from_value::<crate::proof::Consent>(consent.clone())
+        .ok()
+        .map(|c| c.assertion.credential_id)
+}
+
 impl SystemState {
+    /// When `account`'s passkey `credential` was added (Unix seconds); 0 when unknown (one
+    /// added before the node kept the time), which ranks it oldest.
+    #[must_use]
+    pub fn passkey_added_at(&self, account: &str, credential: &str) -> u64 {
+        self.accounts
+            .records
+            .get(account)
+            .and_then(|a| a.passkey_times.get(credential).and_then(|t| t.added_at))
+            .unwrap_or(0)
+    }
+
+    /// Whether `account`'s passkey `credential` was added within
+    /// [`crate::types::ACCOUNT_CHANGE_DELAY_SECS`] before `at`; never the account's first
+    /// passkey, which no one added to it
+    /// ([Older passkeys outrank newer ones](https://calimero-network.github.io/core/protocol/identities/#older-passkeys-outrank-newer-ones)).
+    #[must_use]
+    pub fn newly_added(&self, account: &str, credential: &str, at: u64) -> bool {
+        let added = self.passkey_added_at(account, credential);
+        self.passkey_rank(account, credential)
+            .is_some_and(|(_, index)| index > 0)
+            && added > 0
+            && at < added.saturating_add(crate::types::ACCOUNT_CHANGE_DELAY_SECS)
+    }
+
+    /// A passkey's rank, lower being older: when it was added, then its place among the
+    /// account's passkeys (which keep the order they were added in). `None` for one the
+    /// account does not hold.
+    fn passkey_rank(&self, account: &str, credential: &str) -> Option<(u64, usize)> {
+        let record = self.accounts.records.get(account)?;
+        let index = record.passkeys.iter().position(|c| c.id == credential)?;
+        Some((self.passkey_added_at(account, credential), index))
+    }
+
+    /// Whether `approver` removes `target` at once: `target` was added within the wait, after
+    /// `approver`.
+    fn outranks_new(&self, account: &str, approver: &str, target: &str, at: u64) -> bool {
+        self.newly_added(account, target, at)
+            && match (
+                self.passkey_rank(account, approver),
+                self.passkey_rank(account, target),
+            ) {
+                (Some(a), Some(t)) => a < t,
+                _ => false,
+            }
+    }
+
+    /// Whether passkey `by` is too new to cancel what started at `started_at`, judged at `at`:
+    /// added within the wait, or after it started.
+    fn too_new_to_cancel(&self, account: &str, by: &str, started_at: u64, at: u64) -> bool {
+        self.newly_added(account, by, at) || self.passkey_added_at(account, by) > started_at
+    }
+
+    /// Drop `change` from `account`'s changes under way, and the account's row once none is
+    /// left.
+    pub(super) fn forget_change(&mut self, account: &str, change: &crate::types::AccountChange) {
+        let Some(changes) = self.accounts.changes.get_mut(account) else {
+            return;
+        };
+        match change {
+            crate::types::AccountChange::RemovePasskey { credential_id } => {
+                let _gone = changes.passkeys.remove(credential_id);
+            }
+            crate::types::AccountChange::RecoveryCode => changes.code = None,
+        }
+        if changes.is_empty() {
+            let _gone = self.accounts.changes.remove(account);
+        }
+    }
+
+    /// Drop every change under way for `account` that passkey `by` approved.
+    fn forget_changes_by(&mut self, account: &str, by: &str) {
+        let Some(changes) = self.accounts.changes.get_mut(account) else {
+            return;
+        };
+        changes.passkeys.retain(|_, change| change.by != by);
+        if changes.code.as_ref().is_some_and(|code| code.by == by) {
+            changes.code = None;
+        }
+        if changes.is_empty() {
+            let _gone = self.accounts.changes.remove(account);
+        }
+    }
+
+    /// Records a security alert for `account` at `at`, approved by passkey `by` (none for a
+    /// recovery code's or a finish's), where `SecurityAlerts` is active; none at time 0 (an
+    /// earlier release's entry) or for an account the state does not hold.
+    pub(super) fn record_alert(
+        &mut self,
+        account: &str,
+        at: u64,
+        by: Option<String>,
+        what: SecurityEvent,
+    ) {
+        if !self.cluster_brings(Feature::SecurityAlerts)
+            || !self.accounts.records.contains_key(account)
+        {
+            return;
+        }
+        crate::types::record_alert(
+            &mut self.accounts.alerts.entry(account.to_owned()).or_default(),
+            crate::types::SecurityAlert {
+                at,
+                passkey: by,
+                what,
+            },
+        );
+    }
+
     /// Whether the cluster's sign-up policy lets an account in with `invite`
     /// (none, an organization invite or a cluster sign-up invite), and how.
     /// `open` takes anyone, `invite` an invite of either kind, `closed` a

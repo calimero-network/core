@@ -1654,6 +1654,12 @@ pub struct OrgRecovery {
     /// A recovery under way.
     #[serde(default)]
     pub pending: Option<PendingRecovery>,
+    /// A rotation or removal of this key under way, which finishes
+    /// [`RECOVERY_KEY_CHANGE_DELAY_SECS`] after it started unless the owner cancels it
+    /// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
+    /// Left out when none, so a record from before reads and writes as it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<PendingKeyChange>,
 }
 
 /// A recovery started with the seed, not finished or cancelled yet.
@@ -1709,6 +1715,199 @@ pub struct AccountRecoveryPending {
     pub credential_id: String,
     pub started_at: u64,
     pub ready_at: u64,
+}
+
+/// How long removing a passkey and replacing or removing the recovery code wait before they
+/// may finish (24 hours), and how long a passkey counts as newly added: the account's time to
+/// notice a change it did not make and cancel it
+/// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
+pub const ACCOUNT_CHANGE_DELAY_SECS: u64 = 24 * 60 * 60;
+
+/// How long rotating or removing an organization's recovery key waits before it may finish:
+/// as long as a recovery, so a recovery started before the rotation finishes first
+/// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
+pub const RECOVERY_KEY_CHANGE_DELAY_SECS: u64 = RECOVERY_DELAY_SECS;
+
+/// A change to an account that waits ([`ACCOUNT_CHANGE_DELAY_SECS`]): what a cancel or a
+/// finish names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum AccountChange {
+    /// Removing one passkey.
+    #[serde(rename_all = "camelCase")]
+    RemovePasskey { credential_id: String },
+    /// Replacing or removing the recovery code.
+    RecoveryCode,
+}
+
+/// One change under way: the passkey that approved it, when it started and the earliest time
+/// it may finish (Unix seconds, the times the entries carry).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingChange {
+    /// The credential id of the passkey whose consent started it.
+    pub by: String,
+    pub started_at: u64,
+    pub ready_at: u64,
+}
+
+/// A recovery code change under way: the code's new public key, or none for a removal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingCodeChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_key: Option<String>,
+    pub by: String,
+    pub started_at: u64,
+    pub ready_at: u64,
+}
+
+/// An account's changes under way
+/// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)):
+/// at most one per passkey and one for the code, so at most an account's passkeys plus one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingChanges {
+    /// Passkey removals, by the credential id they remove.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub passkeys: BTreeMap<String, PendingChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<PendingCodeChange>,
+}
+
+impl PendingChanges {
+    /// Whether nothing is under way.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.passkeys.is_empty() && self.code.is_none()
+    }
+
+    /// What `/auth/me` shows: every change under way, never a code's key.
+    #[must_use]
+    pub fn views(&self) -> Vec<PendingChangeView> {
+        let passkeys = self.passkeys.iter().map(|(id, c)| PendingChangeView {
+            kind: "removePasskey".into(),
+            credential_id: Some(id.clone()),
+            by: c.by.clone(),
+            started_at: c.started_at,
+            ready_at: c.ready_at,
+        });
+        let code = self.code.iter().map(|c| PendingChangeView {
+            kind: if c.recovery_key.is_some() {
+                "replaceRecoveryCode"
+            } else {
+                "removeRecoveryCode"
+            }
+            .into(),
+            credential_id: None,
+            by: c.by.clone(),
+            started_at: c.started_at,
+            ready_at: c.ready_at,
+        });
+        passkeys.chain(code).collect()
+    }
+}
+
+/// One change under way as `/auth/me` and the starting route answer it: `kind` is
+/// `removePasskey` (with `credentialId`), `replaceRecoveryCode` or `removeRecoveryCode`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingChangeView {
+    pub kind: String,
+    pub credential_id: Option<String>,
+    pub by: String,
+    pub started_at: u64,
+    pub ready_at: u64,
+}
+
+/// An organization's recovery key change under way: the new key, or none for a removal, the
+/// owner who started it, when, and the earliest time it may finish.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingKeyChange {
+    pub public_key: Option<String>,
+    pub by: AccountId,
+    pub started_at: u64,
+    pub ready_at: u64,
+}
+
+/// How many security alerts (`system::Accounts::alerts`) an account keeps: the oldest goes
+/// first.
+pub const ALERTS_KEPT: usize = 100;
+
+/// A change to an account's security, at `at` (Unix seconds, the time its entry carries)
+/// ([Security alerts](https://calimero-network.github.io/core/protocol/identities/#security-alerts)).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecurityAlert {
+    pub at: u64,
+    /// The credential id of the passkey that approved it; none for what a recovery code or a
+    /// finish after the wait did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passkey: Option<String>,
+    #[serde(flatten)]
+    pub what: SecurityEvent,
+}
+
+/// What a [`SecurityAlert`] records.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SecurityEvent {
+    #[serde(rename_all = "camelCase")]
+    PasskeyAdded {
+        credential_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    PasskeyRemovalPending {
+        credential_id: String,
+        ready_at: u64,
+    },
+    #[serde(rename_all = "camelCase")]
+    PasskeyRemovalCancelled {
+        credential_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    PasskeyRemoved {
+        credential_id: String,
+    },
+    RecoveryCodeSet,
+    #[serde(rename_all = "camelCase")]
+    RecoveryCodeChangePending {
+        ready_at: u64,
+        removal: bool,
+    },
+    RecoveryCodeChangeCancelled,
+    RecoveryCodeReplaced,
+    RecoveryCodeRemoved,
+    #[serde(rename_all = "camelCase")]
+    ApiKeyCreated {
+        key_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    RecoveryStarted {
+        credential_id: String,
+        ready_at: u64,
+    },
+    #[serde(rename_all = "camelCase")]
+    RecoveryCancelled {
+        credential_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    RecoveryFinished {
+        credential_id: String,
+    },
+}
+
+/// Records `alert` in an account's alert `log`, dropping the oldest past [`ALERTS_KEPT`]. An
+/// alert with no time (0) records nothing.
+pub fn record_alert(log: &mut std::collections::VecDeque<SecurityAlert>, alert: SecurityAlert) {
+    if alert.at == 0 {
+        return;
+    }
+    log.push_back(alert);
+    while log.len() > ALERTS_KEPT {
+        let _oldest = log.pop_front();
+    }
 }
 
 /// The most bytes of JSON one metadata value holds (org, member, team, app).
