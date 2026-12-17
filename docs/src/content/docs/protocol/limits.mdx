@@ -205,11 +205,13 @@ So one customer cannot use the whole pool: a customer at its cap is refused `429
 A move of an instance to another organization is judged by that organization's cap.
 The pool is formed from the customers the developer has now: for each quota, the sum of its customer organizations' own limits (an override counted, each organization once however many instances it has), plus the developer's own limit if it keeps apps of its own.
 It is read from the instances the cluster holds and never stored, so a new customer's first instance adds that customer's limits to the pool, and the deletion of a customer's last instance takes them away.
-What the remaining customers hold always fits what is left, since each is capped at its own limit.
 The operator caps a developer's pool with a `POST /ops/quotas` override with `org` naming its payer in that form: a limit the override sets is the pool for that quota, however many customers come or go, and a limit it leaves unset still follows the customers.
 Clearing the override lets the pool follow its customers again.
 A customer's cap is set with an override naming the customer; a customer that is a developer itself is capped at its own limit, not its own pool.
-When the cluster reaches 1.0.2, a developer's override stays as it is and still caps the pool; only a limit it leaves unset starts to follow the customers, and no customer's cap changes.
+When the cluster reaches 1.0.2, a developer's override stays exactly as it was set, and no customer's cap changes.
+An override set before 1.0.2 capped only the developer's own apps.
+From 1.0.2 it caps the developer's whole pool, customers included, while a limit it leaves unset starts to follow the customers.
+If the customers need more, raise the override with `POST /ops/quotas` before or after upgrading.
 A deployment that changes owner moves its instances to its new owner's pool, which then counts their customers.
 Calimero Cloud bills an instance's usage to the same owner, so the quotas follow who is billed.
 The `org` label of the `calimero_app_*` metrics still names the customer organization.

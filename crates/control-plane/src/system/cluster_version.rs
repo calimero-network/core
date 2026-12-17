@@ -932,6 +932,51 @@ mod tests {
         assert_eq!(m.state.fleet.org_quotas.get("dev"), Some(&cap));
     }
 
+    /// An override already below what its customers hold at the crossing stays: nothing is removed,
+    /// new bytes are refused `429 QUOTA_EXCEEDED`, and raising it lets them in.
+    #[test]
+    fn an_override_below_its_customers_usage_refuses_new_bytes_until_raised() {
+        let mut m = developers();
+        instance(&mut m, "i1", "c1", "d");
+        instance(&mut m, "i2", "c2", "d");
+        instance(&mut m, "i3", "c3", "d");
+        for app in ["i1", "i2"] {
+            let _ok = charge(&mut m, app, 100).unwrap();
+        }
+        let set_cap = |m: &mut SystemMachine, bytes| {
+            let quotas = crate::system::OrgQuotas {
+                max_file_bytes: Some(bytes),
+                ..crate::system::OrgQuotas::default()
+            };
+            m.run_authorized(SystemCmd::SetOrgQuotas {
+                payer: "dev".into(),
+                quotas,
+                proof: Value::Null,
+            })
+            .unwrap()
+        };
+        let _ok = set_cap(&mut m, 150);
+        cross(&mut m);
+        assert_eq!(m.state.payer_quotas("dev").2, 150, "the override is kept");
+        assert_eq!(m.state.file_bytes("dev"), 200, "nothing is removed");
+        assert!(m.state.apps.records.contains_key("i1") && m.state.apps.records.contains_key("i2"));
+
+        let refused = m
+            .run_unproven(SystemCmd::ChargeFileBytes {
+                app_id: "i3".into(),
+                delta: 1,
+            })
+            .unwrap_err();
+        let api = crate::system::output(&crate::system::err(&refused))
+            .unwrap_err()
+            .answered();
+        assert_eq!((api.status, api.code), (429, "QUOTA_EXCEEDED".to_owned()));
+
+        let _ok = set_cap(&mut m, 300);
+        let _ok = charge(&mut m, "i3", 1).unwrap();
+        assert_eq!(m.state.file_bytes("dev"), 201);
+    }
+
     /// A customer that is a developer itself is capped at its own limit inside another's pool,
     /// not at its own pool.
     #[test]
