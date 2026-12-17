@@ -238,6 +238,7 @@ async fn a_registered_origin_signs_people_in_to_its_package_only() {
         "package": NOTES,
         "origin": SITE,
         "rp_id": SITE_RP,
+        "registration": "forged",
         "actor": bob.auth().me().await.map(wire).unwrap()["accountId"],
         "at": 1,
         "consent": calimero_node::proof::Consent {
