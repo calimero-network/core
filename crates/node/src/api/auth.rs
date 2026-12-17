@@ -2552,7 +2552,7 @@ mod tests {
     #[test]
     fn activity_pages_hold_when_the_oldest_entries_are_dropped_between_calls() {
         let mut log = std::collections::VecDeque::new();
-        for i in 0..crate::types::ACTIVITY_KEPT {
+        for i in 0..crate::types::ROUTINE_KEPT {
             crate::types::record_activity(&mut log, approval(1000, &format!("s{i:03}")));
         }
         let (first, next) = activity_page(&log, None, 2);
@@ -2561,7 +2561,7 @@ mod tests {
         seen.extend(rest(&log, next));
         let got: std::collections::BTreeSet<_> = seen.iter().cloned().collect();
         assert_eq!(got.len(), seen.len(), "a repeat: {seen:?}");
-        let kept: Vec<String> = (1..crate::types::ACTIVITY_KEPT)
+        let kept: Vec<String> = (1..crate::types::ROUTINE_KEPT)
             .map(|i| format!("s{i:03}"))
             .collect();
         for s in kept {

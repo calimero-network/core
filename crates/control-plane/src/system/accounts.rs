@@ -31,7 +31,7 @@ pub struct Accounts {
     #[serde(rename = "accounts")]
     pub records: Rows<AccountRows>,
     /// What each account's passkeys did, oldest first: each sign-in and each
-    /// change one approved, the last [`crate::types::ACTIVITY_KEPT`]. Shown
+    /// change one approved, the last [`crate::types::SECURITY_KEPT`] security entries and [`crate::types::ROUTINE_KEPT`] others. Shown
     /// to the account holder alone (`GET /auth/activity`). Written at apply
     /// from entries that carry their time; an earlier release's entries carry
     /// none and add nothing. Kept beside the accounts, not in them, so the

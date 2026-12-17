@@ -585,7 +585,7 @@ fn state_from_before_the_waits_reads_and_writes_as_before() {
 fn sign_ins_do_not_push_security_entries_out_of_the_activity() {
     let (mut m, mut alice, _bob, _carol) = waiting_cluster();
     let (_phone, _cred) = add_device(&mut m, &mut alice, T0);
-    for i in 0..crate::types::ACTIVITY_KEPT * 2 {
+    for i in 0..crate::types::ROUTINE_KEPT * 2 {
         m.state.record_activity(
             "alice",
             crate::types::ActivityEntry {
@@ -606,5 +606,73 @@ fn sign_ins_do_not_push_security_entries_out_of_the_activity() {
         .get("alice")
         .unwrap_or_default()
         .len();
-    assert_eq!(len, crate::types::ACTIVITY_KEPT);
+    assert_eq!(len, crate::types::ROUTINE_KEPT + 1);
+}
+
+/// A passkey-added entry at `at`, a security entry.
+fn security_entry(at: u64) -> crate::types::ActivityEntry {
+    crate::types::ActivityEntry {
+        at,
+        passkey: "pk".into(),
+        what: Activity::PasskeyAdded {
+            credential_id: format!("c{at}"),
+        },
+    }
+}
+
+/// A sign-in at `at`, a routine entry.
+fn sign_in_entry(at: u64) -> crate::types::ActivityEntry {
+    crate::types::ActivityEntry {
+        at,
+        passkey: "pk".into(),
+        what: Activity::SignIn {
+            app: Some(format!("app{at}")),
+            origin: None,
+        },
+    }
+}
+
+/// A sign-in recorded into a log full of security entries is kept.
+#[test]
+fn a_sign_in_is_kept_when_the_log_holds_a_full_set_of_security_entries() {
+    let mut log = std::collections::VecDeque::new();
+    for i in 0..crate::types::SECURITY_KEPT as u64 {
+        crate::types::record_activity(&mut log, security_entry(1 + i));
+    }
+    crate::types::record_activity(&mut log, sign_in_entry(1_000));
+    assert!(matches!(log.back().unwrap().what, Activity::SignIn { .. }));
+    assert_eq!(log.len(), crate::types::SECURITY_KEPT + 1);
+}
+
+/// Security entries past their bound drop the oldest, keeping the newest.
+#[test]
+fn security_entries_past_their_bound_drop_the_oldest() {
+    let mut log = std::collections::VecDeque::new();
+    let fed = crate::types::SECURITY_KEPT as u64 + 5;
+    for i in 0..fed {
+        crate::types::record_activity(&mut log, security_entry(1 + i));
+    }
+    let ats: Vec<u64> = log.iter().map(|e| e.at).collect();
+    assert_eq!(ats, (6..=fed).collect::<Vec<_>>());
+}
+
+/// Routine entries past their bound drop the oldest routine one, every security entry stays.
+#[test]
+fn routine_entries_past_their_bound_drop_the_oldest_routine_one() {
+    let mut log = std::collections::VecDeque::new();
+    for i in 0..crate::types::SECURITY_KEPT as u64 {
+        crate::types::record_activity(&mut log, security_entry(1 + i));
+    }
+    let base = 1_000;
+    for i in 0..crate::types::ROUTINE_KEPT as u64 + 1 {
+        crate::types::record_activity(&mut log, sign_in_entry(base + i));
+    }
+    let routine: Vec<u64> = log
+        .iter()
+        .filter(|e| matches!(e.what, Activity::SignIn { .. }))
+        .map(|e| e.at)
+        .collect();
+    assert_eq!(routine.len(), crate::types::ROUTINE_KEPT);
+    assert_eq!(routine[0], base + 1);
+    assert_eq!(log.len() - routine.len(), crate::types::SECURITY_KEPT);
 }

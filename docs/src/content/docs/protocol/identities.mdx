@@ -191,7 +191,7 @@ signed in with (`addedAt`, `lastSignInAt`), and removing a passkey ends that
 device's sessions. `GET /auth/sessions` lists the account's sessions, the
 passkey each was opened with and the package and origin it is bound to, and
 `DELETE /auth/sessions/{session}` ends one ([Sessions](/operate/auth/#sessions)).
-`GET /auth/activity` lists what each passkey did, the last 100 entries: the
+`GET /auth/activity` lists what each passkey did, the last 100 security entries and the last 100 sign-ins and approvals: the
 package and origin each sign-in was bound to, and the method and subject of
 each change it approved ([Activity](/operate/auth/#activity)).
 These are the account holder's alone: the times come from the log entries a
@@ -682,7 +682,7 @@ Code: `api::auth::follow_ups`, `types::KeyFollowUp`.
 
 ### Activity
 
-- `Accounts::activity` (the accounts area's table, `SystemState::accounts`) keeps the last `types::ACTIVITY_KEPT` `ActivityEntry { at, passkey, kind }` per account, beside `accounts` so `account_args` is unchanged.
+- `Accounts::activity` (the accounts area's table, `SystemState::accounts`) keeps the last `types::SECURITY_KEPT` security and `types::ROUTINE_KEPT` other `ActivityEntry { at, passkey, kind }` per account, beside `accounts` so `account_args` is unchanged.
 - `signIn` entries come from a session's opening record through `system::sign_in_of`.
 - `approval` entries come from one hook in `SystemMachine::run`: `system::approval_of` finds the consent `authorize` verified before the command applies.
 - The time is `proof::Consent::at`; a time of 0 records nothing, so a replayed old log adds nothing.

@@ -900,9 +900,10 @@ impl Account {
     }
 }
 
-/// How many activity entries (`system::Accounts::activity`) an account keeps: the oldest goes
-/// first.
-pub const ACTIVITY_KEPT: usize = 100;
+/// How many security entries (`system::Accounts::activity`) an account keeps: the oldest goes first.
+pub const SECURITY_KEPT: usize = 100;
+/// How many sign-ins and approvals an account keeps, apart from the security entries.
+pub const ROUTINE_KEPT: usize = 100;
 
 /// The longest method or subject an [`Activity::Approval`] keeps, in
 /// characters (they are names the node makes: ids and `__` methods).
@@ -955,11 +956,19 @@ pub enum Activity {
     RecoveryStarted { ready_at: u64 },
 }
 
-/// Records `entry` in an account's activity `log`, dropping the oldest past
-/// [`ACTIVITY_KEPT`]: a sign-in or an approval first, so they never push out a change to the
-/// account's security. A sign-in that repeats the newest entry's passkey, app
-/// and origin only moves its time, so signing in again to one app keeps the
-/// rest. An entry with no time (0) records nothing.
+/// Whether `entry` is a sign-in or an approval, not a change to the account's security.
+fn is_routine(entry: &ActivityEntry) -> bool {
+    matches!(
+        entry.what,
+        Activity::SignIn { .. } | Activity::Approval { .. }
+    )
+}
+
+/// Records `entry` in an account's activity `log`, which keeps at most [`SECURITY_KEPT`]
+/// security entries and [`ROUTINE_KEPT`] others: past its bound a kind drops its own oldest, so
+/// sign-ins never push out a change to the account's security nor the reverse. A sign-in that
+/// repeats the newest entry's passkey, app and origin only moves its time, so signing in again
+/// to one app keeps the rest. An entry with no time (0) records nothing.
 pub fn record_activity(log: &mut std::collections::VecDeque<ActivityEntry>, entry: ActivityEntry) {
     if entry.at == 0 {
         return;
@@ -973,14 +982,24 @@ pub fn record_activity(log: &mut std::collections::VecDeque<ActivityEntry>, entr
             return;
         }
     }
-    log.push_back(entry);
-    while log.len() > ACTIVITY_KEPT {
-        let routine = |e: &ActivityEntry| {
-            matches!(e.what, Activity::SignIn { .. } | Activity::Approval { .. })
-        };
-        let oldest = log.iter().position(routine).unwrap_or(0);
-        let _dropped = log.remove(oldest);
+    let routine = is_routine(&entry);
+    let (kept, count) = if routine {
+        (
+            ROUTINE_KEPT,
+            log.iter().filter(|e| is_routine(e)).count() + 1,
+        )
+    } else {
+        (
+            SECURITY_KEPT,
+            log.iter().filter(|e| !is_routine(e)).count() + 1,
+        )
+    };
+    if count > kept {
+        if let Some(oldest) = log.iter().position(|e| is_routine(e) == routine) {
+            let _dropped = log.remove(oldest);
+        }
     }
+    log.push_back(entry);
 }
 
 /// When one passkey was added and last signed in (Unix seconds, as the node
