@@ -12,15 +12,22 @@ let deployment;
 test.beforeAll(() => {
   const developer = newAccount('developer');
   install(developer, { pkg, version: '1.0.0', tag: 'open-app' });
-  deployment = ctl(developer, ['deployment', 'create', 'open-app', '--owner', 'account'], { passkey: true }).id;
-  ctl(developer, ['deployment', 'offer', deployment, 'open-app', '1.0.0', '--package', pkg], { passkey: true });
+  deployment = ctl(developer, ['deployment', 'create', 'open-app', '--owner', 'account'], {
+    passkey: true,
+  }).id;
+  ctl(developer, ['deployment', 'offer', deployment, 'open-app', '1.0.0', '--package', pkg], {
+    passkey: true,
+  });
 });
 
 /** The node's pages under the cluster's rp-id: its `127.0.0.1` URLs, opened on `localhost`. */
 async function onNodeHost(ctx) {
   await ctx.route(/\/\/127\.0\.0\.1:\d+\/(account|consent)\/\d+\./, (route) => {
     if (!route.request().isNavigationRequest()) return route.continue();
-    return route.fulfill({ status: 302, headers: { location: route.request().url().replace('//127.0.0.1:', '//localhost:') } });
+    return route.fulfill({
+      status: 302,
+      headers: { location: route.request().url().replace('//127.0.0.1:', '//localhost:') },
+    });
   });
 }
 
@@ -55,7 +62,13 @@ test('openApp signs a newcomer up on the node page and installs from the deploym
           policy: { allowMock: true },
           holder: Mero.holderFromKeyPair(Mero.generateHolderKeyPair()),
         });
-        window.result = c.openApp({ package: pkg, deployment, mode: 'signUp', name: 'newcomer', display: 'popup' });
+        window.result = c.openApp({
+          package: pkg,
+          deployment,
+          mode: 'signUp',
+          name: 'newcomer',
+          display: 'popup',
+        });
       },
       { port: app.port, pkg, deployment },
     );

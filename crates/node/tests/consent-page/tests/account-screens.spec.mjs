@@ -9,7 +9,7 @@ import { install } from '../support/packages.mjs';
 // change asks the passkey there.
 const pkg = 'com.test.account-screens';
 
-test('the account screens list what is the person\'s and set a recovery code with the passkey', async () => {
+test("the account screens list what is the person's and set a recovery code with the passkey", async () => {
   const owner = newAccount('screens');
   install(owner, { pkg, version: '1.0.0', tag: 'account-screens' });
   const appId = ctl(owner, ['instance', 'create', '--name', 'screens', '--package', pkg]).appId;
