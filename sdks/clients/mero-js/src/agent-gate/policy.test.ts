@@ -65,10 +65,23 @@ describe('an agent quote verifier', () => {
     await expect(verifier(p)(args())).rejects.toThrow('RTMR3');
   });
 
-  it('refuses a TCB status the policy does not allow', async () => {
+  it('refuses a quote whose TCB status the policy does not list', async () => {
+    const outOfDate: DcapVerify = (quote, collateral, nowSecs) => {
+      const report = genuine(quote, collateral, nowSecs);
+      return { ...report, status: 'OutOfDate' };
+    };
+    const strict = agentQuoteVerifier(policy(), { dcapVerify: outOfDate, fetchCollateral: async () => CURRENT, now: () => AT });
+    await expect(strict(args())).rejects.toThrow('TCB status');
+  });
+
+  it('accepts uptodate with or without outofdate, and refuses another status', () => {
     const p = policy();
-    p.allowed_tcb_statuses = sample.status === 'OutOfDate' ? ['UpToDate'] : ['OutOfDate'];
-    await expect(verifier(p)(args())).rejects.toThrow('TCB status');
+    p.allowed_tcb_statuses = ['uptodate', 'outofdate'];
+    expect(() => verifier(p)).not.toThrow();
+    p.allowed_tcb_statuses = ['uptodate', 'outofdate', 'revoked'];
+    expect(() => verifier(p)).toThrow('only ["uptodate"]');
+    p.allowed_tcb_statuses = ['outofdate'];
+    expect(() => verifier(p)).toThrow('only ["uptodate"]');
   });
 
   it('accepts nothing from an empty list, as the gate’s own verifier', () => {
@@ -79,8 +92,8 @@ describe('an agent quote verifier', () => {
 
   it('refuses a status no DCAP verifier reports', () => {
     const p = policy();
-    p.allowed_tcb_statuses = ['Fine'];
-    expect(() => verifier(p)).toThrow('unknown TCB status');
+    p.allowed_tcb_statuses = ['uptodate', 'Fine'];
+    expect(() => verifier(p)).toThrow('only ["uptodate"]');
   });
 });
 

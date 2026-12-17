@@ -3724,10 +3724,6 @@ impl Node {
     /// blocks the ones after it; past [`XCALL_WINDOW_MS`] it is dead-lettered. See
     /// [Retries and dead letters](https://calimero-network.github.io/core/protocol/xcall/#retries-and-dead-letters).
     async fn deliver_xcalls(&self, g: &Group<AppMachine>, source: &str, prepared: &Prepared) {
-        #[cfg(feature = "testing")]
-        if crate::testing::xcalls_paused(&self.config.data_dir) {
-            return;
-        }
         for _ in 0..DELIVER_BATCH {
             let Some(msg) = g.read_local(|m, _| {
                 let h = &m.state.component.head.xcall;
@@ -3735,6 +3731,11 @@ impl Node {
             }) else {
                 return;
             };
+            // Checked after the read: a round begun before a pause delivers nothing queued after it.
+            #[cfg(feature = "testing")]
+            if crate::testing::xcalls_paused(&self.config.data_dir) {
+                return;
+            }
             let key = (source.to_owned(), msg.seq);
             let now = self.clock.now_ms();
             let waiting = self
