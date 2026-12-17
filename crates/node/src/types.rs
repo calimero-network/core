@@ -15,22 +15,6 @@ pub fn now_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// The time an update decision is logged at (an upgrade's `at`, an undo's, the automatic
-/// pass's): [`now_secs`], moved ahead in tests by
-/// `crate::testing::shift_update_clock` so a hold or the undo window can pass
-/// without waiting for it. Every rule judges the logged time, never a node's clock.
-#[must_use]
-pub fn update_now() -> u64 {
-    #[cfg(feature = "testing")]
-    {
-        now_secs().saturating_add(crate::testing::update_clock_shift())
-    }
-    #[cfg(not(feature = "testing"))]
-    {
-        now_secs()
-    }
-}
-
 /// Milliseconds since the epoch.
 #[must_use]
 pub fn now_ms() -> u64 {

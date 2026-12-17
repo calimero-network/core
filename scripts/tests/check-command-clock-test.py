@@ -20,7 +20,8 @@ FLAGGED = [
     ("a shorthand local", "fn f() {\n    let at = now_secs();\n    w(&SystemCmd::OfferDeployment {\n        at,\n    });\n}"),
     ("a renamed local", "fn f() {\n    let t = now_secs();\n    w(&SystemCmd::X {\n        created_at: t,\n    });\n}"),
     ("a local with a type", "fn f() {\n    let now: u64 = now_secs();\n    w(&SystemCmd::X { now });\n}"),
-    ("the update clock", "fn f() { w(&SystemCmd::X { at: update_now() }); }"),
+    ("a removed update clock", "fn f() { w(&SystemCmd::X { at: update_now() }); }"),
+    ("a raw wall read", "fn f() { w(&SystemCmd::X { at: SystemTime::now() }); }"),
 ]
 PASSES = [
     ("the command clock", "fn f() { w(&SystemCmd::PutBundle { at: command_time(&node) }); }"),

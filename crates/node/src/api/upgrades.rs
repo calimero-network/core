@@ -470,7 +470,7 @@ async fn run_upgrade(
     // Judged once, before the migration runs; `UpgradeApp` carries this time
     // so `apply` judges the deadline at the same moment and never refuses
     // the record of an upgrade the app's group already ran.
-    let begun = crate::types::update_now();
+    let begun = super::command_time(node);
     let has_compute = compute_bundle.is_some();
     let class = run_class(node, &app_id, release.as_ref(), who.run.as_deref()).await;
     // Who may, and where to: judged here, for every path (one app, an
