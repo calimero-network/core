@@ -27,12 +27,14 @@ use crate::consent_page::{
 };
 use crate::error::ApiError;
 use crate::node::Node;
+use crate::proof::{
+    admission_message, check_holder_key, verify_admission_signature, HOLDER_PROOF_SKEW_SECS,
+};
+use crate::system::SignUpGate;
 use crate::types::now_secs;
 
 mod manage;
-pub use manage::{
-    ManageGrants, MANAGE_TTL, MAX_LISTED_APPS, MAX_MANAGE_GRANTS, MAX_MANAGE_GRANTS_PER_ACCOUNT,
-};
+pub use manage::ManageGrants;
 
 pub const ACCOUNT_REQUEST_TTL: u64 = 10 * 60; // how long a request waits for its page
 pub const MAX_ACCOUNT_REQUESTS: usize = 1_000; // requests one node holds at once
@@ -354,7 +356,7 @@ pub async fn create(
     {
         return Err(ApiError::bad_request("BAD_REQUEST", "not a package name"));
     }
-    crate::proof::check_holder_key(&body.holder_key)
+    check_holder_key(&body.holder_key)
         .map_err(|why| ApiError::bad_request("BAD_HOLDER_KEY", why))?;
     let seal_key = seal_key(&body.seal_key)?;
     if body
@@ -443,7 +445,10 @@ fn deployment_of(
         .as_ref()
         .is_some_and(|d| d.len() > MAX_DEPLOYMENT_ID_BYTES)
     {
-        return Err(refused());
+        return Err(ApiError::bad_request(
+            "BAD_REQUEST",
+            "deployment id too long",
+        ));
     }
     let hosted = node
         .sys(|s| node.app_origin_site_in(s, &from.origin))
@@ -500,7 +505,7 @@ fn seal_key(raw: &str) -> Result<Vec<u8>, ApiError> {
 
 /// The sign-up gate a request's sign-up goes through first: its deployment's, for a sign-up
 /// through one that names a gate.
-fn gate_of(node: &Node, r: &AccountRequest) -> Option<crate::system::SignUpGate> {
+fn gate_of(node: &Node, r: &AccountRequest) -> Option<SignUpGate> {
     if r.mode != Mode::SignUp {
         return None;
     }
@@ -514,7 +519,7 @@ fn gate_url(
     node: &Node,
     id: &str,
     deployment: &str,
-    gate: &crate::system::SignUpGate,
+    gate: &SignUpGate,
 ) -> Result<String, ApiError> {
     let back = Url::parse(&node.config.public_url)
         .and_then(|base| base.join(&format!("account/{id}")))
@@ -530,7 +535,7 @@ fn gate_url(
 }
 
 /// What the gate sent the person back with: when it lapses, and its signature over
-/// [`crate::proof::admission_message`] for the request.
+/// [`admission_message`] for the request.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AdmissionBody {
@@ -552,7 +557,7 @@ fn admission_required(why: &str, gate: Option<String>) -> ApiError {
 fn check_admission(
     deployment: &str,
     id: &str,
-    gate: &crate::system::SignUpGate,
+    gate: &SignUpGate,
     a: &AdmissionBody,
     now: u64,
 ) -> Result<(), ApiError> {
@@ -567,15 +572,15 @@ fn check_admission(
     }
     let longest = now
         .saturating_add(MAX_ADMISSION_SECS)
-        .saturating_add(crate::proof::HOLDER_PROOF_SKEW_SECS);
+        .saturating_add(HOLDER_PROOF_SKEW_SECS);
     if a.expires_at > longest {
         return Err(admission_required(
             "an admission lasts at most 15 minutes",
             None,
         ));
     }
-    let message = crate::proof::admission_message(deployment, id, a.expires_at);
-    crate::proof::verify_admission_signature(&gate.key, &message, &a.signature)
+    let message = admission_message(deployment, id, a.expires_at);
+    verify_admission_signature(&gate.key, &message, &a.signature)
         .map_err(|why| admission_required(why, None))
 }
 
@@ -1114,5 +1119,27 @@ mod tests {
             seal_key(&b64url(&[2; 33])).unwrap_err().code,
             "BAD_SEAL_KEY"
         );
+    }
+
+    /// A signature past its length is refused as malformed, before any key is tried; one at
+    /// the bound goes on to the key and fails there.
+    #[test]
+    fn an_admission_signature_past_its_length_is_malformed() {
+        let (key, _) = crate::proof::sign_admission(&[7; 32], "", "", 0);
+        let gate = SignUpGate {
+            url: "https://gate.example/".into(),
+            key,
+        };
+        let long = |n: usize| AdmissionBody {
+            expires_at: 100,
+            signature: "A".repeat(n),
+        };
+        let why = |n| {
+            check_admission("d", "1.abc", &gate, &long(n), 50)
+                .unwrap_err()
+                .message
+        };
+        assert!(why(MAX_ADMISSION_SIGNATURE_BYTES + 1).contains("a malformed admission"));
+        assert!(why(MAX_ADMISSION_SIGNATURE_BYTES).contains("not signed with"));
     }
 }

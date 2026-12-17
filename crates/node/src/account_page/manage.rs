@@ -326,4 +326,39 @@ mod tests {
             .count();
         assert_eq!(mallory, MAX_MANAGE_GRANTS_PER_ACCOUNT);
     }
+
+    /// A node holding the most sign-ins still takes one from a new account: the one closest to
+    /// lapsing makes room.
+    #[test]
+    fn a_full_node_takes_a_new_sign_in_and_drops_the_oldest() {
+        let grants = ManageGrants::default();
+        let (first, _) = grants.insert("first".into(), "c".into(), 0);
+        for i in 1..MAX_MANAGE_GRANTS {
+            let _k = grants.insert(format!("acct{i}"), "c".into(), 1);
+        }
+        assert_eq!(grants.open(1).len(), MAX_MANAGE_GRANTS);
+        let (new, _) = grants.insert("new".into(), "c".into(), 1);
+        assert_eq!(grants.open(1).len(), MAX_MANAGE_GRANTS);
+        assert!(grants.account(&first, 1).is_err(), "the oldest gave way");
+        assert!(grants.account(&new, 1).is_ok());
+    }
+
+    #[test]
+    fn a_sign_in_lapses_after_its_lifetime() {
+        let grants = ManageGrants::default();
+        let (key, expires_at) = grants.insert("alice".into(), "c".into(), 100);
+        assert_eq!(expires_at, 100 + MANAGE_TTL);
+        assert!(grants.account(&key, 100 + MANAGE_TTL - 1).is_ok());
+        assert!(grants.account(&key, 100 + MANAGE_TTL).is_err());
+    }
+
+    #[test]
+    fn a_key_past_its_length_is_signed_out() {
+        let grants = ManageGrants::default();
+        let (key, _) = grants.insert("alice".into(), "c".into(), 1);
+        assert!(key.len() <= MAX_MANAGE_KEY_CHARS);
+        assert!(grants.account(&key, 2).is_ok());
+        let long = format!("{key}{}", "A".repeat(MAX_MANAGE_KEY_CHARS));
+        assert!(grants.account(&long, 2).is_err());
+    }
 }

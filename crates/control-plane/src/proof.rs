@@ -515,7 +515,7 @@ pub fn verify_refresh_holder(
 }
 
 /// What a sign-up gate's admission signs before its fields.
-pub const ADMISSION_DOMAIN: &[u8] = b"calimero.admission.v1\0";
+const ADMISSION_DOMAIN: &[u8] = b"calimero.admission.v1\0";
 
 /// The bytes a deployment's sign-up gate signs to admit one sign-up on the node's sign-in page:
 /// `"calimero.admission.v1\0" || deployment || 0 || request || 0 || expires_at`, `request` the
@@ -555,6 +555,7 @@ pub fn verify_admission_signature(
 
 /// Sign an admission with the Ed25519 key whose seed is `seed`, as a gate does: its gate key
 /// and the signature over [`admission_message`], both base64url.
+#[cfg(any(test, feature = "testing"))]
 #[must_use]
 pub fn sign_admission(
     seed: &[u8; 32],

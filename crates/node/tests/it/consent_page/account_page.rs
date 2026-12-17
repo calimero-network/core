@@ -246,6 +246,19 @@ async fn a_passkey_made_on_the_account_page_approves_on_the_consent_page() {
             .unwrap_err();
         assert_eq!(e.code(), Some("DEPLOYMENT_NOT_FOR_PACKAGE"), "{to}: {e}");
     }
+    let e = request(
+        &c,
+        &probe,
+        &back,
+        "signUp",
+        json!({ "deployment": "d".repeat(129) }),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        e.to_string().contains("deployment id too long"),
+        "an oversized id: {e}"
+    );
     let named = request(&c, &probe, &back, "signUp", json!({ "deployment": d }))
         .await
         .unwrap();
@@ -1051,6 +1064,15 @@ async fn a_deployments_gate_admits_a_sign_up_before_its_passkey() {
             (403, Some("ADMISSION_REQUIRED")),
             "{why}: {e}"
         );
+        if why == "an oversized signature" {
+            assert!(
+                e["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("a malformed admission"),
+                "{e}"
+            );
+        }
     }
 
     // This request's admission: the sign-up goes on, and the request keeps that it passed.
