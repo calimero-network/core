@@ -896,7 +896,7 @@ async fn passkey_remove(
         body.and_then(|Json(b)| b.confirm),
     )
     .await?;
-    let now = super::recovery_now(&node);
+    let now = command_time(&node);
     let out = node
         .sys_write(&SystemCmd::RemovePasskey {
             account: account.clone(),

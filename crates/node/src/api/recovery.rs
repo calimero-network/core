@@ -50,7 +50,7 @@ async fn recovery_create(
             account,
             recovery_key,
             consent: c.consent,
-            at: recovery_now(&node),
+            at: command_time(&node),
         })
         .await?;
     // A replacement that waits: the code works once the change finishes.
@@ -80,7 +80,7 @@ async fn recovery_remove(
         .sys_write(&SystemCmd::RemoveAccountRecoveryKey {
             account,
             consent,
-            at: recovery_now(&node),
+            at: command_time(&node),
         })
         .await?;
     Ok(Json(super::auth::ChangeStarted::from_answer(&out)))
@@ -279,7 +279,7 @@ async fn account_recovery_cancel(
             account,
             credential_id,
             consent,
-            at: recovery_now(&node),
+            at: command_time(&node),
         })
         .await?;
     Ok(Json(json!({})))
@@ -512,7 +512,7 @@ async fn change_cancel(
             account,
             change: body.change,
             consent,
-            at: recovery_now(&node),
+            at: command_time(&node),
         })
         .await?;
     Ok(Json(json!({})))
@@ -538,7 +538,7 @@ async fn change_finish(
         .sys(|s| s.pending_change(&account, &body.change))
         .map(|c| c.ready_at)
         .ok_or_else(|| crate::node::rejected(crate::system::NO_CHANGE_PENDING))?;
-    let at = recovery_now(&node);
+    let at = command_time(&node);
     if at < ready_at {
         return Err(change_not_ready(ready_at));
     }
