@@ -1,8 +1,5 @@
-//! Changes that wait ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait))
-//! through the API, on a three-node cluster at the cluster version that brings them:
-//! removing a passkey and replacing the recovery code wait a day, shown to every signed-in
-//! device, cancelled by another passkey but not by a newer one; signing a device out stays
-//! immediate; the security alerts list each change.
+//! Changes that wait through the API on a three-node cluster at the version that brings them
+//! ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
 
 use calimero_client::types::AccountChange;
 use calimero_client::Client;
@@ -53,10 +50,12 @@ fn removal(id: &str) -> AccountChange {
     }
 }
 
-async fn alert_kinds(client: &Client) -> Vec<String> {
+/// The changes to the account's security in its activity, oldest first: every kind but the
+/// sign-ins and the approvals each passkey consent adds.
+async fn security_kinds(client: &Client) -> Vec<String> {
     let list = client
         .auth()
-        .alert_list(None, None)
+        .activity_list(None, None)
         .await
         .map(wire)
         .unwrap();
@@ -65,16 +64,14 @@ async fn alert_kinds(client: &Client) -> Vec<String> {
         .unwrap()
         .iter()
         .map(|a| a["kind"].as_str().unwrap().to_owned())
+        .filter(|kind| kind != "signIn" && kind != "approval")
         .collect();
     kinds.reverse();
     kinds
 }
 
-/// Removing a passkey waits a day: every signed-in device sees it under way, the passkey
-/// still signs in, and signing its device out ends that session at once. Finishing early is
-/// refused with `readyAt`; after the wait the passkey is gone. Another passkey cancels a
-/// removal; a passkey added within the wait cannot, and the older passkey removes it at once.
-/// The alerts list each change.
+/// Removing a passkey waits a day and shows under way; an older passkey cancels it, a new one
+/// cannot, and the activity lists each change.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn removing_a_passkey_waits_a_day_and_another_passkey_cancels_it() {
     let c = waiting_cluster().await;
@@ -203,19 +200,19 @@ async fn removing_a_passkey_waits_a_day_and_another_passkey_cancels_it() {
     assert_eq!(e.code(), Some("UNAUTHENTICATED"), "its sessions ended: {e}");
 
     // Entries of one second list in no fixed order among themselves.
-    let mut kinds = alert_kinds(&laptop).await;
+    let mut kinds = security_kinds(&laptop).await;
     kinds.sort();
     assert_eq!(
         kinds,
         [
+            "changeApplied",
+            "changeApplied",
+            "changeCancelled",
+            "changeStarted",
+            "changeStarted",
             "passkeyAdded",
             "passkeyAdded",
             "passkeyAdded",
-            "passkeyRemovalCancelled",
-            "passkeyRemovalPending",
-            "passkeyRemovalPending",
-            "passkeyRemoved",
-            "passkeyRemoved",
         ]
     );
 }

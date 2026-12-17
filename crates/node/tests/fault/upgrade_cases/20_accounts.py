@@ -213,7 +213,7 @@ class ChangesThatWait(DeepCase):
     seeds = ("once the cluster version 1.0.2 is logged: a passkey added and used to remove the account's first "
              "one, and the recovery code replaced, both waiting their day")
     verifies = ("`/auth/me` lists both changes under way and keeps both passkeys and the old code; "
-                "`/auth/alerts` lists each change; on the new release the first passkey cancels the code change, "
+                "`/auth/activity` lists each change; on the new release the first passkey cancels the code change, "
                 "which leaves the removal alone")
 
     def populate(self, w):
@@ -236,9 +236,8 @@ class ChangesThatWait(DeepCase):
         eq(sorted(c["change"]["kind"] for c in me.get("pendingChanges", [])), sorted(s["kinds"]), "the changes under way")
         check(any(p["id"] == s["first"] for p in me["passkeys"]), "the first passkey stays until the removal finishes")
         eq(me["recoveryCode"], True, "recoveryCode")
-        kinds = {a["kind"] for a in items(wes.get("auth/alerts"), "alerts")}
-        check({"passkeyAdded", "passkeyRemovalPending", "recoveryCodeSet", "recoveryCodeChangePending"} <= kinds,
-              f"alerts: {kinds}")
+        kinds = {a["kind"] for a in items(wes.get("auth/activity"), "activity")}
+        check({"passkeyAdded", "changeStarted"} <= kinds, f"activity: {kinds}")
 
     def exercise(self, w, s):
         wes = person(w, "wes")

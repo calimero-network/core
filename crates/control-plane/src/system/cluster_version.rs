@@ -70,11 +70,8 @@ pub enum Feature {
     /// A deployment's instances count against its owner's per-payer quotas, each customer capped
     /// at its own limit inside the pool, seeded at the crossing with the sum (`quota_payer`). An apply rule.
     DeploymentQuotaPayer,
-    /// Removing a passkey and replacing or removing the recovery code wait
-    /// [`crate::types::ACCOUNT_CHANGE_DELAY_SECS`], each cancellable until it finishes
-    /// (`CancelAccountChange`, `FinishAccountChange`); an older node applies them at once. With
-    /// it a newly added passkey cancels nothing and an older one outranks it, and a change to the
-    /// account's security is logged in its activity
+    /// Passkey removals and code changes wait and older passkeys outrank newer ones; an older
+    /// node applies them at once
     /// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
     ChangeWaits,
     /// A feature of a later release, for the gate's own tests.

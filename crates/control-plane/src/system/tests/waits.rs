@@ -1,19 +1,18 @@
-//! Changes that wait, the rank between an account's passkeys and its security alerts
-//! ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)):
-//! the accounts and recovery areas where `ChangeWaits` is active, and as before below it.
+//! Changes that wait and the passkey rank, where `ChangeWaits` is active and as before below it
+//! ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
 
 use super::*;
 use crate::system::accounts::{CANCELS_OWN_REMOVAL, LAST_PASSKEY};
 use crate::system::cluster_version::Feature;
 use crate::system::{CHANGE_NOT_READY, CHANGE_PENDING, NO_CHANGE_PENDING, PASSKEY_TOO_NEW};
-use crate::types::{AccountChange, ACCOUNT_CHANGE_DELAY_SECS};
+use crate::types::{AccountChange, Activity, ACCOUNT_CHANGE_DELAY_SECS};
 
 /// When the tests' passkeys are added: long after alice's, whose time is unknown (oldest).
 const T0: u64 = 1_000_000;
 /// A time at which a passkey added at [`T0`] no longer counts as new.
 const SETTLED: u64 = T0 + 2 * ACCOUNT_CHANGE_DELAY_SECS;
 
-/// [`proven_cluster`] on the release that brings the waits, the rank and the alerts.
+/// [`proven_cluster`] on the release that brings the waits.
 fn waiting_cluster() -> (SystemMachine, Soft, Soft, Soft) {
     let (mut m, alice, bob, carol) = proven_cluster();
     *m.state.cluster_version = Some(Feature::ChangeWaits.since().into());
@@ -156,15 +155,20 @@ fn has_passkey(m: &SystemMachine, id: &str) -> bool {
         .any(|c| c.id == id)
 }
 
-fn alert_kinds(m: &SystemMachine) -> Vec<String> {
-    m.state
-        .accounts
-        .alerts
-        .get("alice")
-        .unwrap_or_default()
+/// What `alice`'s activity records of her security, oldest first: each entry's kind, leaving
+/// out the sign-ins and the generic approvals every passkey consent adds.
+fn security_entries(m: &SystemMachine) -> Vec<crate::types::ActivityEntry> {
+    let log = m.state.accounts.activity.get("alice").unwrap_or_default();
+    log.into_iter()
+        .filter(|e| !matches!(e.what, Activity::SignIn { .. } | Activity::Approval { .. }))
+        .collect()
+}
+
+fn security_kinds(m: &SystemMachine) -> Vec<String> {
+    security_entries(m)
         .iter()
-        .map(|a| {
-            serde_json::to_value(a).unwrap()["kind"]
+        .map(|e| {
+            serde_json::to_value(e).unwrap()["kind"]
                 .as_str()
                 .unwrap()
                 .to_owned()
@@ -245,9 +249,8 @@ fn another_passkey_cancels_a_removal_but_not_the_one_removed() {
     );
 }
 
-/// A passkey added within the wait neither removes an older one at once nor cancels a change;
-/// one added after a change started does not cancel it even once it is a day old. An older
-/// passkey removes a newly added one at once.
+/// A new passkey neither bypasses the wait nor cancels a change, even once a day old if added
+/// after it started; an older passkey removes a new one at once.
 #[test]
 fn a_newer_passkey_neither_cancels_nor_bypasses_the_wait() {
     let (mut m, mut alice, _bob, _carol) = waiting_cluster();
@@ -474,72 +477,55 @@ fn a_recovery_is_not_cancelled_by_a_passkey_added_after_it_began() {
     assert!(!m.state.recovery.pending.contains_key("alice"));
 }
 
-/// Every change to the account's security is listed, with its time and the passkey that
-/// approved it.
+/// Every change to the account's security is in its activity, with its time and the passkey
+/// that approved it (the one that started a change, for its finish).
 #[test]
-fn alerts_list_each_security_change() {
+fn security_changes_are_recorded_in_the_activity() {
     let (mut m, mut alice, _bob, _carol) = waiting_cluster();
     let (_phone, phone) = add_device(&mut m, &mut alice, T0);
-    let (_c, key) = new_code();
+    let (code, key) = new_code();
     let _set = set_code_at(&mut m, &mut alice, &key, T0 + 1).unwrap();
     let (_c2, key2) = new_code();
     let _pending = set_code_at(&mut m, &mut alice, &key2, T0 + 2).unwrap();
     let _cancelled = cancel(&mut m, &mut alice, &AccountChange::RecoveryCode, T0 + 3).unwrap();
     let _removal = remove(&mut m, &mut alice, &phone, SETTLED).unwrap();
-    let _done = finish(
-        &mut m,
-        &removal(&phone),
-        SETTLED + ACCOUNT_CHANGE_DELAY_SECS,
-    )
-    .unwrap();
-    let record: crate::types::ApiKeyRecord = serde_json::from_value(json!({
-        "keyId": "k1", "account": "alice", "label": "ci", "apps": null,
-        "methods": null, "readOnly": false, "allowConfirm": false, "expiresAt": 99,
-    }))
-    .unwrap();
-    let args = api_key_args("h1", &record, &[]);
-    let c = consent_at(
-        &mut alice,
-        "account:alice",
-        "__create_api_key",
-        &args,
-        SETTLED + ACCOUNT_CHANGE_DELAY_SECS + 1,
-    );
-    let _key = m
-        .run(SystemCmd::CreateApiKey {
-            hash: "h1".into(),
-            record,
-            consent: c,
-            then: Vec::new(),
+    let done = SETTLED + ACCOUNT_CHANGE_DELAY_SECS;
+    let _done = finish(&mut m, &removal(&phone), done).unwrap();
+    let (_device, cred) = new_device();
+    let signature = crate::proof::sign_recover(&code, "alice", &cred, done + 1);
+    let _started = m
+        .run(SystemCmd::StartAccountRecovery {
+            recovery_key: key,
+            account: "alice".into(),
+            credential: cred.clone(),
+            at: done + 1,
+            signature,
         })
         .unwrap();
 
     assert_eq!(
-        alert_kinds(&m),
+        security_kinds(&m),
         [
             "passkeyAdded",
-            "recoveryCodeSet",
-            "recoveryCodeChangePending",
-            "recoveryCodeChangeCancelled",
-            "passkeyRemovalPending",
-            "passkeyRemoved",
-            "apiKeyCreated",
+            "changeStarted",
+            "changeCancelled",
+            "changeStarted",
+            "changeApplied",
+            "recoveryStarted",
         ]
     );
-    let alerts = m.state.accounts.alerts.get("alice").unwrap();
-    assert_eq!(alerts[0].at, T0);
+    let entries = security_entries(&m);
+    let alice_id = alice.credential_id();
+    assert_eq!((entries[0].at, &entries[0].passkey), (T0, &alice_id));
+    assert_eq!((entries[4].at, &entries[4].passkey), (done, &alice_id));
     assert_eq!(
-        alerts[0].passkey.as_deref(),
-        Some(alice.credential_id().as_str())
-    );
-    assert_eq!(
-        alerts[5].passkey, None,
-        "a finish after the wait is no passkey's"
+        entries[5].passkey, cred.id,
+        "the passkey the recovery would add"
     );
 }
 
 /// Below the release that brings them, every change applies at once as before, a new
-/// passkey cancels a recovery, no alert is kept, and the new commands are held back.
+/// passkey cancels a recovery, nothing is added to the activity, and the new commands are held back.
 #[test]
 fn below_the_feature_version_changes_apply_at_once() {
     let (mut m, mut alice, _bob, _carol) = proven_cluster();
@@ -558,7 +544,7 @@ fn below_the_feature_version_changes_apply_at_once() {
     );
     assert!(m.state.recovery.codes.contains_key(&second));
     assert!(m.state.accounts.changes.is_empty());
-    assert!(m.state.accounts.alerts.get("alice").is_none());
+    assert!(security_entries(&m).is_empty());
     for cmd in [SystemCmd::FinishAccountChange {
         account: "alice".into(),
         change: AccountChange::RecoveryCode,
@@ -574,13 +560,12 @@ fn below_the_feature_version_changes_apply_at_once() {
 }
 
 /// State written before these tables reads with none and writes the same bytes; state
-/// holding a change under way and alerts reads back as written.
+/// holding a change under way reads back as written.
 #[test]
 fn state_from_before_the_waits_reads_and_writes_as_before() {
     let (mut m, mut alice, _bob, _carol) = waiting_cluster();
     let before = serde_json::to_value(&m.state).unwrap();
     assert!(before.get("accountChanges").is_none());
-    assert!(before.get("alerts").is_none());
     let restored: SystemState = serde_json::from_value(before.clone()).unwrap();
     assert_eq!(serde_json::to_value(&restored).unwrap(), before);
 

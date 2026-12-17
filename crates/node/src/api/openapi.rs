@@ -1463,18 +1463,6 @@ fn components() -> Vec<Component> {
         )
         .of::<super::auth::ChangeStarted>(),
         component(
-            "AlertList",
-            "`GET /auth/alerts`: the account's security alerts, newest first.",
-            "{ items: #AlertView[], next: string | null }",
-        )
-        .of::<super::auth::AlertList>(),
-        component(
-            "AlertView",
-            "One security alert: when (Unix seconds), the passkey that approved it (`null` for what a recovery code or a finish after the wait did), its kind, and the fields its kind has, the others `null`: `credentialId` (passkey and recovery kinds), `keyId` (`apiKeyCreated`), `readyAt` (a change or recovery under way), `removal` (`recoveryCodeChangePending`).",
-            "{ at: uint, passkey: string | null, kind: \"passkeyAdded\" | \"passkeyRemovalPending\" | \"passkeyRemovalCancelled\" | \"passkeyRemoved\" | \"recoveryCodeSet\" | \"recoveryCodeChangePending\" | \"recoveryCodeChangeCancelled\" | \"recoveryCodeReplaced\" | \"recoveryCodeRemoved\" | \"apiKeyCreated\" | \"recoveryStarted\" | \"recoveryCancelled\" | \"recoveryFinished\", credentialId: string | null, keyId: string | null, readyAt: uint | null, removal: bool | null }",
-        )
-        .of::<super::auth::AlertView>(),
-        component(
             "ActivityList",
             "`GET /auth/activity`: what the account's passkeys did, newest first.",
             "{ items: #ActivityView[], next: string | null }",
@@ -1482,8 +1470,8 @@ fn components() -> Vec<Component> {
         .of::<super::auth::ActivityList>(),
         component(
             "ActivityView",
-            "One activity entry: a sign-in (its package and origin) or an approval (its method and subject), every key present, those its kind does not have `null`.",
-            "{ at: uint, passkey: string, kind: \"signIn\" | \"approval\", app: string | null, origin: string | null, method: string | null, subject: string | null }",
+            "One activity entry: a sign-in (its package and origin), an approval (its method and subject) or, from cluster version 1.0.2, a change to the account's security: `passkeyAdded` (`credentialId`, the passkey added; `passkey` approved it), `changeStarted` (`change`, `readyAt`), `changeCancelled` and `changeApplied` (`change`; for one that waited, `passkey` is the one that started it), `recoveryStarted` (`readyAt`; `passkey` is the one it would add). Every key present, those its kind does not have `null`.",
+            "{ at: uint, passkey: string, kind: \"signIn\" | \"approval\" | \"passkeyAdded\" | \"changeStarted\" | \"changeCancelled\" | \"changeApplied\" | \"recoveryStarted\", app: string | null, origin: string | null, method: string | null, subject: string | null, credentialId: string | null, change: #AccountChange | null, readyAt: uint | null }",
         )
         .of::<super::auth::ActivityView>(),
         component(
@@ -2587,12 +2575,8 @@ fn operations() -> Vec<Op> {
             .about("`404` for a session the account does not hold live.")
             .ok("{}")
             .errors(&[(404, "NOT_FOUND")]),
-        get("/auth/alerts", "alert_list", Session, "The account's security alerts")
-            .about("Newest first, the last 100: passkeys added, removed or waiting to be, the recovery code set, replaced or removed, API keys made, recoveries started, cancelled or finished. Every passkey session reads them, one bound to an app's frontend included; never an API key, nor a session opened on an instance's own site. Kept from cluster version 1.0.2. There is no email: an account has no contact address, so clients show these.")
-            .query::<super::PageQuery>(PAGE)
-            .ok("#AlertList"),
         get("/auth/activity", "activity_list", AccountHolder, "What the account's passkeys did")
-            .about("Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.")
+            .about("Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. `next` is the `cursor` of the next page.")
             .query::<super::PageQuery>(PAGE)
             .ok("#ActivityList"),
         get("/auth/me", "me", SignedIn, "The caller's account")

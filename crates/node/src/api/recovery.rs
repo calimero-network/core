@@ -5,6 +5,7 @@
     reason = "the handlers moved here from `api.rs` read its items"
 )]
 use super::*;
+use crate::types::{AccountChange, PendingChange};
 
 /// Create (or replace) the account's recovery code: approved with a passkey
 /// over the code's public key (412 first), as an API key is over its hash.
@@ -482,16 +483,13 @@ async fn recovery_set(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ChangeBody {
-    change: crate::types::AccountChange,
+    change: AccountChange,
     #[serde(default)]
     confirm: Option<ConfirmBody>,
 }
 
-/// Cancel a change of the caller's account under way: a passkey of the account other
-/// than one it removes, approved over the change (412 first); judged at this request's
-/// time by the passkeys' rank, `403 PASSKEY_TOO_NEW` for one added within the wait or
-/// after the change started
-/// ([Older passkeys outrank newer ones](https://calimero-network.github.io/core/protocol/identities/#older-passkeys-outrank-newer-ones)).
+/// Cancel a change of the caller's account under way with another passkey (412 first);
+/// `403 PASSKEY_TOO_NEW` for one too new ([Older passkeys outrank newer ones](https://calimero-network.github.io/core/protocol/identities/#older-passkeys-outrank-newer-ones)).
 async fn change_cancel(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -523,12 +521,11 @@ async fn change_cancel(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ChangeFinishBody {
-    change: crate::types::AccountChange,
+    change: AccountChange,
 }
 
-/// Finish a change of the caller's account once its wait passed: no passkey, since one
-/// approved it when it started; `409 CHANGE_NOT_READY` with `details.readyAt` before then.
-/// A passkey's removal ends the sessions it opened.
+/// Finish a change of the caller's account once its wait passed, with no passkey;
+/// `409 CHANGE_NOT_READY` with `details.readyAt` before then.
 async fn change_finish(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -552,7 +549,7 @@ async fn change_finish(
             at,
         })
         .await?;
-    if let crate::types::AccountChange::RemovePasskey { credential_id } = &body.change {
+    if let AccountChange::RemovePasskey { credential_id } = &body.change {
         let _revoked = node
             .revoke_sessions_everywhere(&account, at, Some(credential_id))
             .await?;
@@ -716,5 +713,5 @@ pub(super) struct RecoveryCode {
     code: String,
     /// The replacement under way, when it waits; left out when the code works now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pending: Option<crate::types::PendingChange>,
+    pending: Option<PendingChange>,
 }

@@ -17,7 +17,7 @@
 use super::*;
 use crate::proof::verify_consent;
 use crate::system::cluster_version::Feature;
-use crate::types::{AccountChange, SecurityEvent};
+use crate::types::{AccountChange, Activity, PendingChange};
 
 /// The recovery area's tables. [`SystemState`] holds them flattened (`recovery`), so the
 /// state's rows and its JSON are what they were when these were its own fields: each keeps its
@@ -497,10 +497,8 @@ fn set_backup_key(
     Ok(Value::Null)
 }
 
-/// Set an account's recovery code, one per account (a new one replaces the
-/// old), never one another account holds. Where `ChangeWaits` is active, replacing a code
-/// waits ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait));
-/// the first code does not.
+/// Set an account's recovery code, one per account, never one another account holds; with
+/// `ChangeWaits` replacing a code waits ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
 fn set_account_recovery_key(
     state: &mut SystemState,
     account: AccountId,
@@ -516,23 +514,17 @@ fn set_account_recovery_key(
     {
         return Err(CODE_IN_USE);
     }
-    let by = super::accounts::approving_passkey(consent);
     let has_code = state
         .recovery
         .codes
         .values()
         .any(|holder| *holder == account);
     if has_code && state.cluster_brings(Feature::ChangeWaits) {
+        let by = super::accounts::approving_passkey(consent);
         return start_code_change(state, &account, Some(recovery_key), by, at);
     }
     state.recovery.codes.retain(|_, holder| *holder != account);
-    let _prev = state.recovery.codes.insert(recovery_key, account.clone());
-    let event = if has_code {
-        SecurityEvent::RecoveryCodeReplaced
-    } else {
-        SecurityEvent::RecoveryCodeSet
-    };
-    state.record_alert(&account, at, by, event);
+    let _prev = state.recovery.codes.insert(recovery_key, account);
     Ok(Value::Null)
 }
 
@@ -551,12 +543,11 @@ fn remove_account_recovery_key(
     {
         return Err(NO_CODE_SET);
     }
-    let by = super::accounts::approving_passkey(consent);
     if state.cluster_brings(Feature::ChangeWaits) {
+        let by = super::accounts::approving_passkey(consent);
         return start_code_change(state, account, None, by, at);
     }
     state.recovery.codes.retain(|_, holder| holder != account);
-    state.record_alert(account, at, by, SecurityEvent::RecoveryCodeRemoved);
     Ok(Value::Null)
 }
 
@@ -575,7 +566,7 @@ fn start_code_change(
     state: &mut SystemState,
     account: &str,
     recovery_key: Option<String>,
-    by: Option<String>,
+    by: String,
     at: u64,
 ) -> Result<Value, Rejection> {
     if state
@@ -584,21 +575,18 @@ fn start_code_change(
     {
         return Err(CHANGE_PENDING);
     }
-    let removal = recovery_key.is_none();
     let pending = state.start_change(
         account,
         AccountChange::RecoveryCode,
-        by.clone().unwrap_or_default(),
+        by.clone(),
         at,
         recovery_key,
     );
-    let ready_at = pending.ready_at;
-    state.record_alert(
-        account,
-        at,
-        by,
-        SecurityEvent::RecoveryCodeChangePending { ready_at, removal },
-    );
+    let started = Activity::ChangeStarted {
+        change: AccountChange::RecoveryCode,
+        ready_at: pending.ready_at,
+    };
+    state.record_change(account, at, by, started);
     Ok(json!({ "pending": pending }))
 }
 
@@ -607,10 +595,10 @@ fn start_code_change(
 pub(super) fn finish_code_change(
     state: &mut SystemState,
     account: &str,
-    recovery_key: Option<String>,
+    pending: PendingChange,
     at: u64,
 ) -> Result<Value, Rejection> {
-    if recovery_key.as_ref().is_some_and(|key| {
+    if pending.recovery_key.as_ref().is_some_and(|key| {
         state
             .recovery
             .codes
@@ -621,20 +609,17 @@ pub(super) fn finish_code_change(
     }
     state.forget_changes(account, |c| c.change == AccountChange::RecoveryCode);
     state.recovery.codes.retain(|_, holder| holder != account);
-    let event = match recovery_key {
-        Some(key) => {
-            let _prev = state.recovery.codes.insert(key, account.to_owned());
-            SecurityEvent::RecoveryCodeReplaced
-        }
-        None => SecurityEvent::RecoveryCodeRemoved,
+    if let Some(key) = pending.recovery_key {
+        let _prev = state.recovery.codes.insert(key, account.to_owned());
+    }
+    let applied = Activity::ChangeApplied {
+        change: AccountChange::RecoveryCode,
     };
-    state.record_alert(account, at, None, event);
+    state.record_change(account, at, pending.by, applied);
     Ok(Value::Null)
 }
 
-/// Cancel the recovery under way for `account` that would add `credential_id`: a passkey the
-/// account holds, not one added within the change wait or after the recovery started
-/// ([Older passkeys outrank newer ones](https://calimero-network.github.io/core/protocol/identities/#older-passkeys-outrank-newer-ones)).
+/// Cancel the recovery under way with a passkey not too new for it ([Older passkeys outrank newer ones](https://calimero-network.github.io/core/protocol/identities/#older-passkeys-outrank-newer-ones)).
 fn cancel_account_recovery(
     state: &mut SystemState,
     account: &str,
@@ -651,7 +636,7 @@ fn cancel_account_recovery(
     else {
         return Err(NO_ACCOUNT_RECOVERY_PENDING.into());
     };
-    let by = super::accounts::approving_passkey(consent).unwrap_or_default();
+    let by = super::accounts::approving_passkey(consent);
     if state.cluster_brings(Feature::ChangeWaits)
         && (state.newly_added(account, &by, at)
             || state.passkey_added_at(account, &by) > pending.started_at)
@@ -659,14 +644,6 @@ fn cancel_account_recovery(
         return Err(PASSKEY_TOO_NEW);
     }
     let _gone = state.recovery.pending.remove(account);
-    state.record_alert(
-        account,
-        at,
-        Some(by),
-        SecurityEvent::RecoveryCancelled {
-            credential_id: credential_id.to_owned(),
-        },
-    );
     Ok(Value::Null)
 }
 
@@ -707,12 +684,12 @@ fn start_account_recovery(
         ready_at: at.saturating_add(crate::types::RECOVERY_DELAY_SECS),
     };
     let out = json!(pending.view(&account));
-    let started = SecurityEvent::RecoveryStarted {
-        credential_id: pending.credential.id.clone(),
+    let by = pending.credential.id.clone();
+    let started = Activity::RecoveryStarted {
         ready_at: pending.ready_at,
     };
     let _prev = state.recovery.pending.insert(account.clone(), pending);
-    state.record_alert(&account, at, None, started);
+    state.record_change(&account, at, by, started);
     Ok(out)
 }
 
@@ -774,7 +751,6 @@ fn finish_account_recovery(
         let _prev = record.passkey_times.insert(credential.id.clone(), times);
     }
     drop(record);
-    let added = credential.id.clone();
     let _prev = state
         .accounts
         .credentials
@@ -794,14 +770,6 @@ fn finish_account_recovery(
     if let Some(entry) = sign_in_of(&refresh.record) {
         state.record_activity(&account, entry);
     }
-    state.record_alert(
-        &account,
-        at,
-        None,
-        SecurityEvent::RecoveryFinished {
-            credential_id: added,
-        },
-    );
     // The session lives in its session group, where the node puts it
     // (`PutSession`).
     Ok(json!({

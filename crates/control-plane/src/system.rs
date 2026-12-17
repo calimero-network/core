@@ -14,9 +14,9 @@ use serde_json::{json, Value};
 use tracing::error;
 
 use crate::types::{
-    Access, Account, AccountId, ApiKeyRecord, AppId, AppLineage, AppRecord, Audience, Components,
-    Grant, Invite, NodeRecord, NodeRole, Org, OrgId, OrgRole, RefreshRecord, Team, TeamId,
-    TeamJoin, TeamRole,
+    Access, Account, AccountChange, AccountId, ApiKeyRecord, AppId, AppLineage, AppRecord,
+    Audience, Components, Grant, Invite, NodeRecord, NodeRole, Org, OrgId, OrgRole, RefreshRecord,
+    Team, TeamId, TeamJoin, TeamRole,
 };
 
 pub mod account_log;
@@ -7507,9 +7507,8 @@ pub enum SystemCmd {
         /// The account's passkey consent over `{ recoveryKey }`
         /// (`account:<a> / __set_recovery`).
         consent: Value,
-        /// When it was asked (Unix seconds): where `ChangeWaits` is active, a
-        /// replacement waits from here. Outside what the passkey signs; an older
-        /// release ignores it, and 0 (an earlier release's entry) is unknown.
+        /// When it was asked (Unix seconds), where a replacement waits from; outside what the
+        /// passkey signs, 0 unknown.
         #[serde(default, skip_serializing_if = "is_zero")]
         at: u64,
     },
@@ -7543,29 +7542,24 @@ pub enum SystemCmd {
         account: AccountId,
         credential_id: String,
         consent: Value,
-        /// When it was asked (Unix seconds): the time `ChangeWaits` judges the
-        /// cancelling passkey's age at. Outside what the passkey signs; an older
-        /// release ignores it, and 0 (an earlier release's entry) is unknown.
+        /// When it was asked (Unix seconds), where the cancelling passkey's age is judged;
+        /// outside what the passkey signs, 0 unknown.
         #[serde(default, skip_serializing_if = "is_zero")]
         at: u64,
     },
-    /// Cancel `account`'s change under way (`ChangeWaits`): a passkey the account holds,
-    /// other than one the change removes, with its consent (`account:<a> / __cancel_change
-    /// / { change }`), judged at `at` by the passkeys' rank
-    /// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
+    /// Cancel `account`'s change under way with a passkey's consent (`account:<a> /
+    /// __cancel_change / { change }`), judged at `at` ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
     CancelAccountChange {
         account: AccountId,
-        change: crate::types::AccountChange,
+        change: AccountChange,
         consent: Value,
         at: u64,
     },
-    /// Finish `account`'s change under way once it is ready, judged at `at`: the passkey
-    /// goes with every session it opened, or the code is replaced or removed. No passkey:
-    /// one approved it when it started. The node writes it for a signed-in session of the
-    /// account.
+    /// Finish `account`'s change under way once ready, judged at `at`; no passkey, one approved
+    /// it when it started.
     FinishAccountChange {
         account: AccountId,
-        change: crate::types::AccountChange,
+        change: AccountChange,
         at: u64,
     },
     /// Finish a recovery once its delay passed, judged at `at`: add the
