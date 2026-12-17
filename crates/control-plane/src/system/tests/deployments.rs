@@ -3452,9 +3452,8 @@ fn accepting_a_deployment_counts_its_instances_against_the_new_owner() {
     assert!(refused.is_quota(), "{refused}");
 }
 
-/// Who may sign up through a deployment is set by its managers, each with their own passkey
-/// over exactly that setting, once; out-of-bounds settings are refused; deleting the
-/// deployment drops what was counted through it.
+/// A deployment's managers set its sign-up with their own passkey; out-of-bounds settings are
+/// refused, and deleting the deployment drops its count.
 #[test]
 fn a_deployments_managers_set_its_sign_up() {
     use crate::system::{

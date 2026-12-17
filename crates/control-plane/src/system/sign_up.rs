@@ -17,8 +17,7 @@
 )]
 use super::*;
 
-/// The sign-up area's tables. [`SystemState`] holds them flattened (`sign_up`), so the state's
-/// rows and its JSON are what they were when the invites were its own field: they keep their
+/// The sign-up area's tables, held flattened by [`SystemState`] (`sign_up`); the invites keep their
 /// row name (`sign_up_invites`).
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,9 +32,8 @@ pub struct SignUps {
         skip_serializing_if = "rows::skip::empty_map"
     )]
     pub invites: TrackedMap<String, SignUpInvite>,
-    /// The accounts made through each deployment (`CreateAccount` naming it), by deployment
-    /// id: what its sign-up setting's allowance and total are judged against. Left out when
-    /// empty, so state from before reads and writes as it did.
+    /// The accounts made through each deployment, by deployment id: what its setting's allowance
+    /// and total are judged against. Left out when empty.
     #[serde(
         rename = "deploymentSignUps",
         default,
@@ -244,28 +242,12 @@ const NO_SUCH_SIGN_UP_DEPLOYMENT: &str = "no such deployment";
 /// ([`SystemState::deployment_offered_to`]).
 pub const DEPLOYMENT_NOT_OFFERED: &str =
     "this deployment does not offer the app this sign-up comes from";
-/// A sign-up through a deployment that is `gated`, without an admission.
-pub const ADMISSION_REQUIRED: Rejection = Rejection::new(
-    RejectionKind::AdmissionRequired,
-    "this deployment admits new accounts through its gate first",
-);
-/// How far, in minutes, a sign-up's time may be behind the minute its deployment's allowance
-/// is counted in and still count in it: the skew between attested nodes' clocks that core
-/// takes elsewhere ([`crate::proof::HOLDER_PROOF_SKEW_SECS`]). A sign-up further behind is
-/// counted in a window of its own minute, so a node whose clock ran ahead, which moved the
-/// window into the future, never holds the others' sign-ups to it.
-const SIGN_UP_WINDOW_SKEW_MINUTES: u64 = crate::proof::HOLDER_PROOF_SKEW_SECS / 60;
-
 impl DeploymentSignUps {
-    /// The minute a sign-up at `at` (Unix seconds) is counted in, and the sign-ups counted in
-    /// it before this one. A later minute starts a window of its own; one at most
-    /// [`SIGN_UP_WINDOW_SKEW_MINUTES`] behind the window counts in it, so its allowance
-    /// never restarts on a slightly slower clock; one further behind starts its own window.
-    /// No sign-up's time is trusted to hold the others back for longer than the skew.
+    /// The minute a sign-up at `at` counts in, and the sign-ups in it before. An earlier time counts
+    /// in the current window, so a backdated one never restarts the allowance.
     fn window(&self, at: u64) -> (u64, u32) {
         let minute = at / 60;
-        if minute > self.minute || minute.saturating_add(SIGN_UP_WINDOW_SKEW_MINUTES) < self.minute
-        {
+        if minute > self.minute {
             (minute, 0)
         } else {
             (self.minute, self.in_minute)
@@ -274,17 +256,8 @@ impl DeploymentSignUps {
 }
 
 impl SystemState {
-    /// Whether a sign-up whose first passkey is held to `site` may name `deployment`: only a
-    /// deployment that offers the package that site serves ([`Self::deployment_offers_site`]),
-    /// so a page cannot spend another app's sign-up allowance nor pass by its own setting. A
-    /// sign-up naming no deployment, or whose passkey is the cluster's own (no site: the API
-    /// refuses one of those that names a deployment), is not judged here: what `apply`
-    /// verifies is what the account records.
-    ///
-    /// Spec: [Sign-up through a deployment](https://calimero-network.github.io/core/protocol/governance/#sign-up-through-a-deployment)
-    ///
-    /// # Errors
-    /// `403 SIGN_UP_REFUSED`: no such deployment, or [`DEPLOYMENT_NOT_OFFERED`].
+    /// Whether a sign-up whose first passkey is held to `site` may name `deployment`: only one that offers
+    /// that site's package. `403 SIGN_UP_REFUSED` for no such deployment or [`DEPLOYMENT_NOT_OFFERED`].
     pub fn deployment_offered_to(
         &self,
         deployment: Option<&str>,
@@ -303,19 +276,8 @@ impl SystemState {
         }
     }
 
-    /// Whether a sign-up through `deployment` at `at` (Unix seconds, the sign-up's own time),
-    /// let in by the cluster's policy as `admission`, is admitted by that deployment's sign-up
-    /// setting ([`DeploymentSignUp`]): its policy, its allowance in the minute of `at`
-    /// (counted as `DeploymentSignUps::window` says) and its total. An invite admits on its
-    /// own: the deployment's setting does not judge an invited sign-up, nor count it. A deployment
-    /// that never set one takes no sign-ups under the `deployments` policy and leaves them to
-    /// the cluster's policy under any other. A sign-up that names none is the cluster
-    /// policy's alone ([`Self::admits_key`]).
-    ///
-    /// # Errors
-    /// `403 SIGN_UP_REFUSED` for an unknown deployment, one that takes none or (under
-    /// `deployments`) never set its sign-up, `403 ADMISSION_REQUIRED` for a gated one, `429
-    /// QUOTA_EXCEEDED` past its allowance or its total.
+    /// Whether `deployment`'s setting admits a sign-up at `at` (its own time): policy, allowance in that
+    /// minute and total; `403 SIGN_UP_REFUSED` or `429 QUOTA_EXCEEDED`. An invite is neither judged nor counted.
     pub fn admits_through(
         &self,
         deployment: Option<&str>,
@@ -341,10 +303,6 @@ impl SystemState {
         };
         match setting.policy {
             DeploymentSignUpPolicy::Open => {}
-            // Admissions from a gate the deployment trusts are judged here once they ship
-            // (an admission bound to the new passkey's key, its nonce spent at apply); until
-            // then a gated deployment admits no one.
-            DeploymentSignUpPolicy::Gated => return Err(ADMISSION_REQUIRED),
             DeploymentSignUpPolicy::None => return Err(Rejection::sign_up(DEPLOYMENT_TAKES_NONE)),
         }
         let made = self
@@ -356,7 +314,7 @@ impl SystemState {
         if made.total >= setting.total {
             return Err(Rejection::quota("sign-ups through this deployment"));
         }
-        if made.window(at).1 >= self.sign_ups_a_minute(setting) {
+        if made.window(at).1 >= setting.per_minute {
             return Err(Rejection::quota(
                 "sign-ups through this deployment this minute",
             ));
@@ -364,23 +322,8 @@ impl SystemState {
         Ok(())
     }
 
-    /// The sign-ups through a deployment the log admits in one minute: its allowance on
-    /// each replica node.
-    fn sign_ups_a_minute(&self, setting: &DeploymentSignUp) -> u32 {
-        let removed = &self.fleet.removed_nodes;
-        let nodes = self
-            .replica_nodes()
-            .filter(|n| !removed.contains(&n.id))
-            .count()
-            .max(1);
-        setting
-            .per_minute
-            .saturating_mul(u32::try_from(nodes).unwrap_or(u32::MAX))
-    }
-
-    /// Count an account made through `deployment` at `at`, once [`Self::admits_through`]
-    /// admitted it, in the minute [`DeploymentSignUps::window`] puts it in. An invited
-    /// sign-up (`admission` other than open) is not the deployment's to count.
+    /// Count an account made through `deployment` at `at`, once [`Self::admits_through`] admitted it;
+    /// an invited sign-up is not the deployment's to count.
     pub(super) fn count_sign_up(
         &mut self,
         deployment: Option<&str>,

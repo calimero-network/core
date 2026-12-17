@@ -499,9 +499,8 @@ pub(super) struct DeploymentView {
     created_at: String,
     transfer: Option<TransferShown>,
     transferred: Option<TransferredShown>,
-    /// Who may sign up through it, how many a minute on each node and how many in all;
-    /// left out until its managers set it (under the `deployments` policy it then takes no
-    /// sign-ups, under any other the cluster's policy alone judges them).
+    /// Who may sign up through it, how many a minute and in all; left out until its managers set it
+    /// (then, under the `deployments` policy, it takes none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sign_up: Option<crate::system::DeploymentSignUp>,
     /// The accounts made through it so far without an invite, which its total counts. Always
@@ -1343,9 +1342,8 @@ pub(super) struct DeploymentSignUpBody {
     confirm: Option<ConfirmBody>,
 }
 
-/// Set who may sign up through the deployment, how many a minute on each node and how many
-/// in all, with a passkey assertion over `deployment:{id} / __set_sign_up / { signUp }`: a
-/// manager of it, once the cluster version brings it.
+/// Set who may sign up through the deployment, how many a minute and in all, with a passkey
+/// assertion over `deployment:{id} / __set_sign_up / { signUp }`: a manager of it.
 async fn deployment_sign_up_setting_set(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,

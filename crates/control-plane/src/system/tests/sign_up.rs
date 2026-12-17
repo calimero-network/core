@@ -460,29 +460,19 @@ fn setting(policy: DeploymentSignUpPolicy, per_minute: u32, total: u64) -> Deplo
     }
 }
 
-/// A deployment that takes no new accounts refuses every sign-up through it, and a gated one
-/// asks for an admission first; neither leaves an account or a count behind. A deployment
-/// the cluster does not have admits no one.
+/// A deployment that takes no new accounts refuses every sign-up through it and leaves no
+/// account or count behind; a deployment the cluster does not have admits no one.
 #[test]
-fn a_none_or_gated_deployment_refuses_sign_up_through_it() {
+fn a_none_deployment_refuses_sign_up_through_it() {
     let mut m = machine(SignUp::Open);
     deployment(
         &mut m,
         "shut",
         Some(setting(DeploymentSignUpPolicy::None, 10, 100)),
     );
-    deployment(
-        &mut m,
-        "gate",
-        Some(setting(DeploymentSignUpPolicy::Gated, 10, 100)),
-    );
     let e = m.run(through("a", Some("shut"), 60)).unwrap_err();
     assert_eq!(e.kind(), RejectionKind::SignUpRefused, "{e}");
     assert!(e.message().contains("takes no new accounts"), "{e}");
-    let e = m.run(through("b", Some("gate"), 60)).unwrap_err();
-    assert_eq!(e.kind(), RejectionKind::AdmissionRequired, "{e}");
-    assert_eq!(e.kind().code(), "ADMISSION_REQUIRED");
-    assert_eq!(e.kind().status(), 403);
     let e = m.run(through("c", Some("gone"), 60)).unwrap_err();
     assert_eq!(e.kind(), RejectionKind::SignUpRefused, "{e}");
     assert!(m.state.accounts.records.is_empty());
@@ -491,9 +481,8 @@ fn a_none_or_gated_deployment_refuses_sign_up_through_it() {
     let _ok = m.run(through("d", None, 60)).unwrap();
 }
 
-/// Past its allowance in a minute a deployment refuses (`429 QUOTA_EXCEEDED`), while another
-/// deployment still signs people up; the next minute it takes them again. The account
-/// records the deployment it came through.
+/// Past its allowance in a minute a deployment refuses (`429 QUOTA_EXCEEDED`) while another still
+/// signs people up; the next minute it takes them again.
 #[test]
 fn past_its_allowance_a_deployment_refuses_while_another_still_signs_people_up() {
     let mut m = machine(SignUp::Open);
@@ -529,9 +518,10 @@ fn past_its_allowance_a_deployment_refuses_while_another_still_signs_people_up()
     assert_eq!((made.total, made.minute, made.in_minute), (3, 2, 1));
 }
 
-/// The allowance is per node: the log admits it once for each replica node.
+/// The allowance is the cluster's: how many nodes it has does not change how many sign-ups
+/// the log admits in a minute.
 #[test]
-fn the_allowance_counts_each_replica_node() {
+fn the_allowance_is_the_clusters_whatever_its_node_count() {
     let mut m = machine(SignUp::Open);
     super::register(&mut m, 1, "replica");
     super::register(&mut m, 2, "replica");
@@ -542,8 +532,13 @@ fn the_allowance_counts_each_replica_node() {
         Some(setting(DeploymentSignUpPolicy::Open, 1, 100)),
     );
     let _ok = m.run(through("a", Some("busy"), 60)).unwrap();
-    let _ok = m.run(through("b", Some("busy"), 60)).unwrap();
-    let e = m.run(through("c", Some("busy"), 60)).unwrap_err();
+    let e = m.run(through("b", Some("busy"), 60)).unwrap_err();
+    assert_eq!(e.kind(), RejectionKind::QuotaExceeded, "{e}");
+    super::register(&mut m, 4, "replica");
+    let e = m.run(through("b", Some("busy"), 61)).unwrap_err();
+    assert_eq!(e.kind(), RejectionKind::QuotaExceeded, "{e}");
+    let _ok = m.run(through("b", Some("busy"), 120)).unwrap();
+    let e = m.run(through("c", Some("busy"), 120)).unwrap_err();
     assert_eq!(e.kind(), RejectionKind::QuotaExceeded, "{e}");
 }
 
@@ -630,9 +625,8 @@ fn accounts_from_before_name_no_deployment() {
         .is_none());
 }
 
-/// Under the `deployments` policy a deployment opts in: one that never set its sign-up takes
-/// no one through it, and writes no count. Under `open` the cluster's policy alone judges a
-/// sign-up through it, as before the setting existed.
+/// Under the `deployments` policy a deployment opts in: one with no setting takes no one and
+/// writes no count; under `open` the cluster's policy alone judges it.
 #[test]
 fn a_deployment_with_no_setting_takes_no_one_under_the_deployments_policy() {
     let mut m = machine(SignUp::Deployments);
@@ -647,17 +641,11 @@ fn a_deployment_with_no_setting_takes_no_one_under_the_deployments_policy() {
     let _ok = m.run(through("a", Some("unset"), 60)).unwrap();
 }
 
-/// An invite admits on its own: a sign-up through a deployment that is gated, takes no one,
-/// never set its sign-up or used up its total is taken with a valid organization or cluster
-/// sign-up invite, records the deployment, and is not counted against it.
+/// An invite admits on its own: a sign-up through a deployment that takes no one, never set
+/// its sign-up or used up its total is taken with a valid invite and is not counted.
 #[test]
 fn an_invite_admits_through_any_deployment_and_is_not_counted() {
     let mut m = machine(SignUp::Deployments);
-    deployment(
-        &mut m,
-        "gate",
-        Some(setting(DeploymentSignUpPolicy::Gated, 10, 100)),
-    );
     deployment(
         &mut m,
         "shut",
@@ -674,7 +662,7 @@ fn an_invite_admits_through_any_deployment_and_is_not_counted() {
     org_invite(&mut m, "inv_org");
     let _ok = m.run(sign_up_invite("sup_many", 10, 1_000)).unwrap();
     let mut n = 0;
-    for d in ["gate", "shut", "unset", "full"] {
+    for d in ["shut", "unset", "full"] {
         for token in ["sup_many", "inv_org"] {
             if token == "inv_org" && d != "full" {
                 continue; // one use
@@ -697,16 +685,43 @@ fn an_invite_admits_through_any_deployment_and_is_not_counted() {
         }
     }
     assert_eq!(m.state.sign_up.deployments["full"].total, 1, "not counted");
-    for d in ["gate", "shut", "unset"] {
+    for d in ["shut", "unset"] {
         assert!(!m.state.sign_up.deployments.contains_key(d), "{d}");
     }
 }
 
-/// A sign-up stamped far in the future by a node whose clock ran ahead moves the minute
-/// counted, but never holds the sign-ups at real time to it: the next one at real time
-/// counts in its own minute, so the allowance is there again.
+/// A sign-up stamped behind the minute counted, by however much, counts in that minute: no
+/// stamp restarts the allowance or moves the window back.
 #[test]
-fn a_far_future_sign_up_does_not_block_sign_ups_at_real_time() {
+fn a_backdated_sign_up_does_not_restart_the_allowance() {
+    let mut m = machine(SignUp::Open);
+    deployment(
+        &mut m,
+        "d",
+        Some(setting(DeploymentSignUpPolicy::Open, 2, 100)),
+    );
+    let now = 1_000 * 60;
+    let _ok = m.run(through("a", Some("d"), now)).unwrap();
+    let _ok = m.run(through("b", Some("d"), now)).unwrap();
+    for (i, behind) in [60, 3 * 60, 3_600, now].into_iter().enumerate() {
+        let e = m
+            .run(through(&format!("c{i}"), Some("d"), now - behind))
+            .unwrap_err();
+        assert_eq!(
+            e.kind(),
+            RejectionKind::QuotaExceeded,
+            "{behind}s behind: {e}"
+        );
+    }
+    let made = &m.state.sign_up.deployments["d"];
+    assert_eq!((made.minute, made.in_minute), (1_000, 2));
+    let _ok = m.run(through("later", Some("d"), now + 60)).unwrap();
+}
+
+/// A sign-up stamped ahead moves the window to its minute, and the sign-ups after it count in
+/// that window whatever their own stamps say.
+#[test]
+fn a_sign_up_stamped_ahead_moves_the_window_for_the_ones_after_it() {
     let mut m = machine(SignUp::Open);
     deployment(
         &mut m,
@@ -716,17 +731,8 @@ fn a_far_future_sign_up_does_not_block_sign_ups_at_real_time() {
     let now = 1_000 * 60;
     let _ok = m.run(through("a", Some("d"), now)).unwrap();
     let _ok = m.run(through("ahead", Some("d"), now + 86_400)).unwrap();
-    let _ok = m.run(through("future2", Some("d"), now + 86_400)).unwrap();
-    for (i, at) in [now + 1, now + 2, now + 61, now + 62]
-        .into_iter()
-        .enumerate()
-    {
-        let _ok = m
-            .run(through(&format!("b{i}"), Some("d"), at))
-            .unwrap_or_else(|e| panic!("at real time {at}: {e}"));
-    }
-    // Within the skew the window holds: a slightly slower clock gets no fresh allowance.
-    let e = m.run(through("c", Some("d"), now + 61 - 60)).unwrap_err();
+    let _ok = m.run(through("ahead2", Some("d"), now + 86_400)).unwrap();
+    let e = m.run(through("b", Some("d"), now + 1)).unwrap_err();
     assert_eq!(e.kind(), RejectionKind::QuotaExceeded, "{e}");
 }
 
@@ -756,11 +762,8 @@ fn offering(m: &mut SystemMachine, id: &str, package: &str) {
     let _prev = d.apps.insert("app".into(), offer);
 }
 
-/// A sign-up names only a deployment that offers the package of the site its passkey is made
-/// on: that package's own host, a registered origin of it, or the deployment's own host.
-/// Another package's site, or another deployment's host of the same package, is refused where
-/// the account applies, invited or not, and leaves no account and no count; a passkey of the
-/// cluster's own (no site) is the API's to judge.
+/// A sign-up names only a deployment that offers the package of its passkey's site; any other
+/// is refused where the account applies, invited or not, with no account and no count.
 #[test]
 fn a_sign_up_names_only_a_deployment_that_offers_its_sites_package() {
     use crate::origins::Site;

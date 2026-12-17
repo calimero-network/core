@@ -447,7 +447,7 @@ class DeployerGrants(DeepCase):
 
 
 # What a sign-up beginning through a deployment gets, by the deployment's sign-up policy.
-SIGN_UP_THROUGH = {"open": "ok", "gated": "ADMISSION_REQUIRED", "none": "SIGN_UP_REFUSED"}
+SIGN_UP_THROUGH = {"open": "ok", "none": "SIGN_UP_REFUSED"}
 
 
 @case
@@ -459,8 +459,8 @@ class DeploymentSignUp(DeepCase):
              "each node, 50 in all")
     verifies = ("the setting as its manager lists it (`signUp`, `signedUp`) and its policy as anyone reads it; on every "
                 "node a sign-up beginning through it (`register/begin { deployment }`) is refused `SIGN_UP_REFUSED`, "
-                "and an outsider is refused the change; on the new release it is set `gated` (a sign-up through it "
-                "refused `ADMISSION_REQUIRED`), then `open` (one begins)")
+                "and an outsider is refused the change; on the new release it is set `open` (a sign-up through it "
+                "begins)")
 
     def _set(self, w, s, policy):
         dev = person(w, "signup-dev")
@@ -492,8 +492,6 @@ class DeploymentSignUp(DeepCase):
                 "an outsider sets the deployment's sign-up")
 
     def exercise(self, w, s):
-        self._set(w, s, "gated")
-        self.check(w, s)
         self._set(w, s, "open")
         self.check(w, s)
 

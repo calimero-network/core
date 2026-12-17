@@ -215,12 +215,8 @@ pub fn deployment_sign_up_args(sign_up: &DeploymentSignUp) -> Value {
     json!({ "signUp": sign_up })
 }
 
-/// Whether a deployment's sign-up setting is one apply takes: an allowance of 1 to
-/// [`MAX_DEPLOYMENT_SIGN_UPS_PER_MINUTE`] a minute and a total of at least 1 (`none` is
-/// the policy that takes no one).
-///
-/// # Errors
-/// `400 REJECTED` naming the bounds.
+/// Whether a deployment's sign-up setting is one apply takes: 1 to [`MAX_DEPLOYMENT_SIGN_UPS_PER_MINUTE`]
+/// a minute and a total of at least 1. `400 REJECTED` naming the bounds.
 pub fn check_deployment_sign_up(sign_up: &DeploymentSignUp) -> Result<(), Rejection> {
     if !(1..=MAX_DEPLOYMENT_SIGN_UPS_PER_MINUTE).contains(&sign_up.per_minute) || sign_up.total == 0
     {
@@ -228,7 +224,7 @@ pub fn check_deployment_sign_up(sign_up: &DeploymentSignUp) -> Result<(), Reject
             RejectionKind::Rejected,
             format!(
                 "a deployment's sign-up takes 1 to {MAX_DEPLOYMENT_SIGN_UPS_PER_MINUTE} accounts \
-                 a minute on each node, and a total of at least 1"
+                 a minute, and a total of at least 1"
             ),
         ));
     }
@@ -1501,9 +1497,8 @@ fn delete_deployment(
     Ok(json!(DeploymentDeleted { deployment }))
 }
 
-/// Set who may sign up through a deployment, how many a minute on each node (1 to
-/// [`MAX_DEPLOYMENT_SIGN_UPS_PER_MINUTE`]) and how many in all (at least 1): a manager of it.
-/// The accounts made through it so far still count against the new total.
+/// Set a deployment's sign-up setting: a manager of it. The accounts made through it so far
+/// still count against the new total.
 fn set_deployment_sign_up(
     state: &mut SystemState,
     deployment: String,

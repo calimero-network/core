@@ -24,8 +24,7 @@ class DeploymentSignUpBody:
 
         Attributes:
             policy (DeploymentSignUpPolicy): Who may sign up through a deployment: `open` anyone, within its allowance and
-                total; `gated` someone its gate admitted first (until admissions are taken, no one: `403 ADMISSION_REQUIRED`);
-                `none` no one, existing accounts only.
+                total; `none` no one, existing accounts only.
             per_minute (Union[Unset, int]):
             total (Union[Unset, int]):
             confirm (Union[Unset, Confirm]): A passkey assertion over the challenge a `412 CONFIRM_REQUIRED` named: the same

@@ -4529,13 +4529,11 @@ impl<'de> Deserialize<'de> for SignUp {
     }
 }
 
-/// Who may sign up through a deployment: `open` anyone, within its allowance and total; `gated` someone its gate admitted first (until admissions are taken, no one: `403 ADMISSION_REQUIRED`); `none` no one, existing accounts only.
+/// Who may sign up through a deployment: `open` anyone, within its allowance and total; `none` no one, existing accounts only.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DeploymentSignUpPolicy {
     /// `open`.
     Open,
-    /// `gated`.
-    Gated,
     /// `none`.
     None,
     /// A value this client does not know yet.
@@ -4548,7 +4546,6 @@ impl DeploymentSignUpPolicy {
     pub fn as_str(&self) -> &str {
         match self {
             Self::Open => "open",
-            Self::Gated => "gated",
             Self::None => "none",
             Self::Other(s) => s,
         }
@@ -4565,14 +4562,13 @@ impl<'de> Deserialize<'de> for DeploymentSignUpPolicy {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         Ok(match String::deserialize(d)?.as_str() {
             "open" => Self::Open,
-            "gated" => Self::Gated,
             "none" => Self::None,
             other => Self::Other(other.to_owned()),
         })
     }
 }
 
-/// A deployment's sign-up setting: its policy, the accounts a minute it takes on each node (`perMinute`, the log admits that many times the cluster's replica nodes in a minute) and the accounts it takes in all (`total`). A deployment that never set one has none: under the cluster's `deployments` policy it takes no sign-ups (a deployment opts in), under any other the cluster's policy alone judges sign-ups through it.
+/// A deployment's sign-up setting: its policy, the accounts a minute it takes in the cluster (`perMinute`, whatever its node count) and the accounts it takes in all (`total`). A deployment that never set one has none: under the cluster's `deployments` policy it takes no sign-ups (a deployment opts in), under any other the cluster's policy alone judges sign-ups through it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeploymentSignUp {
     pub policy: DeploymentSignUpPolicy,

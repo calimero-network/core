@@ -753,8 +753,8 @@ Each deployment decides who may sign up through it, and the cluster's
 
 | Part | Values | When the setting leaves it out |
 | --- | --- | --- |
-| `policy` | `open` (anyone), `gated` (someone its gate admitted first), `none` (no one: existing accounts only) | required |
-| `perMinute` | accounts a minute through it on each node, 1 to 600 | 10 |
+| `policy` | `open` (anyone), `none` (no one: existing accounts only) | required |
+| `perMinute` | accounts a minute through it, for the cluster, 1 to 600 | 10 |
 | `total` | accounts through it in all, at least 1 | 10,000 |
 
 A deployment that never set one has none, and its record reads and writes as
@@ -795,18 +795,11 @@ deployment: a sign-up from one that names a deployment is refused
 
 - an unknown deployment, one whose policy is `none`, or under `deployments`
   one that never set its sign-up: `403 SIGN_UP_REFUSED`;
-- a `gated` one: `403 ADMISSION_REQUIRED`, before any account is made
-  (admissions from a gate the deployment trusts come later; until then a
-  gated deployment admits no one);
 - past its total, or past its allowance in the minute of the sign-up's own
   time (`CreateAccount::at`): `429 QUOTA_EXCEEDED`. The log admits
-  `perMinute` times the cluster's replica nodes in one minute. A time up to
-  two minutes (the skew core takes between attested nodes' clocks,
-  `HOLDER_PROOF_SKEW_SECS`) before the minute it counted last counts in that
-  minute, so the allowance never starts again on a slightly slower clock; a
-  time further behind starts a minute of its own, so a node whose clock ran
-  ahead, which moved the minute into the future, never holds the others'
-  sign-ups to it.
+  `perMinute` in one minute, whatever the cluster's node count. A time
+  before the minute counted last counts in that minute, so no time restarts
+  the allowance; a later time moves the minute forward.
 
 The node judges the same before the ceremony, on fresh state when it would
 refuse. What the log counts (`SignUps::deployments`: the accounts made

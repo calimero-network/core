@@ -3096,11 +3096,8 @@ async fn sign_up_from(
         .map(|_| ())
 }
 
-/// A deployment's managers set who may sign up through it; a sign-up names the deployment
-/// on both halves, and the node refuses what its setting refuses before any passkey is
-/// made: `none` (`403 SIGN_UP_REFUSED`), `gated` (`403 ADMISSION_REQUIRED`) and past its
-/// total (`429 QUOTA_EXCEEDED`). An account through it counts, and its managers read how
-/// many came through it; anyone reads its policy.
+/// A deployment's managers set who may sign up through it; the node refuses what the setting
+/// refuses before any passkey is made, and counts the accounts that come through.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_deployment_admits_only_the_sign_ups_its_setting_allows() {
     use calimero_client::types::DeploymentSignUpPolicy as Policy;
@@ -3129,13 +3126,8 @@ async fn a_deployment_admits_only_the_sign_ups_its_setting_allows() {
         code(through(1, "carol").await).as_deref(),
         Some("SIGN_UP_REFUSED")
     );
-    let _gated = sign_up_setting(&alice, &mut alice_pk, &d, Policy::Gated, None).await;
-    assert_eq!(
-        code(through(2, "carol").await).as_deref(),
-        Some("ADMISSION_REQUIRED")
-    );
     let public = alice.deployments().get(&d).await.map(wire).unwrap();
-    assert_eq!(public["signUp"], "gated");
+    assert_eq!(public["signUp"], "none");
 
     let _open = sign_up_setting(&alice, &mut alice_pk, &d, Policy::Open, Some(1)).await;
     through(1, "carol").await.unwrap();
@@ -3199,11 +3191,8 @@ async fn a_deployment_admits_only_the_sign_ups_its_setting_allows() {
     assert_eq!(e.code(), Some("SIGN_UP_REFUSED"), "{e}");
 }
 
-/// A sign-up names only a deployment that offers the app of the page it comes from: from one
-/// deployment's host, naming another app's deployment is refused (`403 SIGN_UP_REFUSED`) on
-/// the begin and, when the begin names no origin, on the finish from the origin the passkey
-/// signed, and nothing is counted against either; a page of the cluster's own naming a
-/// deployment is refused too. Naming its own is admitted and counted; naming none is as before.
+/// A sign-up names only a deployment that offers the app of its page; another's is refused on
+/// the begin and the finish with nothing counted, and so is one from the cluster's own page.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_sign_up_names_only_a_deployment_that_offers_its_pages_app() {
     let c = frontend_cluster().await;
@@ -3268,9 +3257,8 @@ async fn a_sign_up_names_only_a_deployment_that_offers_its_pages_app() {
     assert_eq!((n[&labs], n[&other]), (1, 1), "{n:?}");
 }
 
-/// Under the cluster's `deployments` policy a deployment opts in: one whose managers never
-/// set its sign-up takes no one through it (`403 SIGN_UP_REFUSED`), and anyone reads its
-/// policy as `none`; once set `open`, it takes people.
+/// Under the `deployments` policy a deployment with no sign-up set takes no one (`403 SIGN_UP_REFUSED`);
+/// once set `open`, it takes people.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn under_the_deployments_policy_an_unset_deployment_takes_no_one() {
     use calimero_client::types::DeploymentSignUpPolicy as Policy;

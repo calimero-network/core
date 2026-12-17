@@ -107,8 +107,6 @@ pub enum RejectionKind {
     LineageOlderRelease,
     /// `409 OPERATOR_SECRET_VERSION`: [`super::OPERATOR_SECRET_VERSION`].
     OperatorSecretVersion,
-    /// `403 ADMISSION_REQUIRED`: [`super::sign_up::ADMISSION_REQUIRED`].
-    AdmissionRequired,
 }
 
 impl RejectionKind {
@@ -156,7 +154,6 @@ impl RejectionKind {
         Self::OutsideLineage,
         Self::LineageOlderRelease,
         Self::OperatorSecretVersion,
-        Self::AdmissionRequired,
     ];
 
     /// The code the API answers it with, and `apply`'s answer carries.
@@ -205,7 +202,6 @@ impl RejectionKind {
             Self::OutsideLineage => "OUTSIDE_LINEAGE",
             Self::LineageOlderRelease => "LINEAGE_OLDER_RELEASE",
             Self::OperatorSecretVersion => "OPERATOR_SECRET_VERSION",
-            Self::AdmissionRequired => "ADMISSION_REQUIRED",
         }
     }
 
@@ -220,8 +216,7 @@ impl RejectionKind {
             | Self::TeamNotSeen
             | Self::InviteCreatorLacks
             | Self::OperatorManaged
-            | Self::NotHandingOver
-            | Self::AdmissionRequired => 403,
+            | Self::NotHandingOver => 403,
             Self::UndeclaredSecret | Self::NotFound | Self::NoTransfer => 404,
             Self::QuotaExceeded => 429,
             Self::ReleaseDeadline

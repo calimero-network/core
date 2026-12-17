@@ -29,18 +29,15 @@ import kotlinx.serialization.Serializable
 
 
 /**
- * Who may sign up through a deployment: `open` anyone, within its allowance and total; `gated` someone its gate admitted first (until admissions are taken, no one: `403 ADMISSION_REQUIRED`); `none` no one, existing accounts only.
+ * Who may sign up through a deployment: `open` anyone, within its allowance and total; `none` no one, existing accounts only.
  *
- * Values: OPEN,GATED,NONE
+ * Values: OPEN,NONE
  */
 @Serializable
 enum class DeploymentSignUpPolicy(val value: kotlin.String) {
 
     @SerialName(value = "open")
     OPEN("open"),
-
-    @SerialName(value = "gated")
-    GATED("gated"),
 
     @SerialName(value = "none")
     NONE("none");

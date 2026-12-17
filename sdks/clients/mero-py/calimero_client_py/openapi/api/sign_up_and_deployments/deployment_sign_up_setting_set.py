@@ -114,7 +114,7 @@ def sync_detailed(
     """Set who may sign up through a deployment
 
      A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the
-    whole setting): its policy (`open`, `gated` or `none`), the accounts a minute it takes on each node
+    whole setting): its policy (`open` or `none`), the accounts a minute it takes in the cluster
     (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where
     each sign-up through it without an invite applies (`register/begin { deployment }`), so a leader
     cannot let anyone else in; until it is set, the deployment takes no sign-ups under the cluster's
@@ -159,7 +159,7 @@ def sync(
     """Set who may sign up through a deployment
 
      A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the
-    whole setting): its policy (`open`, `gated` or `none`), the accounts a minute it takes on each node
+    whole setting): its policy (`open` or `none`), the accounts a minute it takes in the cluster
     (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where
     each sign-up through it without an invite applies (`register/begin { deployment }`), so a leader
     cannot let anyone else in; until it is set, the deployment takes no sign-ups under the cluster's
@@ -199,7 +199,7 @@ async def asyncio_detailed(
     """Set who may sign up through a deployment
 
      A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the
-    whole setting): its policy (`open`, `gated` or `none`), the accounts a minute it takes on each node
+    whole setting): its policy (`open` or `none`), the accounts a minute it takes in the cluster
     (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where
     each sign-up through it without an invite applies (`register/begin { deployment }`), so a leader
     cannot let anyone else in; until it is set, the deployment takes no sign-ups under the cluster's
@@ -242,7 +242,7 @@ async def asyncio(
     """Set who may sign up through a deployment
 
      A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the
-    whole setting): its policy (`open`, `gated` or `none`), the accounts a minute it takes on each node
+    whole setting): its policy (`open` or `none`), the accounts a minute it takes in the cluster
     (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where
     each sign-up through it without an invite applies (`register/begin { deployment }`), so a leader
     cannot let anyone else in; until it is set, the deployment takes no sign-ups under the cluster's

@@ -98,13 +98,13 @@ def sync_detailed(
     which the policy may require; `deployment` the deployment the person signs up through (a frontend on
     its host names it), whose sign-up setting is judged too unless `invite` admits it (an invite admits
     on its own and is not counted against the deployment): `403 SIGN_UP_REFUSED` for one that takes no
-    new accounts, does not exist or, under the `deployments` policy, never set its sign-up, `403
-    ADMISSION_REQUIRED` for a gated one, `429 QUOTA_EXCEEDED` past its allowance this minute or its
-    total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when
-    the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429
-    RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute
-    (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to
-    hand to the browser as they are: free-form here, their shape is WebAuthn's.
+    new accounts, does not exist or, under the `deployments` policy, never set its sign-up, `429
+    QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the
+    cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up
+    (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while
+    this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends
+    one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-
+    form here, their shape is WebAuthn's.
 
     **Who:** anyone.
 
@@ -141,13 +141,13 @@ def sync(
     which the policy may require; `deployment` the deployment the person signs up through (a frontend on
     its host names it), whose sign-up setting is judged too unless `invite` admits it (an invite admits
     on its own and is not counted against the deployment): `403 SIGN_UP_REFUSED` for one that takes no
-    new accounts, does not exist or, under the `deployments` policy, never set its sign-up, `403
-    ADMISSION_REQUIRED` for a gated one, `429 QUOTA_EXCEEDED` past its allowance this minute or its
-    total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when
-    the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429
-    RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute
-    (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to
-    hand to the browser as they are: free-form here, their shape is WebAuthn's.
+    new accounts, does not exist or, under the `deployments` policy, never set its sign-up, `429
+    QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the
+    cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up
+    (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while
+    this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends
+    one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-
+    form here, their shape is WebAuthn's.
 
     **Who:** anyone.
 
@@ -179,13 +179,13 @@ async def asyncio_detailed(
     which the policy may require; `deployment` the deployment the person signs up through (a frontend on
     its host names it), whose sign-up setting is judged too unless `invite` admits it (an invite admits
     on its own and is not counted against the deployment): `403 SIGN_UP_REFUSED` for one that takes no
-    new accounts, does not exist or, under the `deployments` policy, never set its sign-up, `403
-    ADMISSION_REQUIRED` for a gated one, `429 QUOTA_EXCEEDED` past its allowance this minute or its
-    total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when
-    the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429
-    RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute
-    (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to
-    hand to the browser as they are: free-form here, their shape is WebAuthn's.
+    new accounts, does not exist or, under the `deployments` policy, never set its sign-up, `429
+    QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the
+    cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up
+    (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while
+    this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends
+    one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-
+    form here, their shape is WebAuthn's.
 
     **Who:** anyone.
 
@@ -220,13 +220,13 @@ async def asyncio(
     which the policy may require; `deployment` the deployment the person signs up through (a frontend on
     its host names it), whose sign-up setting is judged too unless `invite` admits it (an invite admits
     on its own and is not counted against the deployment): `403 SIGN_UP_REFUSED` for one that takes no
-    new accounts, does not exist or, under the `deployments` policy, never set its sign-up, `403
-    ADMISSION_REQUIRED` for a gated one, `429 QUOTA_EXCEEDED` past its allowance this minute or its
-    total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when
-    the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429
-    RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute
-    (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to
-    hand to the browser as they are: free-form here, their shape is WebAuthn's.
+    new accounts, does not exist or, under the `deployments` policy, never set its sign-up, `429
+    QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the
+    cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up
+    (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while
+    this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends
+    one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-
+    form here, their shape is WebAuthn's.
 
     **Who:** anyone.
 

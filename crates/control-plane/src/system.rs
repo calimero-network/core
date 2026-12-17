@@ -104,7 +104,7 @@ pub struct ScopedTeam {
     pub dropped: usize,
 }
 pub use rejection::{Rejection, RejectionKind};
-pub use sign_up::{InviteKeyAnswer, SignUps, ADMISSION_REQUIRED, DEPLOYMENT_NOT_OFFERED};
+pub use sign_up::{InviteKeyAnswer, SignUps, DEPLOYMENT_NOT_OFFERED};
 pub use updates::PolicyView;
 
 /// Per-account limits, replicated so every node enforces the same ones at apply.
@@ -1870,24 +1870,17 @@ pub enum DeploymentSignUpPolicy {
     /// Anyone, within its allowance and its total.
     #[default]
     Open,
-    /// Someone holding an admission from a gate the deployment trusts. Admissions are not
-    /// taken yet, so a gated deployment refuses every sign-up (`403 ADMISSION_REQUIRED`).
-    Gated,
     /// No one: only accounts that exist already use it.
     None,
 }
 
-/// A deployment's sign-up setting: who may sign up through it ([`Self::policy`]), how many
-/// a minute on each node ([`Self::per_minute`]) and how many in all ([`Self::total`]).
-/// Judged where `CreateAccount` applies, so a leader cannot let anyone else in.
-///
-/// Spec: [Sign-up through a deployment](https://calimero-network.github.io/core/protocol/governance/#sign-up-through-a-deployment)
+/// A deployment's sign-up setting: who may sign up through it, how many a minute in the cluster and
+/// how many in all, judged where `CreateAccount` applies. Spec: [Sign-up through a deployment](https://calimero-network.github.io/core/protocol/governance/#sign-up-through-a-deployment)
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeploymentSignUp {
     pub policy: DeploymentSignUpPolicy,
-    /// Accounts a minute through it on each node: the log admits this many times the
-    /// cluster's replica nodes in one minute of the sign-ups' own times.
+    /// Accounts a minute through it, for the whole cluster whatever its node count.
     pub per_minute: u32,
     /// Accounts ever made through it.
     pub total: u64,
@@ -1912,9 +1905,8 @@ pub const MAX_DEPLOYMENT_SIGN_UPS_PER_MINUTE: u32 = 600;
 /// The [`DeploymentSignUp::total`] a manager's setting takes when it names none.
 pub const DEFAULT_DEPLOYMENT_SIGN_UP_TOTAL: u64 = 10_000;
 
-/// The accounts made through one deployment ([`sign_up::SignUps::deployments`]): in all, and
-/// in the minute (Unix seconds / 60) its allowance is counted in now
-/// ([`SystemState::admits_through`]).
+/// The accounts made through one deployment ([`sign_up::SignUps::deployments`]): in all, and in the
+/// minute (Unix seconds / 60) its allowance is counted in now.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeploymentSignUps {

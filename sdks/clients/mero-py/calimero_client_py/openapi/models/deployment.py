@@ -42,10 +42,9 @@ class Deployment:
             transfer (Union['DeploymentTransferType0', None]):
             transferred (Union['DeploymentTransferredType0', None]):
             sign_up (Union[Unset, DeploymentSignUp]): A deployment's sign-up setting: its policy, the accounts a minute it
-                takes on each node (`perMinute`, the log admits that many times the cluster's replica nodes in a minute) and the
-                accounts it takes in all (`total`). A deployment that never set one has none: under the cluster's `deployments`
-                policy it takes no sign-ups (a deployment opts in), under any other the cluster's policy alone judges sign-ups
-                through it.
+                takes in the cluster (`perMinute`, whatever its node count) and the accounts it takes in all (`total`). A
+                deployment that never set one has none: under the cluster's `deployments` policy it takes no sign-ups (a
+                deployment opts in), under any other the cluster's policy alone judges sign-ups through it.
             signed_up (Union[Unset, int]):
     """
 

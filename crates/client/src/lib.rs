@@ -396,14 +396,8 @@ impl Client {
             .await
     }
 
-    /// [`Self::sign_up_with`] through `deployment`, whose own sign-up setting admits the new
-    /// account (`GET /deployments/{id}`'s `signUp`); the deployment goes on the begin, the
-    /// finish and its `412` retry, and the account records it.
-    ///
-    /// # Errors
-    /// As [`Self::sign_up`]; `403 SIGN_UP_REFUSED` for a deployment that takes no new
-    /// accounts or does not offer the app of the page at `origin` (the passkey's), `403 ADMISSION_REQUIRED` for a gated one, `429 QUOTA_EXCEEDED` past its
-    /// allowance or its total.
+    /// [`Self::sign_up_with`] through `deployment`, whose sign-up setting admits the account.
+    /// `403 SIGN_UP_REFUSED` for one that takes none or does not offer the page's app, `429 QUOTA_EXCEEDED` past its limits.
     pub async fn sign_up_through(
         &self,
         passkey: &mut dyn Passkey,

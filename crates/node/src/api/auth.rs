@@ -97,9 +97,8 @@ pub(super) struct RegisterBegin {
     /// carries it again.
     #[serde(default)]
     invite: Option<String>,
-    /// The deployment the person signs up through (a frontend on a deployment's host names
-    /// it): its sign-up setting is judged here, before the passkey ceremony, and again where
-    /// the account applies. The finish carries it again.
+    /// The deployment the person signs up through: its setting is judged here and again where the
+    /// account applies. The finish carries it again.
     #[serde(default)]
     deployment: Option<String>,
 }
@@ -160,9 +159,8 @@ async fn begin_rp_id(node: &Node, origin: Option<&str>) -> Result<String, ApiErr
 /// [`super::SignUpLimit`]), before a challenge is made or spent. A refusal is
 /// judged again on fresh state, so a replica behind a policy change or a new
 /// invite does not refuse what the log would take; `apply` decides in the end.
-/// A sign-up through `deployment` is judged by that deployment's setting too
-/// ([`SystemState::admits_through`]), unless an invite let it in, once the cluster
-/// version brings it (`409 FEATURE_NOT_ACTIVE` before).
+/// A sign-up through `deployment` is judged by its setting too, unless an invite let it in, once the
+/// cluster version brings it.
 async fn refuse_sign_up(
     node: &Node,
     invite: Option<&str>,
@@ -193,19 +191,8 @@ async fn refuse_sign_up(
 const DEPLOYMENT_FROM_ITS_APP: &str =
     "a sign-up names a deployment only from a page of an app the deployment offers";
 
-/// Refuse a sign-up that names `deployment` from a page whose passkey site is `site` (the
-/// site a passkey made there is held to, [`AppOrigin::site`]; `None`: the cluster's own
-/// origins), `403 SIGN_UP_REFUSED`, unless that deployment offers the site's package: the
-/// package's own host, a registered origin of it, or the deployment's own host
-/// ([`SystemState::deployment_offered_to`], which `apply` judges again from the account's
-/// recorded passkey site). So one app's page cannot spend another's sign-up allowance or pass
-/// by its own deployment's setting.
-///
-/// A page of the cluster's own (the console, a node page) has no site, so a sign-up from one
-/// that names a deployment is refused: `apply` would see a passkey of the cluster's (no site)
-/// and could not judge the deployment against it.
-///
-/// Spec: [Sign-up through a deployment](https://calimero-network.github.io/core/protocol/governance/#sign-up-through-a-deployment)
+/// Refuse (`403 SIGN_UP_REFUSED`) a sign-up naming `deployment` from a page whose passkey site is `site`
+/// unless it offers that site's package; a page with no site (the cluster's own) names none.
 pub(crate) async fn refuse_deployment_for_site(
     node: &Node,
     deployment: Option<&str>,
@@ -384,9 +371,8 @@ pub(super) struct RegisterFinish {
     /// the redemption with the token's key.
     #[serde(default)]
     invite: Option<String>,
-    /// The deployment the account is created through ([`RegisterBegin::deployment`]), sent on
-    /// the first finish, which puts it in the account the new passkey signs, and again on its
-    /// `412` retry.
+    /// The deployment the account is created through ([`RegisterBegin::deployment`]), sent on the
+    /// first finish and its `412` retry.
     #[serde(default)]
     deployment: Option<String>,
     /// The retry after `412 CONFIRM_REQUIRED`: the new passkey's assertion

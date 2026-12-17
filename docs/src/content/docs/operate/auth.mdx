@@ -150,14 +150,13 @@ signed, and again where the account applies.
 
 The deployment's own sign-up setting is judged on both halves, before any
 passkey is made or challenge spent, and again where the account applies: its
-policy (`open`, `gated` or `none`), the accounts a minute it takes on each node
+policy (`open` or `none`), the accounts a minute it takes on each node
 and in all. A deployment that never set one takes no sign-ups under the
 `deployments` policy and leaves them to the cluster's policy under `open`. An
 invite admits on its own: with a valid one, the deployment's setting is not
 judged and the account is not counted against it. An unknown deployment, one
 that takes no new accounts or, under `deployments`, one never set, is `403
-SIGN_UP_REFUSED`; a gated one is
-`403 ADMISSION_REQUIRED`; past its allowance or its total, `429
+SIGN_UP_REFUSED`; past its allowance or its total, `429
 QUOTA_EXCEEDED`; below the cluster version that brings it, `409
 FEATURE_NOT_ACTIVE`. The new account records the deployment and works across
 the cluster like any other. A deployment's managers set its setting with

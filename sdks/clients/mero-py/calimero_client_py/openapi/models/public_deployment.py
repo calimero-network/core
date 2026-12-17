@@ -32,8 +32,7 @@ class PublicDeployment:
             owner (DeploymentOwner): Whose deployment it is: an account or an organization, and its name (`null`: gone).
             apps (list['PublicDeploymentApp']):
             sign_up (Union[Unset, DeploymentSignUpPolicy]): Who may sign up through a deployment: `open` anyone, within its
-                allowance and total; `gated` someone its gate admitted first (until admissions are taken, no one: `403
-                ADMISSION_REQUIRED`); `none` no one, existing accounts only.
+                allowance and total; `none` no one, existing accounts only.
     """
 
     id: str

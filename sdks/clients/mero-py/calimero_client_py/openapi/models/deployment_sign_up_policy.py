@@ -2,7 +2,6 @@ from enum import Enum
 
 
 class DeploymentSignUpPolicy(str, Enum):
-    GATED = "gated"
     NONE = "none"
     OPEN = "open"
 
