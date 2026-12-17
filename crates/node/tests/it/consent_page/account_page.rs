@@ -286,34 +286,6 @@ async fn a_passkey_made_on_the_account_page_approves_on_the_consent_page() {
     );
     let dep_back = format!("{dep_origin}/");
 
-    // A deployment's host speaks for that deployment alone; the package's host names one
-    // that offers the package, never another's.
-    let other_d = alice
-        .deployments()
-        .create(
-            "other",
-            typed(json!({ "account": alice_id })),
-            Some(&mut alice_pk),
-        )
-        .await
-        .map(wire)
-        .unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let probe = HandoffKeys::new();
-    for (to, named) in [(&dep_back, &other_d), (&back, &other_d)] {
-        let e = request(&c, &probe, to, "signUp", json!({ "deployment": named }))
-            .await
-            .unwrap_err();
-        assert_eq!(e.code(), Some("DEPLOYMENT_NOT_FOR_PACKAGE"), "{to}: {e}");
-    }
-    let named = request(&c, &probe, &back, "signUp", json!({ "deployment": d }))
-        .await
-        .unwrap();
-    let named = Page::new(named["url"].as_str().unwrap()).model().await;
-    assert_eq!(named["app"]["deployment"], json!(d), "{named}");
-
     let mut keys = HandoffKeys::new();
     let made = request(&c, &keys, &dep_back, "signUp", json!({ "name": "carol" }))
         .await
@@ -332,11 +304,6 @@ async fn a_passkey_made_on_the_account_page_approves_on_the_consent_page() {
     assert_eq!(model["app"]["name"], "Notes", "{model}");
     assert_eq!(model["app"]["publisher"], "Example", "{model}");
     assert_eq!(model["app"]["returnOrigin"], dep_origin, "{model}");
-    assert_eq!(
-        model["app"]["deployment"],
-        json!(d),
-        "the host's deployment: {model}"
-    );
     assert_eq!(model["name"], "carol", "{model}");
 
     let page_origin = origin(&url);

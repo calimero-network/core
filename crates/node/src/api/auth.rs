@@ -838,20 +838,11 @@ fn account_page_rp(node: &Node) -> RelyingParty {
 }
 
 /// The account page's sign-up options: the cluster's rp-id, no origin.
-///
-/// `deployment`: the deployment the sign-up comes through, checked when the request was made
-/// to offer the package of the origin the session returns to
-/// ([`crate::account_page`], `deployment_of`). **Seam:** once `register/*` takes the
-/// deployment a sign-up comes through (its sign-up setting and allowance, written with
-/// `CreateAccount`), pass it on here and in [`account_page_register_finish`]; until then it
-/// is carried and shown, and the sign-up is judged by the cluster's policy alone.
 pub(crate) async fn account_page_register_begin(
     node: &Node,
     name: String,
     invite: Option<&str>,
-    deployment: Option<&str>,
 ) -> Result<Value, ApiError> {
-    let _carried_until_register_takes_it = deployment;
     let begun = begin_registration(node, name, None, invite, None).await?;
     serde_json::to_value(begun).map_err(|e| ApiError::internal(&e.to_string()))
 }
@@ -863,11 +854,8 @@ pub(crate) async fn account_page_register_finish(
     node: &Node,
     body: Value,
     invite: Option<&str>,
-    deployment: Option<&str>,
     page: &PageBinding,
 ) -> Result<Value, ApiError> {
-    // The seam on [`account_page_register_begin`]: the deployment goes on to `CreateAccount`.
-    let _carried_until_register_takes_it = deployment;
     let mut body: RegisterFinish = serde_json::from_value(body)
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
     // The request's invite and holder key, never the page's.
