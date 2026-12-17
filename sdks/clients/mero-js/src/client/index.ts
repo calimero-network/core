@@ -54,7 +54,6 @@ export {
   AdmissionRequired,
   PasskeySiteRefused,
   AccountPageUnavailable,
-  InstancesFull,
   QuotaExceeded,
   RecoveryNotReady,
   ReleaseDeadlineError,

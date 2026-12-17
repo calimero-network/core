@@ -271,87 +271,83 @@ async function run(host: OpenAppHost, win: OpenAppWindow | undefined, options: O
     if (popup && !popup.closed) popup.close();
   };
 
-  let signedUp = false;
-  let installed: string | null = null;
-
-  if (fromAccountPage) {
-    // `href` is the page itself unless given: the default `location.href`, whose return the client then removes.
-    const back = await host.finishAccountPage(options.href);
-    if (back?.status === 'cancelled') return { status: 'cancelled', step: 'signIn' };
-    signedUp = back?.mode === 'signUp';
-  } else if (fromConsent) {
-    const result = await host.resumeConsent(options.href === undefined ? {} : { href: options.href });
-    if (result?.kind === 'install') {
-      if (result.status !== 'approved') return { status: 'cancelled', step: 'install' };
-      installed = (result.outcome as { appId?: string } | undefined)?.appId ?? null;
-    }
-  }
-
-  if (!host.session()) {
-    const request: AccountPageRequest = {
-      package: pkg,
-      returnTo,
-      mode: options.mode ?? 'signIn',
-      ...(options.name ? { name: options.name } : {}),
-      ...(options.invite ? { invite: options.invite } : {}),
-    };
-    const target = popup;
-    try {
-      await host.openAccountPage(request, (url) => {
-        if (target) target.location.href = url;
-        else if (win) win.location.href = url;
-        else throw new Error('no window to open the account page in');
-      });
-    } catch (e) {
-      done();
-      throw unavailable(e);
-    }
-    if (!target) return { status: 'redirecting' };
-    const back = await awaitReturn(target, hasAccountReturn, sleep);
-    const opened = back && (await host.finishAccountPage(back));
-    if (!opened || opened.status === 'cancelled') {
-      done();
-      return { status: 'cancelled', step: 'signIn' };
-    }
-    signedUp = opened.mode === 'signUp';
-  }
-
-  const instances = await host.listApps(pkg);
-  if (instances.length > 0 || !deployment) {
-    done();
-    return { status: 'ready', instances, installed, signedUp };
-  }
-
-  // No instance yet: the install sheet, approved with the account's passkey.
-  const name = options.install?.name ?? pkg;
-  const newOrg = options.install?.newOrg === undefined ? { name } : options.install.newOrg;
-  const subject = {
-    package: pkg,
-    deployment,
-    name,
-    ...(options.install?.org ? { org: options.install.org } : newOrg ? { newOrg } : {}),
-  };
-  const install = { kind: 'install', subject, returnTo } as ConsentRequest;
-  // The sign-in's popup goes on to the sheet; one opened now may be blocked, and then the page goes itself.
-  const sheet = popup && !popup.closed ? popup : wantsPopup && win ? win.open('about:blank', POPUP_NAME, POPUP_FEATURES) : null;
-  popup = sheet;
-  let started: Awaited<ReturnType<OpenAppHost['openConsentPage']>>;
+  // Closed on every way out, a throw included, so no popup outlives the flow.
   try {
-    started = await host.openConsentPage(install, (url) => {
+    let signedUp = false;
+    let installed: string | null = null;
+
+    if (fromAccountPage) {
+      // `href` is the page itself unless given: the default `location.href`, whose return the client then removes.
+      const back = await host.finishAccountPage(options.href);
+      if (back?.status === 'cancelled') return { status: 'cancelled', step: 'signIn' };
+      signedUp = back?.mode === 'signUp';
+    } else if (fromConsent) {
+      const result = await host.resumeConsent(options.href === undefined ? {} : { href: options.href });
+      if (result?.kind === 'install') {
+        if (result.status !== 'approved') return { status: 'cancelled', step: 'install' };
+        installed = (result.outcome as { appId?: string } | undefined)?.appId ?? null;
+      }
+    }
+
+    if (!host.session()) {
+      const request: AccountPageRequest = {
+        package: pkg,
+        returnTo,
+        mode: options.mode ?? 'signIn',
+        ...(options.name ? { name: options.name } : {}),
+        ...(options.invite ? { invite: options.invite } : {}),
+      };
+      const target = popup;
+      try {
+        await host.openAccountPage(request, (url) => {
+          if (target) target.location.href = url;
+          else if (win) win.location.href = url;
+          else throw new Error('no window to open the account page in');
+        });
+      } catch (e) {
+        throw unavailable(e);
+      }
+      if (!target) return { status: 'redirecting' };
+      const back = await awaitReturn(target, hasAccountReturn, sleep);
+      const opened = back && (await host.finishAccountPage(back));
+      if (!opened || opened.status === 'cancelled') {
+        return { status: 'cancelled', step: 'signIn' };
+      }
+      signedUp = opened.mode === 'signUp';
+    }
+
+    const instances = await host.listApps(pkg);
+    if (instances.length > 0 || !deployment) {
+      return { status: 'ready', instances, installed, signedUp };
+    }
+
+    // No instance yet: the install sheet, approved with the account's passkey.
+    const name = options.install?.name ?? pkg;
+    const newOrg = options.install?.newOrg === undefined ? { name } : options.install.newOrg;
+    const subject = {
+      package: pkg,
+      deployment,
+      name,
+      ...(options.install?.org ? { org: options.install.org } : newOrg ? { newOrg } : {}),
+    };
+    const install = { kind: 'install', subject, returnTo } as ConsentRequest;
+    // The sign-in's popup goes on to the sheet; one opened now may be blocked, and then the page goes itself.
+    const sheet = popup && !popup.closed ? popup : wantsPopup && win ? win.open('about:blank', POPUP_NAME, POPUP_FEATURES) : null;
+    popup = sheet;
+    const started = await host.openConsentPage(install, (url) => {
       if (sheet) sheet.location.href = url;
       else if (win) win.location.href = url;
       else throw new Error('no window to open the consent page in');
     });
-  } catch (e) {
+    if (!sheet) return { status: 'redirecting' };
+    const back = await awaitReturn(sheet, hasConsentReturn, sleep);
     done();
-    throw e;
+    if (!back) return { status: 'cancelled', step: 'install' };
+    const result = await host.resumeConsent({ href: back, requestId: started.requestId });
+    if (!result || result.status !== 'approved') return { status: 'cancelled', step: 'install' };
+    installed = (result.outcome as { appId?: string } | undefined)?.appId ?? null;
+    return { status: 'ready', instances: await host.listApps(pkg), installed, signedUp };
+  } finally {
+    done();
   }
-  if (!sheet) return { status: 'redirecting' };
-  const back = await awaitReturn(sheet, hasConsentReturn, sleep);
-  done();
-  if (!back) return { status: 'cancelled', step: 'install' };
-  const result = await host.resumeConsent({ href: back, requestId: started.requestId });
-  if (!result || result.status !== 'approved') return { status: 'cancelled', step: 'install' };
-  installed = (result.outcome as { appId?: string } | undefined)?.appId ?? null;
-  return { status: 'ready', instances: await host.listApps(pkg), installed, signedUp };
 }

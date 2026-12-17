@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 
 import {
   AccountPageUnavailable,
-  InstancesFull,
   NotFound,
   PasskeySiteRefused,
   errorFrom,
@@ -65,6 +64,7 @@ function harness(options: {
   mobile?: boolean;
   back?: (url: string) => string | null;
   accountPage?: () => Promise<never>;
+  listApps?: () => Promise<never>;
   consentPage?: () => Promise<never>;
   consent?: ConsentResult | null;
   popupBlocked?: boolean;
@@ -110,7 +110,7 @@ function harness(options: {
       options.consent === undefined
         ? ({ requestId: 'c1', kind: 'install', status: 'approved', decidedAt: 1, outcome: { appId: 'new-app', links: {} } } as unknown as ConsentResult)
         : options.consent,
-    listApps: async () => lists.shift() ?? [],
+    listApps: async () => (options.listApps ? options.listApps() : (lists.shift() ?? [])),
     sleep: async () => {},
     window: {
       open: (url, target) => {
@@ -138,6 +138,14 @@ function harness(options: {
 const instance = (appId: string): OpenAppInstance => ({ appId, name: appId, org: 'o', deployment: 'dep1' });
 
 describe('openApp', () => {
+  it('closes its popup when listing the instances fails after the sign-in', async () => {
+    const down = new Error('503 UNAVAILABLE');
+    const h = harness({ listApps: async () => Promise.reject(down) });
+    await expect(openApp(h.host)).rejects.toBe(down);
+    expect(h.popups).toHaveLength(1);
+    expect(h.popups[0].closed).toBe(true);
+  });
+
   it('signs in on the node page in a popup and answers the instances the person has', async () => {
     const h = harness({ instances: [[instance('a1'), instance('a2')]] });
     const r = await openApp(h.host);
@@ -288,8 +296,7 @@ describe('workspace paths', () => {
 });
 
 describe('typed refusals', () => {
-  it('types a full deployment and a passkey held to another site', () => {
-    expect(errorFrom(409, { error: 'INSTANCES_FULL', message: 'full' })).toBeInstanceOf(InstancesFull);
+  it('types a passkey held to another site', () => {
     const site = errorFrom(401, { error: 'UNAUTHENTICATED', message: 'this passkey was registered for another site' });
     expect(site).toBeInstanceOf(PasskeySiteRefused);
     expect(errorFrom(403, { error: 'ASSERTION_REFUSED', message: 'this passkey was registered for another site' })).toBeInstanceOf(
