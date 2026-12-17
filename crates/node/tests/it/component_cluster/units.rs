@@ -879,6 +879,58 @@ async fn an_upgrade_creates_the_members_its_new_release_uses() {
     }
 }
 
+/// An add whose own members nest past `MAX_UNIT_DEPTH` is refused `UNIT_TOO_DEEP` before any
+/// passkey, and nothing is created.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_upgrade_whose_added_members_nest_too_deep_is_refused_before_the_passkey() {
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[41; 32]);
+    let c = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
+    let next = |package: &str| json!({ "next": { "package": package, "range": "^0.1", "version": "0.1.0" } });
+    for (package, version, u) in [
+        ("com.calimero.deep-d", "0.1.0", Value::Null),
+        ("com.calimero.deep-c", "0.1.0", next("com.calimero.deep-d")),
+        ("com.calimero.deep-b", "0.1.0", next("com.calimero.deep-c")),
+        ("com.calimero.deep-a", "0.1.0", next("com.calimero.deep-b")),
+        ("com.calimero.deep-notes", "0.1.0", Value::Null),
+        (
+            "com.calimero.deep-notes",
+            "0.2.0",
+            next("com.calimero.deep-a"),
+        ),
+    ] {
+        let _ = alice
+            .packages()
+            .upload(
+                mpk_using(package, version, &kv_wasm(), &publisher, &[], u),
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    let notes = alice
+        .apps()
+        .create(typed(
+            json!({ "name": "notes", "package": "com.calimero.deep-notes", "version": "0.1.0" }),
+        ))
+        .await
+        .map(wire)
+        .unwrap()["appId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let e = alice
+        .apps()
+        .upgrade_unit(&notes, "0.2.0", None)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("UNIT_TOO_DEEP"), "{e}");
+    let record = alice.apps().get(&notes).await.map(wire).unwrap();
+    assert!(record["links"].is_null(), "{record}");
+}
+
 /// Until every node supports `unitJoin`, an upgrade that would create a member is
 /// refused `409 FEATURE_NOT_ACTIVE` before a passkey is asked for, and creates nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

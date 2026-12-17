@@ -737,6 +737,7 @@ async fn create_instance(
         None => BTreeMap::new(),
     };
     let links_answer = links.clone();
+    let joined_by = body.join.is_some().then(|| owner.clone());
     // Order the replica set so the first — the one that initialises the group
     // and so becomes its first leader — is round-robin across the nodes by how
     // many apps already exist, rather than always the lowest id. The first app
@@ -807,11 +808,13 @@ async fn create_instance(
         match app_ready(node, &app_id).await {
             Some(Ok(())) => break,
             Some(Err(error)) => {
+                drop_joined(node, &app_id, joined_by.as_deref()).await;
                 return Err(init_failed(&app_id, &error));
             }
             None => {}
         }
         if tokio::time::Instant::now() > deadline {
+            drop_joined(node, &app_id, joined_by.as_deref()).await;
             return Err(ApiError::unavailable(
                 "the app was created but has not started yet",
             ));
@@ -1110,7 +1113,7 @@ fn candidate_record(
 
 /// Creates each member an upgrade of `instance` to `target` adds (`UnitPlan::adds`), each
 /// linked in the entry that creates it, waiting for its `init`. A failure stops the rest; a
-/// member made whose `init` failed is deleted with its link, so a retry makes it again.
+/// member whose `init` failed is deleted with its link ([`drop_joined`]), so a retry makes it again.
 pub(crate) async fn add_unit_members(
     node: &Arc<Node>,
     p: &Principal,
@@ -1126,7 +1129,7 @@ pub(crate) async fn add_unit_members(
             name: name.clone(),
         };
         let body = member.body(name, package.clone(), version.clone(), Some(join));
-        let made = Box::pin(create_instance(
+        let _made = Box::pin(create_instance(
             node,
             p,
             instance.owner.clone(),
@@ -1134,39 +1137,24 @@ pub(crate) async fn add_unit_members(
             depth,
             None,
         ))
-        .await;
-        if let Err(e) = made {
-            drop_added_member(node, instance, name).await;
-            return Err(e);
-        }
+        .await?;
     }
     Ok(())
 }
 
-/// Deletes the member `name` an upgrade made for `instance` and then failed on (its `init`),
-/// with its link and its own unit, as its owner; one never linked is left as create leaves it.
-async fn drop_added_member(node: &Node, instance: &crate::types::AppRecord, name: &str) {
-    let linked = node.sys(|s| {
-        let member = s
-            .apps
-            .records
-            .get(&instance.app_id)?
-            .links
-            .get(name)?
-            .clone();
-        let unit = s.unit_of(&member);
-        Some((member, unit))
-    });
-    let Some((app_id, members)) = linked else {
+/// Deletes `app_id`, just made to join a unit as `actor`'s, whose `init` did not succeed: with
+/// its link and its own members, so a retry makes it again. An app that joined nothing stays.
+async fn drop_joined(node: &Node, app_id: &str, actor: Option<&str>) {
+    let Some(actor) = actor else {
         return;
     };
     let cmd = SystemCmd::DeleteApp {
-        app_id,
-        actor: instance.owner.clone(),
-        members,
+        app_id: app_id.to_owned(),
+        actor: actor.to_owned(),
+        members: node.sys(|s| s.unit_of(app_id)),
     };
     if let Err(e) = node.sys_write(&cmd).await {
-        tracing::warn!(app = %instance.app_id, status = e.status, code = %e.code, "an added member that failed stays linked");
+        tracing::warn!(app = %app_id, status = e.status, code = %e.code, "an added member whose init failed stays linked");
     }
 }
 
