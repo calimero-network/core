@@ -858,6 +858,15 @@ export function createRoutes(api: RouteClient) {
       deployerRevoke: (args: operations['deployer_revoke']['parameters']['path'] & Partial<NonNullable<operations['deployer_revoke']['requestBody']>['content']['application/json']>, options?: MethodOptions): Promise<operations['deployer_revoke']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"DELETE","path":"/deployers/{key}","pathParams":["key"],"query":[],"body":"fields","optionalBody":true,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['deployer_revoke']['responses'][200]['content']['application/json']>,
       /**
+       * Name a deployment's sign-up gate.
+       *
+       * `PUT /deployments/{id}/gate` (`deployment_gate_set`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      gateSet: (args: operations['deployment_gate_set']['parameters']['path'] & operations['deployment_gate_set']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['deployment_gate_set']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"PUT","path":"/deployments/{id}/gate","pathParams":["id"],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['deployment_gate_set']['responses'][200]['content']['application/json']>,
+      /**
        * One deployment.
        *
        * `GET /deployments/{id}` (`deployment_get`). **Who:** signed in (a session or an API key).

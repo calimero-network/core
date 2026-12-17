@@ -280,6 +280,8 @@ from .deployment_body import DeploymentBody
 from .deployment_created import DeploymentCreated
 from .deployment_customer import DeploymentCustomer
 from .deployment_deleted import DeploymentDeleted
+from .deployment_gate_body import DeploymentGateBody
+from .deployment_gate_set import DeploymentGateSet
 from .deployment_list import DeploymentList
 from .deployment_list_offered_item import DeploymentListOfferedItem
 from .deployment_list_offered_item_apps_item import DeploymentListOfferedItemAppsItem
@@ -667,6 +669,7 @@ from .session_then_item import SessionThenItem
 from .session_view import SessionView
 from .sessions_revoked import SessionsRevoked
 from .sign_up import SignUp
+from .sign_up_gate import SignUpGate
 from .sign_up_invite import SignUpInvite
 from .sign_up_invite_create_body import SignUpInviteCreateBody
 from .sign_up_invite_list import SignUpInviteList
@@ -1036,6 +1039,8 @@ __all__ = (
     "DeploymentCreated",
     "DeploymentCustomer",
     "DeploymentDeleted",
+    "DeploymentGateBody",
+    "DeploymentGateSet",
     "DeploymentList",
     "DeploymentListOfferedItem",
     "DeploymentListOfferedItemAppsItem",
@@ -1402,6 +1407,7 @@ __all__ = (
     "SessionView",
     "SignedJobReceipt",
     "SignUp",
+    "SignUpGate",
     "SignUpInvite",
     "SignUpInviteCreateBody",
     "SignUpInviteList",
