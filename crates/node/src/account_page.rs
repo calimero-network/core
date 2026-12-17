@@ -505,6 +505,35 @@ pub fn seal(to: &[u8], state: &str, plain: &[u8]) -> Result<String, ApiError> {
     Ok(b64url(&out))
 }
 
+/// What a client does with the box `sealed` for `state`: the served-page handoff's opening,
+/// under [`SEAL_INFO`].
+#[cfg(any(test, feature = "testing"))]
+pub fn open(ours: agreement::EphemeralPrivateKey, state: &str, sealed: &str) -> Option<Vec<u8>> {
+    let bytes = from_b64url(sealed).ok()?;
+    let (epk, rest) = bytes.split_at(SEAL_KEY_BYTES);
+    let (iv, ct) = rest.split_at(12);
+    let key = agreement::agree_ephemeral(
+        ours,
+        &agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, epk),
+        |shared| {
+            let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, &[]).extract(shared);
+            let info = [SEAL_INFO.as_bytes()];
+            let okm = prk.expand(&info, &aead::AES_256_GCM).ok()?;
+            Some(aead::UnboundKey::from(okm))
+        },
+    )
+    .ok()??;
+    let mut ct = ct.to_vec();
+    let plain = aead::LessSafeKey::new(key)
+        .open_in_place(
+            aead::Nonce::try_assume_unique_for_key(iv).ok()?,
+            aead::Aad::from(state.as_bytes()),
+            &mut ct,
+        )
+        .ok()?;
+    Some(plain.to_vec())
+}
+
 /// Where the page sends the person: `returnTo` with `fragment`, which no server sees.
 fn back(r: &AccountRequest, fragment: &str) -> String {
     let mut u = r.return_to.clone();
@@ -794,34 +823,6 @@ fn cancel(node: &Node, id: &str) -> Result<Value, ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// What a client does with the box: the served-page handoff's opening, under
-    /// [`SEAL_INFO`].
-    fn open(ours: agreement::EphemeralPrivateKey, state: &str, sealed: &str) -> Option<Vec<u8>> {
-        let bytes = from_b64url(sealed).ok()?;
-        let (epk, rest) = bytes.split_at(SEAL_KEY_BYTES);
-        let (iv, ct) = rest.split_at(12);
-        let key = agreement::agree_ephemeral(
-            ours,
-            &agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, epk),
-            |shared| {
-                let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, &[]).extract(shared);
-                let info = [SEAL_INFO.as_bytes()];
-                let okm = prk.expand(&info, &aead::AES_256_GCM).ok()?;
-                Some(aead::UnboundKey::from(okm))
-            },
-        )
-        .ok()??;
-        let mut ct = ct.to_vec();
-        let plain = aead::LessSafeKey::new(key)
-            .open_in_place(
-                aead::Nonce::try_assume_unique_for_key(iv).ok()?,
-                aead::Aad::from(state.as_bytes()),
-                &mut ct,
-            )
-            .ok()?;
-        Some(plain.to_vec())
-    }
 
     fn key() -> (agreement::EphemeralPrivateKey, Vec<u8>) {
         let rng = ring::rand::SystemRandom::new();

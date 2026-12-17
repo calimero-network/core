@@ -1,37 +1,28 @@
-//! The account page: an app sends its user to the node to sign up (or in) with a passkey held
-//! to no site, and gets back a session bound to its package and its holder key, sealed to a
-//! key only it holds. That passkey then approves on the consent page, where one made on the
-//! app's own page is refused.
+//! The account page: a passkey made there is held to no site, so it also approves on the
+//! consent page, where one made on the app's own page is refused.
 
 use calimero_client::Session;
 use ring::agreement;
 
 use super::*;
-use harness::ops_signed;
+use crate::refresh::{now, Holder};
+use crate::sign_up::operator_invite;
 
 /// The app's two keys: the non-extractable holder key its session is bound to, and the
 /// one-time key the answer is sealed to.
 struct HandoffKeys {
-    holder: ring::signature::EcdsaKeyPair,
-    holder_public: String,
+    holder: Holder,
     seal: Option<agreement::EphemeralPrivateKey>,
     seal_public: String,
 }
 
 impl HandoffKeys {
     fn new() -> Self {
-        use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
         let rng = ring::rand::SystemRandom::new();
-        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
-        let holder =
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
-                .unwrap();
-        let holder_public = calimero_identity::b64url(holder.public_key().as_ref());
         let seal = agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &rng).unwrap();
         let seal_public = calimero_identity::b64url(seal.compute_public_key().unwrap().as_ref());
         Self {
-            holder,
-            holder_public,
+            holder: Holder::new(),
             seal: Some(seal),
             seal_public,
         }
@@ -39,16 +30,10 @@ impl HandoffKeys {
 
     /// The holder's proof for refresh token `token`, now.
     fn proof(&self, token: &str) -> Value {
-        let hash = calimero_identity::b64url(&calimero_identity::sha256(token.as_bytes()));
-        let at = now();
-        let message = calimero_node::proof::refresh_holder_message(&hash, at);
-        let rng = ring::rand::SystemRandom::new();
-        let signature = self.holder.sign(&rng, &message).unwrap();
-        json!({ "at": at, "signature": calimero_identity::b64url(signature.as_ref()) })
+        self.holder.proof(token, now())
     }
 
-    /// Open the answer in `redirect`'s fragment, as the served-page handoff's opener does with
-    /// the account page's HKDF info; `None` when this key does not open it.
+    /// Open the answer in `redirect`'s fragment; `None` when this key does not open it.
     fn open(&mut self, redirect: &str) -> Option<Value> {
         let fragment = url::Url::parse(redirect).unwrap().fragment()?.to_owned();
         let pairs: std::collections::HashMap<String, String> =
@@ -56,37 +41,9 @@ impl HandoffKeys {
                 .into_owned()
                 .collect();
         let (state, sealed) = (pairs.get("state")?, pairs.get("box")?);
-        let bytes = calimero_identity::from_b64url(sealed).ok()?;
-        let (epk, rest) = bytes.split_at(65);
-        let (iv, ct) = rest.split_at(12);
-        let key = agreement::agree_ephemeral(
-            self.seal.take()?,
-            &agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, epk),
-            |shared| {
-                let prk = ring::hkdf::Salt::new(ring::hkdf::HKDF_SHA256, &[]).extract(shared);
-                let info = [calimero_node::account_page::SEAL_INFO.as_bytes()];
-                let okm = prk.expand(&info, &ring::aead::AES_256_GCM).ok()?;
-                Some(ring::aead::UnboundKey::from(okm))
-            },
-        )
-        .ok()??;
-        let mut ct = ct.to_vec();
-        let plain = ring::aead::LessSafeKey::new(key)
-            .open_in_place(
-                ring::aead::Nonce::try_assume_unique_for_key(iv).ok()?,
-                ring::aead::Aad::from(state.as_bytes()),
-                &mut ct,
-            )
-            .ok()?;
-        serde_json::from_slice(plain).ok()
+        let plain = calimero_node::account_page::open(self.seal.take()?, state, sealed)?;
+        serde_json::from_slice(&plain).ok()
     }
-}
-
-fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
 }
 
 /// `POST /account/requests` from the app's page, signed out: the answer or the refusal.
@@ -104,7 +61,7 @@ async fn request(
     let mut body = json!({
         "package": PACKAGE,
         "returnTo": back,
-        "holderKey": keys.holder_public,
+        "holderKey": keys.holder.public,
         "sealKey": keys.seal_public,
         "mode": mode,
     });
@@ -211,7 +168,7 @@ const NAMED_FRONTEND: &str = "https://notes.example";
 async fn signed_up_or_invited(c: &Cluster) -> (calimero_client::Client, SoftAuthenticator) {
     let ops = c.client(0);
     ops.use_api_key("ops-secret").await;
-    let _i = invite(&ops, "sup_alice_00000000000").await;
+    let _i = operator_invite(&ops, "sup_alice_00000000000", 1).await;
     let alice = c.client(0);
     let mut pk = SoftAuthenticator::new("localhost", ORIGIN);
     let _s = alice
@@ -219,20 +176,6 @@ async fn signed_up_or_invited(c: &Cluster) -> (calimero_client::Client, SoftAuth
         .await
         .unwrap();
     (alice, pk)
-}
-
-/// An operator's sign-up invite `token`, one use, an hour.
-async fn invite(ops: &calimero_client::Client, token: &str) -> Value {
-    let expires = (time::OffsetDateTime::now_utc() + time::Duration::hours(1))
-        .format(&time::format_description::well_known::Rfc3339)
-        .unwrap();
-    ops_signed(
-        ops,
-        "ops/sign-up/invites",
-        json!({ "token": token, "uses": 1, "expiresAt": expires }),
-    )
-    .await
-    .unwrap()
 }
 
 /// The session in an opened answer, as the client keeps one.
@@ -245,14 +188,9 @@ fn session_of(opened: &Value) -> Session {
     }
 }
 
-/// An app's user signs up on the node's account page, under the cluster's rp-id with no
-/// origin: the app opens the sealed answer with its seal key (and no other key opens it),
-/// uses the package-bound session, refreshes it only with its holder key, and the request is
-/// used once. The person comes from a deployment's host; from there that passkey then approves
-/// a new organization and an install from the deployment into a new organization on the
-/// consent page, and signs in through the account page again, from the package's host.
-/// A passkey made on the app's own page is refused on the consent page, `403
-/// ASSERTION_REFUSED`, with what to do, and on the account page.
+/// A sign-up on the account page hands the app a sealed, package-bound session (opened only by
+/// its seal key, refreshed only by its holder key, used once); that passkey then approves on
+/// the consent page, and an app-made one is refused on both pages.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_passkey_made_on_the_account_page_approves_on_the_consent_page() {
     // Dense: the consent page's install into a new organization runs on the page's node, which
@@ -494,10 +432,8 @@ async fn a_passkey_made_on_the_account_page_approves_on_the_consent_page() {
     assert_eq!(code, 401, "a site's passkey on the account page: {refused}");
 }
 
-/// What the account page refuses before anything is held or spent: a `returnTo` that is not
-/// one of the package's own origins, an unknown package, malformed keys, a sign-in with a
-/// name. A request lapses after its time, a cancelled one is gone, and the page's posts come
-/// from the node's own origin alone.
+/// The account page refuses a bad `returnTo`, package, key or body before anything is held;
+/// a request lapses, a cancelled one is gone, and posts must come from the node's origin.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_account_request_is_held_to_the_packages_own_origins() {
     let (c, alice, _alice_pk, app_origin, back) = served().await;
@@ -553,6 +489,11 @@ async fn an_account_request_is_held_to_the_packages_own_origins() {
         .await
         .unwrap_err();
     assert_eq!(status(&e), 400, "unknown fields: {e}");
+    let long = "i".repeat(129);
+    let e = request(&c, &keys, &back, "signUp", json!({ "invite": long }))
+        .await
+        .unwrap_err();
+    assert_eq!(status(&e), 400, "an invite past its bound: {e}");
 
     // A served path under the package's origin is its own.
     let made = request(
@@ -665,9 +606,8 @@ async fn an_account_request_is_held_to_the_packages_own_origins() {
     assert_eq!(code_, 404, "a lapsed request");
 }
 
-/// The cluster's sign-up policy holds on the account page: a closed cluster refuses the
-/// request before any page, and takes it with an operator's sign-up invite, which the page's
-/// sign-up spends.
+/// A closed cluster refuses an account request before any page, and takes it with an
+/// operator's invite, which the page's sign-up spends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn the_account_page_follows_the_sign_up_policy() {
     let c = Cluster::start_with(3, |cfg| {
@@ -694,7 +634,7 @@ async fn the_account_page_follows_the_sign_up_policy() {
 
     let ops = c.client(0);
     ops.use_api_key("ops-secret").await;
-    let _i = invite(&ops, "sup_carol_00000000000").await;
+    let _i = operator_invite(&ops, "sup_carol_00000000000", 1).await;
     let mut keys = HandoffKeys::new();
     let made = request(
         &c,
@@ -726,11 +666,8 @@ async fn the_account_page_follows_the_sign_up_policy() {
     assert_eq!(e.code(), Some("SIGN_UP_REFUSED"), "{e}");
 }
 
-/// Right after a sign-up, before it hands back, the account page offers a recovery code and a
-/// second passkey: each approved with the passkey just made, on the node's own origin, so the
-/// second passkey is held to no site either. Only the page that signed the account up holds
-/// the setup key (the app knows the request's id, never the key); `done` ends it, and the
-/// redirect is the one the finish answered.
+/// After a sign-up the page offers a recovery code and a second passkey, approved with the new
+/// one; only the page holds the setup key, and `done` ends the request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn the_account_page_offers_a_recovery_code_and_a_second_passkey_after_sign_up() {
     let (c, _alice, _alice_pk, _app_origin, back) = served().await;
@@ -872,7 +809,7 @@ async fn the_account_page_finishes_only_the_sign_in_it_began() {
     let elsewhere = post(
         &c.client(1),
         "auth/passkey/login/begin",
-        json!({ "holderKey": keys.holder_public }),
+        json!({ "holderKey": keys.holder.public }),
     )
     .await
     .unwrap();
