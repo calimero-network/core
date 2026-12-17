@@ -87,6 +87,34 @@ export class AdmissionRequired extends CalimeroError {
 }
 
 /**
+ * A passkey held to another site ([Registered origins](https://calimero-network.github.io/core/protocol/identities/#registered-origins)):
+ * a passkey made on an app's own page answers that site alone, so the cluster
+ * refuses it elsewhere, the consent page included. The node answers it `401
+ * UNAUTHENTICATED` "this passkey was registered for another site" at a
+ * sign-in and `403 ASSERTION_REFUSED` at a confirmation; `status` and `code`
+ * keep which. Never retried: sign in on the node's account page instead
+ * (`client.openApp`, `client.openAccountPage`), whose passkey is the account's.
+ */
+export class PasskeySiteRefused extends CalimeroError {
+  constructor(status: number, code: string, message: string, details: Record<string, unknown> = {}) {
+    super(status, code, message || 'this passkey was registered for another site', details);
+    this.name = 'PasskeySiteRefused';
+  }
+}
+
+/**
+ * The node has no account page (`POST /account/requests` answered `404`): it
+ * runs a release from before it. `client.openApp` cannot sign the person in
+ * there; nothing was opened.
+ */
+export class AccountPageUnavailable extends CalimeroError {
+  constructor(message: string, details: Record<string, unknown> = {}) {
+    super(404, 'ACCOUNT_PAGE_UNAVAILABLE', message || 'this node serves no account page', details);
+    this.name = 'AccountPageUnavailable';
+  }
+}
+
+/**
  * `421 WRONG_NODE`: this node runs a mero-tee release the account's owners have
  * not approved, so it neither issues nor takes the account's sessions. Use
  * another node of the cluster; refreshing here would not help.
@@ -492,6 +520,9 @@ function retryAfterOf(details: Record<string, unknown>, header?: string | null):
   return undefined;
 }
 
+/** What the node says when a passkey is held to another site (core `api.rs`, `check_assertion_for`). */
+const ANOTHER_SITE = /registered for another site/;
+
 /**
  * The error for a refusal the node answered with `status` and `body` (its JSON
  * `{ error, message, details }`, or whatever it sent). The one place statuses
@@ -505,9 +536,14 @@ export function errorFrom(status: number, body: unknown, retryAfterHeader?: stri
   if (status === 503) return new UnavailableError(code, message, details, retryAfterOf(details, retryAfterHeader));
   switch (`${status} ${code}`) {
     case '401 UNAUTHENTICATED':
+      // A passkey held to another site: no refresh answers it.
+      if (ANOTHER_SITE.test(message)) return new PasskeySiteRefused(status, code, message, details);
       return new LoginRequired(message, details);
     case '403 ADMISSION_REQUIRED':
       return new AdmissionRequired(message, details);
+    case '403 ASSERTION_REFUSED':
+      if (ANOTHER_SITE.test(message)) return new PasskeySiteRefused(status, code, message, details);
+      return new CalimeroError(status, code, message, details);
     case '401 PASSKEY_UNKNOWN_HERE':
       return new PasskeyUnknownHere(message, details);
     case '421 WRONG_NODE':
