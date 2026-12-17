@@ -433,6 +433,57 @@ page writes only the entries an in-app sign-up or sign-in writes
 (`CreateAccount`, `CreateRefresh`), which every node applies alike, so it
 needs no cluster version of its own.
 
+### Sign-up gates
+
+A deployment's managers may name a **sign-up gate**: a check (a captcha, an
+email code) that runs on a page the gate serves, before a person signing up
+through the deployment makes a passkey. Core names no provider: the gate is a
+URL and an Ed25519 public key, set with `PUT /deployments/{id}/gate { gate:
+{ url, key } | null }` (a manager's step-up over `deployment:{id} / __set_gate
+/ { gate }`; `SetDeploymentGate`, from cluster version 1.0.2). `url` is
+https (http on a localhost name), carries no fragment and is at most 512
+bytes.
+
+1. For a sign-up request through such a deployment, the model names the gate:
+   `gate: { url, admitted }`, `url` the gate's with `request` (the request
+   id), `deployment` and `return` (this page) added.
+2. Until the request is admitted, `POST /account/{id}/begin` answers `403
+   ADMISSION_REQUIRED` with `details.gate`: no ceremony begins and no
+   passkey is made. The page sends the person to the gate instead.
+3. The gate runs its check and sends the person back to
+   `return#admission={signature}&expires={expiresAt}`: its Ed25519 signature
+   over `"calimero.admission.v1\0" ‖ deployment ‖ 0 ‖ request ‖ 0 ‖
+   expiresAt` (decimal Unix seconds, `proof::admission_message`).
+4. The page sends it with its begin (`admission: { expiresAt, signature }`).
+   The node checks it against the deployment's key, for this request, not
+   expired and lasting at most 15 minutes; it then keeps that the request was
+   admitted, and the sign-up goes on. A finish on a request the gate has not
+   admitted is refused too.
+
+The page may run in a popup its app's page waits on, so the gate's
+pages send no `Cross-Origin-Opener-Policy` but `unsafe-none`: any other cuts
+the popup from the page that opened it, which then takes the sign-in as
+cancelled.
+
+An admission is for one request, which is used once, so it admits no other
+sign-up; a request lives in one node's memory, so no log entry records it. A
+sign-in, and a sign-up through a deployment that names no gate, never go
+there. An app no longer passes an admission itself: the gate runs on the
+node's page, before the passkey.
+
+**What a gate binds.** A gate binds only sign-ups on the node's account page
+whose request names the deployment: one made from the deployment's host, or
+one naming it from another origin of the package. It does not bind a sign-up
+that names no deployment (`POST /auth/passkey/register/*` directly, or an
+account request from an origin that is not the deployment's host and names
+none). The account such a sign-up makes, like every account that already
+exists, signs in through the deployment and installs from it as any other
+does: a gate is not access control for the deployment. The cluster's sign-up
+policy is what closes those paths: under `invite` or `closed` each of them
+needs a sign-up invite, as every sign-up does; under `open` they stay open,
+so a cluster that wants every new account to pass a gate must not take
+sign-ups as `open`.
+
 ## What the page shows
 
 The page is written for the person who approves, not for an engineer. The
@@ -766,6 +817,10 @@ seals the session (`SEAL_INFO`). A sign-in's request is removed once its session
 sign-up's keeps its account and the hash of its setup key (`SignedUp`) for `account_page::setup`,
 which acts as `consent_page::page_principal` through `api::set_recovery_code` and
 `auth::account_page_add_passkey_begin` / `_finish`.
+
+A sign-up gate is `system::SignUpGate` in `DeploymentTables::deployment_gates`; the page judges
+it in `account_page::admit` (`check_admission`, `MAX_ADMISSION_SECS`) at the begin and again at
+the finish.
 
 ### Install and update pages
 

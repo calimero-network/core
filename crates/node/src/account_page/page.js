@@ -10,6 +10,17 @@
   var begun = null, beginning = null;
   // A sign-up's confirmation, waiting for one more click.
   var confirming = null;
+  // The admission the deployment's gate sent the person back with (`#admission=…&expires=…`),
+  // read once and taken off the address bar.
+  var admission = (function () {
+    var q = new URLSearchParams(location.hash.replace(/^#/, ""));
+    var sig = q.get("admission"), exp = Number(q.get("expires"));
+    if (!sig || !exp) return null;
+    history.replaceState(null, "", location.pathname);
+    return { signature: sig, expiresAt: exp };
+  })();
+  // The gate still to pass before a passkey is made.
+  function gated() { return model && model.gate && !model.gate.admitted && !admission; }
 
   function post(path, body) { return postJson(base + path, body); }
   function refused(r) { return new Error((r.body && r.body.message) || "refused: " + r.status); }
@@ -21,8 +32,20 @@
 
   function begin() {
     begun = null;
-    var p = post("/begin", signUp() ? { name: $("name").value.trim() } : {}).then(function (r) {
+    var body = signUp() ? { name: $("name").value.trim() } : {};
+    if (signUp() && admission && !(model.gate && model.gate.admitted)) body.admission = admission;
+    var p = post("/begin", body).then(function (r) {
+      if (r.status === 403 && r.body && r.body.error === "ADMISSION_REQUIRED") {
+        // Spent, expired or not this request's: the next click goes to the gate again.
+        // A gate named after the model was read is learnt here.
+        admission = null;
+        var to = r.body.details && r.body.details.gate;
+        if (to) model.gate = { url: to, admitted: false };
+        else if (model.gate) model.gate.admitted = false;
+        $("go-label").textContent = "Continue";
+      }
       if (r.status !== 200) throw refused(r);
+      if (model.gate) model.gate.admitted = true;
       if (beginning === p) begun = r.body;
       return r.body;
     });
@@ -84,6 +107,11 @@
     });
   }
   function go() {
+    if (gated()) {
+      busy(true, "Taking you to a quick check before your passkey…");
+      leave(model.gate.url);
+      return;
+    }
     busy(true, "");
     var asked;
     if (confirming) asked = confirm(confirming);
@@ -233,7 +261,8 @@
       $("lede").textContent = "Make a passkey for your account here. " + name + " gets a session for itself; your passkey stays with you.";
       $("name").value = m.name || "";
       $("name-box").hidden = false;
-      $("go-label").textContent = "Create account with a passkey";
+      $("go-label").textContent = gated() ? "Continue" : "Create account with a passkey";
+      if (gated()) $("lede").textContent = "First a quick check, then you make a passkey for your account here. " + name + " gets a session for itself.";
     } else {
       $("headline").textContent = "Sign in to " + cluster;
       $("lede").textContent = "Use your account's passkey. " + name + " gets a session for itself.";
@@ -250,10 +279,10 @@
 
   $("go").addEventListener("click", go);
   $("cancel").addEventListener("click", cancel);
-  $("name").addEventListener("change", function () { if (!confirming) begin().catch(function () {}); });
+  $("name").addEventListener("change", function () { if (!confirming && !gated()) begin().catch(function () {}); });
   fetch(base + "/model", { credentials: "omit" })
     .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.message || r.status); return j; }); })
-    .then(function (m) { render(m); return begin(); })
+    .then(function (m) { render(m); if (!gated()) return begin(); })
     .catch(function (e) {
       document.querySelectorAll(".host").forEach(function (h) { h.textContent = location.host; });
       if (!model) $("headline").textContent = "Nothing to do here";

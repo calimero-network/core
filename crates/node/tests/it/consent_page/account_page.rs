@@ -912,3 +912,164 @@ async fn a_forged_origin_with_another_key_signs_no_one_in() {
     let (code, ok) = sign_in_on_page(&Page::new(&url), &mut real).await;
     assert_eq!(code, 200, "{ok}");
 }
+
+/// The seed of the test gate's Ed25519 key.
+const GATE_SEED: [u8; 32] = [9; 32];
+
+/// An admission the test gate signs for request `id` of deployment `d`, lapsing at `expires`.
+fn admission(d: &str, id: &str, expires: u64) -> Value {
+    let (_key, signature) = calimero_node::proof::sign_admission(&GATE_SEED, d, id, expires);
+    json!({ "expiresAt": expires, "signature": signature })
+}
+
+/// A sign-up through a deployment whose managers named a sign-up gate goes to the gate before
+/// any passkey is made: the model names the gate's URL with the request bound in, a begin
+/// without an admission is refused `403 ADMISSION_REQUIRED`, as is one signed for another
+/// request, an expired one, or one lasting too long; the gate's admission for this request
+/// lets the sign-up go on. A sign-in, and a sign-up through a deployment with no gate, never
+/// see it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_deployments_gate_admits_a_sign_up_before_its_passkey() {
+    let (c, alice, mut alice_pk, _app_origin, back) = served().await;
+    let alice_id = account_of(&alice).await;
+    let d = alice
+        .deployments()
+        .create(
+            "notes",
+            typed(json!({ "account": alice_id })),
+            Some(&mut alice_pk),
+        )
+        .await
+        .map(wire)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _ok = alice
+        .deployments()
+        .offer(&d, "notes", PACKAGE, "1.0.0", Some(&mut alice_pk))
+        .await
+        .unwrap();
+
+    // No gate yet: a sign-up through the deployment begins at once.
+    let keys = HandoffKeys::new();
+    let made = request(&c, &keys, &back, "signUp", json!({ "deployment": d }))
+        .await
+        .unwrap();
+    let page = Page::new(made["url"].as_str().unwrap());
+    assert_eq!(page.model().await["gate"], Value::Null);
+    let (code, _) = page.post("begin", json!({})).await;
+    assert_eq!(code, 200);
+
+    // A manager names the gate, with a passkey; anyone else cannot.
+    let (gate_key, _) = calimero_node::proof::sign_admission(&GATE_SEED, "", "", 0);
+    let gate_url = "http://localhost:1/gate";
+    let set = |gate: Value| {
+        Request::new(Method::PUT, format!("deployments/{d}/gate")).json(json!({ "gate": gate }))
+    };
+    let named = alice
+        .transport()
+        .confirmed(
+            set(json!({ "url": gate_url, "key": gate_key })),
+            &mut alice_pk,
+        )
+        .await
+        .unwrap();
+    assert_eq!(named["gate"]["url"], gate_url, "{named}");
+    let bad = alice
+        .transport()
+        .confirmed(
+            set(json!({ "url": "http://gate.example/", "key": gate_key })),
+            &mut alice_pk,
+        )
+        .await
+        .unwrap_err();
+    assert!(bad.to_string().starts_with("400"), "{bad}");
+
+    let keys = HandoffKeys::new();
+    let made = request(&c, &keys, &back, "signUp", json!({ "deployment": d }))
+        .await
+        .unwrap();
+    let id = made["requestId"].as_str().unwrap().to_owned();
+    let url = made["url"].as_str().unwrap().to_owned();
+    let page = Page::new(&url);
+    let model = page.model().await;
+    let to = url::Url::parse(model["gate"]["url"].as_str().unwrap()).unwrap();
+    let q: std::collections::HashMap<String, String> = to.query_pairs().into_owned().collect();
+    assert_eq!(
+        (
+            q["request"].as_str(),
+            q["deployment"].as_str(),
+            q["return"].as_str()
+        ),
+        (id.as_str(), d.as_str(), url.as_str()),
+        "{to}"
+    );
+    assert_eq!(model["gate"]["admitted"], false, "{model}");
+
+    // Without an admission: refused, naming the gate; nothing was begun.
+    let (code, e) = page.post("begin", json!({})).await;
+    assert_eq!(
+        (code, e["error"].as_str()),
+        (403, Some("ADMISSION_REQUIRED")),
+        "{e}"
+    );
+    assert_eq!(e["details"]["gate"], model["gate"]["url"], "{e}");
+
+    // Signed for another request, expired, or lasting past the limit: refused.
+    let soon = now() + 60;
+    let other = request(
+        &c,
+        &HandoffKeys::new(),
+        &back,
+        "signUp",
+        json!({ "deployment": d }),
+    )
+    .await
+    .unwrap();
+    let other_id = other["requestId"].as_str().unwrap();
+    let too_long = now() + calimero_node::account_page::MAX_ADMISSION_SECS + 3600;
+    for (why, a) in [
+        ("another request's", admission(&d, other_id, soon)),
+        ("expired", admission(&d, &id, now() - 1)),
+        ("too long", admission(&d, &id, too_long)),
+        ("another deployment's", admission("other", &id, soon)),
+        (
+            "an oversized signature",
+            json!({ "expiresAt": soon, "signature": "A".repeat(129) }),
+        ),
+    ] {
+        let (code, e) = page.post("begin", json!({ "admission": a })).await;
+        assert_eq!(
+            (code, e["error"].as_str()),
+            (403, Some("ADMISSION_REQUIRED")),
+            "{why}: {e}"
+        );
+    }
+
+    // This request's admission: the sign-up goes on, and the request keeps that it passed.
+    let (code, begun) = page
+        .post("begin", json!({ "admission": admission(&d, &id, soon) }))
+        .await;
+    assert_eq!(code, 200, "{begun}");
+    assert_eq!(page.model().await["gate"]["admitted"], true);
+    let mut pk = SoftAuthenticator::new("localhost", &origin(&url));
+    let (code, done) = sign_up_on_page(&page, &mut pk).await;
+    assert_eq!(code, 200, "{done}");
+    assert!(done["redirect"].is_string(), "{done}");
+
+    // A sign-in through the same deployment never goes to the gate.
+    let made = request(
+        &c,
+        &HandoffKeys::new(),
+        &back,
+        "signIn",
+        json!({ "deployment": d }),
+    )
+    .await
+    .unwrap();
+    let signin = Page::new(made["url"].as_str().unwrap());
+    assert_eq!(signin.model().await["gate"], Value::Null);
+    let (code, _) = signin.post("begin", json!({})).await;
+    assert_eq!(code, 200);
+}
