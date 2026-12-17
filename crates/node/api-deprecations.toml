@@ -56,27 +56,27 @@ why = "rebuild.put, delete and add answer result<_, limit-exceeded>; components 
 
 [[cutover]]
 wit = "1.2.0"
-pr = 0
+pr = 6133
 why = "the search interface is gone: a component importing calimero:app/search at any version is refused at install; components built on 1.1.z or 1.0.z without it still install (1.0.z without rebuild)"
 
 [[cutover]]
 field = "personal"
-pr = 0
+pr = 6133
 why = "a 1.0 cluster has no personal organization: the flag of an organization, of GET /auth/me's organizations and of an apps report's scope was always false"
 
 [[cutover]]
 field = "pipelines"
-pr = 0
+pr = 6133
 why = "an API key's pipelines scope was only ever read from keys of 1.0.0-rc.45 or earlier; the node runs no pipelines and a body naming it is refused"
 
 [[cutover]]
 field = "executor"
-pr = 0
+pr = 6133
 why = "an app's executor only ever answered component once SDK 0.12 (wasmer) apps were refused; every app is a component"
 
 [[cutover]]
 field = "confirmMethods"
-pr = 0
+pr = 6133
 why = "an app's confirmMethods was always empty: a component's confirm methods are its ABI's"
 
 [[cutover]]

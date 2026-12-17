@@ -98,5 +98,5 @@ breaks:
     why: "A job node reports its slots in its attestation, which its quote now binds, and the leader records them in its node record; an earlier job node is not admitted."
   - since: "1.0.0-rc.47"
     kind: hard-cutover
-    ref: "core#0"
+    ref: "core#6133"
     why: "calimero:app 1.2.0 drops the search interface; the node API drops personal, pipelines, executor and confirmMethods, UNSUPPORTED_ENGINE and ACCESS_REMOVED; the SDKs drop the 0.x names, MANAGE_APPLICATION and the 0.x invite keys."
