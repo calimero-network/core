@@ -4,8 +4,11 @@
     python3 scripts/tests/check-command-clock-test.py
 """
 
+import contextlib
 import importlib.util
+import io
 import sys
+import tempfile
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent.parent / "check-command-clock.py"
@@ -22,6 +25,9 @@ FLAGGED = [
     ("a local with a type", "fn f() {\n    let now: u64 = now_secs();\n    w(&SystemCmd::X { now });\n}"),
     ("a removed update clock", "fn f() { w(&SystemCmd::X { at: update_now() }); }"),
     ("a raw wall read", "fn f() { w(&SystemCmd::X { at: SystemTime::now() }); }"),
+    ("a millisecond wall read", "fn f() { w(&SystemCmd::X { at: now_ms() / 1000 }); }"),
+    ("an epoch read", "fn f() { w(&SystemCmd::X { at: UNIX_EPOCH.elapsed().unwrap().as_secs() }); }"),
+    ("a wall read inside an expression", "fn f() { w(&SystemCmd::X { expires_at: now_secs() + 5 }); }"),
 ]
 PASSES = [
     ("the command clock", "fn f() { w(&SystemCmd::PutBundle { at: command_time(&node) }); }"),
@@ -40,7 +46,34 @@ for name, text in PASSES:
     if check.findings(text):
         failures.append(f"flagged: {name}: {check.findings(text)}")
 
+BAD_FILE = "fn f() { w(&SystemCmd::X { at: now_secs() }); }\n"
+
+
+def run_main(root: Path) -> tuple[int, str]:
+    """`main()` over a source tree, with an empty allow file."""
+    allow = root / "empty.allow"
+    allow.write_text("")
+    check.ROOT, check.ALLOWLIST = root / "crates" / "node" / "src", allow
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        return check.main(), out.getvalue()
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    for name, parent in [("a checkout under a tests directory", "tests"), ("a plain checkout", "work")]:
+        src = Path(tmp) / parent / "crates" / "node" / "src"
+        src.mkdir(parents=True, exist_ok=True)
+        (src / "a.rs").write_text(BAD_FILE)
+        rc, _ = run_main(Path(tmp) / parent)
+        if rc != 1:
+            failures.append(f"violation missed: {name}")
+    empty = Path(tmp) / "empty" / "crates" / "node" / "src"
+    empty.mkdir(parents=True)
+    rc, _ = run_main(Path(tmp) / "empty")
+    if rc != 1:
+        failures.append("a scan of zero files passed")
+
 if failures:
     print("\n".join(failures))
     sys.exit(1)
-print(f"check-command-clock: {len(FLAGGED) + len(PASSES)} cases pass")
+print(f"check-command-clock: {len(FLAGGED) + len(PASSES) + 3} cases pass")

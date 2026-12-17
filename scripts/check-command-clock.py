@@ -7,7 +7,7 @@ deterministic clock to one place and lets a test move every stamp with `Node::ad
 
 REFUSED in a `SystemCmd::Name { .. }` literal in node code:
 
-  * `now_secs`, `update_now` or `SystemTime` inside the literal;
+  * `now_secs`, `now_ms`, `update_now`, `SystemTime` or `UNIX_EPOCH` inside the literal;
   * a field `at`, `now` or `*_at` filled from a local that the enclosing function last set
     from `now_secs()`.
 
@@ -25,10 +25,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1] / "crates" / "node" / "src"
 ALLOWLIST = Path(__file__).resolve().parent / "check-command-clock.allow"
 
-SKIP = re.compile(r"/tests?/|_test\.rs|/tests\.rs|/testing\.rs")
+SKIP = re.compile(r"/tests?/|_test\.rs|/tests\.rs|/testing\.rs")  # matched on the path under the repo root
 TEST_MODULE = re.compile(r"^[ \t]*#\[cfg\(test\)\]\s*\n\s*(?:pub(?:\([\w:]+\))?\s+)?mod \w+\s*\{", re.M)
 COMMAND = re.compile(r"SystemCmd::(\w+)\s*\{")
-WALL = re.compile(r"\b(now_secs|update_now|SystemTime)\b")
+WALL = re.compile(r"\b(now_secs|now_ms|update_now|SystemTime|UNIX_EPOCH)\b")
 TIME_FIELD = re.compile(r"(?:^|[,{\s])((?:at|now|\w+_at))\s*(?::\s*([A-Za-z_]\w*)\s*(?=[,}\n])|(?=[,}\n]))")
 FN = re.compile(r"\bfn\s+\w+")
 LET_WALL = r"let\s+{name}\s*(?::\s*u64\s*)?=[^;]*\bnow_secs\(\)"
@@ -88,15 +88,19 @@ def allowed() -> set[tuple[str, str]]:
 
 def main() -> int:
     allow, used, bad = allowed(), set(), []
+    scanned = 0
     for path in sorted(ROOT.rglob("*.rs")):
-        if SKIP.search(str(path)):
-            continue
         rel = path.relative_to(ROOT.parents[2]).as_posix()
+        if SKIP.search("/" + rel):
+            continue
+        scanned += 1
         for cmd, line, why in findings(path.read_text()):
             if (rel, cmd) in allow:
                 used.add((rel, cmd))
             else:
                 bad.append(f"{rel}:{line}: SystemCmd::{cmd} {why}; use command_time(node)")
+    if not scanned:
+        bad.append(f"no source files scanned under {ROOT}")
     bad += [f"{f} | {c}: allow entry matches nothing" for f, c in sorted(allow - used)]
     print("\n".join(bad))
     return 1 if bad else 0
