@@ -243,9 +243,7 @@ def test_ca_bundle_adds_to_the_public_roots(pki):
     """A site under a public root still verifies with `ca_bundle` set: it is
     not a node, so the attestation fails, but not on its certificate."""
     for ca_bundle in (None, pki["root"]):
-        client = Client(
-            "https://example.com", allow_mock=True, ca_bundle=ca_bundle
-        )
+        client = Client("https://example.com", allow_mock=True, ca_bundle=ca_bundle)
         with pytest.raises(CloudError) as e:
             client.json.packages.bundle_put(body=b"x")
         message = e.value.args[0]

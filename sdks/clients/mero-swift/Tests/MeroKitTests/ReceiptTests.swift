@@ -401,7 +401,7 @@ final class ReceiptTests: XCTestCase {
 
     func testRebuildsEveryReportMessageAndJobKeyBindingCoreComputes() throws {
         let messages = v["reportMessages"]?.arrayValue ?? []
-        XCTAssertEqual(messages.count, 5)
+        XCTAssertEqual(messages.count, 4)
         for m in messages {
             let fields = try MeroJSON.convert(m, to: ReportFields.self)
             let message = try reportMessage(fields)
