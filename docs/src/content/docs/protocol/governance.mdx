@@ -660,7 +660,7 @@ before it fills.
 
 An install's instance is created in its organization's own group, which holds neither
 the cap nor the other organizations' instances, so the cap is not judged there. Before
-anything is made for an install from a capped deployment (the organization it makes
+anything is made for an install from a deployment (the organization it makes
 with `newOrg` or a standalone release, the apps its unit creates), the node logs the
 place it holds on root (`ReserveInstance { deployment, app, at }`, the instance's id
 and the install's time, kept in `DeploymentTables::instance_reservations`), and the
@@ -688,8 +688,9 @@ deployment, with the installs underway, never pass its cap.
 The API and the consent page's `install` sheet read the same count first and refuse
 `409 INSTANCES_FULL` before the person is asked anything; the reservation on root is
 what decides. `SetInstanceCap`, `ReserveInstance` and `ReleaseInstance` need cluster version 1.0.2
-(`instanceCaps`), and are refused `409 FEATURE_NOT_ACTIVE` below it; a deployment with
-no cap logs no reservation.
+(`instanceCaps`), and are refused `409 FEATURE_NOT_ACTIVE` below it. From that version
+every install from a deployment logs its reservation, capped or not, so a cap set while
+installs are underway counts them; below it none does.
 
 **Upgrades**: the deployment's managers decide which release its instances
 run; an instance's owner only accepts it. `POST /apps/{app}/upgrade` of an

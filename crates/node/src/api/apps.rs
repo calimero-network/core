@@ -594,7 +594,8 @@ async fn create_instance(
             // Before anything is made for it (its organization, its unit's apps): its place
             // under the deployment's cap, held on root, which judges every install of the
             // deployment in order ([Instance cap](https://calimero-network.github.io/core/protocol/governance/#instance-cap)).
-            if node.sys(|s| s.deployments.instance_caps.contains_key(d)) {
+            // Held whether or not this replica sees a cap: one set meanwhile counts it.
+            if node.feature_logged(crate::system::cluster_version::Feature::InstanceCaps) {
                 let _held = node
                     .sys_write(&SystemCmd::ReserveInstance {
                         deployment: d.clone(),
@@ -606,7 +607,7 @@ async fn create_instance(
                     node: Arc::clone(node),
                     deployment: d.clone(),
                     app: app_id.clone(),
-                    made: false,
+                    fate: PlaceFate::default(),
                 });
             }
             (bundle, compute, Some(release))
@@ -798,7 +799,7 @@ async fn create_instance(
     // request too: an entry the log may yet take would otherwise make an instance past the
     // cap while its place is free.
     if let Some(held) = &mut held {
-        held.made = true;
+        held.fate.proposed();
     }
     let out = node
         .sys_write(&SystemCmd::CreateApp {
@@ -836,8 +837,8 @@ async fn create_instance(
         .await;
     // Given back only for an install refused outright; one whose entry may yet be logged
     // (unavailable, timed out) keeps its place until root holds the instance or it expires.
-    if let (Err(e), Some(held)) = (&out, &mut held) {
-        held.made = !refused_outright(e);
+    if let Some(held) = &mut held {
+        held.fate.answered(&out);
     }
     let out = out?;
     // Wait for the app's first entry (init) to commit somewhere; a compute-only app's is empty,
@@ -880,12 +881,38 @@ struct HeldPlace {
     node: Arc<Node>,
     deployment: String,
     app: String,
-    made: bool,
+    fate: PlaceFate,
+}
+
+/// Whether a [`HeldPlace`] is given back when it is dropped: until its instance is proposed,
+/// yes; from then on only when the proposal is refused outright ([`refused_outright`]).
+#[derive(Debug, Default)]
+struct PlaceFate {
+    kept: bool,
+}
+
+impl PlaceFate {
+    /// The instance is proposed: an entry the log may yet take, even if the request is
+    /// dropped before it answers.
+    fn proposed(&mut self) {
+        self.kept = true;
+    }
+
+    /// The proposal answered `out`.
+    fn answered<T>(&mut self, out: &Result<T, ApiError>) {
+        if let Err(e) = out {
+            self.kept = !refused_outright(e);
+        }
+    }
+
+    const fn given_back(&self) -> bool {
+        !self.kept
+    }
 }
 
 impl Drop for HeldPlace {
     fn drop(&mut self) {
-        if self.made {
+        if !self.fate.given_back() {
             return;
         }
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -3122,6 +3149,33 @@ pub(super) struct LinkRow {
 #[cfg(test)]
 mod held_place_tests {
     use super::*;
+
+    /// A place is given back while nothing is proposed, and once proposed only for a refusal:
+    /// a request dropped mid-proposal, or answered with an outcome still open, keeps it.
+    #[test]
+    fn a_proposed_instance_keeps_its_place_unless_refused() {
+        let fate = |steps: &dyn Fn(&mut PlaceFate)| {
+            let mut f = PlaceFate::default();
+            steps(&mut f);
+            f.given_back()
+        };
+        let answered = |e: Option<ApiError>| {
+            move |f: &mut PlaceFate| {
+                f.proposed();
+                f.answered(&e.clone().map_or(Ok(()), Err));
+            }
+        };
+        assert!(fate(&|_| {}));
+        assert!(!fate(&PlaceFate::proposed));
+        assert!(!fate(&answered(None)));
+        assert!(fate(&answered(Some(ApiError::conflict("app exists")))));
+        assert!(!fate(&answered(Some(ApiError::unavailable("no leader")))));
+        assert!(!fate(&answered(Some(ApiError::new(
+            408,
+            "TIMEOUT",
+            "timed out"
+        )))));
+    }
 
     /// A refused install gives its place back; one whose entry may yet be logged keeps it.
     #[test]

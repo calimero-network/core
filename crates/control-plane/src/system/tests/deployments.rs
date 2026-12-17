@@ -3586,12 +3586,32 @@ fn an_install_past_a_deployments_total_is_refused_its_place() {
     let _gone = m.state.apps.records.remove("i1");
     let _ok = m.run_unproven(reserve("i3", "a", T)).unwrap();
 
-    // No cap: no bound, and no place held.
+    // No cap: no bound.
     let _ok = m.run_unproven(instance_cap("a", None, None)).unwrap();
     assert!(m.state.deployments.instance_caps.is_empty());
     let _ok = m.run_unproven(instance_at("i3", "a", T)).unwrap();
     let _ok = m.run_unproven(reserve("i5", "a", T)).unwrap();
-    assert!(!m.state.deployments.instance_reservations.contains_key("i5"));
+    let _ok = m.run_unproven(reserve("i6", "a", T)).unwrap();
+}
+
+/// An install reserved before its deployment had a cap still holds its place once a cap is
+/// set: root judges the installs after it against the cap with that place counted, so the
+/// first cap is not exceeded by the installs underway when it came.
+#[test]
+fn an_install_underway_when_a_cap_comes_holds_its_place() {
+    use super::super::INSTANCES_FULL;
+    const T: u64 = 6_000;
+    let mut m = offering();
+    let _ok = m.run_unproven(reserve("i1", "a", T)).unwrap();
+    let _ok = m.run_unproven(instance_cap("a", Some(1), None)).unwrap();
+    assert_eq!(m.state.instances_from("a", T), 1);
+    assert_eq!(
+        m.run_unproven(reserve("i2", "a", T)).unwrap_err(),
+        INSTANCES_FULL
+    );
+    let _ok = m.run_unproven(instance_at("i1", "a", T)).unwrap();
+    assert_eq!(m.state.instances_from("a", T), 1);
+    assert!(m.state.deployments.instance_reservations.is_empty());
 }
 
 /// Two installs racing for a deployment's last place, from two nodes that each read it free:

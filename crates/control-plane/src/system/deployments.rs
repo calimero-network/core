@@ -1669,7 +1669,8 @@ fn set_instance_cap(
 
 /// Hold a place for instance `app` under `deployment`'s cap at `at`, the install's own
 /// time, refused [`INSTANCES_FULL`] past it; places expired as of `at`, or whose instance
-/// root's mirror holds now, go first. A deployment with no cap holds no place.
+/// root's mirror holds now, go first. A deployment with no cap holds one too: a cap set
+/// while the install is underway counts it.
 fn reserve_instance(
     state: &mut SystemState,
     deployment: String,
@@ -1686,15 +1687,13 @@ fn reserve_instance(
         return Err(super::apps::APP_EXISTS);
     }
     state.instance_room(&deployment, at)?;
-    if state.deployments.instance_caps.contains_key(&deployment) {
-        let _prev = state.deployments.instance_reservations.insert(
-            app.clone(),
-            InstanceReservation {
-                deployment: deployment.clone(),
-                at,
-            },
-        );
-    }
+    let _prev = state.deployments.instance_reservations.insert(
+        app.clone(),
+        InstanceReservation {
+            deployment: deployment.clone(),
+            at,
+        },
+    );
     Ok(json!({ "deployment": deployment, "app": app }))
 }
 
