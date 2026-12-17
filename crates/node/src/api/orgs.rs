@@ -1295,14 +1295,15 @@ pub(crate) async fn create_invite(
         ));
     }
     let token = format!("inv_{}", b64url(&random::<24>()));
+    let now = command_time(node);
     let invite = Invite {
         org: org.clone(),
         role: body.role,
         teams: body.teams,
-        expires_at: now_secs() + ttl,
+        expires_at: now + ttl,
         uses_left: body.uses.unwrap_or(1).max(1),
         created_by: actor.clone(),
-        created_at: now_secs(),
+        created_at: now,
         all_apps: body.all_apps,
         capabilities: body.capabilities,
     };

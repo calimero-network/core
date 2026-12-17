@@ -1265,7 +1265,7 @@ async fn app_invite_create(
             "scope is at most 256 bytes of JSON",
         ));
     }
-    let now = now_secs();
+    let now = command_time(&node);
     let token = format!("inv_{}", b64url(&random::<24>()));
     let invite = crate::types::AppInvite {
         app: app_id.clone(),
@@ -2721,7 +2721,7 @@ async fn app_origin_add(
             rp_id: rp_id.clone(),
             registration: crate::origins::new_registration(),
             actor: account.clone(),
-            at: now_secs(),
+            at: command_time(&node),
             consent,
         })
         .await?;

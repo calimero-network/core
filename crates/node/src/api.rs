@@ -2377,7 +2377,7 @@ async fn step_up(
         },
         assertion: confirm.assertion,
         // When it was given: the account's activity entry for it.
-        at: now_secs(),
+        at: command_time(node),
     };
     Ok(Consented {
         consent: consent_value(&consent)?,

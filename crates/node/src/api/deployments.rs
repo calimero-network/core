@@ -109,7 +109,7 @@ async fn ops_deployer_grant(
         node.sys_write(&SystemCmd::GrantDeployer {
             deployer: body.deployer,
             until,
-            at: now_secs(),
+            at: command_time(&node),
             actor: crate::system::OPERATOR.to_owned(),
             proof: Some(proof),
             consent: None,
@@ -141,7 +141,7 @@ async fn ops_deployer_revoke(
     Ok(Json(
         node.sys_write(&SystemCmd::RevokeDeployer {
             deployer,
-            at: now_secs(),
+            at: command_time(&node),
             actor: crate::system::OPERATOR.to_owned(),
             proof: Some(proof),
             consent: None,
@@ -240,7 +240,7 @@ async fn deployer_grant(
         node.sys_write(&SystemCmd::GrantDeployer {
             deployer: body.deployer,
             until,
-            at: now_secs(),
+            at: command_time(&node),
             actor,
             proof: None,
             consent: Some(consent),
@@ -274,7 +274,7 @@ async fn deployer_revoke(
     Ok(Json(
         node.sys_write(&SystemCmd::RevokeDeployer {
             deployer,
-            at: now_secs(),
+            at: command_time(&node),
             actor,
             proof: None,
             consent: Some(consent),
@@ -704,7 +704,7 @@ async fn deployment_create(
             name: body.name,
             owner: body.owner,
             actor: account,
-            at: now_secs(),
+            at: command_time(&node),
             consent,
             standings,
         })
@@ -752,7 +752,7 @@ async fn deployment_offer(
             package: body.package,
             version: body.version,
             actor: account,
-            at: now_secs(),
+            at: command_time(&node),
             consent,
             serving,
             standings,
@@ -858,7 +858,7 @@ async fn deployment_transfer_offer(
             "the deployment is that owner's already",
         ));
     }
-    let at = now_secs();
+    let at = command_time(&node);
     if d.transfer.as_ref().is_some_and(|t| t.live(at)) {
         return Err(crate::node::rejected(crate::system::TRANSFER_PENDING));
     }
@@ -896,7 +896,7 @@ async fn deployment_transfer_accept(
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
-    let at = now_secs();
+    let at = command_time(&node);
     let standings = node
         .deployment_standings(&[&account], Some(&id), &[&body.to])
         .await;
@@ -1243,7 +1243,7 @@ async fn deployment_secret_set(
             name,
             value,
             actor: account,
-            at: now_secs(),
+            at: command_time(&node),
             consent,
             standings,
         })

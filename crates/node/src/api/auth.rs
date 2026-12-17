@@ -59,7 +59,7 @@ async fn new_session(
         &new,
     )?;
     let record = RefreshRecord {
-        opened_at: now_secs(),
+        opened_at: command_time(&node),
         ..new.record(account, passkey, app, origin, registration)
     };
     let _ok = node
@@ -360,7 +360,7 @@ async fn register_finish(
     let account = Account {
         account_id: typed_id::<32>(),
         name,
-        created_at: now_secs(),
+        created_at: command_time(&node),
         passkeys: vec![cred.clone()],
         passkey_labels: std::collections::BTreeMap::new(),
         aliases: std::collections::BTreeMap::new(),
@@ -490,7 +490,7 @@ async fn sign_up_confirmed(
         // A sign-in: its activity entry comes from its session's opening.
         at: 0,
     };
-    let now = now_secs();
+    let now = command_time(&node);
     // A sign-up makes no organization: an account's organizations are those it creates
     // (with an instance, or `POST /orgs`) or is invited to.
     // Spent once the new passkey has signed the account, whatever the log then answers.
@@ -870,7 +870,7 @@ async fn passkey_add_finish(
             account,
             credential: cred,
             consent: c.consent,
-            at: now_secs(),
+            at: command_time(&node),
         })
         .await?;
     Ok(Json(PasskeyAdded { credential_id: id }))

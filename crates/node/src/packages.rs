@@ -620,7 +620,7 @@ impl Node {
                     .map(|(name, u)| (name.clone(), u.into()))
                     .collect(),
                 installed_by: actor.to_owned(),
-                installed_at: now_secs(),
+                installed_at: crate::api::command_time(self),
                 installers: BTreeSet::new(),
                 upgrades,
                 lineage: manifest.lineage.unwrap_or_default(),
