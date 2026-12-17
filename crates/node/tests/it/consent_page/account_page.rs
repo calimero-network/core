@@ -1220,6 +1220,20 @@ async fn the_account_screens_change_what_is_the_persons_with_a_passkey() {
             .map(Vec::len),
         Some(2)
     );
+    // Signed in with the second passkey too: its removal ends that sign-in.
+    let (code, begun) = screens.post("begin", json!({})).await;
+    assert_eq!(code, 200, "{begun}");
+    let challenge =
+        calimero_identity::from_b64url(begun["options"]["challenge"].as_str().unwrap()).unwrap();
+    let (code, signed) = screens
+        .post(
+            "finish",
+            json!({ "challengeId": begun["challengeId"], "assertion": second.assert(&challenge) }),
+        )
+        .await;
+    assert_eq!(code, 200, "{signed}");
+    let second_key = json!({ "key": signed["key"] });
+    assert_eq!(screens.post("model", second_key.clone()).await.0, 200);
     let (code, removed) = approved_step(
         &screens,
         "passkey/remove",
@@ -1234,6 +1248,8 @@ async fn the_account_screens_change_what_is_the_persons_with_a_passkey() {
             .map(Vec::len),
         Some(1)
     );
+    let (code, e) = screens.post("model", second_key).await;
+    assert_eq!(code, 401, "the removed passkey's sign-in is over: {e}");
 
     // An export names an instance the person manages: none here.
     let (code, e) = screens

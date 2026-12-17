@@ -450,7 +450,9 @@ node's page, before the passkey.
 same headers as the account page. They sign in with the account's passkey
 (`POST /account/manage/begin`, `/finish`: the cluster's rp-id, the node's
 own origins, no session opened); the node answers the page a key held in its
-memory for 15 minutes (at most 1,000 at once). With it, `POST
+memory for 15 minutes (at most 1,000 at once, 8 for one account, whose own
+oldest gives way first). The key ends with the passkey that signed in: once
+that passkey is removed, the key opens nothing. With it, `POST
 /account/manage/{step}`:
 
 - `model`: the account's name, its passkeys (added, last used), whether a

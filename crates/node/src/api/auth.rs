@@ -959,12 +959,12 @@ pub(crate) async fn account_page_manage_begin(node: &Node) -> Result<Value, ApiE
 }
 
 /// The account screens' sign-in finish: an account passkey over the challenge, on the node's
-/// own origins (one held to a site answers there alone). Answers the account; no session
-/// opens.
+/// own origins (one held to a site answers there alone). Answers the account and the passkey
+/// it signed in with; no session opens.
 pub(crate) async fn account_page_manage_finish(
     node: &Node,
     body: Value,
-) -> Result<String, ApiError> {
+) -> Result<(String, String), ApiError> {
     let body: AssertionBody = serde_json::from_value(body)
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
     let named = node.sys(|s| {
@@ -1002,7 +1002,7 @@ pub(crate) async fn account_page_manage_finish(
         false,
     )
     .await?;
-    Ok(account)
+    Ok((account, body.assertion.credential_id))
 }
 
 /// The account page's add-passkey options, for the account it just signed up (`p`, the

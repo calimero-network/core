@@ -62,7 +62,9 @@ use crate::consent_page::{guarded, is_request_id, same_origin};
 use crate::error::ApiError;
 use crate::node::Node;
 use crate::types::now_secs;
-pub use manage::{ManageGrants, MANAGE_TTL, MAX_LISTED_APPS, MAX_MANAGE_GRANTS};
+pub use manage::{
+    ManageGrants, MANAGE_TTL, MAX_LISTED_APPS, MAX_MANAGE_GRANTS, MAX_MANAGE_GRANTS_PER_ACCOUNT,
+};
 
 /// How long an account request waits for its page.
 pub const ACCOUNT_REQUEST_TTL: u64 = 10 * 60;

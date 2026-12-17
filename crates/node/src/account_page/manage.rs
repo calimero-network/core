@@ -32,6 +32,9 @@ use crate::types::{now_secs, OrgRole};
 pub const MANAGE_TTL: u64 = 15 * 60;
 /// The most account screens one node holds signed in at once.
 pub const MAX_MANAGE_GRANTS: usize = 1_000;
+/// The most account screens one account holds signed in at once: past it, its own oldest
+/// gives way, so one account signing in again and again never signs anyone else out.
+pub const MAX_MANAGE_GRANTS_PER_ACCOUNT: usize = 8;
 /// The most apps the screens list.
 pub const MAX_LISTED_APPS: usize = 500;
 /// The bytes of the key the sign-in answers the page.
@@ -71,6 +74,8 @@ static PAGE: LazyLock<(String, String)> = LazyLock::new(|| {
 /// An account signed in on the screens.
 struct Grant {
     account: String,
+    /// The passkey the screens signed in with: removed, the sign-in ends with it.
+    credential: String,
     expires_at: u64,
 }
 
@@ -87,33 +92,44 @@ impl ManageGrants {
         open
     }
 
-    /// A new key for `account`, within [`MAX_MANAGE_GRANTS`]: the one closest to lapsing
-    /// makes room.
-    fn insert(&self, account: String, now: u64) -> (String, u64) {
+    /// A new key for `account`, signed in with passkey `credential`, within
+    /// [`MAX_MANAGE_GRANTS_PER_ACCOUNT`] (the account's own oldest makes room) and
+    /// [`MAX_MANAGE_GRANTS`] (the one closest to lapsing makes room).
+    fn insert(&self, account: String, credential: String, now: u64) -> (String, u64) {
         let key = random::<MANAGE_KEY_BYTES>();
         let expires_at = now + MANAGE_TTL;
         let mut open = self.open(now);
-        if open.len() >= MAX_MANAGE_GRANTS {
-            let oldest = open
-                .iter()
+        let oldest = |open: &HashMap<[u8; 32], Grant>, own: bool| {
+            open.iter()
+                .filter(|(_, g)| !own || g.account == account)
                 .min_by_key(|(_, g)| g.expires_at)
-                .map(|(k, _)| *k);
-            if let Some(k) = oldest {
-                let _displaced = open.remove(&k);
-            }
+                .map(|(k, _)| *k)
+        };
+        let own = open.values().filter(|g| g.account == account).count();
+        let displaced = if own >= MAX_MANAGE_GRANTS_PER_ACCOUNT {
+            oldest(&open, true)
+        } else if open.len() >= MAX_MANAGE_GRANTS {
+            oldest(&open, false)
+        } else {
+            None
+        };
+        if let Some(k) = displaced {
+            let _displaced = open.remove(&k);
         }
         let _prev = open.insert(
             calimero_identity::sha256(&key),
             Grant {
                 account,
+                credential,
                 expires_at,
             },
         );
         (b64url(&key), expires_at)
     }
 
-    /// The account `key` signed in, unless it lapsed or signed out.
-    fn account(&self, key: &str, now: u64) -> Result<(String, u64), ApiError> {
+    /// The account `key` signed in, the passkey it signed in with and when it lapses, unless
+    /// it lapsed or signed out.
+    fn account(&self, key: &str, now: u64) -> Result<(String, String, u64), ApiError> {
         let gone = || ApiError::unauthenticated("signed out of the account screens; sign in again");
         if key.len() > MAX_MANAGE_KEY_CHARS {
             return Err(gone());
@@ -121,7 +137,7 @@ impl ManageGrants {
         let raw = from_b64url(key).map_err(|_| gone())?;
         self.open(now)
             .get(&calimero_identity::sha256(&raw))
-            .map(|g| (g.account.clone(), g.expires_at))
+            .map(|g| (g.account.clone(), g.credential.clone(), g.expires_at))
             .ok_or_else(gone)
     }
 
@@ -177,8 +193,11 @@ fn json_body(body: &[u8]) -> Result<Value, ApiError> {
 
 /// The sign-in: the account's passkey on this origin, then a key for the page.
 async fn finish(node: &Node, body: &[u8]) -> Result<Value, ApiError> {
-    let account = crate::api::account_page_manage_finish(node, json_body(body)?).await?;
-    let (key, expires_at) = node.account_grants.insert(account.clone(), now_secs());
+    let (account, credential) =
+        crate::api::account_page_manage_finish(node, json_body(body)?).await?;
+    let (key, expires_at) = node
+        .account_grants
+        .insert(account.clone(), credential, now_secs());
     Ok(json!({ "key": key, "accountId": account, "expiresAt": expires_at }))
 }
 
@@ -206,7 +225,21 @@ async fn keyed(node: &Arc<Node>, step: &str, body: &[u8]) -> Response {
     let answer = async {
         let Keyed { key, rest } = serde_json::from_slice(body)
             .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
-        let (account, expires_at) = node.account_grants.account(&key, now_secs())?;
+        let (account, credential, expires_at) = node.account_grants.account(&key, now_secs())?;
+        // The passkey it signed in with, removed (here, on another node or by recovery), or
+        // the account gone, ends the sign-in.
+        let held = node.sys(|s| {
+            s.accounts
+                .records
+                .get(&account)
+                .is_some_and(|a| a.passkeys.iter().any(|c| c.id == credential))
+        });
+        if !held {
+            node.account_grants.end(&key);
+            return Err(ApiError::unauthenticated(
+                "signed out of the account screens; sign in again",
+            ));
+        }
         let p = page_principal(node, &account, None);
         match step {
             "model" => Ok(model(node, &account, expires_at)),
@@ -309,4 +342,27 @@ fn model(node: &Node, account: &str, expires_at: u64) -> Value {
             "expiresAt": expires_at,
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One account signing in again and again displaces only its own sign-ins, never another
+    /// account's, however full the pool.
+    #[test]
+    fn one_account_signing_in_again_and_again_signs_no_one_else_out() {
+        let grants = ManageGrants::default();
+        let (alice, _) = grants.insert("alice".into(), "a".into(), 1);
+        for _ in 0..MAX_MANAGE_GRANTS + 10 {
+            let _k = grants.insert("mallory".into(), "m".into(), 2);
+        }
+        assert!(grants.account(&alice, 3).is_ok(), "alice stays signed in");
+        let mallory = grants
+            .open(3)
+            .values()
+            .filter(|g| g.account == "mallory")
+            .count();
+        assert_eq!(mallory, MAX_MANAGE_GRANTS_PER_ACCOUNT);
+    }
 }
