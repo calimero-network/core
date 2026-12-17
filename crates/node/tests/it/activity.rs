@@ -42,6 +42,7 @@ async fn sign_ins_and_approvals_are_listed_with_their_passkey() {
         vec![json!({
             "at": added, "passkey": cred, "kind": "signIn", "app": null, "origin": null,
             "method": null, "subject": null,
+            "credentialId": null, "change": null, "readyAt": null,
         })],
         "{list}"
     );
@@ -88,6 +89,7 @@ async fn sign_ins_and_approvals_are_listed_with_their_passkey() {
         let want = vec![
             (json!("signIn"), json!(phone_cred), Value::Null),
             (json!("approval"), cred.clone(), json!("__add_passkey")),
+            (json!("passkeyAdded"), cred.clone(), Value::Null),
             (json!("approval"), cred.clone(), json!("__create_api_key")),
             (json!("signIn"), cred.clone(), Value::Null),
         ];

@@ -102,7 +102,7 @@ async fn removing_a_passkey_waits_a_day_and_another_passkey_cancels_it() {
     // The phone itself sees the removal under way, and is still signed in.
     let me = phone.auth().me().await.map(wire).unwrap();
     assert_eq!(
-        me["pendingChanges"][0]["credentialId"],
+        me["pendingChanges"][0]["change"]["credentialId"],
         json!(phone_id),
         "{me}"
     );
