@@ -189,9 +189,9 @@ class DeploymentQuotaPayer(DeepCase):
     area = "Deployments"
     since = "1.0.0-rc.42"
     seeds = ("a deployment offering a release, a customer organization's instance from it, and a file the instance "
-             "keeps (`putBody`), seeded on the old release, where the file bytes count against the customer's "
-             "organization")
-    verifies = ("the file bytes held in all (customer plus developer) stay the file's size across the roll; once the "
+             "keeps (`putBody`), seeded on the old release, where the file bytes count against the developer's "
+             "account")
+    verifies = ("the file bytes held in all (customer plus developer) stay the file's size across the roll; after "
                 "the roll the customer's organization holds none and the developer's account "
                 "holds them, the developer's override refuses one more byte of the instance (`429 QUOTA_EXCEEDED`) "
                 "while the customer's own quota is far from reached, and the override is put back")
@@ -218,7 +218,7 @@ class DeploymentQuotaPayer(DeepCase):
         def developer_pays():
             eq((_held(cus, s["org"]), _held(dev, s["payer"])), (0, QUOTA_FILE_BYTES), "who holds the file bytes")
 
-        until("the logged cluster version counts the instance against its developer", developer_pays, timeout=120)
+        until("the instance counts against its developer", developer_pays, timeout=120)
         signed_ops(w, "POST", "ops/quotas", {"org": s["payer"], "maxFileBytes": QUOTA_FILE_BYTES})
         try:
             refused("QUOTA_EXCEEDED", lambda: cus.a.put_file(s["app"], b"y"),

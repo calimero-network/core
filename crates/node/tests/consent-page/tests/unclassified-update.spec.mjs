@@ -27,7 +27,7 @@ test("an update from an uninstalled release is red and unclassified on the app's
     '--version',
     '1.0.0',
   ]);
-  ctl(owner, ['app', 'uninstall', pkg, '--version', '1.0.0']);
+  ctl(owner, ['package', 'uninstall', pkg, '--version', '1.0.0']);
 
   const unbound = ctl(owner, ['raw', 'get', `apps/${appId}/update`]);
   expect(unbound.available.class).toBe('red');

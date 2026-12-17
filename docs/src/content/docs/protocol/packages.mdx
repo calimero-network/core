@@ -490,7 +490,7 @@ A component app's first-use prepare (`Node::prepare_bytes`) stays outside the co
 #### Release reads
 
 - `GET /packages/{package}/{version}/capabilities` answers the release's card before any app of it exists, to whoever sees the release.
-  A session bound to the package sees what its account does, and every release only for a record from before `visibility` (`SystemState::sees_release_from`).
+  A session bound to the package sees what its account does.
   It is read through `consent_page::release_capabilities`; its first eight keys match `consent_page::diff::side`, and `abi` is the embedded `calimero:abi` verbatim.
   `?service=` picks the service; an unknown name, or none on a multi-service release, is `400 NO_SUCH_SERVICE` (`packages::no_such_service`).
   A name over `MAX_SERVICE_QUERY_BYTES` is `400 BAD_REQUEST`, checked first.
@@ -514,7 +514,7 @@ An org run writes such an `UpgradeApp` without running anything on the app's gro
 
 #### Who sees a release
 
-`SystemState::sees_release` is the rule above; a release recorded before `visibility` keeps the earlier one (`sees_release_from`).
+`SystemState::sees_release` is the rule above.
 
 - Reading an instance's release (`report::release_of_app`) is `SystemState::reads_release`, by the package and version the app's record names.
 - A route (`src/api`, `src/consent_page`) reads a release a client names only through `release_used`, `releases_used`, `package_used`, `newest_used`, `newest_read` and `release_offered_to`.

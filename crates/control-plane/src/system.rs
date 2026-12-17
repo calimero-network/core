@@ -7258,8 +7258,7 @@ pub enum SystemCmd {
         /// When the sign-up was taken (Unix seconds): the passkey's added
         /// and last sign-in time and the session's opening
         /// ([`crate::types::PasskeyTimes`]). Outside what the passkey signs,
-        /// so a release that does not know it checks the same consent. 0 (a
-        /// sign-up an earlier release logged): unknown.
+        /// so a release that does not know it checks the same consent.
         #[serde(default, skip_serializing_if = "is_zero")]
         at: u64,
     },

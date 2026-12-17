@@ -916,9 +916,8 @@ Code: `system.rs` (`SystemState::within_lineage`), `system/apps.rs` (`SystemStat
 
 Code: `runtime.rs`, `node/runtime.rs`.
 
-- `PackageVersion::min_runtime_version` is absent for older releases or after an older node applied the install; `Node::min_runtime_of` then reads the `.mpk` (`consent_page::declared_min_runtime`).
 - A node's runtime is `Config::release`, asked by `Node::runtime_of_node` and kept `RUNTIME_KEPT`.
-  A `404` is `NodeRuntime::Before`, judged as the asker's own; no answer or a non-version is `Unknown`, not judged.
+  No answer or a non-version is `Unknown`, not judged.
 - `Node::require_runtime` guards `upgrade_app` (before the step-up), the consent request, `run_upgrade` and `ops_set_replicas`; `Node::place` leaves such nodes out.
 - `latestReachable` and `latestBlocked` come from `report::upgrade_targets`.
 

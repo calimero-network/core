@@ -219,13 +219,11 @@ pub fn effective(logged: Option<&str>, floor: Option<&str>) -> Option<String> {
     }
 }
 
-/// What a node advertises in `/health`: `clusterVersion`, or, from a release
-/// before it, the core `release` (both are core releases).
+/// What a node advertises in `/health`: `clusterVersion`.
 #[must_use]
 pub fn advertised(health: &Value) -> Option<String> {
     health["clusterVersion"]
         .as_str()
-        .or_else(|| health["release"].as_str())
         .filter(|v| v.len() <= MAX_RELEASE_VERSION_BYTES)
         .map(str::to_owned)
 }
@@ -600,17 +598,19 @@ mod tests {
         assert!(!may_join(Some(V1_1), None));
     }
 
-    /// A node advertises `clusterVersion`; one that does not, only its core
-    /// `release`, which the gate reads in its place.
+    /// A node advertises `clusterVersion`; its core `release` is not read in its place.
     #[test]
     fn what_a_node_advertises() {
         assert_eq!(
             advertised(&json!({ "release": V1_0, "clusterVersion": V1_1 })),
             Some(V1_1.into())
         );
-        assert_eq!(advertised(&json!({ "release": V1_0 })), Some(V1_0.into()));
+        assert_eq!(advertised(&json!({ "release": V1_0 })), None);
         assert_eq!(advertised(&json!({ "waiting": "key" })), None);
-        assert_eq!(advertised(&json!({ "release": "x".repeat(65) })), None);
+        assert_eq!(
+            advertised(&json!({ "clusterVersion": "x".repeat(65) })),
+            None
+        );
     }
 
     /// What the newest shipped release (`git show <tag>:` this file) advertises, and the features
