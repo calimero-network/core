@@ -65,9 +65,7 @@ test('a gate named after the page read its model sends the next click to the gat
   try {
     const page = await browser.newPage();
     await serve(page, 'signUp', (step) =>
-      step === 'begin'
-        ? json(refusal('ADMISSION_REQUIRED', 'a gate first', { gate: GATE }), 403)
-        : null,
+      step === 'begin' ? json(refusal('ADMISSION_REQUIRED', 'a gate first', { gate: GATE }), 403) : null,
     );
     await page.goto(`${NODE}/account/${ID}`);
     await expect(page.locator('#go-label')).toHaveText('Continue');
