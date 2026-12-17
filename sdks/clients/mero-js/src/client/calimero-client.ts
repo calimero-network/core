@@ -89,6 +89,7 @@ export {
   OriginNotRegistered,
   OriginTaken,
   PasskeyUnknownHere,
+  AdmissionRequired,
   QuotaExceeded,
   RecoveryNotReady,
   ReleaseDeadlineError,

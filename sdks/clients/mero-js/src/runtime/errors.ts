@@ -74,6 +74,19 @@ export class PasskeyUnknownHere extends CalimeroError {
 }
 
 /**
+ * `403 ADMISSION_REQUIRED`: the deployment the sign-up comes through takes new
+ * accounts through its sign-up gate first (a captcha, an email code). The
+ * node's account page sends the person there before their passkey is made;
+ * `details.gate` is where. No account was made.
+ */
+export class AdmissionRequired extends CalimeroError {
+  constructor(message: string, details: Record<string, unknown> = {}) {
+    super(403, 'ADMISSION_REQUIRED', message || "this sign-up passes the deployment's gate first", details);
+    this.name = 'AdmissionRequired';
+  }
+}
+
+/**
  * `421 WRONG_NODE`: this node runs a mero-tee release the account's owners have
  * not approved, so it neither issues nor takes the account's sessions. Use
  * another node of the cluster; refreshing here would not help.
@@ -493,6 +506,8 @@ export function errorFrom(status: number, body: unknown, retryAfterHeader?: stri
   switch (`${status} ${code}`) {
     case '401 UNAUTHENTICATED':
       return new LoginRequired(message, details);
+    case '403 ADMISSION_REQUIRED':
+      return new AdmissionRequired(message, details);
     case '401 PASSKEY_UNKNOWN_HERE':
       return new PasskeyUnknownHere(message, details);
     case '421 WRONG_NODE':
