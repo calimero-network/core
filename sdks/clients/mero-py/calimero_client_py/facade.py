@@ -4121,7 +4121,7 @@ class Ops(Group):
     def quotas_get(self):
         """The quotas (`GET /ops/quotas`, `ops_quotas_get`).
 
-        The per-account quotas, the per-payer overrides under `orgs`, at most `MAX_ORG_QUOTAS` (10 000), and the per-account ones under `accounts`, at most `MAX_ACCOUNT_QUOTAS` (10 000), so the answer is not paged.
+        The per-account quotas, and the per-payer overrides under `orgs`, at most `MAX_ORG_QUOTAS` (10 000), so the answer is not paged.
 
         **Who:** the ops token.
 
@@ -4133,9 +4133,7 @@ class Ops(Group):
         self,
         *,
         org=UNSET,
-        account=UNSET,
         orgs=UNSET,
-        accounts=UNSET,
         max_apps_per_account=UNSET,
         max_bundle_bytes_per_account=UNSET,
         max_api_keys_per_account=UNSET,
@@ -4165,15 +4163,13 @@ class Ops(Group):
     ):
         """Change quotas (`POST /ops/quotas`, `ops_quotas_set`).
 
-        Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string) and `maxFileBytes` (`null` clears one, back to the cluster's), and no other limit. With `account`: one account's `maxOrgs`, the organizations it owns in place of `maxOrgsPerAccount` (`null` clears it), signed over `cluster / __set_account_quotas / { account, quotas }`; `400 REJECTED` for an account that does not exist, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it; an account already over its bound keeps its organizations and makes no more. A deployment owner's payer id holds one pool for its instances, and each customer organization's own limits cap its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.
+        Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string), `maxFileBytes` and `maxOrgs` (the organizations an `account:{id}` payer owns, in place of `maxOrgsPerAccount`) (`null` clears one, back to the cluster's), and no other limit. A deployment owner's payer id holds one pool for its instances, and each customer organization's own limits cap its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.
 
         **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 
         Args:
             org: body `org`
-            account: body `account`
             orgs: body `orgs`
-            accounts: body `accounts`
             max_apps_per_account: body `maxAppsPerAccount`
             max_bundle_bytes_per_account: body `maxBundleBytesPerAccount`
             max_api_keys_per_account: body `maxApiKeysPerAccount`
@@ -4209,9 +4205,7 @@ class Ops(Group):
             {},
             {
                 "org": org,
-                "account": account,
                 "orgs": orgs,
-                "accounts": accounts,
                 "maxAppsPerAccount": max_apps_per_account,
                 "maxBundleBytesPerAccount": max_bundle_bytes_per_account,
                 "maxApiKeysPerAccount": max_api_keys_per_account,

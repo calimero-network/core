@@ -191,8 +191,7 @@ that, or for a declared length past 1 GiB or a client waiting on
 ## Quotas
 
 Per account or per organization (the payer), set by the operator
-(`POST /ops/quotas`, with `org` for one payer's compute and file overrides, and
-with `account` for one account's), checked at apply
+(`POST /ops/quotas`, with `org` for one payer's overrides), checked at apply
 ([The system group](/protocol/system-group/#quotas)); a
 refusal is `429 QUOTA_EXCEEDED`.
 
@@ -220,7 +219,7 @@ A customer's `GET /auth/usage` file bytes no longer include its deployment insta
 | Apps owned | 100 |
 | Bundle and package bytes uploaded | 1 GiB |
 | API keys | 50 |
-| Organizations owned (`maxOrgsPerAccount`; one account's `maxOrgs` override; an organization made for a standalone instance counts) | 20 |
+| Organizations owned (`maxOrgsPerAccount`; an account's `maxOrgs` payer override goes first; an organization made for a standalone instance counts) | 20 |
 | Accounts on the cluster | 100 000 |
 | Stored file bytes per payer (`maxFileBytesPerOrg`; a deployment's instances count against its owner) | 50 GB |
 | Concurrent compute runs per payer (`maxConcurrentRunsPerOrg`; a deployment's instances count against its owner) | 4 |
@@ -245,11 +244,10 @@ default; an operator who opens sign-up to anyone lowers it (`POST /ops/quotas
 standalone instances one account makes. Lowering the bound removes nothing: an account that owns
 more keeps every organization and makes none until it is under the bound again (a deleted one
 counts for its hold, as below). The operator raises (or lowers) one account's bound alone with
-`POST /ops/quotas { account, maxOrgs }` (signed over `cluster / __set_account_quotas /
-{ account, quotas }`; `null` clears it, back to the cluster's), for a developer who makes an
-organization per customer, say; `GET /ops/quotas` lists them under `accounts`. An account
-override needs cluster version 1.0.2 (`409 FEATURE_NOT_ACTIVE` below it) and names an account
-that exists, at most 10 000 of them (`MAX_ACCOUNT_QUOTAS`).
+`POST /ops/quotas { org: "account:{id}", maxOrgs }` (the payer override of that account, signed
+over `cluster / __set_org_quotas / { payer, quotas }`; `null` clears it, back to the cluster's),
+for a developer who makes an organization per customer, say; `GET /ops/quotas` lists it under
+`orgs`.
 
 Every node holds the system state's small fields (organizations among them) in memory, and
 each snapshot carries all of the state, so what one organization or account keeps there is

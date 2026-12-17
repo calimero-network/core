@@ -4,7 +4,6 @@ from .account_org import AccountOrg
 from .account_passkey import AccountPasskey
 from .account_proof import AccountProof
 from .account_proof_prove_body import AccountProofProveBody
-from .account_quotas import AccountQuotas
 from .account_recovery_begin_body import AccountRecoveryBeginBody
 from .account_recovery_cancel_response_200 import AccountRecoveryCancelResponse200
 from .account_recovery_finish_body import AccountRecoveryFinishBody
@@ -561,7 +560,6 @@ from .publisher_bound import PublisherBound
 from .publisher_upgrade_body import PublisherUpgradeBody
 from .quota_changes import QuotaChanges
 from .quota_settings import QuotaSettings
-from .quota_settings_accounts import QuotaSettingsAccounts
 from .quota_settings_orgs import QuotaSettingsOrgs
 from .quotas import Quotas
 from .receipt import Receipt
@@ -779,7 +777,6 @@ __all__ = (
     "AccountPasskey",
     "AccountProof",
     "AccountProofProveBody",
-    "AccountQuotas",
     "AccountRecoveryBeginBody",
     "AccountRecoveryCancelResponse200",
     "AccountRecoveryFinishBody",
@@ -1295,7 +1292,6 @@ __all__ = (
     "QuotaChanges",
     "Quotas",
     "QuotaSettings",
-    "QuotaSettingsAccounts",
     "QuotaSettingsOrgs",
     "Receipt",
     "ReceiptKey",

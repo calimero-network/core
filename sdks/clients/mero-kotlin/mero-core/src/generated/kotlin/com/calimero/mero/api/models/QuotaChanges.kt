@@ -30,13 +30,11 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one); with `account`, one account's (`maxOrgs`; `null` clears it). `orgs` and `accounts` are ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+ * The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
  *
  * @param org 
- * @param account 
  * @param operatorProof 
  * @param orgs Free-form JSON: its shape is not this API's (see the description around it for whose it is).
- * @param accounts Free-form JSON: its shape is not this API's (see the description around it for whose it is).
  * @param maxAppsPerAccount 
  * @param maxBundleBytesPerAccount 
  * @param maxApiKeysPerAccount 
@@ -70,19 +68,12 @@ data class QuotaChanges (
     @SerialName(value = "org")
     val org: kotlin.String? = null,
 
-    @SerialName(value = "account")
-    val account: kotlin.String? = null,
-
     @SerialName(value = "operatorProof")
     val operatorProof: OperatorProof? = null,
 
     /* Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
     @Contextual @SerialName(value = "orgs")
     val orgs: kotlinx.serialization.json.JsonElement? = null,
-
-    /* Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-    @Contextual @SerialName(value = "accounts")
-    val accounts: kotlinx.serialization.json.JsonElement? = null,
 
     @SerialName(value = "maxAppsPerAccount")
     val maxAppsPerAccount: kotlin.Long? = null,

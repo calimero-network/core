@@ -3274,8 +3274,7 @@ fn a_formed_group_keeps_its_founding_voters_until_root_records_its_voters() {
     assert!(root.state.founding.get(&group).is_none());
 }
 
-/// A cluster founded on 1.0.1, before the cluster version that brings account quotas, with
-/// node 1 registered and the operator's key; `accounts` signed up.
+/// A cluster founded on 1.0.1 with node 1 registered and the operator's key; `accounts` signed up.
 fn orgs_cluster(accounts: &[&str]) -> SystemMachine {
     let mut m = SystemMachine::default();
     let _ok = m
@@ -3294,7 +3293,7 @@ fn orgs_cluster(accounts: &[&str]) -> SystemMachine {
     m
 }
 
-/// The leader logs cluster version `version` (1.0.2 brings account quotas).
+/// The leader logs cluster version `version`.
 fn log_version(m: &mut SystemMachine, version: &str) {
     let _ok = m
         .run_authorized(SystemCmd::SetClusterVersion {
@@ -3339,9 +3338,8 @@ fn owns(m: &SystemMachine, actor: &str) -> usize {
         .count()
 }
 
-/// No cluster version changes the bound on the organizations one account owns: a new cluster
-/// and one that crosses into the version bringing account quotas both keep 20, so a log
-/// replays the same whenever the version was raised; only the operator lowers it.
+/// No cluster version moves the bound on the organizations one account owns: a log replays
+/// the same whenever the version was raised.
 #[test]
 fn no_cluster_version_moves_the_orgs_per_account_bound() {
     let mut fresh = orgs_cluster(&[]);
@@ -3356,18 +3354,14 @@ fn no_cluster_version_moves_the_orgs_per_account_bound() {
     assert_eq!(orgs_until_refused(&mut held, "carol"), 20);
 }
 
-/// An account over a lowered bound keeps every organization it owns and makes no more; an
-/// override raises (or lowers) one account's bound alone, signed by the operator over
-/// `{ account, quotas }` for an account that exists; cleared, the account keeps what it made
-/// past the cluster's bound.
+/// An account over a lowered bound keeps its organizations and makes no more; its payer
+/// override (`account:{id}`) moves its bound alone, and cleared it keeps what it made.
 #[test]
 fn an_accounts_override_raises_its_orgs_alone_and_none_is_cut() {
-    use super::super::{account_quotas_args, AccountQuotas};
     let mut m = orgs_cluster(&["alice", "bob", "carol"]);
     for i in 0..6 {
         let _ok = m.run_unproven(owned_org(&format!("b{i}"), "bob")).unwrap();
     }
-    log_version(&mut m, "1.0.2");
     let _ok = m
         .run_unproven(SystemCmd::SetQuotas {
             quotas: super::Quotas {
@@ -3382,34 +3376,40 @@ fn an_accounts_override_raises_its_orgs_alone_and_none_is_cut() {
     assert_eq!(orgs_until_refused(&mut m, "bob"), 0);
     assert_eq!(owns(&m, "bob"), 6);
 
-    let set = |account: &str, max_orgs: Option<u32>, proof: Value| SystemCmd::SetAccountQuotas {
-        account: account.into(),
-        quotas: AccountQuotas { max_orgs },
+    let set = |payer: &str, max_orgs: Option<u32>, proof: Value| SystemCmd::SetOrgQuotas {
+        payer: payer.into(),
+        quotas: OrgQuotas {
+            max_orgs,
+            ..OrgQuotas::default()
+        },
         proof,
     };
-    let over = |account: &str, max_orgs: Option<u32>| {
+    let over = |payer: &str, max_orgs: Option<u32>| {
         signed(
             "cluster",
-            "__set_account_quotas",
-            &account_quotas_args(account, &AccountQuotas { max_orgs }),
+            "__set_org_quotas",
+            &json!({ "payer": payer, "quotas": OrgQuotas { max_orgs, ..OrgQuotas::default() } }),
         )
     };
     assert!(
-        m.run(set("alice", Some(8), Value::Null)).is_err(),
+        m.run(set("account:alice", Some(8), Value::Null)).is_err(),
         "unsigned"
     );
     assert!(
-        m.run(set("alice", Some(80), over("alice", Some(8))))
-            .is_err(),
+        m.run(set(
+            "account:alice",
+            Some(80),
+            over("account:alice", Some(8))
+        ))
+        .is_err(),
         "another bound"
     );
-    assert!(
-        m.run(set("nobody", Some(8), over("nobody", Some(8))))
-            .is_err(),
-        "no such account"
-    );
     let _ok = m
-        .run(set("alice", Some(8), over("alice", Some(8))))
+        .run(set(
+            "account:alice",
+            Some(8),
+            over("account:alice", Some(8)),
+        ))
         .unwrap();
     assert_eq!(m.state.max_orgs_of("alice"), 8);
     assert_eq!(m.state.max_orgs_of("carol"), 5);
@@ -3417,19 +3417,10 @@ fn an_accounts_override_raises_its_orgs_alone_and_none_is_cut() {
     assert_eq!(orgs_until_refused(&mut m, "carol"), 5);
 
     // Cleared: alice keeps her eight, and makes none past the cluster's five.
-    let _ok = m.run(set("alice", None, over("alice", None))).unwrap();
-    assert!(m.state.fleet.account_quotas.is_empty());
+    let _ok = m
+        .run(set("account:alice", None, over("account:alice", None)))
+        .unwrap();
+    assert!(m.state.fleet.org_quotas.is_empty());
     assert_eq!(owns(&m, "alice"), 8);
     assert_eq!(orgs_until_refused(&mut m, "alice"), 0);
-}
-
-/// State from before account quotas reads with none and writes as it was.
-#[test]
-fn state_from_before_account_quotas_reads_and_writes_as_before() {
-    let m = orgs_cluster(&["alice"]);
-    let before = serde_json::to_value(&m.state).unwrap();
-    assert!(before.get("accountQuotas").is_none(), "{before}");
-    let restored: SystemState = serde_json::from_value(before.clone()).unwrap();
-    assert_eq!(serde_json::to_value(&restored).unwrap(), before);
-    assert_eq!(restored.max_orgs_of("alice"), 20);
 }

@@ -178,24 +178,22 @@ class AccountQuotaOverride(DeepCase):
     name = "account-quota-override"
     since = "1.0.0-rc.47"
     area = "Ops"
-    seeds = ("one account's own bound on the organizations it owns (`POST /ops/quotas { account, maxOrgs }`), "
+    seeds = ("one account's own bound on the organizations it owns (`POST /ops/quotas { org: account:{id}, maxOrgs }`), "
              "one above what it owns, and an organization made up to it")
-    verifies = ("the override as the operator reads it (`accounts`); one organization past it refused `429 "
+    verifies = ("the override as the operator reads it (`orgs`); one organization past it refused `429 "
                 "QUOTA_EXCEEDED` and none of the account's taken away, on every node of the rolled cluster")
 
     def populate(self, w):
         orgo = person(w, "orgo")
         new_org(orgo, "Orgo One")
         owned = _owned(orgo)
-        # Once the logged cluster version brings it (`409 FEATURE_NOT_ACTIVE` before).
-        until("the cluster version brings account quotas",
-              lambda: signed_ops(w, "POST", "ops/quotas", {"account": orgo.id, "maxOrgs": owned + 1}), timeout=120)
+        signed_ops(w, "POST", "ops/quotas", {"org": f"account:{orgo.id}", "maxOrgs": owned + 1})
         new_org(orgo, "Orgo Two")
         return {"account": orgo.id, "max": owned + 1}
 
     def check(self, w, s):
         orgo = person(w, "orgo")
-        eq(ops(w, "GET", "ops/quotas").get("accounts", {}).get(s["account"]), {"maxOrgs": s["max"]},
+        eq(ops(w, "GET", "ops/quotas").get("orgs", {}).get(f"account:{s['account']}"), {"maxOrgs": s["max"]},
            "the account's override")
         eq(_owned(orgo), s["max"], "the organizations the account owns")
         refused("QUOTA_EXCEEDED", lambda: new_org(orgo, "Orgo Past"), "an organization past the account's bound")

@@ -54,10 +54,8 @@ async fn orgs_made(who: &Client, n: usize) -> usize {
     n
 }
 
-/// The operator raises one account's bound on the organizations it owns with `POST
-/// /ops/quotas { account, maxOrgs }`: that account makes more than the cluster's bound, another
-/// does not, `GET /ops/quotas` lists it under `accounts`, a limit that is not an account's is
-/// refused, and cleared the account keeps what it made.
+/// `POST /ops/quotas { org: "account:{id}", maxOrgs }` raises one account's bound on its
+/// organizations alone, and cleared the account keeps what it made.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_accounts_own_bound_on_its_organizations() {
     let c = Cluster::start(3).await;
@@ -69,24 +67,14 @@ async fn an_accounts_own_bound_on_its_organizations() {
         .as_str()
         .unwrap()
         .to_owned();
+    let payer = format!("account:{alice_id}");
     let set = |body: Value| harness::ops_signed(&ops, "ops/quotas", body);
     let _ok = set(json!({ "maxOrgsPerAccount": 2 })).await.unwrap();
-    // Once the cluster version that brings it is logged.
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    loop {
-        match set(json!({ "account": alice_id, "maxOrgs": 4 })).await {
-            Ok(_) => break,
-            Err(e) if e.code() == Some("FEATURE_NOT_ACTIVE") => {
-                assert!(std::time::Instant::now() < deadline, "{e}");
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-            Err(e) => panic!("{e}"),
-        }
-    }
+    let _ok = set(json!({ "org": payer, "maxOrgs": 4 })).await.unwrap();
     let q = ops.ops().quotas_get().await.map(wire).unwrap();
-    assert_eq!(q["accounts"][&alice_id], json!({ "maxOrgs": 4 }), "{q}");
+    assert_eq!(q["orgs"][&payer], json!({ "maxOrgs": 4 }), "{q}");
     assert_eq!(q["maxOrgsPerAccount"], json!(2), "{q}");
-    let e = set(json!({ "account": alice_id, "maxFileBytes": 1 }))
+    let e = set(json!({ "org": payer, "maxAppsPerAccount": 1 }))
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("UNKNOWN_QUOTA"), "{e}");
@@ -95,11 +83,9 @@ async fn an_accounts_own_bound_on_its_organizations() {
     assert_eq!(orgs_made(&bob, 6).await, 2);
 
     // Cleared: alice keeps her four, and makes none past the cluster's two.
-    let _ok = set(json!({ "account": alice_id, "maxOrgs": null }))
-        .await
-        .unwrap();
+    let _ok = set(json!({ "org": payer, "maxOrgs": null })).await.unwrap();
     let q = ops.ops().quotas_get().await.map(wire).unwrap();
-    assert!(q.get("accounts").is_none(), "{q}");
+    assert!(q["orgs"].get(&payer).is_none(), "{q}");
     let owned = alice.auth().me().await.map(wire).unwrap()["orgs"]
         .as_array()
         .unwrap()

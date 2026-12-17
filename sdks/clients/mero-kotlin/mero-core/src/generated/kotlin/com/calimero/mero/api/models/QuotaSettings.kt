@@ -23,7 +23,6 @@
 
 package com.calimero.mero.api.models
 
-import com.calimero.mero.api.models.AccountQuotas
 import com.calimero.mero.api.models.OrgQuotas
 
 import kotlinx.serialization.Serializable
@@ -31,7 +30,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /ops/quotas`: the cluster's limits, under `orgs` each payer's overrides by payer id, and under `accounts` each account's by account id (left out when there are none).
+ * `GET /ops/quotas`: the cluster's limits and, under `orgs`, each payer's overrides by payer id.
  *
  * @param maxAppsPerAccount 
  * @param maxBundleBytesPerAccount 
@@ -55,7 +54,6 @@ import kotlinx.serialization.Contextual
  * @param maxExportStreamsPerNode 
  * @param maxRefExportStreamsPerNode 
  * @param orgs 
- * @param accounts 
  */
 @Serializable
 
@@ -126,10 +124,7 @@ data class QuotaSettings (
     val maxRefExportStreamsPerNode: kotlin.Long,
 
     @Contextual @SerialName(value = "orgs")
-    val orgs: kotlin.collections.Map<kotlin.String, OrgQuotas>,
-
-    @Contextual @SerialName(value = "accounts")
-    val accounts: kotlin.collections.Map<kotlin.String, AccountQuotas>? = null
+    val orgs: kotlin.collections.Map<kotlin.String, OrgQuotas>
 
 ) {
 

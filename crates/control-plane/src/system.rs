@@ -113,8 +113,8 @@ pub struct Quotas {
     pub max_apps_per_account: u32,
     pub max_bundle_bytes_per_account: u64,
     pub max_api_keys_per_account: u32,
-    /// Organizations one account owns, its own override aside ([`AccountQuotas`],
-    /// [`SystemState::max_orgs_of`]). An organization made for a standalone instance counts.
+    /// Organizations one account owns, its own override aside ([`OrgQuotas::max_orgs`]). An
+    /// organization made for a standalone instance counts.
     pub max_orgs_per_account: u32,
     /// Accounts the cluster takes in all: where sign-up is open
     /// ([`Governance::sign_up`]), this is what keeps it from growing without
@@ -232,8 +232,8 @@ mod decimal_u64_option {
     }
 }
 
-/// One payer's compute and file limits in place of the cluster's; a field left out keeps the
-/// cluster's.
+/// One payer's limits in place of the cluster's; a field left out keeps the cluster's.
+/// `max_orgs`, read for an `account:{id}` payer, replaces `maxOrgsPerAccount`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OrgQuotas {
@@ -243,29 +243,9 @@ pub struct OrgQuotas {
     pub compute_fuel: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_file_bytes: Option<u64>,
-}
-
-/// One account's limits in place of the cluster's (`POST /ops/quotas` with `account`); a
-/// field left out keeps the cluster's.
-///
-/// Spec: [Quotas](https://calimero-network.github.io/core/protocol/limits/#quotas)
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
-pub struct AccountQuotas {
-    /// Organizations it owns, in place of `maxOrgsPerAccount`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_orgs: Option<u32>,
 }
-
-/// What the operator signs to set one account's overrides (`cluster / __set_account_quotas /
-/// { account, quotas }`).
-#[must_use]
-pub fn account_quotas_args(account: &str, quotas: &AccountQuotas) -> Value {
-    json!({ "account": account, "quotas": quotas })
-}
-
-/// How many accounts the operator gives their own overrides.
-pub const MAX_ACCOUNT_QUOTAS: usize = 10_000;
 
 /// The runs, fuel and file bytes `payer` may hold: its override, else the cluster's.
 fn limits_of(
@@ -2581,6 +2561,11 @@ impl SystemState {
                 max_concurrent_runs: Some(runs),
                 compute_fuel: Some(fuel),
                 max_file_bytes: Some(bytes),
+                max_orgs: self
+                    .fleet
+                    .org_quotas
+                    .get(&developer)
+                    .and_then(|q| q.max_orgs),
             };
             let _prev = self.fleet.org_quotas.insert(developer, seeded);
         }
@@ -2606,13 +2591,12 @@ impl SystemState {
         self.grant_runs();
     }
 
-    /// The organizations `account` may own: its override, else the cluster's
-    /// `maxOrgsPerAccount`.
+    /// The organizations `account` may own: its payer override, else `maxOrgsPerAccount`.
     #[must_use]
     pub fn max_orgs_of(&self, account: &str) -> u32 {
         self.fleet
-            .account_quotas
-            .get(account)
+            .org_quotas
+            .get(&format!("account:{account}"))
             .and_then(|q| q.max_orgs)
             .unwrap_or(self.fleet.quotas.max_orgs_per_account)
     }
@@ -6250,7 +6234,6 @@ impl SystemCmd {
             Self::RevokeSession { .. } => Area::Sessions,
             Self::SetQuotas { .. } => Area::Fleet,
             Self::SetOrgQuotas { .. } => Area::Fleet,
-            Self::SetAccountQuotas { .. } => Area::Fleet,
             Self::SetPools { .. } => Area::Fleet,
             Self::SetPriceTable { .. } => Area::Fleet,
             Self::CreateOrg { .. } => Area::Orgs,
@@ -7500,15 +7483,6 @@ pub enum SystemCmd {
     SetOrgQuotas {
         payer: String,
         quotas: OrgQuotas,
-        /// The operator's signature over it ([`crate::proof`]).
-        #[serde(default)]
-        proof: Value,
-    },
-    /// The operator sets one account's quota overrides (`cluster / __set_account_quotas /
-    /// { account, quotas }`, [`account_quotas_args`]); all `None` removes them.
-    SetAccountQuotas {
-        account: AccountId,
-        quotas: AccountQuotas,
         /// The operator's signature over it ([`crate::proof`]).
         #[serde(default)]
         proof: Value,
