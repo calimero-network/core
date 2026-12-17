@@ -304,7 +304,7 @@ async fn instance_org(
             actor: owner.to_owned(),
             release: Some(node.own_release()),
             recovery_key: None,
-            at: recovery_now(node),
+            at: command_time(node),
             app_team: None,
             capabilities: None,
         })

@@ -258,7 +258,7 @@ pub(crate) async fn create_org(
             actor: account,
             release: Some(node.own_release()),
             recovery_key,
-            at: recovery_now(node),
+            at: command_time(node),
             app_team,
             capabilities,
         })
@@ -421,7 +421,7 @@ pub(crate) async fn delete_org(
             actor,
             consent,
             // Held against the owner's quota.
-            at: super::recovery_now(node),
+            at: super::command_time(node),
         })
         .await?,
     ))
