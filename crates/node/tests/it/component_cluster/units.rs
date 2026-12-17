@@ -5,6 +5,7 @@ use super::*;
 use crate::common::{finished_run, run_apps};
 
 const BEFORE_UNIT_JOIN: &str = "1.0.0"; // the newest cluster version a node of the release before supports
+const SENDS_TO: &str = "https://api.example.com/"; // a destination a member's release declares
 
 /// A release names the apps it calls in its signed manifest (`uses`): a node refuses one
 /// that breaks the rules before anything is recorded (`400 BAD_USES`), and the release's
@@ -929,6 +930,173 @@ async fn an_upgrade_whose_added_members_nest_too_deep_is_refused_before_the_pass
     assert_eq!(e.code(), Some("UNIT_TOO_DEEP"), "{e}");
     let record = alice.apps().get(&notes).await.map(wire).unwrap();
     assert!(record["links"].is_null(), "{record}");
+}
+
+/// Under a second-approver policy an upgrade that adds a member sending data out is red: it
+/// waits for a first approval before anything is created. An admin who is not the owner
+/// then applies it, and the member is created as the instance's owner's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_red_add_waits_for_its_second_approver_and_an_admin_applies_it() {
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[43; 32]);
+    let c = Cluster::start(3).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let (bob, mut bob_pk) = signed_up(&c, 0, "bob").await;
+    let org = alice
+        .orgs()
+        .create("alice org", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let token = alice
+        .orgs()
+        .invite_create(
+            &org,
+            typed(json!({ "role": "admin", "teams": [] })),
+            Some(&mut alice_pk),
+        )
+        .await
+        .map(wire)
+        .unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _joined = bob.orgs().invite_redeem(&token).await.unwrap();
+    let _set = alice
+        .transport()
+        .confirmed(
+            Request::new(Method::POST, format!("orgs/{org}/upgrade-policy"))
+                .json(json!({ "policy": { "secondApprover": true } })),
+            &mut alice_pk,
+        )
+        .await
+        .unwrap();
+    let uses = json!({ "kv": { "package": "com.calimero.second-kv", "range": "^0.1", "version": "0.1.0" } });
+    for (package, version, u, sends) in [
+        (
+            "com.calimero.second-kv",
+            "0.1.0",
+            Value::Null,
+            &[SENDS_TO][..],
+        ),
+        ("com.calimero.second-notes", "0.1.0", Value::Null, &[]),
+        ("com.calimero.second-notes", "0.2.0", uses, &[]),
+    ] {
+        let _ = alice
+            .packages()
+            .upload(
+                mpk_using(package, version, &kv_wasm(), &publisher, sends, u),
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    let notes = alice
+        .apps()
+        .create(typed(json!({
+            "name": "notes", "package": "com.calimero.second-notes", "version": "0.1.0", "org": org,
+        })))
+        .await
+        .map(wire)
+        .unwrap()["appId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let e = alice
+        .apps()
+        .upgrade_unit(&notes, "0.2.0", Some(&mut alice_pk))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("SECOND_APPROVAL_REQUIRED"), "{e}");
+    let record = alice.apps().get(&notes).await.map(wire).unwrap();
+    assert!(record["links"].is_null(), "{record}");
+
+    let _first = alice
+        .apps()
+        .approve_upgrade(&notes, "0.2.0", None, Some(true), Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let run = bob
+        .apps()
+        .upgrade_unit(&notes, "0.2.0", Some(&mut bob_pk))
+        .await
+        .map(wire)
+        .unwrap();
+    let status = finished_run(&bob, &org, run["runId"].as_str().unwrap()).await;
+    assert!(run_apps(&status, "failed").is_empty(), "{status}");
+    let record = alice.apps().get(&notes).await.map(wire).unwrap();
+    assert_eq!(record["release"]["version"], json!("0.2.0"), "{record}");
+    let kv = alice
+        .apps()
+        .get(record["links"]["kv"].as_str().unwrap())
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(kv["owner"], record["owner"], "{kv}");
+}
+
+/// A deployment instance gains a member on upgrade as creating it would make one: the member
+/// carries the deployment, and the offer of the instance's new release covers its release.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_deployment_instance_gains_a_member_under_its_offer() {
+    let key = ed25519_dalek::SigningKey::from_bytes(&[44; 32]);
+    let c = Cluster::start(3).await;
+    let (alice, mut a) = signed_up(&c, 0, "alice").await;
+    let (bob, mut b) = signed_up(&c, 1, "bob").await;
+    let _acme = new_org(&alice, "Acme").await;
+    let bobco = new_org(&bob, "Bobco").await;
+    let (notes, vault) = ("com.acme.offer-notes", "com.acme.offer-vault");
+    for (package, version, uses) in [
+        (vault, "0.1.0", Value::Null),
+        (notes, "0.1.0", Value::Null),
+        (notes, "0.2.0", creates_vault(vault, false)),
+    ] {
+        let _ = alice
+            .packages()
+            .upload(
+                mpk_using(package, version, &kv_wasm(), &key, &[], uses),
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    let d = own_deployment(&alice, &mut a).await;
+    let mut app = String::new();
+    for version in ["0.1.0", "0.2.0"] {
+        let _ = alice
+            .deployments()
+            .offer(&d, "notes", notes, version, Some(&mut a))
+            .await
+            .unwrap();
+        if app.is_empty() {
+            app = from_offer(&bob, &d, notes).await.unwrap()["appId"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+        }
+    }
+
+    let run = bob
+        .apps()
+        .upgrade_unit(&app, "0.2.0", Some(&mut b))
+        .await
+        .map(wire)
+        .unwrap();
+    let status = finished_run(&bob, &bobco, run["runId"].as_str().unwrap()).await;
+    assert!(run_apps(&status, "failed").is_empty(), "{status}");
+    let record = bob.apps().get(&app).await.map(wire).unwrap();
+    assert_eq!(record["release"]["version"], json!("0.2.0"), "{record}");
+    let member = bob
+        .apps()
+        .get(record["links"]["vault"].as_str().unwrap())
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(member["deployment"], json!(d), "{member}");
+    assert_eq!(member["release"]["package"], json!(vault), "{member}");
 }
 
 /// Until every node supports `unitJoin`, an upgrade that would create a member is
