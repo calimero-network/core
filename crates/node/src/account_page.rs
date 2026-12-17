@@ -958,6 +958,7 @@ mod tests {
                 rp_id: None,
                 registration: String::new(),
                 site: String::new(),
+                earlier_sites: Vec::new(),
             },
             holder: String::new(),
             seal_key: Vec::new(),
