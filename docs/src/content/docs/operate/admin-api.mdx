@@ -285,7 +285,7 @@ node's receipt key over `(app, index, SHA-256(JCS(result)), node)`.
 | `GET /apps/{app}/public-links` | session | `{ items: [{ link, label, expiresAt, expired, ratePerMinute, createdBy, createdAt }], next }`, never a token | |
 | `DELETE /apps/{app}/public-links/{link}` | account holder | Revoke a public link; `412` first | |
 | `POST /invites/{token}/redeem` | account holder | Join (no passkey prompt: the node signs with the token's key): an organization invite answers `{ org }`, an instance invite `{ app, org, member }` (named on that app: a guest, or a member when `member`) | `org join` |
-| `POST /orgs/{org}/recovery` | account holder | `{ publicKey, confirm? }`: set, rotate or (`null`) remove the recovery key (owner; `412` first); cancels a recovery under way. | - |
+| `POST /orgs/{org}/recovery` | account holder | `{ publicKey, confirm? }`: set, rotate or (`null`) remove the recovery key (owner; `412` first); cancels a recovery under way | - |
 | `POST /orgs/{org}/recovery/start` | account holder | `{ nonce, signature }`: the seed's signature handing the org to the caller → `{ startedAt, readyAt }`. `403 WRONG_RECOVERY_KEY`, `409 RECOVERY_PENDING` | - |
 | `POST /orgs/{org}/recovery/cancel` | account holder | Cancel the recovery under way (owner; `412` first) | - |
 | `POST /orgs/{org}/recovery/finish` | account holder | Become the owner once `readyAt` passed (the account that started it; `412` first; `409 RECOVERY_NOT_READY` before) | - |
