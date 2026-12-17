@@ -164,24 +164,28 @@ const PAGE_HTML: &str = include_str!("consent_page/page.html");
 pub(crate) const PAGE_CSS: &str = include_str!("consent_page/page.css");
 const PAGE_JS: &str = include_str!("consent_page/page.js");
 
-/// The page, with its style and script inlined, and the policy that allows
-/// exactly those two by hash and nothing else.
-static PAGE: LazyLock<(String, String)> = LazyLock::new(|| {
+/// The page and its policy.
+static PAGE: LazyLock<(String, String)> =
+    LazyLock::new(|| inline_page(PAGE_HTML, PAGE_CSS, PAGE_JS));
+
+/// `html` with `style` and `script` inlined, and the policy that allows exactly those two by
+/// hash and nothing else.
+pub(crate) fn inline_page(html: &str, style: &str, script: &str) -> (String, String) {
     let hash = |s: &str| {
         use base64::Engine as _;
         base64::engine::general_purpose::STANDARD.encode(calimero_identity::sha256(s.as_bytes()))
     };
-    let html = PAGE_HTML
-        .replace("/*STYLE*/", PAGE_CSS)
-        .replace("/*SCRIPT*/", PAGE_JS);
+    let html = html
+        .replace("/*STYLE*/", style)
+        .replace("/*SCRIPT*/", script);
     let csp = format!(
         "default-src 'none'; script-src 'sha256-{}'; style-src 'sha256-{}'; connect-src 'self'; \
          img-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-        hash(PAGE_JS),
-        hash(PAGE_CSS)
+        hash(script),
+        hash(style)
     );
     (html, csp)
-});
+}
 
 // ---------------------------------------------------------------- requests
 
@@ -3491,17 +3495,28 @@ pub async fn layer(State(node): State<Arc<Node>>, req: Request, next: Next) -> R
         PageRoute::Page => return page(&node, &id),
         PageRoute::Model => page_model(&node, &id).await,
         PageRoute::Approve | PageRoute::Decline | PageRoute::Open => {
-            if let Err(e) = same_origin(&node, req.headers()) {
-                return guarded(e.into_response());
-            }
-            match to_bytes(req.into_body(), MAX_CONSENT_BODY_BYTES).await {
-                Err(_) => Err(ApiError::new(413, "TOO_LARGE", "body too large")),
+            match page_post(&node, req, MAX_CONSENT_BODY_BYTES).await {
+                Err(e) => Err(e),
                 Ok(body) if matches!(route, PageRoute::Approve) => approve(&node, &id, &body).await,
                 Ok(body) if matches!(route, PageRoute::Open) => open(&node, &id, &body).await,
                 Ok(_) => decline(&node, &id),
             }
         }
     };
+    answered(answer)
+}
+
+/// The body of a POST from a page: refused unless it comes from the node's own origins, `413`
+/// past `max` bytes.
+pub(crate) async fn page_post(node: &Node, req: Request, max: usize) -> Result<Bytes, ApiError> {
+    same_origin(node, req.headers())?;
+    to_bytes(req.into_body(), max)
+        .await
+        .map_err(|_| ApiError::new(413, "TOO_LARGE", "body too large"))
+}
+
+/// A page route's answer as JSON, under the page headers.
+pub(crate) fn answered(answer: Result<Value, ApiError>) -> Response {
     guarded(match answer {
         Ok(v) => Json(v).into_response(),
         Err(e) => e.into_response(),
@@ -3561,12 +3576,16 @@ pub(crate) fn guarded(mut resp: Response) -> Response {
 /// The page itself: static, the same bytes for every request; it reads the
 /// model with a script. A 404 for an unknown or expired request.
 fn page(node: &Node, id: &str) -> Response {
-    let status = if node.consent.get(id, now_secs()).is_ok() {
+    serve_page(node.consent.get(id, now_secs()).is_ok(), &PAGE)
+}
+
+/// A page's static bytes under its policy: `404` when the request it is for is not `found`.
+pub(crate) fn serve_page(found: bool, (html, csp): &(String, String)) -> Response {
+    let status = if found {
         StatusCode::OK
     } else {
         StatusCode::NOT_FOUND
     };
-    let (html, csp) = &*PAGE;
     let mut resp = Response::new(Body::from(html.clone()));
     *resp.status_mut() = status;
     let h = resp.headers_mut();

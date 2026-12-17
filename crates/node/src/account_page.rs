@@ -34,11 +34,11 @@
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
-use axum::body::{to_bytes, Body, Bytes};
+use axum::body::Bytes;
 use axum::extract::{Request, State};
-use axum::http::{header, HeaderValue, Method, StatusCode};
+use axum::http::Method;
 use axum::middleware::Next;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::Json;
 use calimero_identity::{b64url, from_b64url, random};
 use ring::{aead, agreement, hkdf};
@@ -47,7 +47,7 @@ use serde_json::{json, Value};
 use url::Url;
 
 use crate::api::{AppOrigin, PageBinding};
-use crate::consent_page::{guarded, is_request_id, same_origin};
+use crate::consent_page::{self, answered, inline_page, is_request_id, page_post, serve_page};
 use crate::error::ApiError;
 use crate::node::Node;
 use crate::types::now_secs;
@@ -73,24 +73,10 @@ const PAGE_HTML: &str = include_str!("account_page/page.html");
 const PAGE_CSS: &str = include_str!("account_page/page.css");
 const PAGE_JS: &str = include_str!("account_page/page.js");
 
-/// The page, with the consent page's style and its own inlined, and the policy that allows
-/// exactly those and its script by hash and nothing else.
+/// The page, with the consent page's style and its own.
 static PAGE: LazyLock<(String, String)> = LazyLock::new(|| {
-    let hash = |s: &str| {
-        use base64::Engine as _;
-        base64::engine::general_purpose::STANDARD.encode(calimero_identity::sha256(s.as_bytes()))
-    };
-    let style = format!("{}\n{PAGE_CSS}", crate::consent_page::PAGE_CSS);
-    let html = PAGE_HTML
-        .replace("/*STYLE*/", &style)
-        .replace("/*SCRIPT*/", PAGE_JS);
-    let csp = format!(
-        "default-src 'none'; script-src 'sha256-{}'; style-src 'sha256-{}'; connect-src 'self'; \
-         img-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-        hash(PAGE_JS),
-        hash(&style)
-    );
-    (html, csp)
+    let style = format!("{}\n{PAGE_CSS}", consent_page::PAGE_CSS);
+    inline_page(PAGE_HTML, &style, PAGE_JS)
 });
 
 /// Whether the page signs a new account up or an existing one in.
@@ -595,11 +581,8 @@ pub async fn layer(State(node): State<Arc<Node>>, req: Request, next: Next) -> R
         PageRoute::Page => return page(&node, &id),
         PageRoute::Model => model(&node, &id),
         PageRoute::Begin | PageRoute::Finish | PageRoute::Cancel | PageRoute::Setup(_) => {
-            if let Err(e) = same_origin(&node, req.headers()) {
-                return guarded(e.into_response());
-            }
-            match to_bytes(req.into_body(), MAX_ACCOUNT_BODY_BYTES).await {
-                Err(_) => Err(ApiError::new(413, "TOO_LARGE", "body too large")),
+            match page_post(&node, req, MAX_ACCOUNT_BODY_BYTES).await {
+                Err(e) => Err(e),
                 Ok(body) => match route {
                     PageRoute::Begin => begin(&node, &id, &body).await,
                     PageRoute::Finish => finish(&node, &id, &body).await,
@@ -609,32 +592,13 @@ pub async fn layer(State(node): State<Arc<Node>>, req: Request, next: Next) -> R
             }
         }
     };
-    guarded(match answer {
-        Ok(v) => Json(v).into_response(),
-        Err(e) => e.into_response(),
-    })
+    answered(answer)
 }
 
 /// The page itself: static, the same bytes for every request; it reads the model with a
 /// script. A 404 for an unknown, used or expired request.
 fn page(node: &Node, id: &str) -> Response {
-    let status = if node.account_requests.get(id, now_secs()).is_ok() {
-        StatusCode::OK
-    } else {
-        StatusCode::NOT_FOUND
-    };
-    let (html, csp) = &*PAGE;
-    let mut resp = Response::new(Body::from(html.clone()));
-    *resp.status_mut() = status;
-    let h = resp.headers_mut();
-    let _prev = h.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/html; charset=utf-8"),
-    );
-    if let Ok(v) = HeaderValue::from_str(csp) {
-        let _prev = h.insert(header::CONTENT_SECURITY_POLICY, v);
-    }
-    guarded(resp)
+    serve_page(node.account_requests.get(id, now_secs()).is_ok(), &PAGE)
 }
 
 /// What the page shows: which app sent the person, the cluster, and what is asked.
