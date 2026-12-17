@@ -317,6 +317,25 @@ fn a_passkey_stays_new_when_every_older_one_is_gone() {
         .newly_added("alice", &thief, SETTLED + ACCOUNT_CHANGE_DELAY_SECS));
 }
 
+/// A passkey added in the second the account was created is new, and the one created with
+/// is older: removing it applies at once, and the reverse waits.
+#[test]
+fn a_passkey_added_in_the_creation_second_is_newer_than_the_first() {
+    let (mut m, mut alice, _bob, _carol) = waiting_cluster();
+    let created = m.state.accounts.records.get("alice").unwrap().created_at;
+    let (mut second, second_id) = add_device(&mut m, &mut alice, created);
+    assert!(m.state.newly_added("alice", &second_id, created + 1));
+    assert!(!m
+        .state
+        .newly_added("alice", &alice.credential_id(), created + 1));
+
+    let out = remove(&mut m, &mut second, &alice.credential_id(), created + 1).unwrap();
+    assert!(out["pending"].is_object(), "the newer one waits: {out}");
+    let out = remove(&mut m, &mut alice, &second_id, created + 2).unwrap();
+    assert_eq!(out, Value::Null, "the first removes it at once");
+    assert!(!has_passkey(&m, &second_id));
+}
+
 /// The passkey an account is created with was never added to it: it stamps the account's own
 /// creation time, so it is never new, and one added after is.
 #[test]

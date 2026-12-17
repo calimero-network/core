@@ -904,12 +904,12 @@ impl SystemState {
     #[must_use]
     pub fn newly_added(&self, account: &str, credential: &str, at: u64) -> bool {
         let added = self.passkey_added_at(account, credential);
-        let created = self
-            .accounts
-            .records
-            .get(account)
-            .map_or(0, |a| a.created_at);
-        added > created && at < added.saturating_add(ACCOUNT_CHANGE_DELAY_SECS)
+        let Some(record) = self.accounts.records.get(account) else {
+            return false;
+        };
+        let created_with = added == record.created_at
+            && record.passkeys.first().is_some_and(|c| c.id == credential);
+        !created_with && at < added.saturating_add(ACCOUNT_CHANGE_DELAY_SECS)
     }
 
     /// A passkey's rank, lower being older: when it was added, then its place in the list;
