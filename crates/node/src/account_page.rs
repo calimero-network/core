@@ -37,7 +37,7 @@
 //! with the request bound in (`request`, `deployment`, `return`), the gate runs what it runs (a
 //! captcha, an email code) and sends the person back to the page with an admission it signed
 //! over [`crate::proof::admission_message`] for this request alone, lasting at most
-//! [`MAX_ADMISSION_SECS`]. The begin checks it ([`check_admission`]) and the request keeps that
+//! [`MAX_ADMISSION_SECS`]. The begin checks it (`check_admission`) and the request keeps that
 //! it was admitted; without one, `403 ADMISSION_REQUIRED`. The node names no provider.
 
 use std::collections::HashMap;
