@@ -2831,7 +2831,7 @@ pub struct AccountView {
     pub extra: Map<String, Value>,
 }
 
-/// A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `change` names it (`removePasskey` with `credentialId`, or `recoveryCode`, replaced when `recoveryKey` is the new code's public key, else removed); `by` is the passkey that started it; times are Unix seconds.
+/// A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `change` names it (`removePasskey` with `credentialId`, or `recoveryCode`, replaced or removed); `by` is the passkey that started it; times are Unix seconds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PendingChange {
     pub change: AccountChange,
@@ -2840,9 +2840,6 @@ pub struct PendingChange {
     pub started_at: u64,
     #[serde(rename = "readyAt")]
     pub ready_at: u64,
-    #[serde(rename = "recoveryKey")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recovery_key: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

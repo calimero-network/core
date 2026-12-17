@@ -29,13 +29,12 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `change` names it (`removePasskey` with `credentialId`, or `recoveryCode`, replaced when `recoveryKey` is the new code's public key, else removed); `by` is the passkey that started it; times are Unix seconds.
+ * A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `change` names it (`removePasskey` with `credentialId`, or `recoveryCode`, replaced or removed); `by` is the passkey that started it; times are Unix seconds.
  *
  * @param change A change of the account that waits: removing a passkey, or replacing or removing the recovery code.
  * @param by 
  * @param startedAt 
  * @param readyAt 
- * @param recoveryKey 
  */
 @Serializable
 
@@ -52,10 +51,7 @@ data class PendingChange (
     val startedAt: kotlin.Long,
 
     @SerialName(value = "readyAt")
-    val readyAt: kotlin.Long,
-
-    @SerialName(value = "recoveryKey")
-    val recoveryKey: kotlin.String? = null
+    val readyAt: kotlin.Long
 
 ) {
 

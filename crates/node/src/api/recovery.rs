@@ -5,7 +5,7 @@
     reason = "the handlers moved here from `api.rs` read its items"
 )]
 use super::*;
-use crate::types::{AccountChange, PendingChange};
+use crate::types::AccountChange;
 
 /// Create (or replace) the account's recovery code: approved with a passkey
 /// over the code's public key (412 first), as an API key is over its hash.
@@ -713,5 +713,5 @@ pub(super) struct RecoveryCode {
     code: String,
     /// The replacement under way, when it waits; left out when the code works now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pending: Option<PendingChange>,
+    pending: Option<super::auth::PendingChangeView>,
 }

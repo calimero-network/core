@@ -9975,7 +9975,7 @@ public enum Components {
                 case pendingChanges
             }
         }
-        /// A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `change` names it (`removePasskey` with `credentialId`, or `recoveryCode`, replaced when `recoveryKey` is the new code's public key, else removed); `by` is the passkey that started it; times are Unix seconds.
+        /// A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `change` names it (`removePasskey` with `credentialId`, or `recoveryCode`, replaced or removed); `by` is the passkey that started it; times are Unix seconds.
         ///
         /// - Remark: Generated from `#/components/schemas/PendingChange`.
         public struct PendingChange: Codable, Hashable, Sendable {
@@ -9987,8 +9987,6 @@ public enum Components {
             public var startedAt: Swift.Int64
             /// - Remark: Generated from `#/components/schemas/PendingChange/readyAt`.
             public var readyAt: Swift.Int64
-            /// - Remark: Generated from `#/components/schemas/PendingChange/recoveryKey`.
-            public var recoveryKey: Swift.String?
             /// Creates a new `PendingChange`.
             ///
             /// - Parameters:
@@ -9996,26 +9994,22 @@ public enum Components {
             ///   - by:
             ///   - startedAt:
             ///   - readyAt:
-            ///   - recoveryKey:
             public init(
                 change: Components.Schemas.AccountChange,
                 by: Swift.String,
                 startedAt: Swift.Int64,
-                readyAt: Swift.Int64,
-                recoveryKey: Swift.String? = nil
+                readyAt: Swift.Int64
             ) {
                 self.change = change
                 self.by = by
                 self.startedAt = startedAt
                 self.readyAt = readyAt
-                self.recoveryKey = recoveryKey
             }
             public enum CodingKeys: String, CodingKey {
                 case change
                 case by
                 case startedAt
                 case readyAt
-                case recoveryKey
             }
         }
         /// A change of the account that waits: removing a passkey, or replacing or removing the recovery code.

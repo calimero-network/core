@@ -8,7 +8,6 @@ from ..types import UNSET, Unset
 
 from typing import cast
 from typing import cast, Union
-from typing import Union
 
 if TYPE_CHECKING:
     from ..models.account_change_type_0 import AccountChangeType0
@@ -22,8 +21,7 @@ T = TypeVar("T", bound="PendingChange")
 class PendingChange:
     """A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another
     passkey cancels it (`POST /auth/changes/cancel`): `change` names it (`removePasskey` with `credentialId`, or
-    `recoveryCode`, replaced when `recoveryKey` is the new code's public key, else removed); `by` is the passkey that
-    started it; times are Unix seconds.
+    `recoveryCode`, replaced or removed); `by` is the passkey that started it; times are Unix seconds.
 
         Attributes:
             change (Union['AccountChangeType0', 'AccountChangeType1']): A change of the account that waits: removing a
@@ -31,14 +29,12 @@ class PendingChange:
             by (str):
             started_at (int):
             ready_at (int):
-            recovery_key (Union[Unset, str]):
     """
 
     change: Union["AccountChangeType0", "AccountChangeType1"]
     by: str
     started_at: int
     ready_at: int
-    recovery_key: Union[Unset, str] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -57,8 +53,6 @@ class PendingChange:
 
         ready_at = self.ready_at
 
-        recovery_key = self.recovery_key
-
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -69,8 +63,6 @@ class PendingChange:
                 "readyAt": ready_at,
             }
         )
-        if recovery_key is not UNSET:
-            field_dict["recoveryKey"] = recovery_key
 
         return field_dict
 
@@ -108,14 +100,11 @@ class PendingChange:
 
         ready_at = d.pop("readyAt")
 
-        recovery_key = d.pop("recoveryKey", UNSET)
-
         pending_change = cls(
             change=change,
             by=by,
             started_at=started_at,
             ready_at=ready_at,
-            recovery_key=recovery_key,
         )
 
         pending_change.additional_properties = d

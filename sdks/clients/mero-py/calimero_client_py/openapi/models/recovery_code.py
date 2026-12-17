@@ -25,8 +25,8 @@ class RecoveryCode:
             code (str):
             pending (Union[Unset, PendingChange]): A change of the account under way, which finishes once `readyAt` passed
                 (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `change` names it
-                (`removePasskey` with `credentialId`, or `recoveryCode`, replaced when `recoveryKey` is the new code's public
-                key, else removed); `by` is the passkey that started it; times are Unix seconds.
+                (`removePasskey` with `credentialId`, or `recoveryCode`, replaced or removed); `by` is the passkey that started
+                it; times are Unix seconds.
     """
 
     code: str

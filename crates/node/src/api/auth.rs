@@ -1593,7 +1593,7 @@ async fn me(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<Json
         recovery_pending: pending,
         // Changes that wait (`/auth/changes/{cancel,finish}`), which every signed-in device
         // sees as it sees `recoveryPending`.
-        pending_changes: changes,
+        pending_changes: changes.iter().map(PendingChangeView::from).collect(),
     }))
 }
 
@@ -2790,7 +2790,29 @@ pub(super) struct AccountView {
     recovery_pending: Option<crate::types::AccountRecoveryPending>,
     /// Left out when none, so an account with none answers as before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pending_changes: Vec<PendingChange>,
+    pending_changes: Vec<PendingChangeView>,
+}
+
+/// A [`PendingChange`] as the API shows it: without a code's key, which only finishing the
+/// change needs.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PendingChangeView {
+    change: AccountChange,
+    by: String,
+    started_at: u64,
+    ready_at: u64,
+}
+
+impl From<&PendingChange> for PendingChangeView {
+    fn from(p: &PendingChange) -> Self {
+        Self {
+            change: p.change.clone(),
+            by: p.by.clone(),
+            started_at: p.started_at,
+            ready_at: p.ready_at,
+        }
+    }
 }
 
 /// What starting a change that may wait answers: the change under way, none if it applied at once
@@ -2799,7 +2821,7 @@ pub(super) struct AccountView {
 pub(super) struct ChangeStarted {
     /// Left out when the change applied at once, so the answer is the `{}` it was before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) pending: Option<PendingChange>,
+    pub(super) pending: Option<PendingChangeView>,
 }
 
 impl ChangeStarted {

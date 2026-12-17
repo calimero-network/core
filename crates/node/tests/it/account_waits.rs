@@ -244,6 +244,12 @@ async fn replacing_the_code_waits() {
         json!("recoveryCode"),
         "{second}"
     );
+    // The pending change shows no code's key, on `/auth/me` nor in the answers.
+    let me = alice.auth().me().await.map(wire).unwrap();
+    let shown = &me["pendingChanges"][0];
+    assert_eq!(shown["change"]["kind"], json!("recoveryCode"), "{me}");
+    assert!(shown.get("recoveryKey").is_none(), "{me}");
+    assert!(second["pending"].get("recoveryKey").is_none(), "{second}");
     // The old code still begins a recovery; the new one does not yet.
     let anyone = c.client(1);
     let _begun = anyone

@@ -5653,7 +5653,7 @@ export interface components {
             recoveryPending: components["schemas"]["AccountRecoveryPending"] | null;
             pendingChanges?: components["schemas"]["PendingChange"][];
         };
-        /** @description A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `change` names it (`removePasskey` with `credentialId`, or `recoveryCode`, replaced when `recoveryKey` is the new code's public key, else removed); `by` is the passkey that started it; times are Unix seconds. */
+        /** @description A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `change` names it (`removePasskey` with `credentialId`, or `recoveryCode`, replaced or removed); `by` is the passkey that started it; times are Unix seconds. */
         PendingChange: {
             change: components["schemas"]["AccountChange"];
             by: string;
@@ -5661,7 +5661,6 @@ export interface components {
             startedAt: number;
             /** Format: int64 */
             readyAt: number;
-            recoveryKey?: string;
         };
         /** @description A change of the account that waits: removing a passkey, or replacing or removing the recovery code. */
         AccountChange: {
