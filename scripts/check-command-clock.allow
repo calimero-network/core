@@ -1,0 +1,8 @@
+# Commands that keep the wall clock (scripts/check-command-clock.py), one per line:
+#   <file> | <CommandName> | <why>
+
+crates/node/src/api/auth.rs | RemovePasskey | a session cutoff or exchange is compared with the session's own opened_at and expires_at, stamped and verified on the wall clock; they move together
+crates/node/src/api/auth.rs | RefreshReused | a session cutoff or exchange is compared with the session's own opened_at and expires_at, stamped and verified on the wall clock; they move together
+crates/node/src/api/auth.rs | UseRefresh | a session cutoff or exchange is compared with the session's own opened_at and expires_at, stamped and verified on the wall clock; they move together
+crates/node/src/api/auth.rs | RevokeSession | a session cutoff or exchange is compared with the session's own opened_at and expires_at, stamped and verified on the wall clock; they move together
+crates/node/src/api/auth.rs | RevokeAllSessions | a session cutoff or exchange is compared with the session's own opened_at and expires_at, stamped and verified on the wall clock; they move together
