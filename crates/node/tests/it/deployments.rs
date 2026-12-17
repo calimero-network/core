@@ -3223,11 +3223,11 @@ async fn a_sign_up_names_only_a_deployment_that_offers_its_pages_app() {
             .unwrap_err();
         refused(e, "does not offer the app");
     }
-    // The cluster's own page names no deployment for itself.
+    // A page of the cluster's own names no deployment.
     let e = sign_up_from(&c, 2, "carol", harness::ORIGIN, true, None, Some(&labs))
         .await
         .unwrap_err();
-    refused(e, "on that app's behalf");
+    refused(e, "only from a page of an app");
     let counted = || async {
         let listed = alice
             .deployments()

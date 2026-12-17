@@ -277,10 +277,9 @@ impl SystemState {
     /// Whether a sign-up whose first passkey is held to `site` may name `deployment`: only a
     /// deployment that offers the package that site serves ([`Self::deployment_offers_site`]),
     /// so a page cannot spend another app's sign-up allowance nor pass by its own setting. A
-    /// sign-up naming no deployment, or whose passkey is the cluster's own (no site: made on
-    /// the cluster's sign-in page, which names a deployment on an app's behalf only after the
-    /// API checked the app's origin against it), is not judged here: what `apply` verifies is
-    /// what the account records.
+    /// sign-up naming no deployment, or whose passkey is the cluster's own (no site: the API
+    /// refuses one of those that names a deployment), is not judged here: what `apply`
+    /// verifies is what the account records.
     ///
     /// Spec: [Sign-up through a deployment](https://calimero-network.github.io/core/protocol/governance/#sign-up-through-a-deployment)
     ///

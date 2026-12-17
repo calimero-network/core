@@ -189,10 +189,9 @@ async fn refuse_sign_up(
     through(node).map_err(crate::node::rejected)
 }
 
-/// Why a sign-up from the cluster's own page names no deployment unless it acts for an app.
+/// Why a sign-up from a page of the cluster's own names no deployment.
 const DEPLOYMENT_FROM_ITS_APP: &str =
-    "a sign-up names a deployment from a page of the app it offers, or from the cluster's \
-     sign-in page on that app's behalf";
+    "a sign-up names a deployment only from a page of an app the deployment offers";
 
 /// Refuse a sign-up that names `deployment` from a page whose passkey site is `site` (the
 /// site a passkey made there is held to, [`AppOrigin::site`]; `None`: the cluster's own
@@ -202,11 +201,9 @@ const DEPLOYMENT_FROM_ITS_APP: &str =
 /// recorded passkey site). So one app's page cannot spend another's sign-up allowance or pass
 /// by its own deployment's setting.
 ///
-/// A page of the cluster's own (the console, a node page) names a deployment only on an app's
-/// behalf: the cluster's sign-in page validates the app's return origin, resolves it to that
-/// origin's [`AppOrigin`] and passes its site here, the one check both paths call. Without one
-/// it is refused. The account then records a passkey of the cluster's (no site), so this check
-/// is the one that judges that path.
+/// A page of the cluster's own (the console, a node page) has no site, so a sign-up from one
+/// that names a deployment is refused: `apply` would see a passkey of the cluster's (no site)
+/// and could not judge the deployment against it.
 ///
 /// Spec: [Sign-up through a deployment](https://calimero-network.github.io/core/protocol/governance/#sign-up-through-a-deployment)
 pub(crate) async fn refuse_deployment_for_site(

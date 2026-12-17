@@ -789,11 +789,9 @@ deployment's host does not, even one of the same package. The node judges it on
 `register/begin` from the `origin` it names, on `register/finish` from the origin
 the new passkey signed, and `apply` judges it again from the account's recorded
 passkey site, invited or not: `403 SIGN_UP_REFUSED`. A page of the cluster's own
-(the console, a node page) names a deployment only on an app's behalf: the
-cluster's sign-in page checks the app's return origin and passes that origin's
-site to the same check (`refuse_deployment_for_site` in the node's API). Its
-passkey is the cluster's (no site), so the API alone judges that path; without
-an app's origin a cluster page naming a deployment is refused.
+(the console, a node page) holds its passkey to no site, so it names no
+deployment: a sign-up from one that names a deployment is refused
+`403 SIGN_UP_REFUSED` (`refuse_deployment_for_site` in the node's API).
 
 - an unknown deployment, one whose policy is `none`, or under `deployments`
   one that never set its sign-up: `403 SIGN_UP_REFUSED`;
