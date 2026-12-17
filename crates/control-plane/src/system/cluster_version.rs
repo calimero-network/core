@@ -798,8 +798,8 @@ mod tests {
 
         let all: Vec<(u64, &str)> = (1..=5).map(|id| (id, "1.0.2")).collect();
         let _ok = m.run_authorized(set("1.0.2", &all)).unwrap();
-        // files 100 + 10 + 100 + its own 30; runs 4 + 1 + 4 + 4; fuel 1000 + 5 + 1000 + 1000.
-        assert_eq!(m.state.payer_quotas("dev"), (13, 3_005, 240));
+        // runs 4 + 1 + 4 + 4 and fuel 1000 + 5 + 1000 + 1000; its override of 30 file bytes stays.
+        assert_eq!(m.state.payer_quotas("dev"), (13, 3_005, 30));
         assert_eq!(m.state.payer_quotas("solo"), (4, 1_000, 100));
         assert_eq!(
             m.state.payer_quotas("c2"),
@@ -861,9 +861,8 @@ mod tests {
         let _ok = m.run_authorized(set("1.0.2", &all)).unwrap();
     }
 
-    /// After the crossing a developer's pool is the sum of its customers' limits as they are
-    /// now: a customer that arrives adds its share, and one whose last instance goes takes its
-    /// share back, which the bytes the others hold always fit, each being capped at its own.
+    /// After the crossing a developer's pool follows its customers: one that arrives adds its share, and
+    /// one whose last instance goes takes it back.
     #[test]
     fn a_developers_pool_follows_its_customers_after_the_crossing() {
         let mut m = developers();
@@ -915,6 +914,24 @@ mod tests {
         assert!(charge(&mut m, "i3", 1).is_err(), "the override is the pool");
     }
 
+    /// A developer's explicit override is the same before the crossing, at it and after it: the
+    /// crossing raises none of its set limits, and an unset one follows the customers.
+    #[test]
+    fn the_crossing_keeps_a_developers_override() {
+        let mut m = developers();
+        instance(&mut m, "i1", "c1", "d");
+        instance(&mut m, "i2", "c2", "d");
+        let cap = crate::system::OrgQuotas {
+            max_file_bytes: Some(150),
+            ..crate::system::OrgQuotas::default()
+        };
+        let _prev = m.state.fleet.org_quotas.insert("dev".into(), cap.clone());
+        assert_eq!(m.state.payer_quotas("dev"), (4, 1_000, 150), "before");
+        cross(&mut m);
+        assert_eq!(m.state.payer_quotas("dev"), (8, 2_000, 150), "after");
+        assert_eq!(m.state.fleet.org_quotas.get("dev"), Some(&cap));
+    }
+
     /// A customer that is a developer itself is capped at its own limit inside another's pool,
     /// not at its own pool.
     #[test]
@@ -930,38 +947,5 @@ mod tests {
         assert_eq!(m.state.file_room(&i1).2, 100, "its share of dev's pool");
         let _ok = charge(&mut m, "i1", 100).unwrap();
         assert!(charge(&mut m, "i1", 1).is_err());
-    }
-
-    /// The crossing sums each developer's pool from the limits as they were before it, so what
-    /// a developer is given does not hang on how its id sorts against its customers' ids.
-    #[test]
-    fn the_crossing_seeds_every_developer_from_the_limits_before_it() {
-        let seeded = |outer: &str| {
-            let mut m = developers();
-            m.state.deployments.records.clear();
-            for (id, owner) in [("d", outer), ("e", "m")] {
-                let _prev = m.state.deployments.records.insert(
-                    id.into(),
-                    serde_json::from_value(json!({
-                        "id": id, "name": id, "owner": { "org": owner }, "apps": {},
-                        "createdBy": "alice", "createdAt": 0
-                    }))
-                    .unwrap(),
-                );
-            }
-            instance(&mut m, "i1", "m", "d");
-            instance(&mut m, "x1", "x1", "e");
-            instance(&mut m, "x2", "x2", "e");
-            for org in [outer, "m"] {
-                let cap = crate::system::OrgQuotas {
-                    max_file_bytes: Some(100),
-                    ..crate::system::OrgQuotas::default()
-                };
-                let _prev = m.state.fleet.org_quotas.insert(org.into(), cap);
-            }
-            cross(&mut m);
-            m.state.payer_quotas(outer).2
-        };
-        assert_eq!(seeded("a"), seeded("z"));
     }
 }

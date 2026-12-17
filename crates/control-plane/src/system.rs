@@ -2520,9 +2520,8 @@ impl SystemState {
         true
     }
 
-    /// The members of each developer's pool, once the feature is logged: the organizations its
-    /// deployments' instances are in (its customers), and itself when it keeps apps of its own.
-    /// Read from the apps the state holds, so it follows them and is never stored.
+    /// The members of each developer's pool once the feature is logged: its customers' organizations,
+    /// and itself when it keeps apps of its own. Read from the apps, never stored.
     fn developer_pools(&self) -> DeveloperPools {
         let mut pools: DeveloperPools = BTreeMap::new();
         let mut direct = BTreeSet::new();
@@ -2558,33 +2557,6 @@ impl SystemState {
         )
     }
 
-    /// At the crossing, a developer whose override fixes a limit gets that limit raised to the
-    /// sum of its pool's members' limits, so counting its customers' instances against it takes
-    /// nothing from its total. A limit it has no override for is the sum already, and follows
-    /// its customers from here on ([`Self::quotas_in`]); see `limits.mdx`, "Quotas".
-    ///
-    /// Every sum is read from the limits as they were before the crossing, so no developer's
-    /// seed hangs on whether a customer that is a developer itself was seeded first.
-    fn seed_developer_limits(&mut self) {
-        let seeds: Vec<(String, OrgQuotas)> = self
-            .developer_pools()
-            .into_iter()
-            .filter_map(|(developer, members)| {
-                let own = self.fleet.org_quotas.get(&developer)?;
-                let (runs, fuel, bytes) = self.sum_of_limits(&members);
-                let seeded = OrgQuotas {
-                    max_concurrent_runs: own.max_concurrent_runs.map(|_| runs),
-                    compute_fuel: own.compute_fuel.map(|_| fuel),
-                    max_file_bytes: own.max_file_bytes.map(|_| bytes),
-                };
-                Some((developer, seeded))
-            })
-            .collect();
-        for (developer, seeded) in seeds {
-            let _prev = self.fleet.org_quotas.insert(developer, seeded);
-        }
-    }
-
     /// Counts every app's file bytes and compute runs against `quota_payer` again, after
     /// something that moves it (the feature turning on, a deployment changing hands).
     fn requota(&mut self) {
@@ -2605,17 +2577,15 @@ impl SystemState {
         self.grant_runs();
     }
 
-    /// The `(runs, fuel, file bytes)` `payer` ([`Self::quota_payer`]) may hold: for a
-    /// developer, its pool: the operator's override for it where it has one, else the sum of
-    /// its customers' own limits ([`Self::own_quotas`]).
+    /// The `(runs, fuel, file bytes)` `payer` ([`Self::quota_payer`]) may hold; a developer's pool is its
+    /// override where it has one, else the sum of its customers' own limits.
     #[must_use]
     pub fn payer_quotas(&self, payer: &str) -> (u32, u64, u64) {
         self.quotas_with(self.developer_pool(payer).as_ref(), payer)
     }
 
-    /// [`Self::developer_pools`] for one payer alone: `None` for a payer that is no developer
-    /// with an instance. Only a payer that owns a deployment reads the apps, so the other
-    /// payers' quotas (a file write's, a run's) cost no pass over every app.
+    /// [`Self::developer_pools`] for one payer alone: only a payer that owns a deployment reads the apps,
+    /// so other payers' quotas cost no pass over every app.
     fn developer_pool(&self, payer: &str) -> Option<BTreeSet<String>> {
         if !self.cluster_brings(cluster_version::Feature::DeploymentQuotaPayer) {
             return None;
@@ -2650,10 +2620,8 @@ impl SystemState {
         Some(members)
     }
 
-    /// [`Self::payer_quotas`] with the developers' pools read once ([`Self::developer_pools`]),
-    /// for a pass judging many payers. A developer's limit is the operator's override for it
-    /// where it has one, else the sum of its pool's members' own limits, so each new customer
-    /// adds its share and one that leaves takes it back; any other payer's is its own.
+    /// [`Self::payer_quotas`] with the developers' pools read once, for a pass judging many payers: a
+    /// developer's limit is its override where it has one, else the sum of its pool's own limits.
     fn quotas_in(&self, pools: &DeveloperPools, payer: &str) -> (u32, u64, u64) {
         self.quotas_with(pools.get(payer), payer)
     }

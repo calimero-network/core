@@ -289,7 +289,6 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             let before = state.cluster_brings(cluster_version::Feature::DeploymentQuotaPayer);
             let applied = cluster_version::apply(state, version, &nodes)?;
             if !before && state.cluster_brings(cluster_version::Feature::DeploymentQuotaPayer) {
-                state.seed_developer_limits();
                 state.requota();
             }
             Ok(applied)
