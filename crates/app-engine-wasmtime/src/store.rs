@@ -39,9 +39,14 @@ impl StoreData {
         let memory_bytes = (budget.memory_pages as usize)
             .saturating_mul(WASM_PAGE_BYTES)
             .min(max_memory_bytes);
+        // wasmtime-wasi denies these by default; they are set so a change of its default can
+        // never let a guest open a socket or resolve a name.
         let wasi = WasiCtxBuilder::new()
             .stdout(LogPipe::stdout(log))
             .stderr(LogPipe::stderr(log))
+            .allow_tcp(false)
+            .allow_udp(false)
+            .allow_ip_name_lookup(false)
             .build();
         let mut table = ResourceTable::new();
         table.set_max_capacity(MAX_RESOURCES);

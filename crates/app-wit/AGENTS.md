@@ -47,11 +47,11 @@ flowchart TB
         C1["types · files · job"]
     end
     G["guest WASI (both worlds)<br/>io · clocks · random · cli stdout/stderr/environment"]
-    S["stubbed WASI (accepted, every call refused)<br/>cli stdin/exit/terminal-* · filesystem"]
+    S["stubbed WASI (accepted, every call refused)<br/>cli stdin/exit/terminal-* · filesystem · sockets"]
     app --- G
     compute --- G
-    app -. "Rust std imports these" .- S
-    compute -. "Rust std imports these" .- S
+    app -. "a toolchain's libc imports these" .- S
+    compute -. "a toolchain's libc imports these" .- S
 ```
 
 | Interface | In `app` | In `compute` | What it is |
@@ -86,14 +86,14 @@ A run cannot start runs: `start` and `cancel` are in `runs`.
 | --- | --- |
 | `allowed_imports()` | The 24 interfaces the app world imports |
 | `compute_allowed_imports()` | The 13 interfaces the compute world imports |
-| `stubbed_imports()` | The 9 WASI interfaces Rust's std imports whatever the app does; in neither world |
+| `stubbed_imports()` | The 16 WASI interfaces a toolchain's libc imports: what Rust's std imports whatever the app does (`wasi:cli`'s stdin, exit and terminals, `wasi:filesystem`), and `wasi:sockets`, which code that can reach for the network and CPython import; in neither world |
 
 ```mermaid
 flowchart TD
     I["a component import<br/>name@version"] --> Q{"in its world's list<br/>or stubbed_imports()?"}
     Q -- "yes, same version" --> OK["linked"]
     Q -- "yes, older patch of this or an earlier minor<br/>(1.1.z / 0.2.z, z ≤ current; 1.0.z but rebuild)" --> OK
-    Q -- "no (wasi:sockets, unknown,<br/>newer patch, other minor)" --> NO["refused at install<br/>400 BAD_BUNDLE"]
+    Q -- "no (wasi:random/insecure, unknown,<br/>newer patch, other minor)" --> NO["refused at install<br/>400 BAD_BUNDLE"]
     OK --> R{"stubbed?"}
     R -- "no" --> H["served by the host"]
     R -- "yes" --> X["served by a stub<br/>that refuses every call"]
@@ -149,8 +149,8 @@ Each patch only adds; nothing existing changes.
   the list and the world agree.
 - **Docs in the same change**: [What the host offers a cloud run](https://calimero-network.github.io/core/protocol/execution/#what-the-host-offers-a-cloud-run)
   and the version history above.
-- `wit/deps/` is vendored WASI. `wit/deps/sockets` exists only because `wasi:cli` and
-  `wasi:http` reference it; no world imports it.
+- `wit/deps/` is vendored WASI. No world imports `wit/deps/sockets`: `wasi:cli` and
+  `wasi:http` reference it, and its interfaces are stubs (`allow_lists.rs` checks every one is).
 
 ## Tests
 
@@ -162,7 +162,7 @@ world with its list:
 | `common.rs` | Helpers: the parsed package (`Wit`), a world's qualified imports, its one export |
 | `app_world.rs` | The app world's name, imports (= `allowed_imports()`), sole export `handle`, no `job` |
 | `compute_world.rs` | The compute world's name, imports (= `compute_allowed_imports()`), sole export `run`, no state, xcall, `runs` or HTTP; `uploader` and `publish` live in `runs` |
-| `allow_lists.rs` | Nine stubs, none `wasi:sockets`, none in either world |
+| `allow_lists.rs` | Sixteen stubs, every `wasi:sockets` interface among them, none in either world |
 | `world_name.rs` | `names_compute_world` on current, older and newer patches |
 
 ## Verify
