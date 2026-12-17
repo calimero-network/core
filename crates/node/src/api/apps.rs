@@ -665,45 +665,17 @@ async fn create_instance(
     }
     // The organization's approvals, as of now: a replica without them reads as unrestricted.
     node.require_fresh(Some(&org)).await?;
-    // Past a release deadline the app's approver has not met, no new app;
-    // `CreateApp` asks again at the same time.
-    if let Some(stall) = node.sys(|s| {
-        let governing = s.governing(release.as_ref(), &bundle, now);
-        s.stalled_for_release(governing, &org, now)
-    }) {
-        return Err(crate::node::stalled(&stall));
-    }
-    // Only nodes on an approved release (the publisher's, the owner's for an
-    // unbound package, or the operator's where the deployment gave it
-    // release approvals) may hold the app.
-    let approved = node.sys(|s| {
-        let governing = s.governing(release.as_ref(), &bundle, now);
-        s.approved_for_release(governing, &org).cloned()
-    });
-    // Nor a node whose runtime is older than the release needs.
-    let min_runtime = node.min_runtime_of(release.as_ref(), &bundle).await;
-    let mut replicas = node
-        .place(&org, approved.as_ref(), now, min_runtime.as_ref())
-        .await;
-    if replicas.is_empty() {
-        if let Some(min) = &min_runtime {
-            let nodes = node.sys(|s| s.replica_nodes().map(|n| n.id).collect::<Vec<_>>());
-            let short = crate::runtime::short_of(&nodes, &node.runtimes(&nodes).await, min);
-            if !short.is_empty() {
-                return Err(crate::runtime::refusal(
-                    &release_label(release.as_ref(), &bundle),
-                    min,
-                    short,
-                ));
-            }
-        }
-        return Err(ApiError::unavailable(
-            "no node runs a release this app's owner approved",
-        ));
-    }
+    let mut replicas = place_for(node, &org, release.as_ref(), &bundle, now).await?;
     // The apps its release creates with it, made first in the same organization, so its
     // `init` can be told their ids.
     let mut init_args = body.init_args;
+    #[cfg(feature = "testing")]
+    if release
+        .as_ref()
+        .is_some_and(|r| crate::testing::init_broken(&r.package))
+    {
+        init_args = json!("not arguments");
+    }
     let links = match &release {
         Some(release) => {
             let unit = unit_members(node, release, &owner, body.deployment.as_deref()).await?;
@@ -711,10 +683,7 @@ async fn create_instance(
                 BTreeMap::new()
             } else {
                 if depth >= MAX_UNIT_DEPTH {
-                    return Err(ApiError::bad_request(
-                        "UNIT_TOO_DEEP",
-                        &format!("apps a release creates nest at most {MAX_UNIT_DEPTH} deep"),
-                    ));
+                    return Err(unit_too_deep());
                 }
                 // Members of an instance from a deployment carry the deployment.
                 if init_args.get("links").is_some() {
@@ -919,6 +888,59 @@ impl Drop for HeldPlace {
     }
 }
 
+/// The replicas a new app of `release` (its app component `bundle`) in `org` is placed on at
+/// `now`: refused past a release deadline its approver has not met (`CreateApp` asks again),
+/// and when no node runs an approved release with the runtime the release needs.
+async fn place_for(
+    node: &Node,
+    org: &str,
+    release: Option<&PackageRef>,
+    bundle: &str,
+    now: u64,
+) -> Result<Vec<u64>, ApiError> {
+    if let Some(stall) = node.sys(|s| {
+        let governing = s.governing(release, bundle, now);
+        s.stalled_for_release(governing, org, now)
+    }) {
+        return Err(crate::node::stalled(&stall));
+    }
+    // Only nodes on an approved release (the publisher's, the owner's for an unbound
+    // package, or the operator's where the deployment gave it release approvals).
+    let approved = node.sys(|s| {
+        let governing = s.governing(release, bundle, now);
+        s.approved_for_release(governing, org).cloned()
+    });
+    let min_runtime = node.min_runtime_of(release, bundle).await;
+    let replicas = node
+        .place(org, approved.as_ref(), now, min_runtime.as_ref())
+        .await;
+    if replicas.is_empty() {
+        if let Some(min) = &min_runtime {
+            let nodes = node.sys(|s| s.replica_nodes().map(|n| n.id).collect::<Vec<_>>());
+            let short = crate::runtime::short_of(&nodes, &node.runtimes(&nodes).await, min);
+            if !short.is_empty() {
+                return Err(crate::runtime::refusal(
+                    &release_label(release, bundle),
+                    min,
+                    short,
+                ));
+            }
+        }
+        return Err(ApiError::unavailable(
+            "no node runs a release this app's owner approved",
+        ));
+    }
+    Ok(replicas)
+}
+
+/// `409 UNIT_TOO_DEEP`: a member whose own release creates apps, past [`MAX_UNIT_DEPTH`].
+fn unit_too_deep() -> ApiError {
+    ApiError::bad_request(
+        "UNIT_TOO_DEEP",
+        &format!("apps a release creates nest at most {MAX_UNIT_DEPTH} deep"),
+    )
+}
+
 /// What every member of one instance's unit is made with: the instance's name,
 /// organization, grants and deployment.
 struct MemberOf<'a> {
@@ -964,21 +986,13 @@ impl MemberOf<'_> {
     }
 }
 
-/// Creates each member an upgrade of `instance` to `target` adds (`UnitPlan::adds`), each
-/// linked in the entry that creates it, waiting for its `init`. A failure stops the rest;
-/// members already made stay linked, so a retry makes only what is still missing.
-pub(crate) async fn add_unit_members(
-    node: &Arc<Node>,
-    p: &Principal,
-    instance: &crate::types::AppRecord,
-    target: &PackageRef,
-    adds: &BTreeMap<String, (String, String)>,
-) -> Result<(), ApiError> {
-    let depth = node.sys(|s| s.unit_depth(&instance.app_id)) + 1;
-    let member = MemberOf {
+/// What each member an upgrade of `instance` to `target` adds is made with: organization
+/// access only, whatever the instance's grants, and the instance's deployment and offer.
+fn added_member_of<'a>(instance: &'a crate::types::AppRecord, target: &PackageRef) -> MemberOf<'a> {
+    MemberOf {
         instance: &instance.name,
         org: &instance.org,
-        grants: Some(instance.access.without_links().grants().to_vec()),
+        grants: None,
         deployment: instance.deployment.clone(),
         unit_offer: instance.deployment.as_ref().map(|_| PackageRef {
             package: target.package.clone(),
@@ -987,14 +1001,132 @@ pub(crate) async fn add_unit_members(
             compute: false,
         }),
         from_frontend: false,
-    };
+    }
+}
+
+/// Judges, before any passkey, every app an upgrade of `instance` to `target` creates: each
+/// add and what its release creates in turn, by the rules `CreateApp` and [`create_instance`]
+/// apply, and the owner's app quota for all of them at once. Answers them by their path
+/// under the instance (`kv`, `kv.index`) with their releases.
+pub(crate) async fn judge_adds(
+    node: &Node,
+    instance: &crate::types::AppRecord,
+    target: &PackageRef,
+    adds: &BTreeMap<String, (String, String)>,
+) -> Result<BTreeMap<String, PackageRef>, ApiError> {
+    let member = added_member_of(instance, target);
+    let depth = node.sys(|s| s.unit_depth(&instance.app_id)) + 1;
+    let mut pending: Vec<(usize, CreateAppBody)> = adds
+        .iter()
+        .map(|(name, (package, version))| {
+            let join = crate::types::UnitJoin {
+                app: instance.app_id.clone(),
+                name: name.clone(),
+            };
+            let body = member.body(name, package.clone(), version.clone(), Some(join));
+            (depth, body)
+        })
+        .collect();
+    let org = node.org_of(&instance.org);
+    let now = now_secs();
+    let prefix = format!("{}.", instance.name);
+    let mut made = BTreeMap::new();
+    while let Some((depth, body)) = pending.pop() {
+        let Some(release) = body.unit_release.clone() else {
+            continue;
+        };
+        let path = body.name.strip_prefix(&prefix).unwrap_or(&body.name);
+        let _prev = made.insert(path.to_owned(), release.clone());
+        let unit =
+            unit_members(node, &release, &instance.owner, body.deployment.as_deref()).await?;
+        if !unit.is_empty() && depth >= MAX_UNIT_DEPTH {
+            return Err(unit_too_deep());
+        }
+        let sub = MemberOf {
+            instance: &body.name,
+            grants: None,
+            ..added_member_of(instance, target)
+        };
+        for (name, (package, version)) in unit.members {
+            pending.push((depth + 1, sub.body(&name, package, version, None)));
+        }
+        let candidate = candidate_record(node, instance, &body, &release)?;
+        node.sys(|s| {
+            s.create_refusal(
+                &candidate,
+                org.as_ref(),
+                body.unit_offer.as_ref(),
+                body.join.as_ref(),
+            )
+        })
+        .map_err(crate::node::rejected)?;
+        let _replicas =
+            place_for(node, &instance.org, Some(&release), &candidate.bundle, now).await?;
+    }
+    let room = node.sys(|s| {
+        let owned = s
+            .apps
+            .records
+            .values()
+            .filter(|a| a.owner == instance.owner)
+            .count();
+        (s.fleet.quotas.max_apps_per_account as usize).saturating_sub(owned)
+    });
+    if made.len() > room {
+        return Err(crate::node::rejected(crate::system::Rejection::quota(
+            "apps",
+        )));
+    }
+    Ok(made)
+}
+
+/// The record `CreateApp` would log for `body`, a member of `instance`'s unit at `release`:
+/// the instance's, with the member's own name, parts, release and access.
+fn candidate_record(
+    node: &Node,
+    instance: &crate::types::AppRecord,
+    body: &CreateAppBody,
+    release: &PackageRef,
+) -> Result<crate::types::AppRecord, ApiError> {
+    let (bundle, compute_bundle) = chosen_parts(node, release)?;
+    Ok(crate::types::AppRecord {
+        app_id: typed_id::<16>(),
+        name: body.name.clone(),
+        bundle,
+        compute_bundle,
+        components: node.sys(|s| s.components_of(Some(release))),
+        release: Some(release.clone()),
+        access: body.grants.clone().map_or_else(Access::org, Access::new),
+        metadata: body.metadata.clone(),
+        links: BTreeMap::new(),
+        attached: BTreeMap::new(),
+        last_upgrade: None,
+        restore: None,
+        restore_point: None,
+        lineage: None,
+        ..instance.clone()
+    })
+}
+
+/// Creates each member an upgrade of `instance` to `target` adds (`UnitPlan::adds`), each
+/// linked in the entry that creates it, waiting for its `init`. A failure stops the rest; a
+/// member made whose `init` failed is deleted with its link, so a retry makes it again.
+pub(crate) async fn add_unit_members(
+    node: &Arc<Node>,
+    p: &Principal,
+    instance: &crate::types::AppRecord,
+    target: &PackageRef,
+    adds: &BTreeMap<String, (String, String)>,
+) -> Result<(), ApiError> {
+    let depth = node.sys(|s| s.unit_depth(&instance.app_id)) + 1;
+    let member = added_member_of(instance, target);
     for (name, (package, version)) in adds {
         let join = crate::types::UnitJoin {
             app: instance.app_id.clone(),
             name: name.clone(),
         };
         let body = member.body(name, package.clone(), version.clone(), Some(join));
-        let _made = Box::pin(create_instance(
+        let made = Box::pin(create_instance(
             node,
             p,
             instance.owner.clone(),
@@ -1002,9 +1134,40 @@ pub(crate) async fn add_unit_members(
             depth,
             None,
         ))
-        .await?;
+        .await;
+        if let Err(e) = made {
+            drop_added_member(node, instance, name).await;
+            return Err(e);
+        }
     }
     Ok(())
+}
+
+/// Deletes the member `name` an upgrade made for `instance` and then failed on (its `init`),
+/// with its link and its own unit, as its owner; one never linked is left as create leaves it.
+async fn drop_added_member(node: &Node, instance: &crate::types::AppRecord, name: &str) {
+    let linked = node.sys(|s| {
+        let member = s
+            .apps
+            .records
+            .get(&instance.app_id)?
+            .links
+            .get(name)?
+            .clone();
+        let unit = s.unit_of(&member);
+        Some((member, unit))
+    });
+    let Some((app_id, members)) = linked else {
+        return;
+    };
+    let cmd = SystemCmd::DeleteApp {
+        app_id,
+        actor: instance.owner.clone(),
+        members,
+    };
+    if let Err(e) = node.sys_write(&cmd).await {
+        tracing::warn!(app = %instance.app_id, status = e.status, code = %e.code, "an added member that failed stays linked");
+    }
 }
 
 /// What a release creates with an instance of it: by name, the package and the release of

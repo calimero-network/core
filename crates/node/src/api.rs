@@ -140,6 +140,7 @@ pub(crate) use approvals::{
 };
 // `POST /apps/{app}/egress`, routed beside its `GET` in `upgrades::routes`.
 use approvals::app_set_egress;
+pub(crate) use apps::judge_adds;
 pub(crate) use exports::ExportLimits;
 pub(crate) use internal::peer;
 pub(crate) use limits::ApiLimits;

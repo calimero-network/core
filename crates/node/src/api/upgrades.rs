@@ -1751,6 +1751,7 @@ pub(crate) async fn upgrade_unit(
     let account = p.account()?;
     let plan = unit_plan(node, &account, app_id, version).await?;
     unit_gate(node, &plan, &account).await?;
+    let _created = super::apps::judge_adds(node, &plan.app, &plan.target, &plan.adds).await?;
     let consent = consent(
         node,
         p,

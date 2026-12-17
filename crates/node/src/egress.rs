@@ -197,8 +197,8 @@ async fn placed(
             }
         }
     }
-    // A member the target release would create that the instance lacks: shown as joining,
-    // as the upgrade creates it (`UnitPlan::adds`).
+    // A member the target release would create that the instance lacks, with what its own
+    // release creates in turn: shown as joining, as the upgrade creates them (`UnitPlan::adds`).
     for (name, (package, version)) in &moves {
         if out.unit.members.contains_key(name) {
             continue;
@@ -209,10 +209,11 @@ async fn placed(
             service: None,
             compute: false,
         };
-        let _prev = out
-            .unit
-            .members
-            .insert(name.clone(), release_at(node, &at).await?);
+        let added = release_unit(node, &at, (&app.owner, app.deployment.as_deref())).await?;
+        let _prev = out.unit.members.insert(name.clone(), added.app);
+        for (path, release) in added.members {
+            let _prev = out.unit.members.insert(joined(name, &path), release);
+        }
     }
     Ok(Some(out))
 }

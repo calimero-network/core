@@ -629,6 +629,27 @@ pub(crate) fn restore_points_fail() -> bool {
     FAIL_RESTORE_POINTS.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// The packages whose new instances get `init` arguments it cannot read ([`break_init`]).
+static BROKEN_INIT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Make every instance of `package` created in this process from now on fail its `init`
+/// (`INIT_FAILED`), as a release whose `init` refuses would; `false` puts it back.
+pub fn break_init(package: &str, broken: bool) {
+    if let Ok(mut b) = BROKEN_INIT.lock() {
+        b.retain(|p| p != package);
+        if broken {
+            b.push(package.to_owned());
+        }
+    }
+}
+
+/// Whether [`break_init`] holds for `package`.
+pub(crate) fn init_broken(package: &str) -> bool {
+    BROKEN_INIT
+        .lock()
+        .is_ok_and(|b| b.iter().any(|p| p == package))
+}
+
 /// How many of the automatic-update passes in this process run now, and the most that
 /// ever ran at once ([`most_auto_update_passes_at_once`]).
 static AUTO_UPDATE_PASSES: Mutex<(usize, usize)> = Mutex::new((0, 0));

@@ -2601,6 +2601,7 @@ async fn unit_upgrade_request(
         .map(str::to_owned)
         .ok_or_else(|| ApiError::internal("an upgrade sheet without its target"))?;
     let plan = crate::api::unit_plan(node, account, &app_id, &version).await?;
+    let created = crate::api::judge_adds(node, &plan.app, &plan.target, &plan.adds).await?;
     let mut from = BTreeMap::from([(app_id.clone(), plan.app.bundle.clone())]);
     let mut pages = vec![root.clone()];
     for member in &plan.members {
@@ -2625,10 +2626,10 @@ async fn unit_upgrade_request(
     let name = plan.app.name.clone();
     let others = pages.len() - 1;
     let mut points: Vec<Value> = pages.iter().map(|m| m["points"][0].clone()).collect();
-    points.extend(plan.adds.iter().map(|(member, (package, version))| {
+    points.extend(created.iter().map(|(member, at)| {
         json!(format!(
-            "Creates {member} ({package} {version}) for {} first, which it then uses.",
-            plan.app.name
+            "Creates {member} ({} {}) for {} first, which it then uses.",
+            at.package, at.version, plan.app.name
         ))
     }));
     points.push(json!(
@@ -2715,7 +2716,7 @@ async fn unit_upgrade_request(
         let _prev = o.insert("update".into(), update);
         let _prev = o.insert(
             "headline".into(),
-            json!(match (others, plan.adds.len()) {
+            json!(match (others, created.len()) {
                 (others, 0) => {
                     format!("Upgrade {name} and the {others} app(s) it created, in one approval")
                 }

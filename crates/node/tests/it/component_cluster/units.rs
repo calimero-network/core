@@ -775,8 +775,10 @@ async fn a_unit_upgrades_in_one_consent_and_its_members_keep_to_their_range() {
 }
 
 /// An upgrade creates the members its new release uses that the instance lacks, each linked
-/// as it is created and before the instance moves: a member refused (here by the app quota)
-/// leaves the instance on its release, and the retry creates only the members still missing.
+/// as it is created and before the instance moves. The app quota is judged for every one of
+/// them before any passkey; a member whose `init` fails is deleted with its link, the instance
+/// stays on its release, and the retry creates only the members still missing. Each gets
+/// organization access, whoever else the instance grants.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_upgrade_creates_the_members_its_new_release_uses() {
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[29; 32]);
@@ -804,7 +806,7 @@ async fn an_upgrade_creates_the_members_its_new_release_uses() {
     let made = alice
         .apps()
         .create(typed(
-            json!({ "name": "notes", "package": "com.calimero.add-notes", "version": "0.1.0" }),
+            json!({ "name": "notes", "package": "com.calimero.add-notes", "version": "0.1.0", "grants": [{ "kind": "anyone" }] }),
         ))
         .await
         .map(wire)
@@ -817,22 +819,39 @@ async fn an_upgrade_creates_the_members_its_new_release_uses() {
     let ops = c.client(1);
     ops.use_api_key("ops-secret").await;
 
-    // Room for one member only: kv is created and linked, log refused, notes stays.
+    // Room for one member only: refused before the passkey, nothing created.
     crate::common::set_app_cap(&ops, 2).await;
+    let e = alice
+        .apps()
+        .upgrade_unit(&notes, "0.2.0", None)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("QUOTA_EXCEEDED"), "{e}");
+    let record = alice.apps().get(&notes).await.map(wire).unwrap();
+    assert!(record["links"].is_null(), "{record}");
+
+    // log fails its `init`: kv stays linked, log goes with its link, notes stays.
+    crate::common::set_app_cap(&ops, 100).await;
+    calimero_node::testing::break_init("com.calimero.add-log", true);
     let e = alice
         .apps()
         .upgrade_unit(&notes, "0.2.0", Some(&mut pk))
         .await
         .unwrap_err();
-    assert_eq!(e.code(), Some("QUOTA_EXCEEDED"), "{e}");
+    calimero_node::testing::break_init("com.calimero.add-log", false);
+    assert_eq!(e.code(), Some("INIT_FAILED"), "{e}");
     let record = alice.apps().get(&notes).await.map(wire).unwrap();
     assert_eq!(record["release"]["version"], json!("0.1.0"), "{record}");
     let links = record["links"].as_object().unwrap();
     assert_eq!(links.keys().collect::<Vec<_>>(), ["kv"], "{record}");
     let kv = links["kv"].as_str().unwrap().to_owned();
+    let apps = wire(alice.apps().list(None, None, None, None).await.unwrap());
+    assert!(
+        !apps.to_string().contains("notes.log"),
+        "the member whose init failed is gone: {apps}"
+    );
 
     // The retry creates log alone, then moves notes.
-    crate::common::set_app_cap(&ops, 100).await;
     let run = alice
         .apps()
         .upgrade_unit(&notes, "0.2.0", Some(&mut pk))
@@ -853,6 +872,11 @@ async fn an_upgrade_creates_the_members_its_new_release_uses() {
         strong_view(&alice, &log, "unitOf", json!({})).await,
         json!(notes)
     );
+    // An added member is the organization's alone: the instance's grants are not copied.
+    for member in [&kv, &log] {
+        let record = alice.apps().get(member).await.map(wire).unwrap();
+        assert_eq!(record["grants"], json!([{ "kind": "org" }]), "{record}");
+    }
 }
 
 /// Until every node supports `unitJoin`, an upgrade that would create a member is
