@@ -930,7 +930,61 @@ pub(crate) async fn account_page_login_finish(
     serde_json::to_value(answer).map_err(|e| ApiError::internal(&e.to_string()))
 }
 
-/// The account page's add-passkey options for the account it just signed up (`p`).
+/// The account screens' sign-in challenge ([`crate::account_page`]): the cluster's rp-id, on
+/// the node's own origins, opening no session (the page holds a key of its own).
+pub(crate) async fn account_page_manage_begin(node: &Node) -> Result<Value, ApiError> {
+    let begun = begin_login(node, None, None, Vec::new(), None).await?;
+    serde_json::to_value(begun).map_err(|e| ApiError::internal(&e.to_string()))
+}
+
+/// The account screens' sign-in finish: an account passkey over the challenge, on the node's
+/// own origins (one held to a site answers there alone). Answers the account and the passkey
+/// it signed in with; no session opens.
+pub(crate) async fn account_page_manage_finish(
+    node: &Node,
+    body: Value,
+) -> Result<(String, String), ApiError> {
+    let body: AssertionBody = serde_json::from_value(body)
+        .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
+    let named = node.sys(|s| {
+        s.account_of_credential(&body.assertion.credential_id)
+            .map(|(a, _)| a.account_id.clone())
+    });
+    if named.is_some_and(|a| !serves(node, &a)) {
+        return Err(wrong_node());
+    }
+    let Pending::Login {
+        challenge,
+        session,
+        then,
+        ..
+    } = take_pending(node, &body.challenge_id).await?
+    else {
+        return Err(ApiError::bad_request(
+            "WRONG_CHALLENGE",
+            "not a login challenge",
+        ));
+    };
+    if !then.is_empty() || session.holder.is_some() {
+        return Err(ApiError::bad_request(
+            "WRONG_CHALLENGE",
+            "not this page's sign-in",
+        ));
+    }
+    let (account, _on_the_node) = check_assertion_for(
+        node,
+        account_page_rp(node),
+        &challenge,
+        &body.assertion,
+        None,
+        None,
+        false,
+    )
+    .await?;
+    Ok((account, body.assertion.credential_id))
+}
+
+/// The account page's add-passkey options for the account `p` it acts for.
 pub(crate) async fn account_page_add_passkey_begin(
     node: &Node,
     p: &Principal,
@@ -1103,14 +1157,27 @@ async fn passkey_remove(
     body: Option<Json<ConfirmOnlyBody>>,
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
+    remove_passkey(&node, &p, cred, body.and_then(|Json(b)| b.confirm))
+        .await
+        .map(Json)
+}
+
+/// [`passkey_remove`] for `p`: a session's holder, or the consent page's principal on the
+/// node's account page ([`crate::account_page`]).
+pub(crate) async fn remove_passkey(
+    node: &Node,
+    p: &Principal,
+    cred: String,
+    confirm: Option<ConfirmBody>,
+) -> Result<Value, ApiError> {
     let account = p.account()?;
     let consent = consent(
-        &node,
-        &p,
+        node,
+        p,
         &format!("account:{account}"),
         "__remove_passkey",
         &json!({ "credentialId": cred }),
-        body.and_then(|Json(b)| b.confirm),
+        confirm,
     )
     .await?;
     let now = now_secs();
@@ -1127,7 +1194,7 @@ async fn passkey_remove(
     let _revoked = node
         .revoke_sessions_everywhere(&account, now, Some(&cred))
         .await?;
-    Ok(Json(json!({})))
+    Ok(json!({}))
 }
 
 #[derive(Deserialize)]

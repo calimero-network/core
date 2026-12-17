@@ -23,11 +23,6 @@
   function gated() { return model && model.gate && !model.gate.admitted && !admission; }
 
   function post(path, body) { return postJson(base + path, body); }
-  function refused(r) {
-    var e = new Error((r.body && r.body.message) || "refused: " + r.status);
-    e.reason = r.body && ((r.body.details && r.body.details.reason) || r.body.error);
-    return e;
-  }
   // Refusals a retry here does not mend: what to do next, and the app is the way out.
   var DEAD_ENDS = { SITE_PASSKEY: "", ADMISSION_REQUIRED: "Try the check again, or go back to the app." };
   function failure(e) {
@@ -160,20 +155,6 @@
   function setupPost(path, body) {
     return post("/setup/" + path, Object.assign({ setupKey: setup.key }, body || {}));
   }
-  // A step-up the node asked for (412): the account's passkey over its challenge.
-  function approve(r) {
-    if (r.status !== 412) throw refused(r);
-    var d = r.body.details;
-    return passkeyPrompt(function () {
-      return navigator.credentials.get({ publicKey: {
-        challenge: b64urlToBytes(d.challenge),
-        rpId: d.rpId,
-        allowCredentials: (d.allowCredentials || []).map(function (x) { return { type: "public-key", id: b64urlToBytes(x) }; }),
-        userVerification: "required",
-        timeout: 120000,
-      } });
-    }).then(function (cred) { return { challengeId: d.challengeId, assertion: assertionOf(cred) }; });
-  }
   function setupBusy(on, text) {
     ["recovery-go", "passkey-go", "continue"].forEach(function (k) { $(k).disabled = on; });
     $("status").textContent = text || "";
@@ -184,7 +165,7 @@
   }
   function recovery() {
     setupBusy(true, "");
-    setupPost("recovery").then(approve).then(function (confirm) {
+    setupPost("recovery").then(stepUp).then(function (confirm) {
       return setupPost("recovery", { confirm: confirm });
     }).then(function (r) {
       if (r.status !== 200) throw refused(r);
@@ -200,25 +181,11 @@
     setupBusy(true, "");
     setupPost("passkey/begin").then(function (r) {
       if (r.status !== 200) throw refused(r);
-      var o = r.body.options, challengeId = r.body.challengeId;
-      return passkeyPrompt(function () {
-        return navigator.credentials.create({ publicKey: {
-          challenge: b64urlToBytes(o.challenge),
-          rp: o.rp,
-          user: { id: b64urlToBytes(o.user.id), name: o.user.name, displayName: o.user.displayName },
-          pubKeyCredParams: o.pubKeyCredParams,
-          excludeCredentials: (o.excludeCredentials || []).map(function (x) { return { type: "public-key", id: b64urlToBytes(x.id) }; }),
-          attestation: o.attestation,
-          authenticatorSelection: { residentKey: "required", userVerification: "preferred" },
-          timeout: 120000,
-        } });
-      }).then(function (cred) {
-        var finish = { challengeId: challengeId, registration: {
-          attestationObject: bytesToB64url(cred.response.attestationObject),
-          clientDataJson: bytesToB64url(cred.response.clientDataJSON),
-        } };
+      var challengeId = r.body.challengeId;
+      return newPasskey(r.body.options).then(function (registration) {
+        var finish = { challengeId: challengeId, registration: registration };
         // The account's first passkey approves the new one (412, then the retry).
-        return setupPost("passkey/finish", finish).then(approve).then(function (confirm) {
+        return setupPost("passkey/finish", finish).then(stepUp).then(function (confirm) {
           return setupPost("passkey/finish", Object.assign({}, finish, { confirm: confirm }));
         });
       });

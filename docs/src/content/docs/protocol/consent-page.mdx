@@ -484,6 +484,31 @@ needs a sign-up invite, as every sign-up does; under `open` they stay open,
 so a cluster that wants every new account to pass a gate must not take
 sign-ups as `open`.
 
+### The account screens
+
+`GET /account` on the node's own origin is the person's own page, under the
+same headers as the account page. They sign in with the account's passkey
+(`POST /account/manage/begin`, `/finish`: the cluster's rp-id, the node's
+own origins, no session opened); the node answers the page a key held in its
+memory for 15 minutes (at most 1,000 at once, 8 for one account, whose own
+oldest gives way first). The key ends with the passkey that signed in: once
+that passkey is removed, the key opens nothing. With it, `POST
+/account/manage/{step}`:
+
+- `model`: the account's name, its passkeys (added, last used), whether a
+  recovery code is set, its organizations and role, and the apps it owns or
+  belongs to (at most 500), each with whether the person manages it;
+- `passkey/begin`, `passkey/finish`: a new passkey, made on the node's origin
+  and approved with one the account has;
+- `passkey/remove { credentialId }`: as `DELETE /auth/passkeys/{cred}`;
+- `recovery`: set or replace the recovery code, shown once;
+- `export { app }`: the whole export `POST /apps/{app}/export` streams, for
+  an instance the person owns or administers;
+- `signout`: the key is forgotten.
+
+Each change asks `412` and is approved with a passkey on this page, as on the
+consent page.
+
 ## What the page shows
 
 The page is written for the person who approves, not for an engineer. The
@@ -821,6 +846,13 @@ which acts as `consent_page::page_principal` through `api::set_recovery_code` an
 A sign-up gate is `system::SignUpGate` in `DeploymentTables::deployment_gates`; the page judges
 it in `account_page::admit` (`check_admission`, `MAX_ADMISSION_SECS`) at the begin and again at
 the finish.
+
+The account screens are `account_page/manage.rs` (`ManageGrants`, `MANAGE_TTL`,
+`MAX_MANAGE_GRANTS`, `MAX_LISTED_APPS`), signing in through `auth::account_page_manage_begin` /
+`_finish` and acting as `consent_page::page_principal` through `api::remove_passkey` and
+`app_export::export_app_as`, and through the setup's own `account_page::change` for the recovery
+code and the add-passkey pair. Their page shares the setup's script (`consent_page/common.js`:
+`stepUp`, `newPasskey`).
 
 ### Install and update pages
 

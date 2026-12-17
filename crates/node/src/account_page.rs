@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use url::Url;
 
-use crate::api::{AppOrigin, PageBinding};
+use crate::api::{AppOrigin, PageBinding, Principal};
 use crate::consent_page::{
     self, answered, inline_page, is_request_id, new_request_id, page_post, page_script, serve_page,
     MAX_INVITE_TOKEN_BYTES,
@@ -28,6 +28,11 @@ use crate::consent_page::{
 use crate::error::ApiError;
 use crate::node::Node;
 use crate::types::now_secs;
+
+mod manage;
+pub use manage::{
+    ManageGrants, MANAGE_TTL, MAX_LISTED_APPS, MAX_MANAGE_GRANTS, MAX_MANAGE_GRANTS_PER_ACCOUNT,
+};
 
 pub const ACCOUNT_REQUEST_TTL: u64 = 10 * 60; // how long a request waits for its page
 pub const MAX_ACCOUNT_REQUESTS: usize = 1_000; // requests one node holds at once
@@ -707,33 +712,52 @@ enum PageRoute {
 /// A step of the setup after a sign-up ([`setup`]).
 #[derive(Clone, Copy)]
 enum SetupStep {
+    Change(Change),
+    Done,
+}
+
+/// A change to the account a page acts for, approved with its passkey: the setup after a
+/// sign-up and the account screens ([`manage`]) make the same ones.
+#[derive(Clone, Copy)]
+enum Change {
     Recovery,
     PasskeyBegin,
     PasskeyFinish,
-    Done,
 }
 
 /// Outside the sealed channel and CORS: the page, its model and its posts. Everything else
 /// goes on to the node's routes.
 pub async fn layer(State(node): State<Arc<Node>>, req: Request, next: Next) -> Response {
     let path = req.uri().path().to_owned();
-    let Some(rest) = path.strip_prefix("/account/") else {
-        return next.run(req).await;
-    };
-    let (id, tail) = rest.split_once('/').unwrap_or((rest, ""));
     let (get, post) = (
         req.method() == Method::GET || req.method() == Method::HEAD,
         req.method() == Method::POST,
     );
+    if path == "/account" && get {
+        return manage::page();
+    }
+    let Some(rest) = path.strip_prefix("/account/") else {
+        return next.run(req).await;
+    };
+    let (id, tail) = rest.split_once('/').unwrap_or((rest, ""));
+    if id == "manage" && post && !tail.is_empty() {
+        let step = tail.to_owned();
+        return match page_post(&node, req, MAX_ACCOUNT_BODY_BYTES).await {
+            Err(e) => answered(Err(e)),
+            Ok(body) => manage::post(&node, &step, &body).await,
+        };
+    }
     let route = match tail {
         "" if get => PageRoute::Page,
         "model" if get => PageRoute::Model,
         "begin" if post => PageRoute::Begin,
         "finish" if post => PageRoute::Finish,
         "cancel" if post => PageRoute::Cancel,
-        "setup/recovery" if post => PageRoute::Setup(SetupStep::Recovery),
-        "setup/passkey/begin" if post => PageRoute::Setup(SetupStep::PasskeyBegin),
-        "setup/passkey/finish" if post => PageRoute::Setup(SetupStep::PasskeyFinish),
+        "setup/recovery" if post => PageRoute::Setup(SetupStep::Change(Change::Recovery)),
+        "setup/passkey/begin" if post => PageRoute::Setup(SetupStep::Change(Change::PasskeyBegin)),
+        "setup/passkey/finish" if post => {
+            PageRoute::Setup(SetupStep::Change(Change::PasskeyFinish))
+        }
         "setup/done" if post => PageRoute::Setup(SetupStep::Done),
         _ => return next.run(req).await,
     };
@@ -947,26 +971,40 @@ async fn setup(node: &Node, id: &str, step: SetupStep, body: &[u8]) -> Result<Va
         .account_requests
         .setup(id, &body.setup_key, now_secs())?;
     let p = crate::consent_page::page_principal(node, &done.account, None);
-    let rest = Value::Object(body.rest);
     match step {
-        SetupStep::Recovery => {
-            let confirm = match rest.get("confirm") {
-                None | Some(Value::Null) => None,
-                Some(c) => Some(
-                    serde_json::from_value(c.clone())
-                        .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?,
-                ),
-            };
-            crate::api::set_recovery_code(node, &p, confirm).await
-        }
-        SetupStep::PasskeyBegin => crate::api::account_page_add_passkey_begin(node, &p).await,
-        SetupStep::PasskeyFinish => {
-            crate::api::account_page_add_passkey_finish(node, &p, rest).await
-        }
+        SetupStep::Change(change) => self::change(node, &p, change, body.rest).await,
         SetupStep::Done => {
             node.account_requests.done(id, now_secs());
             Ok(json!({ "redirect": done.redirect }))
         }
+    }
+}
+
+/// `change` for `p`'s account, with the call's own fields `rest`.
+async fn change(
+    node: &Node,
+    p: &Principal,
+    change: Change,
+    rest: serde_json::Map<String, Value>,
+) -> Result<Value, ApiError> {
+    match change {
+        Change::Recovery => crate::api::set_recovery_code(node, p, confirm_of(&rest)?).await,
+        Change::PasskeyBegin => crate::api::account_page_add_passkey_begin(node, p).await,
+        Change::PasskeyFinish => {
+            crate::api::account_page_add_passkey_finish(node, p, Value::Object(rest)).await
+        }
+    }
+}
+
+/// A call's `confirm` (a passkey's answer to the node's `412`), when it carries one.
+fn confirm_of<T: serde::de::DeserializeOwned>(
+    rest: &serde_json::Map<String, Value>,
+) -> Result<Option<T>, ApiError> {
+    match rest.get("confirm") {
+        None | Some(Value::Null) => Ok(None),
+        Some(c) => serde_json::from_value(c.clone())
+            .map(Some)
+            .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string())),
     }
 }
 
