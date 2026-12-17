@@ -54,7 +54,7 @@ fn check(g: &Governance) {
             "name": "p", "signerId": "did:key:zP", "owner": "alice",
             "versions": { "1.0.0": {
                 "version": "1.0.0", "mpk": "00", "mpkSize": 1, "visibility": "public", "source": "upload",
-                "services": { "": "b1" }, "outbound": ["https://api.example.com/v1/"],
+                "services": { "": "b1" }, "partSizes": { "b1": 1 }, "outbound": ["https://api.example.com/v1/"],
                 "installedBy": "alice", "installedAt": 0
             } }
         }))

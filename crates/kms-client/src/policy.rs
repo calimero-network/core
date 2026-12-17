@@ -4,8 +4,7 @@
 //! merod fetches the attestation policy from the official mero-tee release and
 //! verifies its Sigstore signature. This is the only thing a KMS is trusted on:
 //! with no release named there is no policy, and the caller refuses the KMS.
-//! There is no fallback to allowlists in a config file, and `USE_ENV_POLICY`,
-//! which once selected one, is ignored with a warning.
+//! There is no fallback to allowlists in a config file.
 //!
 //! With MERO_TEE_PROFILE set, merod asks for that profile's policy asset
 //! (`kms-attestation-policy.<profile>.json`) and falls back to the generic
@@ -443,10 +442,6 @@ fn enforce_minimum_release(version: &str, minimum: Option<&str>) -> EyreResult<(
     Ok(())
 }
 
-/// Once made a node skip the signed release policy for allowlists in its
-/// config; now only warned about.
-const IGNORED_USE_ENV_POLICY: &str = "USE_ENV_POLICY";
-
 /// Resolve policy: fetch from release when version is set, else None.
 pub async fn resolve_policy() -> EyreResult<Option<KmsAttestationPolicy>> {
     resolve_policy_with(
@@ -466,12 +461,6 @@ where
     F: FnOnce(String) -> Fut,
     Fut: std::future::Future<Output = EyreResult<KmsAttestationPolicy>>,
 {
-    if env_reader(IGNORED_USE_ENV_POLICY).is_some() {
-        warn!(
-            "{IGNORED_USE_ENV_POLICY} is set and ignored: the KMS is verified only against \
-             the signed release policy"
-        );
-    }
     let Some(version) = release_version_from_env_with(&mut env_reader)? else {
         return Ok(None);
     };
@@ -876,36 +865,11 @@ mod tests {
         );
     }
 
-    /// `USE_ENV_POLICY` once made a node skip the signed release policy and
-    /// fall back to allowlists in its config. A KMS is trusted only through the
-    /// signed release policy, so the variable changes nothing.
+    /// With no release named there is no policy, so no key: the caller
+    /// refuses the KMS (`disk_key`).
     #[tokio::test]
-    async fn use_env_policy_does_not_skip_the_signed_release_policy() {
-        let env = |env_var: &str| match env_var {
-            "USE_ENV_POLICY" => Some("true".to_owned()),
-            "MERO_KMS_VERSION" => Some("2.3.69".to_owned()),
-            _ => None,
-        };
-        let fetched = std::cell::Cell::new(false);
-        let policy = resolve_policy_with(env, |version| {
-            fetched.set(true);
-            std::future::ready(parse_policy_json_for_release(
-                PUBLISHED_POLICY,
-                &version,
-                None,
-            ))
-        })
-        .await
-        .expect("the release policy resolves");
-        assert!(fetched.get(), "the signed release policy was never fetched");
-        assert_eq!(policy.map(|p| p.release).as_deref(), Some("2.3.69"));
-    }
-
-    /// With the variable set and no release named, there is still no policy,
-    /// so no key: the caller refuses the KMS (`disk_key`).
-    #[tokio::test]
-    async fn use_env_policy_without_a_release_resolves_no_policy() {
-        let env = |env_var: &str| (env_var == "USE_ENV_POLICY").then(|| "true".to_owned());
+    async fn no_release_resolves_no_policy() {
+        let env = |_: &str| None;
         let policy = resolve_policy_with(env, |_| async {
             unreachable!("no release is named, so nothing is fetched")
         })

@@ -157,7 +157,7 @@ fn manage_package_lets_a_member_approve_outbound_but_not_upgrade() {
             "name": "p", "signerId": "did:key:zP", "owner": "alice",
             "versions": { "1.0.0": {
                 "version": "1.0.0", "mpk": "00", "mpkSize": 1, "visibility": "public", "source": "upload",
-                "services": { "": "b1" }, "outbound": ["https://api.example.com/v1/"],
+                "services": { "": "b1" }, "partSizes": { "b1": 1 }, "outbound": ["https://api.example.com/v1/"],
                 "installedBy": "alice", "installedAt": 0
             } }
         }))
@@ -301,7 +301,7 @@ fn a_team_deleted_keeping_its_instances_leaves_them_their_other_grants() {
     let _ok = m.run_unproven(account("erin")).unwrap();
     let release = json!({
         "version": "1.0.0", "mpk": "g-mpk", "mpkSize": 1, "visibility": "public", "source": "upload",
-        "services": { "": "b-g" }, "installedBy": "alice", "installedAt": 5, "guests": "allowed",
+        "services": { "": "b-g" }, "partSizes": { "b-g": 1 }, "installedBy": "alice", "installedAt": 5, "guests": "allowed",
     });
     let _ok = m
         .run_unproven(SystemCmd::InstallPackage {
@@ -393,7 +393,7 @@ fn a_team_deleted_keeping_its_instances_leaves_them_their_other_grants() {
         m.state.apps.records["k"].access.grants(),
         [Grant::Team { team: "t".into() }]
     );
-    // The default deletes them, as an entry an earlier release logged does.
+    // The default deletes them.
     let logged: SystemCmd =
         serde_json::from_value(json!({ "op": "deleteTeam", "args": { "org": "org",
         "team": "v", "actor": "alice" } }))
@@ -536,7 +536,7 @@ fn invites_are_redeemed_with_the_tokens_key() {
     let token = "inv_secret";
     let key = crate::proof::invite_key(token);
     let invite: crate::types::Invite = serde_json::from_value(json!({
-        "org": "org", "role": "member", "teams": [], "expiresAt": 100, "usesLeft": 2,
+        "org": "org", "role": "member", "teams": [], "expiresAt": 100, "usesLeft": 2, "createdBy": "alice", "createdAt": 1,
     }))
     .unwrap();
     let args = super::invite_args(&key, &invite);
@@ -761,7 +761,7 @@ fn an_invite_names_only_teams_the_inviter_sees() {
     let mint = |m: &mut SystemMachine, bob: &mut Soft, token: &str, team: &str| {
         let key = crate::proof::invite_key(token);
         let invite: crate::types::Invite = serde_json::from_value(json!({
-            "org": "org", "role": "member", "teams": [team], "expiresAt": 100, "usesLeft": 1,
+            "org": "org", "role": "member", "teams": [team], "expiresAt": 100, "usesLeft": 1, "createdBy": "alice", "createdAt": 1,
         }))
         .unwrap();
         let c = consent(
@@ -824,7 +824,7 @@ fn team_commands_apply_under_the_current_rules() {
         .insert("bob".into(), crate::types::caps::INVITE_MEMBERS);
     let key = crate::proof::invite_key("inv_old");
     let invite: crate::types::Invite = serde_json::from_value(json!({
-        "org": "org", "role": "member", "teams": ["x"], "expiresAt": 100, "usesLeft": 1,
+        "org": "org", "role": "member", "teams": ["x"], "expiresAt": 100, "usesLeft": 1, "createdBy": "alice", "createdAt": 1,
     }))
     .unwrap();
     let c = consent(
@@ -904,9 +904,7 @@ fn an_org_app_is_reached_only_by_current_members() {
 /// An instance only named people reach (a DM, a private channel) of a package with an
 /// app team in its organization is reached only by those who reach the
 /// app team, its owner too: a person out of Chat is out of its DMs. An
-/// instance of a package with no app team there keeps its list alone. A
-/// `ScopeApps` an earlier release logged (no `accounts_in_app_team`)
-/// finds who reaches such an instance as that release did.
+/// instance of a package with no app team there keeps its list alone.
 #[test]
 fn an_accounts_instance_is_reached_only_through_its_app_team() {
     let dm = |id: &str, bundle: &str| -> AppRecord {
@@ -1046,7 +1044,7 @@ fn an_older_app_team_gets_child_teams_when_an_admin_turns_them_on() {
     let (mut m, _alice, _bob, _carol) = proven_cluster();
     chat_org(&mut m);
     let o = m.state.orgs.records.get_mut("org").unwrap();
-    // Chat's team as an earlier release made it: inviting, no channels;
+    // Chat's team with inviting on and no channels;
     // Carol's row, added one by one, holds what it got then.
     let chat = o.teams.get_mut("chat").unwrap();
     chat.default_capabilities = Some(caps::INVITE_MEMBERS);
@@ -1121,8 +1119,7 @@ fn an_older_app_team_gets_child_teams_when_an_admin_turns_them_on() {
         assert_eq!(m.run_authorized(channel(&id, who)), Err(refused.into()));
     }
 
-    // An earlier release's entry carries no `childTeams`, and one
-    // without it is logged as before.
+    // An entry with no `childTeams` is logged without it.
     let logged: super::ScopeApp = serde_json::from_value(json!({ "package": "com.chat" })).unwrap();
     assert_eq!(logged.child_teams, None);
     assert_eq!(
@@ -1171,7 +1168,7 @@ fn every_app_added_later_is_an_admins_to_give() {
     // Invites: only an admin's carries it, and only then is it named.
     let invite = |all_apps: bool| -> crate::types::Invite {
         serde_json::from_value(json!({
-            "org": "org", "role": "member", "expiresAt": 100, "usesLeft": 2,
+            "org": "org", "role": "member", "expiresAt": 100, "usesLeft": 2, "createdBy": "alice", "createdAt": 1,
             "allApps": all_apps,
         }))
         .unwrap()
@@ -1242,7 +1239,7 @@ fn a_new_app_team_gives_its_all_apps_members_a_row() {
                 "name": "com.notes", "signerId": "did:key:zN", "owner": "alice",
                 "versions": { "1.0.0": {
                     "version": "1.0.0", "mpk": "00", "mpkSize": 1, "visibility": "public", "source": "upload",
-                    "services": { "": "bn" }, "installedBy": "alice", "installedAt": 0
+                    "services": { "": "bn" }, "partSizes": { "bn": 1 }, "installedBy": "alice", "installedAt": 0
                 } }
             }))
             .unwrap(),
@@ -1389,7 +1386,7 @@ fn chat_org(m: &mut SystemMachine) {
             "name": "com.chat", "signerId": "did:key:zC", "owner": "alice",
             "versions": { "1.0.0": {
                 "version": "1.0.0", "mpk": "00", "mpkSize": 1, "visibility": "public", "source": "upload",
-                "services": { "": "bc" }, "installedBy": "alice", "installedAt": 0
+                "services": { "": "bc" }, "partSizes": { "bc": 1 }, "installedBy": "alice", "installedAt": 0
             } }
         }))
         .unwrap(),
@@ -1841,17 +1838,17 @@ fn a_deleted_organization_takes_its_publisher_bindings_with_it() {
     assert_eq!(m.state.binding_generation(&signer), 2);
 }
 
-/// Invites, teams and default-capability entries from before app teams
+/// Invites, teams and default-capability entries without app-team fields
 /// read with no creator, no team default and the organization's default,
 /// and write the bytes they did.
 #[test]
-fn invites_teams_and_default_caps_from_before_app_teams_read_and_write_as_before() {
+fn invites_teams_and_default_caps_without_app_teams_read_and_write_as_before() {
     let invite = json!({
-        "org": "o", "role": "member", "teams": ["t"], "expiresAt": 9, "usesLeft": 2
+        "org": "o", "role": "member", "teams": ["t"], "expiresAt": 9, "usesLeft": 2, "createdBy": "alice", "createdAt": 1
     });
     let read: crate::types::Invite = serde_json::from_value(invite.clone()).unwrap();
-    assert!(read.created_by.is_empty());
-    assert_eq!(read.created_at, 0);
+    assert_eq!(read.created_by, "alice");
+    assert_eq!(read.created_at, 1);
     assert_eq!(serde_json::to_value(&read).unwrap(), invite);
 
     let team = json!({
@@ -1882,7 +1879,7 @@ fn invites_teams_and_default_caps_from_before_app_teams_read_and_write_as_before
 }
 
 #[test]
-fn a_scope_apps_from_before_a_per_app_join_reads_writes_and_consents_as_before() {
+fn a_scope_apps_without_a_per_app_join_reads_writes_and_consents_as_before() {
     let cmd = json!({
         "op": "scopeApps", "args": { "org": "o", "apps": [{ "package": "com.chat" }],
         "shared": true, "nonce": "n", "actor": "a", "consent": null }
@@ -1915,7 +1912,7 @@ fn an_organization_made_from_an_app_starts_with_its_app_team() {
                 "name": "com.chat", "signerId": "did:key:z", "owner": "alice",
                 "versions": { "1.0.0": {
                     "version": "1.0.0", "mpk": "m", "mpkSize": 1, "visibility": "public", "source": "upload",
-                    "services": { "": "b" }, "installedBy": "alice", "installedAt": 0,
+                    "services": { "": "b" }, "partSizes": { "b": 1 }, "installedBy": "alice", "installedAt": 0,
                     "metadata": { "name": "Chat" }
                 } }
             }))
@@ -1970,8 +1967,7 @@ fn an_organization_made_from_an_app_starts_with_its_app_team() {
 
 /// A `CreateOrg` naming `capabilities` sets the organization's member default
 /// in the same entry (with or without an app team), so every replica applies
-/// it alike; without it the entry, the default and an earlier release's log
-/// entry are as before.
+/// it alike; without it the entry and the default are unchanged.
 #[test]
 fn an_organization_created_with_capabilities_sets_its_member_default() {
     use crate::types::caps;
@@ -2015,7 +2011,7 @@ fn an_organization_created_with_capabilities_sets_its_member_default() {
         caps::DEFAULT
     );
 
-    // An entry an earlier release logged has no field and replays unchanged.
+    // An entry with no field replays unchanged.
     let old: SystemCmd = serde_json::from_value(json!({
         "op": "createOrg", "args": { "org_id": "old", "name": "N", "actor": "alice", "release": null }
     }))
@@ -2045,7 +2041,7 @@ fn mint_with_capabilities(
 ) -> Result<serde_json::Value, super::Rejection> {
     let key = crate::proof::invite_key(token);
     let mut invite: crate::types::Invite = serde_json::from_value(json!({
-        "org": "org", "role": "member", "expiresAt": 100, "usesLeft": 2,
+        "org": "org", "role": "member", "expiresAt": 100, "usesLeft": 2, "createdBy": "alice", "createdAt": 1,
     }))
     .unwrap();
     invite.capabilities = capabilities;
@@ -2146,12 +2142,12 @@ fn an_invite_never_grants_capabilities_its_creator_lacks() {
     let _ok = mint_with_capabilities(&mut m, &mut bob, "bob", "inv_admin", Some(over)).unwrap();
 }
 
-/// An invite from before the field has none and writes without it; the
+/// An invite with no capabilities writes without them; the
 /// consent names it only when it is given.
 #[test]
 fn an_invite_without_capabilities_reads_writes_and_is_consented_as_before() {
     let old: crate::types::Invite = serde_json::from_value(json!({
-        "org": "org", "role": "member", "expiresAt": 1, "usesLeft": 1,
+        "org": "org", "role": "member", "expiresAt": 1, "usesLeft": 1, "createdBy": "alice", "createdAt": 1,
     }))
     .unwrap();
     assert_eq!(old.capabilities, None);
@@ -2281,7 +2277,7 @@ fn an_organization_with_an_app_team_and_capabilities_is_all_or_nothing() {
             "name": "com.chat", "signerId": "did:key:z", "owner": "alice",
             "versions": { "1.0.0": {
                 "version": "1.0.0", "mpk": "m", "mpkSize": 1, "visibility": "public", "source": "upload",
-                "services": { "": "b" }, "installedBy": "alice", "installedAt": 0,
+                "services": { "": "b" }, "partSizes": { "b": 1 }, "installedBy": "alice", "installedAt": 0,
                 "metadata": { "name": "Chat" }
             } }
         }))
@@ -2329,7 +2325,7 @@ fn an_all_apps_invite_grants_only_while_its_creator_is_still_an_admin() {
         let o = m.state.orgs.records.get_mut("org").unwrap();
         let _prev = o.members.insert("bob".into(), OrgRole::Admin);
         let invite: crate::types::Invite = serde_json::from_value(json!({
-            "org": "org", "role": "member", "expiresAt": 100, "usesLeft": 1,
+            "org": "org", "role": "member", "expiresAt": 100, "usesLeft": 1, "createdAt": 1,
             "allApps": true, "createdBy": "bob", "capabilities": 3,
         }))
         .unwrap();
@@ -3101,8 +3097,8 @@ fn root_keeps_a_moved_instances_runs_with_the_developer() {
 /// Creating and deleting organizations in a loop keeps no more tenant groups
 /// alive than the owner's quota: a deleted organization counts against
 /// `maxOrgsPerAccount` for `DELETED_ORG_HOLD_SECS`, while every node drops its
-/// group, and stops counting after. A deletion an earlier release logged (no
-/// time) frees its place at once, as it did.
+/// group, and stops counting after. A deletion with no
+/// time frees its place at once.
 #[test]
 fn a_deleted_organization_counts_against_its_owner_while_its_group_is_dropped() {
     let (mut m, _alice, _bob, _carol) = proven_cluster();
@@ -3142,7 +3138,7 @@ fn a_deleted_organization_counts_against_its_owner_while_its_group_is_dropped() 
         m.state.orgs.held_deleted.is_empty(),
         "a hold past its time is forgotten"
     );
-    // An earlier release's deletion, with no time, holds nothing.
+    // A deletion with no time holds nothing.
     let _ok = m.run_unproven(delete("loop2", 0)).unwrap();
     let _ok = m.run_unproven(create("loop3", 0)).unwrap();
 }

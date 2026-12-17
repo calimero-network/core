@@ -24,7 +24,7 @@ pub struct DeploymentTables {
     /// Who may install apps where deployments are granted
     /// ([`Governance::deployments`]), by [`Deployer::key`]
     /// (`account:<id>`, `org:<id>`); [`SystemState::may_deploy`] judges them.
-    /// Left out when empty, so state from before reads and writes as it did.
+    /// Left out when empty, so the default adds nothing to the encoding.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub deployers: TrackedMap<String, DeployerGrant>,
     /// The cluster's owner (`SetClusterOwner`), named once by the operator
@@ -34,7 +34,7 @@ pub struct DeploymentTables {
     pub cluster_owner: Tracked<Option<Deployer>>,
     /// Deployments by id: each an owner's list of the apps it offers, every
     /// entry naming one installed release ([`Deployment`]). Left out when
-    /// empty, so state from before reads and writes as it did.
+    /// empty, so the default adds nothing to the encoding.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     #[serde(rename = "deployments")]
     pub records: TrackedMap<String, Deployment>,
@@ -50,7 +50,7 @@ pub struct DeploymentTables {
     /// The cluster operator's secret values (`SetOperatorSecret`), by name, each scoped to
     /// packages, signers and hosts and reaching only the instances it grants
     /// ([`SystemState::operator_secrets_for`]). Never in an answer, a report or a log line.
-    /// Left out when empty, so state from before reads and writes as it did.
+    /// Left out when empty, so the default adds nothing to the encoding.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub operator_secrets: TrackedMap<String, OperatorSecret>,
     /// How many changes the operator's secrets took: each signed change names the next, so an
@@ -61,8 +61,8 @@ pub struct DeploymentTables {
     /// secret name, then grantee (`app:<id>`, `org:<id>`) or the secret's total over every run
     /// that carried it ([`SECRET_TOTAL`]): the sums of the nodes'
     /// `NoteOperatorSecretUse` ([`SecretUse`]). A grant revoked or dropped takes its row with
-    /// it (never the total's), and the secret cleared all of them. Left out when empty, so state from before reads and
-    /// writes as it did.
+    /// it (never the total's), and the secret cleared all of them.
+    /// Left out when empty, so the default adds nothing to the encoding.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub operator_secret_use: TrackedMap<String, BTreeMap<String, SecretUse>>,
 }
@@ -1600,7 +1600,7 @@ fn change_operator_grant(
 }
 
 /// Add each note to its grantee's use of the month it names: a later month starts it over,
-/// an earlier one (a node's note from before the month turned) is past and dropped. Only a
+/// an earlier one (a note held past the month's turn) is past and dropped. Only a
 /// secret with limits, and a grant it still holds, keep use, and only of the unit patterns
 /// its limits name now. Answers how many notes counted.
 fn note_secret_use(state: &mut SystemState, uses: Vec<SecretUseNote>) -> Value {

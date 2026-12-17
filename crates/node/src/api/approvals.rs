@@ -428,7 +428,6 @@ pub(super) async fn app_set_egress(
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
-    let app_id = node.canonical_app_id(&app_id);
     let org_rec = node
         .sys(|s| s.apps.records.get(&app_id).map(|a| a.org.clone()))
         .and_then(|o| node.org_of(&o));

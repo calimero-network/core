@@ -221,8 +221,7 @@ fun interface VerifyTransportQuote {
 
     /**
      * Ask the node for the collateral its quote verifies against, passed in as
-     * [TransportQuote.collateral]. Off unless overridden, because a node that predates the
-     * field refuses the request.
+     * [TransportQuote.collateral]. Off unless overridden.
      */
     val includeCollateral: Boolean get() = false
 }
@@ -262,7 +261,7 @@ class QuoteVerifierOptions(
     /** TCB statuses accepted. Defaults to `UpToDate`. `Revoked` is refused even when listed. */
     val allowedTcbStatuses: List<String>? = null,
     /**
-     * Where to get collateral when the node sends none (it predates `includeCollateral`, or it
+     * Where to get collateral when the node sends none (`includeCollateral` off, or it
      * is an agent gate): for example [PccsCollateral.fetch]. Without it such a quote is refused.
      */
     val fetchCollateral: (suspend (ByteArray) -> DcapCollateral)? = null,

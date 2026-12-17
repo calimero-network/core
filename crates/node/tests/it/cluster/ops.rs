@@ -57,7 +57,7 @@ async fn the_ops_token_can_be_given_as_a_hash_and_metrics_count() {
     })
     .await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
-    let (_app, _) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
+    let _app = deploy(&alice, "kv", kv_wasm(), json!({})).await;
     let ops = c.client(0);
     ops.use_api_key("hashed-secret").await;
     assert!(ops.ops().status(None, None).await.is_ok());
@@ -293,7 +293,7 @@ async fn each_node_lists_its_control_plane_groups_for_the_operator() {
 async fn a_stopped_nodes_store_can_be_inspected() {
     let mut c = Cluster::start(3).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
-    let (app, _) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
+    let app = deploy(&alice, "kv", kv_wasm(), json!({})).await;
     let _ = alice
         .apps()
         .call(

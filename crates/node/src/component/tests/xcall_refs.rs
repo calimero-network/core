@@ -72,11 +72,9 @@ fn a_new_file_a_run_makes_takes_the_origins_of_what_it_read_sorted_once() {
     let mut table = BlobTable::default();
     table.add_output(&mut tx, &mark(1), 1, &names(&["b", "a", "b"]));
     table.add_file(&mut tx, &mark(2), 1, &names(&["c"]));
-    table.add_log(&mut tx, &mark(3), 1, &names(&["a"]));
     table.add_output(&mut tx, &mark(4), 1, &[]);
     assert_eq!(sources(&table, 1), names(&["a", "b"]));
     assert_eq!(sources(&table, 2), names(&["c"]));
-    assert_eq!(sources(&table, 3), names(&["a"]));
     assert!(sources(&table, 4).is_empty());
 }
 
@@ -260,9 +258,6 @@ fn a_delivery_of_a_ref_the_sender_no_longer_holds_is_refused() {
     let ids = [fid(1), fid(2)];
     let e = delivery_refs(&ids, &table, "s").unwrap_err();
     assert_eq!(e, UNRESOLVED_REF);
-    table.add_log(&mut tx, &mark(2), 1, &[]);
-    let e = delivery_refs(&ids, &table, "s").unwrap_err();
-    assert_eq!(e, UNRESOLVED_REF, "a log is not sendable");
 }
 
 #[test]
@@ -347,21 +342,15 @@ fn an_xcall_naming_a_job_file_is_dead_lettered_even_by_its_exact_key() {
 }
 
 #[test]
-fn a_log_or_held_file_is_dead_lettered_not_queued() {
-    for (log, held) in [(true, false), (false, true)] {
-        let rig = Rig::new();
-        let state = rig.engine.group_state(5);
-        let mut tx = StateTx::new(&state);
-        let mut table = BlobTable::default();
-        if log {
-            table.add_log(&mut tx, &mark(1), 1, &[]);
-        } else {
-            table.add_file(&mut tx, &mark(1), 1, &[]);
-            table.hold(&mut tx, &FileMark::fixture_id(1));
-        }
-        let mut head = XcallHead::default();
-        let tables = &rig.machine.state.component.tables;
-        head.send(&mut tx, tables, &sends(&[fid(1)]), (5, "s"), &mut table);
-        assert_eq!((head.next, head.dead_next), (0, 1), "log {log} held {held}");
-    }
+fn a_held_file_is_dead_lettered_not_queued() {
+    let rig = Rig::new();
+    let state = rig.engine.group_state(5);
+    let mut tx = StateTx::new(&state);
+    let mut table = BlobTable::default();
+    table.add_file(&mut tx, &mark(1), 1, &[]);
+    table.hold(&mut tx, &FileMark::fixture_id(1));
+    let mut head = XcallHead::default();
+    let tables = &rig.machine.state.component.tables;
+    head.send(&mut tx, tables, &sends(&[fid(1)]), (5, "s"), &mut table);
+    assert_eq!((head.next, head.dead_next), (0, 1));
 }

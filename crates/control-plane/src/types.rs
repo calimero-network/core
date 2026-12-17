@@ -473,8 +473,7 @@ pub struct AppRecord {
     pub bundle: String,
     pub owner: AccountId,
     /// The organization the app belongs to. Every app has one: an app made
-    /// without naming one is in an organization its owner names. Apps outside
-    /// any organization were removed in a hard cutover (1.0.0-rc.20).
+    /// without naming one is in an organization its owner names.
     pub org: OrgId,
     /// Who reaches it ([`Access`]), as `grants`.
     #[serde(default, rename = "grants")]
@@ -505,9 +504,8 @@ pub struct AppRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_seen_at: Option<u64>,
     /// The deployment it was created from (`system::Deployment`), at a
-    /// release that deployment offered then. Absent (a record from before,
-    /// or an instance made from a release directly): none, and it is left
-    /// out, so such a record writes as it did.
+    /// release that deployment offered then. Absent (an instance made from a
+    /// release directly): none, and it is left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deployment: Option<String>,
     /// Counts what ends the owner's bytes egress switch: a move, an undeclared release taking
@@ -518,10 +516,9 @@ pub struct AppRecord {
     /// named, or the one its deployment offered) and at every upgrade, one
     /// to a release with the same WASM included: releases may share a WASM
     /// and differ in their frontend, which works with its own release only,
-    /// so `bundle` alone does not say which one it runs. Absent (a record
-    /// from before, or a raw upload): the release is inferred from `bundle`
-    /// (`report::release_of_bundle`), and it is left out, so such a record
-    /// writes as it did.
+    /// so `bundle` alone does not say which one it runs. Absent (a raw
+    /// upload): the release is inferred from `bundle`
+    /// (`report::release_of_bundle`), and it is left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release: Option<crate::system::PackageRef>,
     /// A restore from a backup under way (`SystemCmd::RestoreApp`): the app's
@@ -654,13 +651,13 @@ pub struct UpgradeRecord {
     pub api_key: Option<String>,
     /// The release the app ran before (`AppRecord::release`), and the one it
     /// was moved to: `from` and `to` alone do not tell apart releases that
-    /// share a WASM. Absent on a record from before, or for a raw upload.
+    /// share a WASM. Absent for a raw upload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_release: Option<crate::system::PackageRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to_release: Option<crate::system::PackageRef>,
     /// The class the update applied as (`UpgradeApp::class`), judged against the log where
-    /// it applied. Absent on a record from before, for a raw upload or a failed upgrade.
+    /// it applied. Absent for a raw upload or a failed upgrade.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class: Option<calimero_bundle::update::Class>,
     /// Why it was red; empty when green or unclassified.
@@ -822,10 +819,8 @@ pub struct Account {
     /// When each passkey was added and last signed in, by credential id,
     /// shown to the account holder alone (`/auth/me`). Written at apply from
     /// the times the log entries carry; a passkey with no entry, or a time
-    /// absent, was added or signed in before this was kept and reads as
-    /// unknown. Left out when empty, so accounts from before, and the
-    /// account a sign-up's passkey signs (`system::account_args`), read and
-    /// write as they did.
+    /// absent, reads as unknown. Left out when empty, so the account a
+    /// sign-up's passkey signs (`system::account_args`) is unchanged.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub passkey_times: std::collections::BTreeMap<String, PasskeyTimes>,
     /// The site each passkey made on a package's frontend was registered on, by credential id
@@ -1101,10 +1096,8 @@ pub struct RefreshRecord {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub key: String,
     /// When the session was opened (Unix seconds), carried by every exchange
-    /// of its token (`UseRefresh`). 0: opened before this was kept, unknown.
-    /// Left out when 0, so the records from before, and the record a
-    /// sign-up's passkey signs (`system::account_args`), read and write as
-    /// they did.
+    /// of its token (`UseRefresh`). 0: unknown, as in a rotated token's record
+    /// and the record a sign-up's passkey signs (`system::account_args`).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub opened_at: u64,
     /// The holder key the session is bound to (base64url, an uncompressed P-256 point,
@@ -1256,8 +1249,8 @@ pub struct Team {
     pub removed: std::collections::BTreeSet<AccountId>,
     /// Capabilities ([`caps`]) everyone in the team holds there on top of
     /// their organization-wide ones, unless their row sets its own: "members
-    /// may invite others to this app". Absent in teams from before, and left
-    /// out when unset, so such a team reads and writes as it did.
+    /// may invite others to this app". Absent when unset, and left
+    /// out then, so it adds nothing to the encoding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_capabilities: Option<u32>,
 }
@@ -1334,13 +1327,13 @@ pub struct Org {
     /// gives them a plain row, whoever else it names. Set by an admin's
     /// invite ([`Invite::all_apps`]) or later by an admin
     /// (`SystemCmd::SetAllApps`); gone with their membership. Left out when
-    /// empty, so an organization from before writes as it did.
+    /// empty, so the default adds nothing to the encoding.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub all_apps: std::collections::BTreeSet<AccountId>,
     /// Whether its instances may take guests ([`crate::system::SystemState::guest_reaches`]):
     /// the organization's switch, beside each release's (`PackageVersion::guests`); the
     /// stricter wins. Set by its owner or an admin (`SystemCmd::SetOrgSettings`). Left out
-    /// when `true` (the default), so an organization from before writes as it did.
+    /// when `true` (the default), so it adds nothing to the encoding.
     #[serde(default = "allowed", skip_serializing_if = "is_allowed")]
     pub allow_guests: bool,
     /// Whether its instances' public links admit visitors
@@ -1354,14 +1347,13 @@ pub struct Org {
     /// also refuses to add (`SystemCmd::SetEgress`; `calimero_outbound::EGRESS_OFF`). The
     /// owner's hard guarantee that the apps' code cannot send its data out. Set by its
     /// owner or an admin; off is instant, on again only through the consent page. Left out
-    /// when `false` (egress on, the default), so an organization from before writes as it
-    /// did.
+    /// when `false` (egress on, the default), so it adds nothing to the encoding.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub egress_off: bool,
     /// The update policy of every app of it that sets none of its own
     /// (`SystemCmd::SetUpgradePolicy` without an app); absent, [`UpgradePolicy::default`]:
     /// nothing updates on its own and one owner's or admin's approval applies an update.
-    /// Left out when absent, so an organization from before writes as it did.
+    /// Left out when absent, so the default adds nothing to the encoding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upgrade_policy: Option<UpgradePolicy>,
     /// An app's own update policy, by app, over [`Self::upgrade_policy`]
@@ -2037,17 +2029,13 @@ pub struct Invite {
     pub teams: Vec<TeamId>,
     pub expires_at: u64,
     pub uses_left: u32,
-    /// Who made it: `CreateInvite`'s actor, set where it applies. Empty in
-    /// invites from before, and left out then, so they write as they did.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    /// Who made it: `CreateInvite`'s actor, set where it applies.
     pub created_by: AccountId,
-    /// When it was made (Unix seconds, the creating node's clock); 0 and left
-    /// out in invites from before.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    /// When it was made (Unix seconds, the creating node's clock).
     pub created_at: u64,
     /// Whoever redeems it also gets every app added to the organization
-    /// later ([`Org::all_apps`]): an admin's to mint. Left out when false, so
-    /// an invite from before reads and writes as it did.
+    /// later ([`Org::all_apps`]): an admin's to mint. Left out when false, so it
+    /// adds nothing to the encoding.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub all_apps: bool,
     /// The capability bits a new member gets as their own setting

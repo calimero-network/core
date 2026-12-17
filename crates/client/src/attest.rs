@@ -1915,7 +1915,7 @@ mod tests {
         // A node that reports nothing verifies as it always has.
         verify(&mock_doc(plain, None), &nonce, &mock_policy())
             .await
-            .expect("an older node's document");
+            .expect("a document with no KMS record");
     }
 
     #[test]
@@ -2172,8 +2172,8 @@ mod tests {
         refused(redated, "does not bind").await;
     }
 
-    /// `verify` takes either form: a document without `interval` (a node of an
-    /// earlier release) is the per-request quote, checked as before, and an
+    /// `verify` takes either form: a document without `interval` is the
+    /// per-request quote, checked as before, and an
     /// interval document never carries a KMS record.
     #[tokio::test]
     async fn verify_takes_the_per_request_form_and_the_interval_form() {

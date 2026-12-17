@@ -578,7 +578,7 @@ mod tests {
             Some("http://registered-two/")
         );
         assert_eq!(recipient_addr(&s, None, &peers, 9), None);
-        // A member the log admitted (a genesis from before registered peers).
+        // A member the log admitted (one with no registered peer).
         assert_eq!(
             recipient_addr(&s, Some("http://member-nine/".into()), &peers, 9).as_deref(),
             Some("http://member-nine/")

@@ -16,7 +16,7 @@
 //!   the signed usage this node holds for that attempt (a timeout by the deadline, a cancel, the
 //!   quota, a final too large), else counted as unaccounted.
 //!
-//! A report that does not hold up (it names a log, cancels unasked, passes the caps, or its
+//! A report that does not hold up (it cancels unasked, passes the caps, or its
 //! outputs do not match or fit) is its job node's failure, not the payer's cost: the caller never
 //! notes it, so its attempt is counted as unaccounted like a silent one.
 //!

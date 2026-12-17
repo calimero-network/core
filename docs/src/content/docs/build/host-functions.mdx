@@ -39,9 +39,7 @@ is in [Kinds of run](/protocol/execution/#kinds-of-run).
 | `guards::require_admin()` | The caller acts for an account that is an admin or the owner; returns the account. |
 
 Both refuse system, public, visitor and app callers with `LoginRequired`, and an account
-below the role with `Forbidden`. (The guards still treat an app with no
-organization as one where the owner holds every role and anyone else is a
-`Member`; since 1.0.0-rc.20 a node has no such app.) For other checks, match on
+below the role with `Forbidden`. For other checks, match on
 `env::caller()` and `env::org_role(..)` directly.
 
 ```rust

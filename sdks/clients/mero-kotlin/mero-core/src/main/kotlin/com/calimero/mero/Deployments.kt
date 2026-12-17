@@ -223,8 +223,6 @@ data class DeploymentOrg(
 data class DeploymentOrgs(
     val deployment: String,
     val items: List<DeploymentOrg> = emptyList(),
-    /** Instances outside any organization, counted only. */
-    val outsideOrgs: Long = 0,
 )
 
 /** A deployment a frontend manifest lists. */

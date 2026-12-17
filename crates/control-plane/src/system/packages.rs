@@ -38,13 +38,13 @@ pub struct Packages {
     /// Package signing keys whose organization was deleted (`DeleteOrg`), and
     /// how many bindings each has had: the generation its next binding signs,
     /// so a signature that bound it once never binds it again. Left out when
-    /// empty, so state from before reads and writes as it did.
+    /// empty, so the default adds nothing to the encoding.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub unbound_publishers: TrackedMap<String, u64>,
     /// Web origins packages' managers registered for their frontends
     /// (`AddPackageOrigin`), by origin: a passkey ceremony there opens a
     /// session bound to the package ([`crate::origins`]). Left out when
-    /// empty, so state from before reads and writes as it did.
+    /// empty, so the default adds nothing to the encoding.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub package_origins: TrackedMap<String, crate::origins::PackageOrigin>,
     /// The handover count of a package removed after one, taken back by its reinstall; kept
@@ -124,6 +124,11 @@ const UPGRADES_OUT_OF_ORDER: Rejection = Rejection::new(
 const PINNED_NOT_SEMVER: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "a release that pins its instances (lineage: pinned) names a semver version",
+);
+/// A release that leaves a part's size out, which is what it counts against the bundle quota.
+const PART_SIZE_MISSING: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "every part of a release names its size",
 );
 /// An uninstall by someone other than whoever installed the package.
 const ONLY_INSTALLER_UNINSTALLS: Rejection = Rejection::new(
@@ -452,6 +457,12 @@ fn install_package(
     if !release.lineage.is_free() && semver::Version::parse(&release.version).is_err() {
         return Err(PINNED_NOT_SEMVER);
     }
+    if release
+        .parts(&package)
+        .any(|(hash, _)| !release.part_sizes.contains_key(hash))
+    {
+        return Err(PART_SIZE_MISSING);
+    }
     // The operator's installs count against no account's quota.
     if !by_operator
         && bundle_bytes_of(state, &actor) + new_part_bytes(state, &package, &release)
@@ -496,12 +507,8 @@ fn install_package(
     Ok(json!({ "package": package, "version": version }))
 }
 
-/// The bundle bytes a new release adds: each part not stored yet at its own
-/// size (a release from before part sizes counts its whole `.mpk`).
+/// The bundle bytes a new release adds: each part not stored yet at its own size.
 fn new_part_bytes(state: &SystemState, package: &str, release: &PackageVersion) -> u64 {
-    if release.part_sizes.is_empty() {
-        return release.mpk_size;
-    }
     release
         .parts(package)
         .filter(|(hash, _)| !state.packages.bundles.contains_key(*hash))

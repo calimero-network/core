@@ -1,5 +1,5 @@
 """
-CloudClient against a real 3-node merod cluster (Calimero 1.0).
+Client against a real 3-node merod cluster (Calimero 1.0).
 
 Needs `merod` and the kv component from the core this SDK lives in, built as
 e2e.yml builds them (from core's root):
@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from calimero_client_py import CloudClient, CloudError, SoftPasskey
+from calimero_client_py import Client, CloudError, SoftPasskey
 
 # The core tree this SDK lives in (sdks/clients/mero-py/tests/ is four below it).
 CORE = Path(__file__).resolve().parents[4]
@@ -119,8 +119,8 @@ class Cluster:
         # Let the leader register nodes and mint the first session key.
         time.sleep(1.5)
 
-    def client(self, i: int, allow_mock: bool = True) -> CloudClient:
-        return CloudClient(self.urls[i], allow_mock=allow_mock)
+    def client(self, i: int, allow_mock: bool = True) -> Client:
+        return Client(self.urls[i], allow_mock=allow_mock)
 
     def stop(self, i=None):
         for j in range(len(self.procs)) if i is None else [i]:

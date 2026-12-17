@@ -710,7 +710,7 @@ fn a_run_naming_no_pool_keeps_memory_placement() {
 }
 
 #[test]
-fn an_acquire_from_before_named_pools_reads_as_it_did() {
+fn an_acquire_without_a_pool_reads_as_it_did() {
     let old: SystemCmd = serde_json::from_value(
         json!({ "op": "acquireRun", "args": { "app": "a1", "run": "r1", "payer": "x", "fuel": 1, "memory_mib": 8192 } }),
     )

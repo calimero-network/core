@@ -152,7 +152,7 @@ that implements it. A module's own detail is in its `//!` doc. Read
   1.0.0, every rule an earlier release gated is on from the first entry, and the list starts
   again at 1.0.0.
 - **Apply reads only the log.** Apply judges an entry by the cluster version logged before it
-  (`SystemState::cluster_brings`) and by the entry's own time, never a node's clock, so a log
+  (`SystemState::cluster_version`) and by the entry's own time, never a node's clock, so a log
   replays the same on every replica.
 - **Runs leave the async workers.** A WASM run inside a group's proposal lock goes through
   `node::off_workers` (`block_in_place`), so Raft heartbeats and HTTP keep their workers.

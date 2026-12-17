@@ -367,7 +367,7 @@ impl CreateBody {
 }
 
 /// Whose approval: an organization's, or (`account`) the caller's own apps,
-/// which are its personal organization's.
+/// those of the one organization it is in.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum ScopeBody {
@@ -2186,7 +2186,7 @@ async fn upgrade_request(
 ) -> Result<(Action, Value), ApiError> {
     let member_of_unit = part == Part::Member;
     owner_holds(node, |g| g.app_upgrades, "app upgrades")?;
-    let app_id = node.canonical_app_id(&subject.app);
+    let app_id = subject.app.clone();
     let app = node.app(&app_id).await?;
     // A unit's member is another package's app; the frontend that asks reaches the
     // instance it created (checked for it), and the person approves on the node's page.
@@ -2459,7 +2459,7 @@ async fn unit_upgrade_request(
     account: &str,
     subject: UpgradeSubject,
 ) -> Result<(Action, Value), ApiError> {
-    let app_id = node.canonical_app_id(&subject.app);
+    let app_id = subject.app.clone();
     // The instance's own target, as its single upgrade's page resolves it (a
     // deployment's offer when it names none).
     let (_, root) = upgrade_request(
@@ -2642,8 +2642,7 @@ async fn delegate_request(
     account: &str,
     subject: DelegateSubject,
 ) -> Result<(Action, Value), ApiError> {
-    let source_id = node.canonical_app_id(&subject.app);
-    let target_id = node.canonical_app_id(&subject.target);
+    let (source_id, target_id) = (subject.app.clone(), subject.target.clone());
     let (source, target, methods) =
         crate::api::apps::delegation_plan(node, account, &source_id, &target_id).await?;
     p.within(node, &source)?;

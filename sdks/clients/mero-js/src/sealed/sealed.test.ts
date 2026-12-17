@@ -628,7 +628,6 @@ describe('createSealedFetch', () => {
     [405, 'method_not_allowed'],
     [403, 'sealed_required'],
   ])('reports a %i at /sealed/handshake without trying another path', async (status, code) => {
-    // A node from before 1.0.0-rc.25 serves no /sealed/handshake; it is not supported.
     const carrier = vi.fn(async () => refusal(status, code));
     const sealedFetch = createSealedFetch({ baseUrl, transportPublicKey: transportKey, fetch: carrier });
     const error = await sealedFetch(`${baseUrl}/admin-api/health`).catch((e: unknown) => e);

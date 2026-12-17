@@ -48,8 +48,6 @@ IDENTIFIER = re.compile(r"context|namespace|subgroup|application", re.IGNORECASE
 
 # Phrases that keep a retired word on purpose: removed from a line before it is judged.
 ALLOWED = [
-    # The id SDK 0.12 apps saw, which every /apps/{app} route still accepts (glossary).
-    r"\bcontext ids?\b",
     # The name a page gives a v1 thing it maps: "v1's contexts", "(v1's application)".
     r"\bv1's (?:\w+ )?(?:contexts?|namespaces?|subgroups?|applications?)\b",
     # A media type.

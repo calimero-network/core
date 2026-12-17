@@ -12,8 +12,7 @@ import { Aside } from '@astrojs/starlight/components';
 (`app new`), builds, packs, signs and publishes it (`app build`, `app pack`,
 `app publish`), runs a development cluster around it (`local`), reaches
 Calimero Cloud (`cloud`), and talks to nodes. It replaced `mero-app-build`,
-`mero-sign`, `mero-compute` and `scripts/pack-component.py` (gone after
-1.0.0-rc.24). The commands that talk to a node go through the
+`mero-sign`, `mero-compute` and `scripts/pack-component.py` (gone). The commands that talk to a node go through the
 node API with `calimero-client`: before anything is sent it fetches the node's
 attestation and judges the quote, then every request travels in the sealed
 channel. Each
@@ -90,8 +89,7 @@ node is judged by `--tee-profiles`, `--min-release` and
 state (`{home}/meroctl/local/`) is shared by both. A guide:
 [Run your app on staging](/cloud/staging/).
 
-An `INSTANCE` argument is an alias of the signed-in account or an app id (the
-instance's context id, `hex(SHA-256(app_id))`, works too). With no credential, it is used as given.
+An `INSTANCE` argument is an alias of the signed-in account or an app id. With no credential, it is used as given.
 
 ### Approvals on a development cluster
 
@@ -521,8 +519,7 @@ node answers `403` for the others.
 | `ops upgrade-org ORG --package P --version V [--team TEAM [--cascade]] [--migrate EXPORT]` | `POST /ops/orgs/{org}/upgrade` | Update an organization's instances (or one team's) to a release; prints every app of the run. |
 
 <Aside type="note">
-  `ops move`, `ops upgrade` and `ops restore` pass `INSTANCE` to the node as given (an app id
-  or its context id); they do not resolve aliases.
+  `ops move`, `ops upgrade` and `ops restore` pass `INSTANCE` to the node as given (an app id); they do not resolve aliases.
 </Aside>
 
 ## proxy

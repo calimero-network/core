@@ -126,7 +126,7 @@ fn peer_proof(body: &[u8]) -> String {
 }
 
 async fn serve(options: SealedOptions) -> (Url, Arc<SealedTransport>, tokio::task::JoinHandle<()>) {
-    let (url, transport, _seen, handle) = serve_recorded(options, false).await;
+    let (url, transport, _seen, handle) = serve_recorded(options).await;
     (url, transport, handle)
 }
 
@@ -134,12 +134,9 @@ async fn serve(options: SealedOptions) -> (Url, Arc<SealedTransport>, tokio::tas
 /// was answered.
 type Seen = Arc<Mutex<Vec<(String, u16)>>>;
 
-/// [`serve`], recording what reaches the envelope's paths, and answering the
-/// current paths `404` as a node of 1.0.0-rc.24 or earlier (which served only
-/// `/sealed/v2/handshake` and `/sealed/v2`) did when `predates` says so.
+/// [`serve`], recording what reaches the envelope's paths.
 async fn serve_recorded(
     options: SealedOptions,
-    predates: bool,
 ) -> (Url, Arc<SealedTransport>, Seen, tokio::task::JoinHandle<()>) {
     let transport = Arc::new(SealedTransport::generate(&options));
     let app = Router::new()
@@ -163,11 +160,7 @@ async fn serve_recorded(
                 if !path.starts_with("/sealed") {
                     return next.run(request).await;
                 }
-                let response = if predates && (path == "/sealed/handshake" || path == "/sealed") {
-                    StatusCode::NOT_FOUND.into_response()
-                } else {
-                    next.run(request).await
-                };
+                let response = next.run(request).await;
                 record
                     .lock()
                     .unwrap()
@@ -219,7 +212,7 @@ fn seen(path: &str, status: u16) -> (String, u16) {
 
 #[tokio::test]
 async fn a_session_opens_at_the_current_paths() {
-    let (url, transport, record, _h) = serve_recorded(SealedOptions::default(), false).await;
+    let (url, transport, record, _h) = serve_recorded(SealedOptions::default()).await;
     let http = reqwest::Client::new();
     let client = Client::with_key(url.clone(), http.clone(), transport.public_key());
     two_requests(&client, &http, &url).await;
@@ -231,68 +224,6 @@ async fn a_session_opens_at_the_current_paths() {
             seen("/sealed", 200),
         ]
     );
-}
-
-/// A node of 1.0.0-rc.24 or earlier served only `/sealed/v2/handshake` and
-/// `/sealed/v2`: the client no longer falls back to them, and says the node
-/// refused the handshake.
-#[tokio::test]
-async fn a_client_does_not_fall_back_to_the_v2_paths() {
-    let (url, transport, record, _h) = serve_recorded(SealedOptions::default(), true).await;
-    let http = reqwest::Client::new();
-    let client = Client::with_key(url.clone(), http.clone(), transport.public_key());
-    let req = http
-        .post(url.join("apps/x/intents").unwrap())
-        .build()
-        .unwrap();
-    let err = client.execute(req).await.unwrap_err();
-    assert_eq!(
-        err.downcast_ref::<calimero_sealed::client::SealedRefusal>()
-            .map(|refusal| refusal.status),
-        Some(404),
-        "{err:#}"
-    );
-    assert_eq!(*record.lock().unwrap(), [seen("/sealed/handshake", 404)]);
-}
-
-/// The envelope serves only `/sealed/handshake` and `/sealed`: the v2 paths of
-/// 1.0.0-rc.29 and earlier pass by it to the router like any other path, and a
-/// node that seals everything refuses them as unsealed requests.
-#[tokio::test]
-async fn the_v2_paths_are_not_the_envelopes() {
-    let http = reqwest::Client::new();
-    let (url, _transport, _h) = serve(SealedOptions::default()).await;
-    for (path, status) in [
-        ("sealed/handshake", 400),
-        ("sealed", 400),
-        // The test router echoes every other path.
-        ("sealed/v2/handshake", 200),
-        ("sealed/v2", 200),
-    ] {
-        // Malformed bodies: the envelope refuses them; the router echoes them.
-        let r = http
-            .post(url.join(path).unwrap())
-            .body(vec![2u8])
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r.status(), status, "{path}");
-        assert!(!r.headers().contains_key("deprecation"), "{path}");
-    }
-    let (url, _transport, _h) = serve(SealedOptions {
-        required: true,
-        ..SealedOptions::default()
-    })
-    .await;
-    for path in ["sealed/v2/handshake", "sealed/v2"] {
-        let r = http
-            .post(url.join(path).unwrap())
-            .body(vec![2u8])
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r.status(), 403, "{path}");
-    }
 }
 
 #[tokio::test]

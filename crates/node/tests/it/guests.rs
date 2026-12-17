@@ -573,11 +573,11 @@ async fn a_team_and_two_partners_reach_one_instance_by_their_grants() {
     refused(&reads(&bob, &app).await.unwrap_err(), "404");
 }
 
-/// A client from before grants that still sends the single `access` mode is refused, not
+/// A client that still sends the single `access` mode is refused, not
 /// ignored: absent grants would admit the whole organization, so an instance it meant to keep
 /// to a few accounts (a private channel) would open to everyone in it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn an_old_clients_access_field_is_refused_not_read_as_no_grants() {
+async fn the_single_access_mode_is_refused_not_read_as_no_grants() {
     let c = Cluster::start(3).await;
     let (alice, _a) = signed_up(&c, 0, "alice").await;
     let _org = alice.orgs().create("alice org", None, None).await.unwrap();

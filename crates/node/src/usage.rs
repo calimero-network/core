@@ -229,7 +229,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Usage {
     /// `app`'s counters under `billed`. A payer or developer change (a
-    /// transferred personal app) starts a new series from zero, so the new one
+    /// transferred app) starts a new series from zero, so the new one
     /// is billed only for what follows.
     fn entry<'a>(
         apps: &'a mut HashMap<String, AppUsage>,

@@ -22,7 +22,6 @@ async fn app_attestation(
     Path(app_id): Path<String>,
     Query(q): Query<AppAttestQuery>,
 ) -> ApiResult<Json<AppAttestations>> {
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let _p = gate(&node, &headers, &app, "*", false).await?;
     let mut replicas = Vec::new();
@@ -409,7 +408,7 @@ fn held_elsewhere(org: &str) -> ApiError {
 
 /// `POST /apps`. An instance for an organization this node holds no copy of is made on a
 /// node that holds it (`api/relay.rs`): at once when the body names it, else once this node
-/// chose it (the account's only or personal organization, or one made for the instance),
+/// chose it (the account's only organization, or one made for the instance),
 /// with the organization it chose, so the other node does not choose again.
 async fn app_create(
     State(node): State<Arc<Node>>,
@@ -1047,7 +1046,6 @@ async fn app_delete(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     // As of a round of its organization's tenant group, the record read after it.
@@ -1086,7 +1084,6 @@ async fn app_get(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let p = principal(&node, &headers).await?;
     // As in `gate`: an anonymous caller is judged on the cluster's latest
     // system state too, so an app made private through another node is hidden
@@ -1197,7 +1194,6 @@ async fn app_invite_create(
     Path(app_id): Path<String>,
     Json(body): Json<AppInviteBody>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
     crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
@@ -1290,7 +1286,6 @@ async fn app_invite_list(
     Query(q): Query<PageQuery>,
 ) -> ApiResult {
     let (limit, after) = (q.limit()?, q.after()?);
-    let app_id = node.canonical_app_id(&app_id);
     let p = signed_in(&node, &headers).await?;
     let actor = p.account()?;
     crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
@@ -1334,7 +1329,6 @@ async fn app_invite_revoke(
     Path((app_id, key)): Path<(String, String)>,
     body: Option<Json<ConfirmOnlyBody>>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
     crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
@@ -1398,7 +1392,6 @@ async fn app_access(
 ) -> ApiResult {
     grants_fit(&body.grants)?;
     let access = Access::new(body.grants);
-    let app_id = node.canonical_app_id(&app_id);
     let p = person(&node, &headers).await?;
     let account = p.account()?;
     // As of a round of its organization's tenant group, the record read after it.
@@ -1464,7 +1457,6 @@ async fn app_transfer(
     Path(app_id): Path<String>,
     Json(body): Json<TransferBody>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
     // As of a round of its organization's tenant group, the record read after it.
@@ -1530,7 +1522,6 @@ async fn app_move(
     Path(app_id): Path<String>,
     Json(body): Json<MoveBody>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
     let app = node.app(&app_id).await?;
@@ -1668,7 +1659,6 @@ async fn app_metadata(
     Path(app_id): Path<String>,
     Json(body): Json<MetadataBody>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let p = signed_in(&node, &headers).await?;
     let actor = p.account()?;
     // As of a round of its organization's tenant group, the record read after it.
@@ -1696,7 +1686,6 @@ async fn app_xcalls(
     Query(q): Query<PageQuery>,
 ) -> ApiResult {
     let (limit, after) = (q.limit()?, q.after()?);
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, "*", false).await?;
     if !manages_app(&node, &app, p.caller.account()) {
@@ -1717,7 +1706,6 @@ async fn app_storage(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let _p = gate(&node, &headers, &app, "*", false).await?;
     let stats = node.storage_stats(&app).await?;
@@ -1736,7 +1724,6 @@ async fn app_abi(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let _p = gate(&node, &headers, &app, "*", false).await?;
     // The ABI the component embeds (its `calimero:abi` section), of the
@@ -1754,7 +1741,6 @@ async fn app_openapi(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let _p = gate(&node, &headers, &app, "*", false).await?;
     let bundle = node.running_bundle(&app);
@@ -1800,7 +1786,6 @@ async fn app_usage(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, "*", false).await?;
     // After the gate: one who can't reach the app learns nothing of it (404).
@@ -1831,7 +1816,6 @@ async fn app_outbound_log(
     Query(q): Query<PageQuery>,
 ) -> ApiResult {
     let (limit, after) = (q.limit()?, q.after()?);
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, "*", false).await?;
     // After the gate: one who can't reach the app learns nothing of it (404).
@@ -1945,8 +1929,6 @@ async fn app_delegate(
     Json(body): Json<DelegateBody>,
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
-    let source_id = node.canonical_app_id(&source_id);
-    let target_id = node.canonical_app_id(&target_id);
     delegate(&node, &p, &source_id, &target_id, body.confirm).await
 }
 
@@ -1985,8 +1967,6 @@ async fn app_undelegate(
     headers: HeaderMap,
     Path((source_id, target_id)): Path<(String, String)>,
 ) -> ApiResult {
-    let source_id = node.canonical_app_id(&source_id);
-    let target_id = node.canonical_app_id(&target_id);
     let p = signed_in(&node, &headers).await?;
     p.beyond_instance(&node)?;
     let account = p.account()?;
@@ -2024,7 +2004,6 @@ async fn app_delegations(
     Query(q): Query<PageQuery>,
 ) -> ApiResult {
     let (limit, after) = (q.limit()?, q.after()?);
-    let source_id = node.canonical_app_id(&source_id);
     let p = signed_in(&node, &headers).await?;
     let account = p.account()?;
     let source = node.app(&source_id).await?;
@@ -2074,14 +2053,13 @@ async fn secrets_gate(
     ),
     ApiError,
 > {
-    let app_id = node.canonical_app_id(app_id);
     let p = if holder_only {
         holder(node, headers).await?
     } else {
         signed_in(node, headers).await?
     };
     // As of a round of its organization's tenant group, the record read after it.
-    let app = node.app_caught_up(&app_id).await?;
+    let app = node.app_caught_up(app_id).await?;
     p.within(node, &app)?;
     if !manages_app(node, &app, p.caller.account()) {
         let refused = ApiError::forbidden(
@@ -2363,7 +2341,6 @@ async fn app_links(
     Query(q): Query<PageQuery>,
 ) -> ApiResult {
     let (limit, after) = (q.limit()?, q.after()?);
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let _p = gate(&node, &headers, &app, "*", false).await?;
     let uses = release_uses(&node, &app).await?;
@@ -2417,8 +2394,7 @@ async fn app_link(
     Path((app_id, name)): Path<(String, String)>,
     Json(body): Json<LinkBody>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
-    let target_id = node.canonical_app_id(&body.app);
+    let target_id = body.app.clone();
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
     // As of a round of its organization's tenant group, the record read after it.
@@ -2492,7 +2468,6 @@ async fn app_unlink(
     Path((app_id, name)): Path<(String, String)>,
     Json(body): Json<UnlinkBody>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
     // As of a round of its organization's tenant group, the record read after it.
@@ -2567,7 +2542,6 @@ async fn app_origins(
     Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<AppOriginList>> {
     let (limit, after) = (q.limit()?, q.after()?);
-    let app = node.canonical_app_id(&app);
     let account = holder(&node, &headers).await?.account()?;
     manages_instance(&node, &account, &app).await?;
     let mut origins: Vec<crate::origins::OriginView> = node.sys(|s| {
@@ -2598,7 +2572,6 @@ async fn app_origin_add(
     Path(app): Path<String>,
     Json(body): Json<AddAppOriginBody>,
 ) -> ApiResult {
-    let app = node.canonical_app_id(&app);
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     let origin = body.origin;
@@ -2687,7 +2660,6 @@ async fn app_origin_remove(
     Path(app): Path<String>,
     Json(body): Json<super::origins::RemoveOriginBody>,
 ) -> ApiResult {
-    let app = node.canonical_app_id(&app);
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     manages_instance(&node, &account, &app).await?;

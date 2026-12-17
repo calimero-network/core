@@ -1028,12 +1028,12 @@ describe('core 1.0.0-rc.7+ routes', () => {
     await c.deployments.delete({ id: 'd-1' }, { confirm: passkeyConfirm(passkey) });
     node.answer = (head) => {
       if (head.path === '/deployments') return { status: 200, json: { items: [{ id: 'd-1' }], next: null, offered: [] } };
-      if (head.path.endsWith('/orgs')) return { status: 200, json: { deployment: 'd-1', orgs: [], outsideOrgs: 1 } };
+      if (head.path.endsWith('/orgs')) return { status: 200, json: { deployment: 'd-1', orgs: [] } };
       return { status: 200, json: { id: 'd-1', name: 'Acme Labs', owner: { kind: 'org', name: 'Acme' }, apps: [] } };
     };
     expect((await c.deployments.list()).items).toEqual([{ id: 'd-1' }]);
     expect((await c.deployments.get({ id: 'd-1' })).owner).toEqual({ kind: 'org', name: 'Acme' });
-    expect((await c.deployments.orgs({ id: 'd-1' })).outsideOrgs).toBe(1);
+    await c.deployments.orgs({ id: 'd-1' });
     expect(sent()).toEqual([
       ['POST', '/deployments'],
       ['POST', '/deployments'],

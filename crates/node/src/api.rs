@@ -1491,7 +1491,7 @@ pub struct NewSession {
     session: String,
     expires_at: u64,
     /// The holder key the client asked to bind the session to
-    /// ([`RefreshRecord::holder`]). Absent from a pending ceremony an earlier release made.
+    /// ([`RefreshRecord::holder`]). Absent when the client asked for none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     holder: Option<String>,
 }

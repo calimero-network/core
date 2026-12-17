@@ -159,7 +159,6 @@ struct Report {
     result_sha256: [u8; 32],
     outputs: Vec<JobOutput>,
     usage: [u64; 3],
-    log: Option<JobOutput>,
 }
 
 impl Report {
@@ -174,7 +173,6 @@ impl Report {
             result_sha256: &self.result_sha256,
             outputs: &self.outputs,
             usage: self.usage,
-            log: self.log.as_ref(),
         })
         .unwrap()
     }
@@ -191,7 +189,6 @@ impl Report {
             "resultSha256": hx(self.result_sha256),
             "outputs": self.outputs,
             "usage": self.usage.map(|n| n.to_string()),
-            "log": self.log,
             "messageHex": hx(&bytes),
             "sha256": hx(Sha256::digest(&bytes)),
         })
@@ -213,17 +210,11 @@ fn reports() -> Vec<Report> {
         result_sha256: digest(&format!("{tag}.result")),
         outputs: vec![],
         usage: [1_500, 2_500, 3_500],
-        log: None,
     };
     vec![
         Report {
             outputs: vec![output("a", 4096, 3), output("b", 70_000, 2)],
             ..base("done-two-outputs")
-        },
-        Report {
-            outputs: vec![output("c", 12, 1)],
-            log: Some(output("log", 300, 2)),
-            ..base("done-with-log")
         },
         Report {
             reason: Some("app-error"),
@@ -529,7 +520,6 @@ fn job_proof(
         result_sha256: digest(&format!("{tag}.result")),
         outputs: outputs.clone(),
         usage: [1_500, 2_500, 3_500],
-        log: None,
     };
     let message = report.message_bytes();
     let file = |o: &JobOutput| json!({"id": o.id, "size": o.size, "sha256": o.sha256});

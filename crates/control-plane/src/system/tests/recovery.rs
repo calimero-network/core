@@ -410,11 +410,11 @@ fn an_account_recovery_revokes_the_accounts_api_keys() {
     );
 }
 
-/// State written before account recovery reads with no codes and no
+/// State with no account recovery reads with no codes and no
 /// recovery under way, and writes back the same bytes; state holding
 /// both reads back as written.
 #[test]
-fn state_from_before_account_recovery_reads_and_writes_as_before() {
+fn state_without_account_recovery_reads_and_writes_as_before() {
     let (mut m, mut alice, _bob, _carol) = proven_cluster();
     let before = serde_json::to_value(&m.state).unwrap();
     assert!(before.get("recoveryKeys").is_none());
@@ -463,6 +463,7 @@ fn an_import_refuses_a_release_that_does_not_ship_its_bundle_here() {
     theirs.signer_id = "did:key:other".into();
     let v = theirs.versions.get_mut("1.0.0").unwrap();
     let _prev = v.services.insert(String::new(), "b-other".into());
+    let _prev = v.part_sizes.insert("b-other".into(), 1);
     let _prev = m.state.packages.records.insert("q".into(), theirs);
     let import = SystemCmd::ImportHolder {
         holder: holder.clone(),
@@ -796,10 +797,10 @@ fn rotating_the_recovery_key_retires_the_old_seed() {
 }
 
 /// An organization written before recovery keys reads with none and
-/// writes back the same bytes, so a snapshot from before restores
+/// writes back the same bytes, so a snapshot restores
 /// unchanged; its owner can set a key afterwards.
 #[test]
-fn state_from_before_recovery_reads_with_none_and_writes_as_before() {
+fn state_without_recovery_keys_reads_with_none_and_writes_as_before() {
     let written = json!({
         "orgId": "org", "name": "Docs", "members": { "alice": "owner" }, "teams": {},
         "defaultCapabilities": crate::types::caps::DEFAULT, "capabilities": {},

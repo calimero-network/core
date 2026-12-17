@@ -132,7 +132,7 @@ jobs:
           python -m venv "$RUNNER_TEMP/wheel-venv"
           "$RUNNER_TEMP/wheel-venv/bin/pip" install "httpx>=0.23.0,<0.29.0" "attrs>=22.2.0" mypy==1.18.2
           "$RUNNER_TEMP/wheel-venv/bin/pip" install --no-index --find-links dist mero-py
-          cd "$RUNNER_TEMP" && "$RUNNER_TEMP/wheel-venv/bin/python" -c "import calimero, calimero_client_py as c; assert c.Client is c.CloudClient; print(calimero.__version__, c.VERSION)"
+          cd "$RUNNER_TEMP" && "$RUNNER_TEMP/wheel-venv/bin/python" -c "import calimero, calimero_client_py as c; assert c.Client; print(calimero.__version__, c.VERSION)"
 
       # The Python clients `meroctl app codegen` writes (crates/app-abi's
       # goldens) call this package's facade: import, call and type-check them
@@ -318,7 +318,7 @@ jobs:
           python -m pip install --no-index --find-links dist mero-py
           # Away from the checkout, whose package directories would shadow the wheel's.
           cd "$RUNNER_TEMP"
-          python -c "import calimero, calimero_client_py as c; assert c.Client is c.CloudClient; print(calimero.__version__, c.VERSION)"
+          python -c "import calimero, calimero_client_py as c; assert c.Client; print(calimero.__version__, c.VERSION)"
 
       - name: Upload the wheel
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

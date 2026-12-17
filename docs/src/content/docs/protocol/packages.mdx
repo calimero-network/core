@@ -559,7 +559,7 @@ Code: `DeploymentTables::deployment_secrets` (deployment id → name → `compon
 - `GET` adds `declaredBy` (`deployment_declarers`).
 - Lookup at run time: `Node::outbound_for` → `component::run_secrets`.
   The deployment's value comes from `SystemState::deployment_secrets_of` on this node's system state, not the app's log, and only where `SystemState::deployment_covers`.
-- The gate attaches a value where `PackageVersion::secrets` binds it: one host and one header or body field each (a hard cutover in 1.0.0-rc.37).
+- The gate attaches a value where `PackageVersion::secrets` binds it: one host and one header or body field each.
 - `SecretValue`'s `Debug` hides the value, and `apply`'s answers never carry it.
 
 ### Instance secrets
@@ -644,5 +644,4 @@ Code: `app_host.rs`.
 
 - **Init**: `initArgs` is kept on the `AppRecord`; a failed init answers `422 INIT_FAILED` (`AppState::init_error`).
 - **Typed ids** (accounts, apps, organizations, teams, upgrade runs, API keys) are base64url that never starts with `-` (`api::typed_id`), which meroctl would read as a flag.
-- **Context ids**: an app answers to `hex(SHA-256(app_id))` wherever the API takes an app id (`Node::canonical_app_id`); a component reads its id with `env::app_id`.
 - **Inspection**: `GET /apps/{app}/storage`, `GET /apps/{app}/abi`, `GET /auth/usage` (with `developerFuelToday` and `developerWritesToday`), `GET /orgs/{org}/usage` (admins) and `GET /apps/{app}/usage` (owner and org admins; see [Execution](/protocol/execution/)).

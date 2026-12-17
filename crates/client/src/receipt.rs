@@ -20,8 +20,6 @@ pub const RECEIPT_VERSION_JOBS: u32 = 2;
 pub const SELF_MODULE: &str = "self";
 /// What a job node's report signature covers before the report.
 pub const JOB_REPORT_DOMAIN: &[u8] = b"calimero.compute.report.v1\0";
-/// Tags the module log a report carries, after everything else it signs.
-pub const JOB_REPORT_LOG_DOMAIN: &[u8] = b"calimero.compute.report.log.v1\0";
 
 /// What the assignment digest a job's report binds is the SHA-256 of, before the assignment.
 pub const JOB_ASSIGNMENT_DOMAIN: &[u8] = b"calimero.compute.assignment.digest.v1\0";
@@ -145,8 +143,6 @@ pub struct JobEvidence {
     pub message: String,
     /// The segment hashes of each output, in the order of the proof's `outputs`.
     pub segments: Vec<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub log: Option<JobOutput>,
     /// What the proof's assignment digest hashes (a job receipt's runs only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignment: Option<JobAssignment>,
@@ -311,7 +307,6 @@ pub struct ReportFields<'a> {
     pub outputs: &'a [JobOutput],
     /// CPU micros, GiB micros, fuel.
     pub usage: [u64; 3],
-    pub log: Option<&'a JobOutput>,
 }
 
 fn push_prefixed(m: &mut Vec<u8>, field: &[u8]) -> eyre::Result<()> {
@@ -382,8 +377,8 @@ pub fn job_assignment_message(
 }
 
 /// The bytes a job node signs for one report: [`JOB_REPORT_DOMAIN`], the assignment digest, the
-/// length-prefixed app, run, reason and message, the result's hash, the outputs, the usage, then
-/// the log after [`JOB_REPORT_LOG_DOMAIN`]; integers big-endian, hashes as their 32 bytes.
+/// length-prefixed app, run, reason and message, the result's hash, the outputs and the usage;
+/// integers big-endian, hashes as their 32 bytes.
 pub fn report_message(f: &ReportFields<'_>) -> eyre::Result<Vec<u8>> {
     let mut m = JOB_REPORT_DOMAIN.to_vec();
     m.extend_from_slice(f.assignment);
@@ -401,10 +396,6 @@ pub fn report_message(f: &ReportFields<'_>) -> eyre::Result<Vec<u8>> {
     }
     for n in f.usage {
         m.extend_from_slice(&n.to_be_bytes());
-    }
-    if let Some(log) = f.log {
-        m.extend_from_slice(JOB_REPORT_LOG_DOMAIN);
-        push_output(&mut m, log)?;
     }
     Ok(m)
 }
@@ -518,7 +509,6 @@ fn check_report(app: &str, p: &StepRunProof) -> eyre::Result<Option<(String, u64
             decimal(&p.usage.gib_micros)?,
             decimal(&p.usage.fuel)?,
         ],
-        log: job.log.as_ref(),
     })
     .map_err(|e| eyre::eyre!("{}: {e}", p.run))?;
     if hex::encode(sha2::Sha256::digest(&message)) != report_sha256 {
@@ -771,7 +761,6 @@ mod tests {
     #[test]
     fn the_report_message_matches_the_published_vector() {
         let outputs = [job_output(0x10)];
-        let log = job_output(0x50);
         let m = report_message(&ReportFields {
             assignment: &[0x44; 32],
             app: "a",
@@ -782,7 +771,6 @@ mod tests {
             result_sha256: &[0x33; 32],
             outputs: &outputs,
             usage: [1, 2, 3],
-            log: Some(&log),
         })
         .unwrap();
         let mut want = b"calimero.compute.report.v1\0".to_vec();
@@ -799,12 +787,6 @@ mod tests {
         for n in [1u64, 2, 3] {
             want.extend(n.to_be_bytes());
         }
-        want.extend(b"calimero.compute.report.log.v1\0");
-        want.extend([0x50; 32]);
-        want.extend(800u64.to_be_bytes());
-        want.extend([0x51; 32]);
-        want.extend(1u32.to_be_bytes());
-        want.extend([0x52; 32]);
         assert_eq!(m, want);
     }
 
@@ -846,17 +828,17 @@ mod tests {
         assignment: JobAssignment,
     ) -> StepRunProof {
         let outputs = if reason.is_some() { 0 } else { 1 };
-        report_proof(run, seed, node, reason, assignment, ("", None), outputs)
+        report_proof(run, seed, node, reason, assignment, "", outputs)
     }
 
-    /// A proof whose job signed `message`, `log` and as many outputs as `outputs` says.
+    /// A proof whose job signed `message` and as many outputs as `outputs` says.
     fn report_proof(
         run: &str,
         seed: u8,
         node: u64,
         reason: Option<&str>,
         assignment: JobAssignment,
-        (message, log): (&str, Option<JobOutput>),
+        message: &str,
         outputs: u8,
     ) -> StepRunProof {
         let sk = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
@@ -875,7 +857,6 @@ mod tests {
             result_sha256: &result_sha256,
             outputs: &outputs,
             usage: [11, 22, 33],
-            log: log.as_ref(),
         })
         .unwrap();
         StepRunProof {
@@ -913,7 +894,6 @@ mod tests {
                 result_sha256: hex::encode(result_sha256),
                 message: message.to_owned(),
                 segments: outputs.iter().map(|o| o.segments.clone()).collect(),
-                log,
                 reference: assignment.method.clone(),
                 assignment: Some(assignment),
             }),
@@ -1386,7 +1366,7 @@ mod tests {
     }
 
     /// A job receipt whose one run, tick 0 on node 4, was signed by [`JOB_SEED`]'s key.
-    fn with_job(reason: Option<&str>, message: &str, log: Option<JobOutput>) -> JobReceipt {
+    fn with_job(reason: Option<&str>, message: &str) -> JobReceipt {
         let outputs = if reason.is_some() { 0 } else { 2 };
         let mut r = job_receipt();
         r.runs = vec![report_proof(
@@ -1395,7 +1375,7 @@ mod tests {
             4,
             reason,
             assignment(),
-            (message, log),
+            message,
             outputs,
         )];
         r
@@ -1413,10 +1393,9 @@ mod tests {
                 .to_bytes(),
         );
         for r in [
-            with_job(None, "", None),
-            with_job(None, "", Some(job_output(0x50))),
-            with_job(Some("app-error"), "the input was empty", None),
-            with_job(Some("fuel"), "", None),
+            with_job(None, ""),
+            with_job(Some("app-error"), "the input was empty"),
+            with_job(Some("fuel"), ""),
         ] {
             assert_eq!(
                 verify_job_runs(&r).unwrap(),
@@ -1460,29 +1439,26 @@ mod tests {
             ("report hash", |p| p.report_sha256 = Some("00".repeat(32))),
             ("evidence", |p| p.job = None),
         ];
-        assert!(verify_job_runs(&with_job(None, "", None)).is_ok());
+        assert!(verify_job_runs(&with_job(None, "")).is_ok());
         for (what, edit) in edits {
-            let mut r = with_job(None, "", None);
+            let mut r = with_job(None, "");
             edit(proof_mut(&mut r));
             assert!(verify_job_runs(&r).is_err(), "{what}");
         }
-        let mut r = with_job(Some("trap"), "boom", None);
+        let mut r = with_job(Some("trap"), "boom");
         proof_mut(&mut r).job.as_mut().unwrap().message = "bang".into();
         assert!(verify_job_runs(&r).is_err(), "message");
-        let mut r = with_job(None, "", Some(job_output(0x50)));
-        proof_mut(&mut r).job.as_mut().unwrap().log = None;
-        assert!(verify_job_runs(&r).is_err(), "log");
     }
 
     #[test]
     fn a_wall_capped_timeout_carries_its_jobs_signed_report_and_usage() {
-        let r = with_job(Some("timeout"), "", None);
+        let r = with_job(Some("timeout"), "");
         assert_eq!(r.runs[0].outcome, "failed:timeout");
         assert_eq!(verify_job_runs(&r).unwrap().len(), 1);
         let mut changed = r.clone();
         proof_mut(&mut changed).usage.fuel = "34".into();
         assert!(verify_job_runs(&changed).is_err(), "usage it did not sign");
-        let mut other = with_job(Some("trap"), "", None);
+        let mut other = with_job(Some("trap"), "");
         proof_mut(&mut other).outcome = "failed:timeout".into();
         assert!(verify_job_runs(&other).is_err(), "a trap report");
         let mut quota = r;
@@ -1496,7 +1472,7 @@ mod tests {
     #[test]
     fn a_leader_ended_run_names_no_report_outputs_or_usage() {
         let leader = |outcome: &str| {
-            let mut r = with_job(None, "", None);
+            let mut r = with_job(None, "");
             let p = proof_mut(&mut r);
             p.outcome = outcome.into();
             (p.signature, p.report_sha256, p.job) = (None, None, None);
@@ -1533,7 +1509,7 @@ mod tests {
 
     #[test]
     fn only_a_version_2_receipt_carries_job_reports() {
-        let mut r = with_job(None, "", None);
+        let mut r = with_job(None, "");
         r.version = RECEIPT_VERSION_SIGNED;
         assert!(verify_job_runs(&r).is_err());
     }
@@ -1560,7 +1536,7 @@ mod tests {
     #[test]
     fn a_cancel_the_job_reported_verifies_under_either_outcome() {
         for outcome in ["failed:cancelled", "cancelled"] {
-            let mut r = with_job(Some("cancelled"), "", None);
+            let mut r = with_job(Some("cancelled"), "");
             proof_mut(&mut r).outcome = outcome.into();
             assert!(verify_job_runs(&r).is_ok(), "{outcome}");
         }

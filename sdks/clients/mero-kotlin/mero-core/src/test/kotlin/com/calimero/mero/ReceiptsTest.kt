@@ -146,10 +146,6 @@ class ReceiptsTest {
                             JobOutput(o.t("id"), BigInteger(((o as Map<String, Any?>)["size"] as JsonPrimitive).content), o.t("sha256"), (segments[i] as List<Any?>).map { (it as JsonPrimitive).content })
                         },
                     usage = listOf(proof.o("usage").t("cpuMicros"), proof.o("usage").t("gibMicros"), proof.o("usage").t("fuel")),
-                    log =
-                        (job["log"] as? MutableMap<String, Any?>)?.let { l ->
-                            JobOutput(l.t("id"), BigInteger((l["size"] as JsonPrimitive).content), l.t("sha256"), l.l("segments").map { (it as JsonPrimitive).content })
-                        },
                 ),
             )
         proof.set("reportSha256", Hex.encode(sha256(message)))
@@ -487,7 +483,6 @@ class ReceiptsTest {
             resultSha256 = s(m, "resultSha256"),
             outputs = m.getValue("outputs").jsonArray.map { outputOf(it.jsonObject) },
             usage = m.getValue("usage").jsonArray.map { it.jsonPrimitive.content },
-            log = (m["log"] as? JsonObject)?.let(::outputOf),
         )
 
     @Test
@@ -509,11 +504,8 @@ class ReceiptsTest {
     }
 
     @Test
-    fun `verifies a done report with no log, and a failure that carries its message`() {
+    fun `verifies a failure that carries its message`() {
         val r = goodReceipt()
-        lastRun(r).o("job")["log"] = JsonNull
-        rereport(r, lastRun(r), null)
-        verifyJobRuns(jobReceiptOf(js(r)))
         lastRun(r).set("outcome", "failed:app-error")
         lastRun(r)["outputs"] = mutableListOf<Any?>()
         lastRun(r).o("job").set("message", "invalid input: row 7")
@@ -530,7 +522,6 @@ class ReceiptsTest {
         lastRun(r).set("outcome", outcome)
         lastRun(r)["outputs"] = mutableListOf<Any?>()
         lastRun(r).o("job")["segments"] = mutableListOf<Any?>()
-        lastRun(r).o("job")["log"] = JsonNull
         rereport(r, lastRun(r), reason)
         return r
     }

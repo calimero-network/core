@@ -1,5 +1,5 @@
 """
-The rest of merod's API through CloudClient's typed methods: API keys,
+The rest of merod's API through Client's typed methods: API keys,
 organizations and teams, the app directory and access, upgrades, passkeys.
 
 Same requirements as test_cloud_v2.py (a merod 1.0 binary and the kv-store

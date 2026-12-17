@@ -41,7 +41,7 @@ public struct TransportQuoteArgs: Sendable, Equatable {
 /// does all of this on the device.
 public protocol TransportQuoteVerifier: Sendable {
     /// Ask the node for the collateral its quote verifies against. Off unless
-    /// set, because a node that predates the field refuses the request.
+    /// set.
     var includeCollateral: Bool { get }
     func verify(_ args: TransportQuoteArgs) async throws -> Bool
 }
@@ -108,8 +108,8 @@ public struct QuoteVerifierOptions: Sendable {
     /// the floor enforced is the higher of the two.
     /// (== mero-js `minTcbEvaluationDataNumber`.)
     public var minTcbEvaluationDataNumber: Int?
-    /// Where to get collateral when the node sends none (it predates
-    /// `includeCollateral`). Without it, such a node's quote is refused.
+    /// Where to get collateral when the node sends none (`includeCollateral`
+    /// off, or an agent gate). Without it, such a node's quote is refused.
     public var fetchCollateral: (@Sendable (Data) async throws -> DcapCollateral)?
     /// The current time in milliseconds. For tests.
     public var now: @Sendable () -> Int64

@@ -1089,7 +1089,7 @@ public actor CalimeroClient {
     /// Throws `CONSENT_CODE_MISMATCH` when the node's `code` is not the one
     /// its consent page shows for `requestId`.
     public static func checkConsentCode(_ started: ConsentStarted) throws {
-        guard let code = started.code else { return }
+        let code = started.code
         let expected = confirmationCode(started.requestId)
         guard code == expected else {
             throw CalimeroError(

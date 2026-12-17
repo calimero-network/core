@@ -89,13 +89,7 @@ device), `peers` (no gossip), `tee fleet-join` (`ops add-node`).
 
 - `main` runs the commands that need no node (`node`, `local`, `registry`, `cloud`,
   `app`'s offline ones: `AppCmd::is_offline`) before it
-  resolves a node, so they never read `--node`/`--api`. The old spellings
-  (`dev new`, `run logs` (a cluster keeps no run log: `local compute run`), `attest-release`, `attest --context`, `context` (now `instance`) and `--context`/`-c` (now `--instance`/`-i`),
-  `namespace`/`ns` (now `org`, with `teams`, `create-team`), `group` (now `team`, with `subteams`),
-  `--namespace`/`--group` (now `--org`/`--team`) and `ops upgrade-namespace` (now `upgrade-org`))
-  warned in 1.0.0-rc.30 and are refused since; a refused command line that used one gets a
-  note naming its replacement under clap's error (`old_spellings`, tests
-  `old_spellings_are_refused_and_named`, `old_spellings_are_named_with_their_replacements`);
+  resolves a node, so they never read `--node`/`--api`;
   `the_current_spellings_parse` and
   `the_command_tree_is_consistent` (clap's `debug_assert`) pin the tree, and
   `help_says_instance_org_and_team` keeps every visible help saying instance, org and team.
@@ -109,13 +103,10 @@ device), `peers` (no gossip), `tee fleet-join` (`ops add-node`).
   `--nodes` without `--fresh` is refused, since a cluster restarted with fewer
   nodes never reaches a majority. The volume is named after the state
   directory (`volume_of`), never the port alone, so two directories on one port
-  never share data. A cluster an earlier meroctl made (no `cluster.json`, a
-  `merod.log`) keeps 3 nodes and the port's volume (`made`, `plan`); `up` writes
-  `cluster.json` before it creates `merod.log`, so an `up` that failed to start is
-  never read as such a cluster (`an_up_that_never_started_leaves_no_cluster_behind`). Tests:
+  never share data. `up` writes `cluster.json` before it creates `merod.log`
+  (`made`, `plan`). Tests:
   `each_state_directory_gets_a_volume_of_its_own`,
-  `a_kept_cluster_starts_with_its_own_node_count`,
-  `a_cluster_from_before_keeps_its_nodes_and_volume`.
+  `a_kept_cluster_starts_with_its_own_node_count`.
 - A cluster `local up` makes new (`--fresh`, or nothing kept) forgets the saved
   sessions for its URLs. `login --dev-passkey FILE` never signs up with an existing
   file: the cluster answers `PASSKEY_UNKNOWN_HERE` alike for a removed passkey and

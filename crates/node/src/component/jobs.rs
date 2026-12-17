@@ -1221,7 +1221,7 @@ impl AppMachine {
         false
     }
 
-    /// The refs of a submit's yaml and inputs: each a file the app holds, not a log, that may
+    /// The refs of a submit's yaml and inputs: each a file the app holds that may
     /// leave and goes with no run's scope; each input named once and at most `MAX_JOB_INPUTS`.
     /// None drops the submit.
     fn submitted_files(&self, s: &Submission) -> Option<(RunInputRef, Vec<RunInputRef>)> {

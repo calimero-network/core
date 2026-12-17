@@ -76,8 +76,7 @@ package-bound session:
 ## Use
 
 Calls, views and events go through any node ([The write path](/protocol/write-path/),
-[Reads](/protocol/reads/)). The API takes the app id or its context id
-(`hex(SHA-256(app_id))`), the id the app itself sees and hands to others.
+[Reads](/protocol/reads/)). The API takes the app id, the id the app itself sees and hands to others.
 
 ## Access, names and metadata
 
@@ -154,10 +153,7 @@ has each in full):
    and its granted compute runs count against the target's quotas (its own
    override where the operator set one with `POST /ops/quotas`, else the
    cluster's, as every other charge counts them), and a move past them is
-   refused (`429 QUOTA_EXCEEDED`). A move logged by a release before 1.0.0-rc.24
-   (no `org_quotas` on the entry) replays judging the cluster's limits, as it
-   did then; the `moveOrgQuotas` feature keeps moves refused until every node
-   reads the field.
+   refused (`429 QUOTA_EXCEEDED`).
 6. **`bringMembers`.** Every member of the source who reaches the app joins
    the target at their role there, capped at `member`, and gets a row on the
    target's app team.
@@ -208,7 +204,7 @@ names nothing for anyone else and grants nothing.
 
 - `PUT /auth/aliases/{alias} { app }` sets it, for an app the caller reaches
   (`404` otherwise; a session bound to an app's frontend, only for its own
-  package's apps). The app may be named by its id or its context id; the
+  package's apps). The app may be named by its id; the
   alias keeps the id. An alias is 1 to 64 characters, at most 1,000 per
   account; setting one again repoints it.
 - `GET /auth/aliases` answers `{ items: [{ alias, appId }], next }`,

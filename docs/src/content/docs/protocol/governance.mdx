@@ -431,8 +431,7 @@ code it runs to the deployers it granted.
   DEPLOY_NOT_GRANTED`), and so is an upgrade moving such an instance into
   another package (`SystemState::creates_outside_offers`,
   `upgrades_outside_offers`). `CreateApp` and `UpgradeApp` refuse the same
-  where they apply once the cluster version brings `offersOnly`
-  (1.0.0-rc.36); an earlier entry replays as it applied. So on a granted
+  where they apply. So on a granted
   cluster every instance is either the operator's catalog or attributable to
   a deployer.
 
@@ -578,7 +577,7 @@ of these changes:
 | Offer | `POST /deployments/{id}/apps { app, package, version }` | `deployment:{id} / __offer_app / { app, package, version }` | A manager who sees the release, installed already; a live grant where `granted`; adds the entry or moves it to another release of its package; at most 64 apps |
 | Withdraw | `DELETE /deployments/{id}/apps/{app}` | `deployment:{id} / __withdraw_app / { app }` | A manager; refused while an instance created from this deployment runs that app's package. The release stays installed |
 | Delete | `DELETE /deployments/{id}` | `deployment:{id} / __delete_deployment / {}` | A manager; only once it offers nothing and no instance came from it. Its secret values go with it |
-| Set a secret | `PUT /deployments/{id}/secrets/{name} { value }` | `deployment:{id} / __set_secret / { name, fingerprint }` | A manager; a name a release it offers declares, or a release one of those references in its `uses` (an installed release of the package in the reference's range; `deploymentUsedSecrets`, rc.32) (`404 UNDECLARED_SECRET`), a value of 1 to 4,096 bytes; at most 16 per deployment and 4,096 in the cluster. The consent names the value's fingerprint, which apply works out again from the value, never the value itself |
+| Set a secret | `PUT /deployments/{id}/secrets/{name} { value }` | `deployment:{id} / __set_secret / { name, fingerprint }` | A manager; a name a release it offers declares, or a release one of those references in its `uses` (an installed release of the package in the reference's range) (`404 UNDECLARED_SECRET`), a value of 1 to 4,096 bytes; at most 16 per deployment and 4,096 in the cluster. The consent names the value's fingerprint, which apply works out again from the value, never the value itself |
 | Clear a secret | `DELETE /deployments/{id}/secrets/{name}` | `deployment:{id} / __clear_secret / { name }` | A manager; only a value it holds |
 
 Each answers `412 CONFIRM_REQUIRED` first. An organization that owns a
@@ -592,8 +591,7 @@ organization without a recovery key is `409 RECOVERY_KEY_REQUIRED`, and so is
 removing the key (`POST /orgs/{org}/recovery { publicKey: null }`) while it
 owns one; rotating it stays allowed, and no member change is ever blocked. The
 owner keeps the seed offline. Both refusals come before the passkey, and apply
-judges them again (`deploymentNeedsRecovery`, 1.0.0-rc.38); an entry logged
-below that version replays as it applied, and an organization that already owns
+judges them again; an organization that already owns
 a deployment without a key is refused nothing until it creates another or would
 remove a key it later sets. An account's deployment needs no key.
 
@@ -622,7 +620,7 @@ choosing). Customers are not asked: from the hand-over, their update sheets say 
 now runs the deployment and whom it came from, until a person approves an update
 of the instance themselves (`AppRecord::owner_seen_at`; an upgrade key's, a run's or
 the operator's does not count), and until then no update applies to it on its own
-(`SystemState::handed_over_unseen`). `deploymentTransfer`, 1.0.0-rc.38.
+(`SystemState::handed_over_unseen`).
 
 **Instances**: `POST /apps { deployment, package, version?, service?, … }`
 creates an instance from the release the deployment offers for that package
@@ -649,14 +647,10 @@ release; naming none accepts it), whether or not the owner sees the release
 otherwise. Another version, another package or a raw bundle is refused
 `409 OUTSIDE_DEPLOYMENT` before the step-up, and an organization's,
 publisher's or unit's run notes such an instance as failed. `UpgradeApp`
-refuses the same where it applies (`SystemState::within_deployment`) for an
-entry that says so (`in_deployment`, set once the cluster version brings
-`upgradeInDeployment`, 1.0.0-rc.32) or once the logged cluster version brings
-the rule; an earlier entry replays as it applied.
+refuses the same where it applies (`SystemState::within_deployment`).
 An offer moves an instance (one app, any run, the operator's, an update on its
 own) only while someone who acts for the deployment's owner may still use the
-release it names; from the logged cluster version that brings
-`privateReleases`, apply judges the same.
+release it names, and apply judges the same.
 
 **Secrets**: a value a manager sets for a secret its offered releases declare
 is the value the node attaches where the release binds `NAME`, for every instance created from the deployment that
@@ -675,16 +669,13 @@ that runs the request, and never answered: `GET /deployments/{id}/secrets`
 gives its managers each name's fingerprint, who set it and when, and an
 instance's `GET /apps/{app}/secrets` says only `source: deployment`. A value
 whose name no offered release declares any more (an offer withdrawn or moved
-to a release without it) is kept, unused, until a manager clears it. Needs
-cluster version 1.0.0-rc.32 (`deploymentSecrets`).
+to a release without it) is kept, unused, until a manager clears it.
 
 A deployment may also hold a value for a secret that a release one of its
 offered releases references (`uses`) declares: an installed release of the
 referenced package inside the reference's range. Apply judges it from the
 system state, which keeps each release's references
-(`PackageVersion::uses`) once every node does (`deploymentUsedSecrets`,
-1.0.0-rc.32; a release installed before records none until it is installed
-again). An app an instance creates with it (`mode: create`) that carries the
+(`PackageVersion::uses`). An app an instance creates with it (`mode: create`) that carries the
 deployment reads that value for a name its own release declares, only to its
 declared hosts; the instance itself, whose release does not declare it, never
 gets it.

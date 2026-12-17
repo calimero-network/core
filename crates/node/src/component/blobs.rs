@@ -173,12 +173,12 @@ impl BlobRecord {
         self.size > 0 && (last || self.size.is_multiple_of(SEGMENT_BYTES as u64))
     }
 
-    /// Whether a run, a job or a log holds this file beyond its references: a join never
+    /// Whether a run or a job holds this file beyond its references: a join never
     /// consumes it.
     #[must_use]
     pub fn pinned(&self) -> bool {
         let seal = &self.file;
-        seal.held || seal.log || seal.final_refs != 0 || self.uncharged
+        seal.held || seal.final_refs != 0 || self.uncharged
     }
 }
 
@@ -258,7 +258,6 @@ impl BlobRecord {
                 sha256: mark.sha256.clone(),
                 segments: mark.segments.clone(),
                 output: false,
-                log: false,
                 held: false,
                 final_refs: 0,
                 uploader: None,
@@ -283,10 +282,6 @@ pub struct FileSeal {
     /// can be published.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub output: bool,
-    /// Set when the file is the module log of a run attempt: read only through the app's file
-    /// gate, never published, never an input of a run.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub log: bool,
     /// Set once the file is an input or a non-final output of a run that names its
     /// final steps. It stays set; [`Self::leaves`] says whether the file may
     /// still leave the app.
@@ -615,17 +610,6 @@ impl BlobTable {
             self.put(tx, *id, record);
         }
         true
-    }
-
-    /// [`Self::add_file`] for the module log of a run attempt.
-    pub fn add_log(
-        &mut self,
-        tx: &mut StateTx<'_>,
-        mark: &FileMark,
-        ts_ms: u64,
-        sources: &[String],
-    ) {
-        let _new = self.add_sealed(tx, mark, ts_ms, sources, |seal| seal.log = true);
     }
 
     fn add_sealed(

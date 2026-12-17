@@ -354,7 +354,7 @@ impl AppMachine {
             files: blobs
                 .iter()
                 .filter_map(|(id, r)| {
-                    let seal = Some(&r.file).filter(|f| !f.log && f.leaves())?;
+                    let seal = Some(&r.file).filter(|f| f.leaves())?;
                     let sha256 = <[u8; 32]>::try_from(seal.sha256.0.as_slice());
                     Some((*id, r.size, sha256.ok()?))
                 })
@@ -366,10 +366,7 @@ impl AppMachine {
                     Some((hex::encode(id), t))
                 })
                 .collect(),
-            hidden_files: blobs
-                .values()
-                .filter(|r| !r.file.log && !r.file.leaves())
-                .count() as u64,
+            hidden_files: blobs.values().filter(|r| !r.file.leaves()).count() as u64,
             blob_bytes: blobs.values().map(|r| r.size).sum(),
         }
     }

@@ -127,8 +127,7 @@ that:
 - sets a header a secret is bound to on that host, in any case;
 - sets the bound body field, however it is spelled (`s%65cret=`, `"secr\u0065t"`);
 - still writes the earlier placeholder `{{secret:NAME}}` anywhere (URL, header or
-  body). Releases before 1.0.0-rc.37 named secrets that way; it is no longer
-  filled in.
+  body). It is not filled in.
 
 The release's capability card (`GET /packages/{package}/{version}/capabilities`)
 lists each binding in words (`secretBindings`: "sends OPENAI_API_KEY as the
@@ -272,7 +271,6 @@ stream = { text = "/output/0/text" }
 A model can echo a key a few characters at a time across events, where no one event holds it.
 So the node runs one redaction over the text at that pointer across all events, holding back what could still begin a secret and writing it into a later event, and also redacts each event's data whole.
 Every binding the request carries must declare the same pointer; without one the request is refused.
-A release with a binding that declares `stream` installs only on a cluster at 1.0.0-rc.40 or later.
 The node knows no API's events: a [connector](/build/guides/connectors/) declares its API's pointer, asks for the stream, and reads the events.
 In an action, the account that started it can watch the redacted text arrive on `GET /apps/{app}/actions/{id}/stream` ([Watching an action](/protocol/execution/#watching-an-action)).
 
@@ -297,8 +295,7 @@ asks for nothing.
 - **Per organization.** It holds for every app of the package in the
   organization. An app created without naming an organization is in its
   owner's only organization, or one made with it, approved the same way on
-  `/orgs/{org}/outbound` (there are no per-account approvals since
-  1.0.0-rc.20).
+  `/orgs/{org}/outbound` (there are no per-account approvals).
 - **Releases only add.** A prefix a later release declares that the owner was
   never shown answers `AwaitingApproval` until approved; the rest keep working.
 - **Revoke by setting the list.** `"replace": true` sets the publisher's list

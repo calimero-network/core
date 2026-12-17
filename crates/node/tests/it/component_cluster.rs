@@ -614,8 +614,7 @@ async fn fuel_limit_everywhere(c: &Cluster, limit: u64) {
 }
 
 /// The usage of the developer `app` is billed to: its organization's (an
-/// instance made without naming one is in its owner's personal organization),
-/// else the account's own, for an app from before outside any organization.
+/// instance made without naming one gets an organization made for it).
 async fn developer_usage(cl: &Client, app: &str) -> Value {
     let org = cl.apps().get(app).await.map(wire).unwrap()["org"]
         .as_str()

@@ -316,7 +316,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
 }
 
 /// Record a sign-in's refresh token. Its passkey's last sign-in is when the
-/// session opened (unknown in an earlier release's entry).
+/// session opened (unknown when the entry carries no time).
 fn create_refresh(
     state: &mut SystemState,
     hash: String,

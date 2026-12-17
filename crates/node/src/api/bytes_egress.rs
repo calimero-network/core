@@ -139,7 +139,7 @@ async fn permitted(
 /// The instance `p` may name, as a component app: another package's instance of any kind is
 /// `404` before the kind is judged, so a bound session learns nothing past a missing one.
 async fn files_app(node: &Node, p: &Principal, app_id: &str) -> Result<AppRecord, ApiError> {
-    let app = node.app(&node.canonical_app_id(app_id)).await?;
+    let app = node.app(app_id).await?;
     p.within(node, &app)?;
     Ok(app)
 }

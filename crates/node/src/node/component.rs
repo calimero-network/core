@@ -2138,7 +2138,7 @@ impl Node {
             Some(app) if req.action.is_none() => self.fuel_quota_refusal(app),
             _ => None,
         };
-        // A delivered xcall only within one organization (or one owner's personal apps),
+        // A delivered xcall only within one organization,
         // judged again here on this replica's system state.
         let source = req
             .xcall
@@ -3519,7 +3519,7 @@ impl Node {
                         failed: failed.clone(),
                         retry,
                         ts_ms: self.stamp(m),
-                        attempt: Some(record.attempts),
+                        attempt: record.attempts,
                         usage: used,
                     }))
                 },
@@ -4450,8 +4450,7 @@ impl Node {
     /// lists `method` of `target` (an outbox row records it); `None` where only the manifest
     /// could, or where the state's release is not the one that ran.
     fn declared_by(&self, source: &str, target: &str, method: &str, ran: &str) -> Option<bool> {
-        let target = self.canonical_app_id(target);
-        self.sys(|s| declared_in(s, source, &target, method, ran))
+        self.sys(|s| declared_in(s, source, target, method, ran))
     }
 
     /// Whether the release that runs `source` lists `method` of `target` to call as the
@@ -4748,7 +4747,7 @@ impl NodeXcall {
     /// The target's canonical id, if this run may reach it: another component app, in the
     /// caller's boundary (`same_boundary`).
     fn target(&self, app: &str) -> Result<String, String> {
-        let target = self.node.canonical_app_id(app);
+        let target = app.to_owned();
         if target == self.source {
             return Err(xcall_failure(calimero_app_host::XCALL_SYNC_SELF));
         }

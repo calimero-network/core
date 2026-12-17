@@ -12,7 +12,7 @@ use super::*;
 async fn a_session_outlives_the_node_that_issued_it() {
     let mut c = Cluster::start(3).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
-    let (app, _) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
+    let app = deploy(&alice, "kv", kv_wasm(), json!({})).await;
     set_through(&alice, &app, "a", "1").await.unwrap();
     let session = without_refresh(alice.session().await.unwrap());
     // Node 2 has never been shown a session node 1 issued.
@@ -32,7 +32,7 @@ async fn a_session_outlives_the_node_that_issued_it() {
 async fn sessions_survive_a_restart_of_the_node_that_issued_them() {
     let mut c = Cluster::start(3).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
-    let (app, _) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
+    let app = deploy(&alice, "kv", kv_wasm(), json!({})).await;
     set_through(&alice, &app, "a", "1").await.unwrap();
     let session = without_refresh(alice.session().await.unwrap());
     c.restart(0).await;
@@ -450,7 +450,7 @@ async fn sessions_confirmations_and_key_scopes_hold() {
 
     // A confirm method (the kv fixture's `clear`) does not answer through /views.
     let (bob, mut pk) = signed_up(&c, 0, "bob").await;
-    let (app, _ctx) = deploy(&bob, "kv", kv_wasm(), json!({})).await;
+    let app = deploy(&bob, "kv", kv_wasm(), json!({})).await;
     let e = bob
         .apps()
         .view(

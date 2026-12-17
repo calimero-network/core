@@ -19,7 +19,7 @@ async fn idle_groups_go_quiet_and_a_write_still_commits() {
         .await
         .unwrap()
         .org_id;
-    let (app, _) = deploy(&alice, "kv", kv_wasm(), json!({ "org": org })).await;
+    let app = deploy(&alice, "kv", kv_wasm(), json!({ "org": org })).await;
     set_through(&alice, &app, "a", "1").await.unwrap();
     let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
     let tenant = node(0).sys(|s| s.tenant_groups[&org]);
@@ -217,7 +217,7 @@ async fn a_replica_whose_state_differs_from_its_leaders_is_reported() {
     // three nodes.
     let mut c = Cluster::start_dense(3).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
-    let (app, _ctx) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
+    let app = deploy(&alice, "kv", kv_wasm(), json!({})).await;
     for i in 0..20 {
         set_through(&alice, &app, &format!("k{i}"), "v")
             .await

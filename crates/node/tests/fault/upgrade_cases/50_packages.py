@@ -8,7 +8,7 @@ import time
 import urllib.parse
 
 import ed25519_sign
-from rv2 import b64url, items, run_apps
+from rv2 import b64url, run_apps
 from upgrade_deep import (DeepCase, Failed, anyone, app_label, check, decision, decisions, eq, install, join, kv_wasm, new_org, ops,
                           people, person, same_decisions, same_read, snap, subset, until)
 from upgrade_deep import not_covered
@@ -90,7 +90,7 @@ class PackageOrigins(DeepCase):
                                                                     {"origin": "https://otis.example.test"})})
 
     def _served(self, w, s):
-        listed = [o["origin"] for o in items(ops(w, "GET", "ops/served-origins"), "origins")
+        listed = [o["origin"] for o in ops(w, "GET", "ops/served-origins")["items"]
                   if o["label"] == app_label(s["package"])]
         return sorted(listed)
 

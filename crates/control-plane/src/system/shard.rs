@@ -9,8 +9,7 @@
 //!
 //! This module decides which shard a command's scope belongs to ([`shard_for`](crate::system::shard::shard_for),
 //! [`tenant_of`](crate::system::shard::tenant_of), [`flipped`](crate::system::shard::flipped)) and names the tenant, tenant-app and session group
-//! id ranges. The single-group path is gone: there is no switch, and a cluster
-//! on a release before the split is not upgraded in place (a hard cutover).
+//! id ranges. The single-group path is gone: there is no switch.
 //! Design: <https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>.
 
 use crate::system::Area;

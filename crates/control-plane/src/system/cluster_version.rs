@@ -18,7 +18,7 @@
 //! admitted to the system group. Above the logged version, until the leader
 //! logs the next one, a proposing node judges by what the nodes advertise now
 //! ([`floor`]). Apply reads only the logged version at the entry's own
-//! position ([`SystemState::cluster_brings`]), so a log replays unchanged.
+//! position, so a log replays unchanged.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;

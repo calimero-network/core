@@ -451,7 +451,7 @@ final class CalimeroClientTests: XCTestCase {
         XCTAssertEqual(literal, #"{"a":[1.5,0,1000,"xé\n/",true,null,{}],"b":1}"#)
     }
 
-    // MARK: - core rc.7+ parity (mero-js #317–#323)
+    // MARK: - parity with mero-js
 
     private static let stepUpChallenge: JSONValue = [
         "challengeId": "su1", "challenge": .string(b64url(Data(repeating: 5, count: 32))), "rpId": "localhost",
@@ -676,7 +676,7 @@ final class CalimeroClientTests: XCTestCase {
                 ])
             case ("GET", "/deployments/dep1/orgs"):
                 return .json([
-                    "deployment": "dep1", "outsideOrgs": 1,
+                    "deployment": "dep1",
                     "items": [
                         [
                             "orgId": "o2", "name": .null, "instances": 3, "firstCreatedAt": "2026-01-02T00:00:00Z",
@@ -751,7 +751,6 @@ final class CalimeroClientTests: XCTestCase {
         XCTAssertEqual(shown.owner.name, "Acme")
         let orgs = try await cloud.answer(as: DeploymentOrgs.self) { try await cloud.deployments.orgs(id: "dep1") }
         XCTAssertEqual(orgs.items.first?.instances, 3)
-        XCTAssertEqual(orgs.outsideOrgs, 1)
         let deployers = try await cloud.answer(as: DeployersInfo.self) { try await cloud.deployments.deployerList() }
         XCTAssertEqual(deployers.deployments, .granted)
         XCTAssertEqual(deployers.items.first?.deployer, .org("o1"))

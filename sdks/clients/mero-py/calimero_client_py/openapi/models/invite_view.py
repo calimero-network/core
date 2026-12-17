@@ -8,26 +8,24 @@ from ..types import UNSET, Unset
 
 from ..models.org_role import OrgRole
 from typing import cast
-from typing import cast, Union
 
 T = TypeVar("T", bound="InviteView")
 
 
 @_attrs_define
 class InviteView:
-    """An organization invite as its list shows it, never its token: `createdBy`/`createdAt` `null` for one made before
-    they were kept.
+    """An organization invite as its list shows it, never its token.
 
-        Attributes:
-            invite_key (str):
-            role (OrgRole): A member's role in an organization.
-            teams (list[str]):
-            uses_left (int):
-            expires_at (int):
-            expired (bool):
-            created_by (Union[None, str]):
-            created_at (Union[None, int]):
-            all_apps (bool):
+    Attributes:
+        invite_key (str):
+        role (OrgRole): A member's role in an organization.
+        teams (list[str]):
+        uses_left (int):
+        expires_at (int):
+        expired (bool):
+        created_by (str):
+        created_at (int):
+        all_apps (bool):
     """
 
     invite_key: str
@@ -36,8 +34,8 @@ class InviteView:
     uses_left: int
     expires_at: int
     expired: bool
-    created_by: Union[None, str]
-    created_at: Union[None, int]
+    created_by: str
+    created_at: int
     all_apps: bool
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -54,10 +52,8 @@ class InviteView:
 
         expired = self.expired
 
-        created_by: Union[None, str]
         created_by = self.created_by
 
-        created_at: Union[None, int]
         created_at = self.created_at
 
         all_apps = self.all_apps
@@ -95,19 +91,9 @@ class InviteView:
 
         expired = d.pop("expired")
 
-        def _parse_created_by(data: object) -> Union[None, str]:
-            if data is None:
-                return data
-            return cast(Union[None, str], data)
+        created_by = d.pop("createdBy")
 
-        created_by = _parse_created_by(d.pop("createdBy"))
-
-        def _parse_created_at(data: object) -> Union[None, int]:
-            if data is None:
-                return data
-            return cast(Union[None, int], data)
-
-        created_at = _parse_created_at(d.pop("createdAt"))
+        created_at = d.pop("createdAt")
 
         all_apps = d.pop("allApps")
 

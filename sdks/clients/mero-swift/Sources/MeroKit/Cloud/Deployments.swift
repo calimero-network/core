@@ -167,8 +167,6 @@ public struct DeploymentOrgs: Codable, Sendable, Equatable {
 
     public var deployment: String
     public var items: [Org]
-    /// Instances outside any organization, counted only.
-    public var outsideOrgs: Int
 }
 
 /// A package frontend's `/.well-known/calimero.json`: the package, its

@@ -313,7 +313,7 @@ A non-zero cap is written only once every registered node's attested release is 
 to sign (`__set_quotas`, #4791): an older node would drop the field and its snapshots would reset
 the cap.
 Accepted gap (#4809): an older node added after the cap is set, then sent a quota change itself,
-writes the quotas without the cap; the runbook says not to add nodes older than `1.0.0-rc.12` then,
+writes the quotas without the cap; the runbook says not to add nodes on an earlier release than the cluster's then,
 and the W19 minimum-release gate closes it.
 The bounds on the system state are `system::state_caps`: `SystemState::check_state_caps` judges
 `CreateTeam`, `SetOrgMetadata`, `SetMemberMetadata` and `UpdateTeam` with metadata, in

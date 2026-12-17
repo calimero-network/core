@@ -17,8 +17,8 @@
 //!   routes survive a reload); otherwise the path with leading segments
 //!   dropped (an entry built with a relative base on a deep link); else 404.
 //! - `GET /app/{app}/{path}` redirects to `/{version}/{path}` of the release
-//!   of this package that instance runs (`AppRecord::release`; for a record
-//!   from before, the newest release shipping its WASM; else 404), so a link
+//!   of this package that instance runs (`AppRecord::release`; for a raw
+//!   upload, the newest release shipping its WASM; else 404), so a link
 //!   handed to a customer opens the frontend matching their instance.
 //! - `GET /d/{deployment}/{path}` redirects to
 //!   `/{version}/{path}?deployment={id}`, the release that deployment offers
@@ -696,7 +696,7 @@ async fn serve(node: &Node, site: &Site, req: Request) -> Response {
     } else if rest.is_empty() {
         Some(Some(format!("/{latest}/")))
     } else if let Some(tail) = rest.strip_prefix("app/") {
-        Some(pinned(node, |s| instance_release(s, node, package, tail)).await)
+        Some(pinned(node, |s| instance_release(s, package, tail)).await)
     } else if let Some(tail) = rest.strip_prefix("d/") {
         // A deployment's host knows its own deployment only.
         let mine = own.is_none_or(|id| tail.split('/').next() == Some(id));
@@ -802,12 +802,12 @@ fn with_query(location: String, query: &str) -> String {
 
 /// `{app}/{tail}`: `/{version}/{tail}` of the release of `package` that
 /// instance runs (`AppRecord::release`): its frontend works with that
-/// release's backend only, so never simply the newest. A record from before
+/// release's backend only, so never simply the newest. A raw upload's record
 /// names none: then the newest release shipping the WASM it runs (releases
 /// may share one).
-fn instance_release(s: &SystemState, node: &Node, package: &str, rest: &str) -> Option<String> {
+fn instance_release(s: &SystemState, package: &str, rest: &str) -> Option<String> {
     let (app, tail) = rest.split_once('/').unwrap_or((rest, ""));
-    let a = s.apps.records.get(&node.canonical_app_id(app))?;
+    let a = s.apps.records.get(app)?;
     if let Some(r) = &a.release {
         let installed = s
             .packages

@@ -624,9 +624,6 @@ fn run_json(
             .filter(|_| files && open)
             .map(|(percent, step)| ProgressView { percent, step }),
         queue: queue.filter(|_| files && rec.state == RunState::Queued),
-        // A run keeps no log (an app's log lines may hold user data); one an earlier release
-        // kept (`rec.log`) is answered to no one.
-        logs: files.then(Vec::new),
     }
 }
 
@@ -657,9 +654,6 @@ pub struct RunView {
     progress: Option<ProgressView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     queue: Option<Value>,
-    /// Always empty, to those who may list the files (deprecated).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    logs: Option<Vec<Value>>,
 }
 
 /// A file a run reads or wrote (`#RunFile`): its size and hash only to those who may list files.
@@ -1275,7 +1269,7 @@ impl Drive<'_> {
         let run = &self.rec.run;
         // Only a receipt reads it, and a replica on an older release would drop it.
         let receipt_run = match &self.rec.job {
-            Some(job) if self.node.replicas_take_logs().await => Some(job.clone()),
+            Some(job) if self.node.replicas_on_this_release().await => Some(job.clone()),
             _ => None,
         };
         let job_key = hex::encode(peer.job_key);
@@ -1804,8 +1798,6 @@ impl Drive<'_> {
                                 report: plan.report.clone(),
                                 signature: plan.signature.clone(),
                                 outputs: plan.outputs.clone(),
-                                // No log: a leader asks for none (an app's log lines may hold user data).
-                                log: None,
                                 usage: plan.usage,
                                 result: ran.outcome,
                                 base_index,
@@ -2291,11 +2283,6 @@ mod tests {
         if let Some(queue) = queue.filter(|_| files && rec.state == RunState::Queued) {
             out["queue"] = queue;
         }
-        if files {
-            // A run keeps no log (an app's log lines may hold user data); one an earlier release
-            // kept (`rec.log`) is answered to no one.
-            out["logs"] = json!([]);
-        }
         out
     }
 
@@ -2426,7 +2413,6 @@ mod tests {
             message: String::new(),
             result: Vec::new(),
             outputs: Vec::new(),
-            log: None,
             usage: ReportUsage::default(),
         };
         watch.held = Some((1, report, "sig".into()));

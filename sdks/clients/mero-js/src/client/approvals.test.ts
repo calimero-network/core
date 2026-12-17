@@ -247,7 +247,12 @@ describe('over the sealed channel', () => {
 
   it('asks the node for a consent page and reads the decision', async () => {
     const c = client();
-    const started = { requestId: '1.xyz', url: 'https://node-1.example/consent/1.xyz', expiresAt: 9e9 };
+    const started = {
+      requestId: '1.xyz',
+      url: 'https://node-1.example/consent/1.xyz',
+      code: await confirmationCode('1.xyz'),
+      expiresAt: 9e9,
+    };
     node.answer = () => ({ status: 200, json: started });
     const opened: string[] = [];
     const request = upgradeConsent('a-1', '1.1.0', 'https://kv.apps.example/settings');
@@ -308,8 +313,8 @@ describe('over the sealed channel', () => {
     // `confirm` sees the answer, code included, before the page opens.
     const opened: string[] = [];
     const shown: string[] = [];
-    const confirm = async (s: { code?: string; url: string }) => {
-      shown.push(s.code ?? '');
+    const confirm = async (s: { code: string; url: string }) => {
+      shown.push(s.code);
       expect(opened).toEqual([]);
       return true;
     };
@@ -338,14 +343,6 @@ describe('over the sealed channel', () => {
     });
     expect(asked).toBe(false);
     expect(opened).toEqual([]);
-
-    // An older node sends no code: `confirm` still runs, and the page opens.
-    const { code: _code, ...older } = started;
-    node.answer = () => ({ status: 200, json: older });
-    shown.length = 0;
-    expect(await c.openConsentPage(request, { navigate: (url) => opened.push(url), confirm })).toEqual(older);
-    expect(shown).toEqual(['']);
-    expect(opened).toEqual([started.url]);
   });
 
   it('types the deadline and stale-consent refusals', async () => {

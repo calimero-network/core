@@ -1405,8 +1405,8 @@ impl Fixture {
         sent.map_err(Box::new)
     }
 
-    /// Who the app's files are charged to: alice's personal organization, where
-    /// the app went as it named none, asked of the first node that answers (a
+    /// Who the app's files are charged to: the organization made for alice's
+    /// app as it named none, asked of the first node that answers (a
     /// test may stop one, or delete the app).
     async fn payer(&self) -> String {
         for c in &self.clients {

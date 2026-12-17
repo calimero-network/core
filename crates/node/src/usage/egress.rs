@@ -329,10 +329,9 @@ pub async fn meter(
         .iter()
         .find(|(name, _)| *name == "app")
         .map(|(_, value)| value.to_owned());
-    let (Some(via), Some(named)) = (via, named) else {
+    let (Some(via), Some(app)) = (via, named) else {
         return next.run(request).await;
     };
-    let app = node.canonical_app_id(&named);
     let Some(billed) = node.sys(|s| s.apps.records.get(&app).map(|a| Billed::of(s, a))) else {
         return next.run(request).await;
     };
@@ -360,7 +359,7 @@ pub fn frontend_payer(
     let rest = path.trim_start_matches('/');
     let instance = rest
         .strip_prefix("app/")
-        .map(|t| node.canonical_app_id(t.split('/').next().unwrap_or(t)));
+        .map(|t| t.split('/').next().unwrap_or(t).to_owned());
     let named = deployment
         .map(str::to_owned)
         .or_else(|| {

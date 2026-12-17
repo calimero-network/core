@@ -770,7 +770,7 @@ pub(super) async fn policy_request(
 ) -> Result<(Action, Value), ApiError> {
     let (org, app) = match (&subject.app, subject.org) {
         (Some(a), _) => {
-            let app = node.app(&node.canonical_app_id(a)).await?;
+            let app = node.app(a).await?;
             p.within(node, &app)?;
             (app.org.clone(), Some(app))
         }

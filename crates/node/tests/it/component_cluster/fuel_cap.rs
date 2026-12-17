@@ -4,8 +4,8 @@
 use super::*;
 
 /// A developer at its daily fuel quota gets `429 QUOTA_EXCEEDED` on a call to
-/// any of its apps, before the call runs (here the owner's personal organization,
-/// where her instances go); its apps' timers still tick and `init` still runs,
+/// any of its apps, before the call runs (here the organization made for
+/// her instance); its apps' timers still tick and `init` still runs,
 /// and both still count.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_account_over_its_daily_fuel_gets_429_and_its_timers_still_tick() {
@@ -204,8 +204,8 @@ async fn a_fuel_limit_of_zero_never_refuses() {
 }
 
 /// The daily fuel cap holds per developer. An org app made from a release has
-/// the org as its developer: over the cap it gets 429, while its owner's apps in her
-/// personal organization, another developer under the cap, still run.
+/// the org as its developer: over the cap it gets 429, while its owner's apps in an
+/// organization of their own, another developer under the cap, still run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_org_over_its_fuel_cap_gets_429_while_its_owners_personal_apps_run() {
     let c = Cluster::start(3).await;

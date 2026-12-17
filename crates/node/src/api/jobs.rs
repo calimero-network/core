@@ -23,7 +23,6 @@ pub(super) async fn cancel(
     headers: HeaderMap,
     Path((app_id, job)): Path<(String, String)>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let p = person(&node, &headers).await?;
     let account = p.account()?;
     let app = node.app_caught_up(&app_id).await?;

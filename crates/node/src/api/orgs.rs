@@ -174,8 +174,8 @@ pub(super) struct InviteView {
     uses_left: u32,
     expires_at: u64,
     expired: bool,
-    created_by: Option<String>,
-    created_at: Option<u64>,
+    created_by: String,
+    created_at: u64,
     all_apps: bool,
 }
 
@@ -1492,8 +1492,8 @@ fn invite_json(key: &str, inv: &Invite, now: u64) -> InviteView {
         uses_left: inv.uses_left,
         expires_at: inv.expires_at,
         expired: inv.expires_at <= now,
-        created_by: (!inv.created_by.is_empty()).then(|| inv.created_by.clone()),
-        created_at: (inv.created_at != 0).then_some(inv.created_at),
+        created_by: inv.created_by.clone(),
+        created_at: inv.created_at,
         all_apps: inv.all_apps,
     }
 }
@@ -1853,7 +1853,8 @@ mod answer_tests {
         }))
         .expect("an invite");
         let without: Invite = serde_json::from_value(json!({
-            "org": "o1", "role": "admin", "teams": [], "expiresAt": 5, "usesLeft": 1
+            "org": "o1", "role": "admin", "teams": [], "expiresAt": 5, "usesLeft": 1,
+            "createdBy": "bob", "createdAt": 3
         }))
         .expect("an invite");
         for (inv, now) in [(&with, 99), (&without, 10)] {
@@ -1865,8 +1866,8 @@ mod answer_tests {
                 "usesLeft": inv.uses_left,
                 "expiresAt": inv.expires_at,
                 "expired": inv.expires_at <= now,
-                "createdBy": (!inv.created_by.is_empty()).then_some(&inv.created_by),
-                "createdAt": (inv.created_at != 0).then_some(inv.created_at),
+                "createdBy": inv.created_by,
+                "createdAt": inv.created_at,
                 "allApps": inv.all_apps,
             });
             same(&invite_json(key, inv, now), &before);

@@ -88,8 +88,7 @@ pub struct Outcome {
     #[serde(default)]
     pub events: Vec<EventOut>,
     // No app log: the run's log lines (`env::log`, stdout, stderr) may hold user data, so the
-    // entry keeps none, and apply never read them. An entry an earlier release logged carries a
-    // `logs` key, which is ignored on read (`a_runs_log_lines_never_reach_its_entry`).
+    // entry keeps none, and apply never read them (`a_runs_log_lines_never_reach_its_entry`).
     /// The xcalls the run sent; empty unless `Ok`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub xcalls: Vec<XcallOut>,
@@ -854,13 +853,10 @@ pub enum ComponentCmd {
         ts_ms: u64,
         /// The attempt that ended (`ActionRecord::attempts` when it started): an end of an
         /// attempt the action is past (another leader logged it first) applies as nothing.
-        /// Absent in an entry an earlier release logged, which applied whichever came.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        attempt: Option<u32>,
+        attempt: u32,
         /// What the attempt cost, measured by the leader that ran it: applied, it goes into
         /// the usage book as one run. Absent where the attempt never ran (its method is
-        /// gone), where the node could not serve it (`Unavailable`), and in an entry an
-        /// earlier release logged.
+        /// gone) or where the node could not serve it (`Unavailable`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         usage: Option<RunUsage>,
     },
@@ -1848,8 +1844,8 @@ impl AppMachine {
                          entry format {ENTRY_FORMAT}"
                     ),
                     Some(f) => format!(
-                        "entry format {f}, from an earlier release's hard cutover; this \
-                         release reads entry format {ENTRY_FORMAT}"
+                        "entry format {f}, which this release does not read; it reads \
+                         entry format {ENTRY_FORMAT}"
                     ),
                 };
                 return crate::app::applied_bytes(
@@ -2159,9 +2155,7 @@ impl AppMachine {
                 // Each attempt ends once, so its usage counts once, whichever leaders ran it.
                 let ended = match c.tables.actions().get(&id) {
                     None => Err("no such pending action"),
-                    Some(record) if attempt.is_some_and(|a| a != record.attempts) => {
-                        Err("that attempt ended already")
-                    }
+                    Some(record) if attempt != record.attempts => Err("that attempt ended already"),
                     Some(record) if retry => {
                         let c = &mut self.state.component;
                         c.head.actions.retried(&c.tables, record);
@@ -3070,8 +3064,7 @@ mod tests {
     }
 
     /// App logs (`env::log`, stdout, stderr) can hold user data, so neither a call's nor a
-    /// timer's entry keeps them, whatever the status; an entry an earlier release logged with
-    /// `logs` still decodes and applies.
+    /// timer's entry keeps them, whatever the status.
     #[test]
     fn a_runs_log_lines_never_reach_its_entry() {
         const LINE: &str = "user typed: my secret diagnosis";
@@ -3148,16 +3141,6 @@ mod tests {
                 assert!(!has(b"logs"), "{bytes:02x?}");
             }
         }
-        // An entry that carries a `logs` field (as entries once did) reads, the field ignored.
-        let old = raw_entry(
-            &json!({"op":"componentCall", "args": { "method":"m","args":null,
-            "caller":{"kind":"account","account":"a"},"tsMs":1,"baseIndex":1,"idTerm":1,"idSeq":1,
-            "outcome":{"status":"ok","result":null,"error":null,"diff":[],"events":[],
-            "logs":["user typed: my secret diagnosis"]} }}),
-        );
-        let mut r = Rig::new();
-        let _i = r.apply(1, &init(0));
-        assert!(!r.apply(2, &old).conflict);
     }
 
     #[test]
@@ -4172,7 +4155,7 @@ mod tests {
     /// A head written before the last write was kept reads with none and writes
     /// back the same bytes; one that has it reads back as written.
     #[test]
-    fn a_head_from_before_the_last_write_reads_and_writes_as_it_did() {
+    fn a_head_that_never_wrote_reads_and_writes_as_it_did() {
         let before = serde_json::to_value(ComponentHead::default()).unwrap();
         assert!(before.get("lastWriteMs").is_none(), "{before}");
         let read: ComponentHead = serde_json::from_value(before.clone()).unwrap();
@@ -5078,21 +5061,21 @@ mod tests {
             method: "work".into(),
             args: json!({}),
         };
-        let end = |failed: Option<&str>, retry: bool| {
+        let end = |attempt: u32, failed: Option<&str>, retry: bool| {
             host_cmd(&ComponentCmd::ActionEnd {
                 id: "a1".into(),
                 failed: failed.map(str::to_owned),
                 retry,
                 ts_ms: 2,
-                attempt: None,
+                attempt,
                 usage: None,
             })
         };
         let retried = applies_alike_in_one_batch(&[
             init(0),
             sending(1, vec![], vec![start.clone()]),
-            end(None, true),
-            end(None, true),
+            end(0, None, true),
+            end(1, None, true),
         ]);
         assert_eq!(
             retried["pendingActions"][0]["attempts"],
@@ -5102,8 +5085,8 @@ mod tests {
         let failed = applies_alike_in_one_batch(&[
             init(0),
             sending(1, vec![], vec![start]),
-            end(None, true),
-            end(Some("boom"), false),
+            end(0, None, true),
+            end(1, Some("boom"), false),
         ]);
         assert_eq!(failed["pendingActions"], json!([]), "{failed}");
         let events = failed["events"].as_array().unwrap();
@@ -5129,7 +5112,7 @@ mod tests {
     fn action_end(
         failed: Option<&str>,
         retry: bool,
-        attempt: Option<u32>,
+        attempt: u32,
         usage: Option<RunUsage>,
     ) -> Vec<u8> {
         host_cmd(&ComponentCmd::ActionEnd {
@@ -5183,13 +5166,13 @@ mod tests {
         let r = applies_alike_in_one_batch(&[
             init(0),
             started_action(1),
-            action_end(None, true, Some(0), Some(cost(5, 1))),
+            action_end(None, true, 0, Some(cost(5, 1))),
             // Another leader ran attempt 0 too and logged its end second.
-            action_end(None, true, Some(0), Some(cost(1_000, 1))),
-            action_end(None, true, Some(1), Some(cost(7, 2))),
-            action_end(Some("boom"), false, Some(2), Some(cost(11, 3))),
+            action_end(None, true, 0, Some(cost(1_000, 1))),
+            action_end(None, true, 1, Some(cost(7, 2))),
+            action_end(Some("boom"), false, 2, Some(cost(11, 3))),
             // The action ended: an end of it now changes nothing either.
-            action_end(None, false, Some(2), Some(cost(1_000, 1))),
+            action_end(None, false, 2, Some(cost(1_000, 1))),
         ]);
         let answers = r["answers"].as_array().unwrap();
         assert_eq!(answers[3]["status"], json!("appError"), "{r}");
@@ -5217,15 +5200,14 @@ mod tests {
     }
 
     /// An action done on its first attempt is one run; an end with no usage (its method was
-    /// gone, so nothing ran) and an end an earlier release logged (no attempt, no usage)
-    /// count nothing, and the earlier release's end still applies as it did.
+    /// gone, so nothing ran) counts nothing, and the end still applies.
     #[test]
     fn an_action_end_without_usage_counts_nothing() {
         let done = replica_after(
             &[
                 init(0),
                 started_action(1),
-                action_end(None, false, Some(0), Some(cost(9, 4))),
+                action_end(None, false, 0, Some(cost(9, 4))),
             ],
             false,
         );
@@ -5235,23 +5217,23 @@ mod tests {
             &[
                 init(0),
                 started_action(1),
-                action_end(Some("method removed"), false, Some(0), None),
+                action_end(Some("method removed"), false, 0, None),
             ],
             false,
         );
         assert_eq!(removed["pendingActions"], json!([]), "{removed}");
         assert_eq!(day0(&removed), before_the_action(), "{removed}");
-        let earlier = replica_after(
+        let retried = replica_after(
             &[
                 init(0),
                 started_action(1),
-                action_end(None, true, None, None),
-                action_end(None, true, None, None),
+                action_end(None, true, 0, None),
+                action_end(None, true, 1, None),
             ],
             false,
         );
-        assert_eq!(earlier["pendingActions"][0]["attempts"], json!(2));
-        assert_eq!(day0(&earlier), before_the_action(), "{earlier}");
+        assert_eq!(retried["pendingActions"][0]["attempts"], json!(2));
+        assert_eq!(day0(&retried), before_the_action(), "{retried}");
     }
 
     /// A call or tick that timed out goes into the book as one run, with the fuel it burned up

@@ -24,13 +24,11 @@ class DeploymentOrgs:
         deployment (str):
         items (list['DeploymentCustomer']):
         next_ (Union[None, str]):
-        outside_orgs (int):
     """
 
     deployment: str
     items: list["DeploymentCustomer"]
     next_: Union[None, str]
-    outside_orgs: int
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -46,8 +44,6 @@ class DeploymentOrgs:
         next_: Union[None, str]
         next_ = self.next_
 
-        outside_orgs = self.outside_orgs
-
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -55,7 +51,6 @@ class DeploymentOrgs:
                 "deployment": deployment,
                 "items": items,
                 "next": next_,
-                "outsideOrgs": outside_orgs,
             }
         )
 
@@ -82,13 +77,10 @@ class DeploymentOrgs:
 
         next_ = _parse_next_(d.pop("next"))
 
-        outside_orgs = d.pop("outsideOrgs")
-
         deployment_orgs = cls(
             deployment=deployment,
             items=items,
             next_=next_,
-            outside_orgs=outside_orgs,
         )
 
         deployment_orgs.additional_properties = d

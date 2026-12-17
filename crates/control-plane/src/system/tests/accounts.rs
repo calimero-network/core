@@ -310,7 +310,7 @@ fn cluster_with_outbound_package() -> (SystemMachine, Soft, Soft) {
             "name": "p", "signerId": "did:key:zP", "owner": "alice",
             "versions": { "1.0.0": {
                 "version": "1.0.0", "mpk": "00", "mpkSize": 1, "visibility": "public", "source": "upload",
-                "services": { "": "b1" }, "outbound": [SIGN_IN_PREFIX],
+                "services": { "": "b1" }, "partSizes": { "b1": 1 }, "outbound": [SIGN_IN_PREFIX],
                 "installedBy": "alice", "installedAt": 0
             } }
         }))
@@ -853,7 +853,7 @@ fn passkey_and_session_times_come_from_their_entries() {
     );
     assert_eq!(m.state.sessions.refresh.get(&hash).unwrap().opened_at, 40);
 
-    // An exchange that states no opening (an earlier release's) keeps
+    // An exchange that states no opening keeps
     // the session's.
     let (_next, next_hash, next_record) = refresh_token("alice", &cred, "s1");
     let signed = crate::proof::sign_refresh_use(
@@ -919,12 +919,11 @@ fn passkey_and_session_times_come_from_their_entries() {
     assert!(!m.state.sessions.refresh.contains_key(&dave_hash));
 }
 
-/// An account and a refresh record as an earlier release wrote them read
-/// with their times unknown and write back byte for byte, and so does
-/// the account a sign-up's passkey signs (`account_args`), so a replica
-/// on either release checks the same consent.
+/// An account and a refresh record with no times read with them unknown
+/// and write back byte for byte, and so does the account a sign-up's
+/// passkey signs (`account_args`), so every replica checks the same consent.
 #[test]
-fn accounts_and_sessions_from_before_the_times_read_and_write_as_they_did() {
+fn accounts_and_sessions_without_times_read_and_write_as_they_did() {
     let account = json!({
         "accountId": "alice", "name": "alice", "createdAt": 3,
         "passkeys": [{ "id": "c1", "public_key": { "alg": "Es256", "key": "pk" }, "sign_count": 0 }],
@@ -939,20 +938,13 @@ fn accounts_and_sessions_from_before_the_times_read_and_write_as_they_did() {
     let read: crate::types::RefreshRecord = serde_json::from_value(record.clone()).unwrap();
     assert_eq!(read.opened_at, 0);
     assert_eq!(serde_json::to_value(&read).unwrap(), record);
-    // An entry an earlier release logged replays as the same command.
-    let entry = json!({ "op": "addPasskey", "args": { "account": "alice",
-            "credential": { "id": "c2", "public_key": { "alg": "Es256", "key": "pk" }, "sign_count": 0 }, "consent": null } });
-    let cmd: SystemCmd = serde_json::from_value(entry.clone()).unwrap();
-    assert!(matches!(cmd, SystemCmd::AddPasskey { at: 0, .. }));
-    assert_eq!(serde_json::to_value(&cmd).unwrap(), entry);
 }
 
 /// An account's activity comes from the entries' own times: a sign-in's
 /// session opening (with the app and origin it is bound to) and a
 /// step-up's consent time, under the passkey that gave it. A repeated
 /// sign-in moves the newest entry's time; a refused command, a consent
-/// with no time (an earlier release's) and an earlier release's sign-in
-/// add nothing; the oldest entries go past the cap; nobody else's
+/// with no time and a sign-in with none add nothing; the oldest entries go past the cap; nobody else's
 /// activity moves.
 #[test]
 fn activity_records_sign_ins_and_step_ups_from_their_times() {
@@ -1014,7 +1006,7 @@ fn activity_records_sign_ins_and_step_ups_from_their_times() {
             .get("alice")
             .unwrap_or_default()
             .is_empty(),
-        "an earlier release's sign-in adds nothing"
+        "a sign-in with no time adds nothing"
     );
     sign_in(&mut m, &mut alice, 40, Some("com.notes"));
     sign_in(&mut m, &mut alice, 45, Some("com.notes"));
@@ -1049,7 +1041,7 @@ fn activity_records_sign_ins_and_step_ups_from_their_times() {
         [signed_in(45, Some("com.notes")), approved.clone()],
         "a refused command adds nothing"
     );
-    // A consent with no time (an earlier release's) adds nothing.
+    // A consent with no time adds nothing.
     let untimed = consent(&mut alice, "org:p-alice", "__withdraw_release", &args);
     let _ok = m
         .run(SystemCmd::SetReleaseApproval {

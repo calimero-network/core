@@ -52,10 +52,6 @@ pub struct ClusterArgs {
     /// image. Setting `MEROD` implies it.
     #[arg(long)]
     pub local: bool,
-    /// The release's container image, the default: kept so older scripts
-    /// still parse.
-    #[arg(long, hide = true, conflicts_with = "local")]
-    pub docker: bool,
     /// The image the node runs in (`merod local --bind 0.0.0.0`, its ports
     /// published on 127.0.0.1).
     #[arg(long, default_value_t = default_image())]
@@ -212,41 +208,10 @@ fn volume_of(dir: &Path) -> String {
     format!("meroctl-local-{}", hex::encode(&id[..6]))
 }
 
-/// How many nodes `merod local` keeps in `dir` (`node1`..`nodeN`, as
-/// `calimero_node::local::existing_nodes` counts them; that crate is not a
-/// dependency of the binary).
-fn node_dirs(dir: &Path) -> u64 {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return 0;
-    };
-    let count = entries
-        .filter_map(Result::ok)
-        .filter(|e| e.path().is_dir())
-        .filter(|e| {
-            e.file_name()
-                .to_str()
-                .and_then(|n| n.strip_prefix("node"))
-                .is_some_and(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit()))
-        })
-        .count();
-    u64::try_from(count).unwrap_or(u64::MAX)
-}
-
-/// What the cluster kept in `dir` was made with: `cluster.json`, else a native
-/// cluster's node directories, else none (a new cluster).
+/// What the cluster kept in `dir` was made with (`cluster.json`), else none (a new cluster).
 fn made(dir: &Path) -> Option<Made> {
-    if let Some(m) = std::fs::read_to_string(dir.join(CLUSTER_FILE))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-    {
-        return Some(m);
-    }
-    let native = node_dirs(&dir.join("cluster"));
-    (native > 0).then(|| Made {
-        nodes: u16::try_from(native).unwrap_or(u16::MAX),
-        volume: None,
-        web: Web::default(),
-    })
+    let text = std::fs::read_to_string(dir.join(CLUSTER_FILE)).ok()?;
+    serde_json::from_str(&text).ok()
 }
 
 /// The node count and Docker volume `up` runs with: `--nodes` or the kept
@@ -374,10 +339,8 @@ pub fn up(a: &ClusterArgs, home: &Home, own: bool) -> eyre::Result<(Value, Optio
         docker_ready()?;
     }
     // What this cluster is made with, written before anything that can leave a
-    // `merod.log` behind: without it, the log of an `up` that failed to start
-    // reads as a cluster an earlier meroctl made (3 nodes), and the next `up`
-    // starts that instead. Kept across `down`, so the next `up` starts the same
-    // cluster.
+    // `merod.log` behind, and kept across `down`, so the next `up` starts the
+    // same cluster.
     let kept = Made {
         nodes,
         volume: docker.then_some(volume.clone()),

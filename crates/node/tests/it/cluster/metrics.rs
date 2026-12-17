@@ -15,7 +15,7 @@ async fn metrics_can_be_scraped_on_their_own_listener() {
     })
     .await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
-    let (_app, _) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
+    let _app = deploy(&alice, "kv", kv_wasm(), json!({})).await;
     let addr = c.nodes[0].as_ref().unwrap().metrics_addr.unwrap();
     let http = reqwest::Client::new();
     let r = http
@@ -167,9 +167,8 @@ fn sample(text: &str, metric: &str, labels: &str) -> Option<f64> {
 /// that ran its WASM (calls and strong views on the app's leader, a stale view
 /// on the replica that answered it), never on the replicas that applied the
 /// entry, so the cluster's sum is the number of runs. Series are labelled
-/// with the app's id, its payer (the organization, or `account:{owner}` for an
-/// app from before outside any; one made without naming an organization is in its
-/// own organization) and its developer, the payer for an app made from a release
+/// with the app's id, its payer (the organization; an instance made without
+/// naming one gets its own) and its developer, the payer for an app made from a release
 /// directly (`tests/it/deployments.rs` has an instance of a deployment). State
 /// bytes are a gauge every replica reports alike.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -194,8 +193,8 @@ async fn app_usage_is_counted_on_the_node_that_ran_the_wasm() {
         .as_str()
         .unwrap()
         .to_owned();
-    let (app, _) = deploy(&alice, "kv", kv_wasm(), json!({ "org": org })).await;
-    let (personal, _) = deploy(
+    let app = deploy(&alice, "kv", kv_wasm(), json!({ "org": org })).await;
+    let personal = deploy(
         &alice,
         "mine",
         kv_wasm(),
@@ -393,7 +392,7 @@ async fn a_runs_memory_is_billed_at_its_peak_not_its_declared_memory() {
         declared > 0.0 && declared < f64::from(PAGES) * PAGE / 8.0,
         "{declared}"
     );
-    let (app, _) = deploy(&alice, "kv", wasm, json!({})).await;
+    let app = deploy(&alice, "kv", wasm, json!({})).await;
     let org = org_of(&alice, &app).await;
     let labels = format!("app=\"{app}\",org=\"{org}\",developer=\"{org}\"");
     let r = c.nodes[0].as_ref().unwrap();
@@ -473,7 +472,7 @@ async fn metrics_count_requests_errors_and_raft_without_naming_anyone() {
         .as_str()
         .unwrap()
         .to_owned();
-    let (app, _) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
+    let app = deploy(&alice, "kv", kv_wasm(), json!({})).await;
     for i in 0..3 {
         let _ = alice
             .apps()
@@ -555,7 +554,7 @@ async fn wasm_runs_and_a_calls_run_and_commit_are_timed() {
     })
     .await;
     let (alice, _pk) = signed_up(&c, 0, "alice-the-timed").await;
-    let (app, _) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
+    let app = deploy(&alice, "kv", kv_wasm(), json!({})).await;
     let _ = alice
         .apps()
         .call(

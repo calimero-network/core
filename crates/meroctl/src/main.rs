@@ -297,83 +297,6 @@ async fn verified_release(
     }))
 }
 
-/// The old spellings an invocation used, each with the one that replaced it.
-/// They no longer parse; when a command line is refused, `main` names the
-/// replacement of each one it used under clap's error.
-fn old_spellings(args: &[String]) -> Vec<(&'static str, &'static str)> {
-    use clap::CommandFactory as _;
-    // meroctl's own options that take a value, so `--node group` is a value.
-    let cmd = Cli::command();
-    let takes_value: Vec<String> = cmd
-        .get_arguments()
-        .filter(|a| a.get_action().takes_values())
-        .filter_map(|a| a.get_long().map(|l| format!("--{l}")))
-        .collect();
-    let mut words = Vec::new();
-    let mut i = 1;
-    while i < args.len() && words.len() < 2 {
-        let a = args[i].as_str();
-        if a.starts_with('-') {
-            if takes_value.iter().any(|l| l == a) && words.is_empty() {
-                i += 1;
-            }
-        } else {
-            words.push(a);
-        }
-        i += 1;
-    }
-    let (top, sub) = (words.first().copied(), words.get(1).copied());
-    let mut found = Vec::new();
-    match top {
-        Some("context") => found.push(("meroctl context", "meroctl instance")),
-        Some("namespace" | "ns") => found.push(("meroctl namespace", "meroctl org")),
-        Some("group") => found.push(("meroctl group", "meroctl team")),
-        Some("attest-release") => found.push(("meroctl attest-release", "meroctl attest release")),
-        Some("run") => found.push(("meroctl run logs", "meroctl local compute run")),
-        _ => {}
-    }
-    match (top, sub) {
-        (Some("namespace" | "ns" | "org"), Some("groups")) => found.push(("groups", "teams")),
-        (Some("namespace" | "ns" | "org"), Some("create-group")) => {
-            found.push(("create-group", "create-team"));
-        }
-        (Some("group" | "team"), Some("subgroups")) => found.push(("subgroups", "subteams")),
-        (Some("ops"), Some("upgrade-namespace")) => {
-            found.push(("upgrade-namespace", "upgrade-org"))
-        }
-        (Some("dev"), Some("new")) => found.push(("meroctl dev new", "meroctl app new")),
-        // `package` made and shipped packages too while it was `app`'s alias.
-        (
-            Some("package"),
-            Some(
-                "new" | "build" | "codegen" | "abi" | "uses" | "signer" | "pack" | "sign"
-                | "inspect" | "publish" | "check" | "release",
-            ),
-        ) => found.push(("meroctl package", "meroctl app")),
-        _ => {}
-    }
-    let has = |flag: &str| {
-        args.iter()
-            .skip(1)
-            .any(|a| a == flag || a.starts_with(&format!("{flag}=")))
-    };
-    if top == Some("attest") && has("--context") {
-        found.push(("meroctl attest --context", "meroctl attest app"));
-    } else if has("--context") {
-        found.push(("--context", "--instance"));
-    }
-    if args.iter().skip(1).any(|a| a == "-c") {
-        found.push(("-c", "-i"));
-    }
-    if has("--namespace") {
-        found.push(("--namespace", "--org"));
-    }
-    if has("--group") {
-        found.push(("--group", "--team"));
-    }
-    found
-}
-
 #[tokio::main]
 async fn main() -> eyre::Result<()> {
     let argv: Vec<String> = std::env::args_os()
@@ -381,17 +304,7 @@ async fn main() -> eyre::Result<()> {
         .collect();
     let cli = match Cli::try_parse_from(&argv) {
         Ok(cli) => cli,
-        Err(e) => {
-            let renamed = old_spellings(&argv);
-            if e.use_stderr() && !renamed.is_empty() {
-                let _ = e.print();
-                for (old, new) in renamed {
-                    eprintln!("note: `{old}` was renamed `{new}`");
-                }
-                std::process::exit(e.exit_code());
-            }
-            e.exit()
-        }
+        Err(e) => e.exit(),
     };
     let home = Home {
         dir: cli.home.clone(),
@@ -804,118 +717,11 @@ mod tests {
                 "--version",
                 "1",
             ],
-            // Docker is the default; `--docker` from before stays accepted.
-            &["meroctl", "local", "up", "--docker"],
             &["meroctl", "local", "up", "--local"],
             &["meroctl", "local", "dev", "app", "--local"],
         ] {
             let parsed = Cli::try_parse_from(args);
             assert!(parsed.is_ok(), "{args:?}: {}", parsed.unwrap_err());
-        }
-        assert!(
-            Cli::try_parse_from(["meroctl", "local", "up", "--docker", "--local"]).is_err(),
-            "--docker and --local contradict"
-        );
-    }
-
-    /// The spellings rc.30 warned about are gone: each is refused, and the
-    /// refusal can name what replaced it.
-    #[test]
-    fn old_spellings_are_refused_and_named() {
-        for line in [
-            "meroctl dev new x",
-            "meroctl attest-release",
-            "meroctl attest --context c",
-            "meroctl run logs a r",
-            "meroctl context create --name kv --path a.wasm",
-            "meroctl call --context kv get",
-            "meroctl call -c kv get",
-            "meroctl namespace create acme",
-            "meroctl ns list",
-            "meroctl org groups o",
-            "meroctl org create-group o eng",
-            "meroctl org invite o --group t",
-            "meroctl group get o t",
-            "meroctl team subgroups o t",
-            "meroctl instance create --name kv --package p --namespace o",
-            "meroctl ops upgrade-namespace o --package p --version 1",
-            "meroctl package build",
-            "meroctl package pack --wasm a.wasm",
-        ] {
-            let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
-            assert!(Cli::try_parse_from(&args).is_err(), "{line} still parses");
-            assert!(
-                !crate::old_spellings(&args).is_empty(),
-                "{line} is refused without naming its replacement"
-            );
-        }
-    }
-
-    /// Each old spelling is named with its replacement, and a new one, or a
-    /// value that happens to be an old word, is not.
-    #[test]
-    fn old_spellings_are_named_with_their_replacements() {
-        let found = |line: &str| {
-            let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
-            crate::old_spellings(&args)
-        };
-        assert_eq!(
-            found("meroctl context get kv"),
-            [("meroctl context", "meroctl instance")]
-        );
-        assert_eq!(
-            found("meroctl --node group context get kv"),
-            [("meroctl context", "meroctl instance")],
-            "a global option's value is not the command"
-        );
-        assert_eq!(found("meroctl call -c kv get"), [("-c", "-i")]);
-        assert_eq!(
-            found("meroctl call --context=kv get"),
-            [("--context", "--instance")]
-        );
-        assert_eq!(
-            found("meroctl namespace create-group o eng"),
-            [
-                ("meroctl namespace", "meroctl org"),
-                ("create-group", "create-team")
-            ]
-        );
-        assert_eq!(
-            found("meroctl ns groups o"),
-            [("meroctl namespace", "meroctl org"), ("groups", "teams")]
-        );
-        assert_eq!(
-            found("meroctl group subgroups o t"),
-            [("meroctl group", "meroctl team"), ("subgroups", "subteams")]
-        );
-        assert_eq!(
-            found("meroctl instance create --name kv --package p --namespace o --group t"),
-            [("--namespace", "--org"), ("--group", "--team")]
-        );
-        assert_eq!(
-            found("meroctl ops upgrade-namespace o"),
-            [("upgrade-namespace", "upgrade-org")]
-        );
-        assert_eq!(
-            found("meroctl attest --context kv"),
-            [("meroctl attest --context", "meroctl attest app")]
-        );
-        assert_eq!(
-            found("meroctl dev new my-app"),
-            [("meroctl dev new", "meroctl app new")]
-        );
-        for current in [
-            "meroctl instance get kv",
-            "meroctl call -i kv get --view",
-            "meroctl org create context",
-            "meroctl team get o group",
-            "meroctl instance create --name group --package p --org o --team t",
-            "meroctl --node local org teams o",
-            "meroctl attest app kv",
-            "meroctl app new my-app",
-            "meroctl package install com.example.kv",
-        ] {
-            assert_eq!(found(current), [], "{current}");
         }
     }
 

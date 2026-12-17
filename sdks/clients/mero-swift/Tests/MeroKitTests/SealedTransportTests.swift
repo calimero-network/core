@@ -437,7 +437,6 @@ final class SealedTransportTests: XCTestCase {
     }
 
     func testReportsA404AtTheHandshakeWithoutTryingAnotherPath() async throws {
-        // A node from before 1.0.0-rc.25 serves no /sealed/handshake; it is not supported.
         let paths = Box<[String]>([])
         MockURLProtocol.setHandler { request in
             paths.update { $0.append(request.url?.path ?? "") }

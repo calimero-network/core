@@ -1598,14 +1598,14 @@ struct UpgradesBody {
 }
 
 /// The scope an upgrade key asked for `body` gets, its proof key left for
-/// the key it is made with: the app (by id or context id), its package by
+/// the key it is made with: the app, its package by
 /// default, and that package's pinned signer as the log holds it now.
 async fn upgrade_scope(
     node: &Node,
     account: &str,
     body: &UpgradesBody,
 ) -> Result<crate::types::UpgradeScope, ApiError> {
-    let app = node.app(&node.canonical_app_id(&body.app)).await?;
+    let app = node.app(&body.app).await?;
     let package = body
         .package
         .clone()
@@ -1672,14 +1672,13 @@ async fn follow_ups(
     let mut out = Vec::with_capacity(body.then.len());
     for f in &body.then {
         super::calls::not_reserved(&f.method)?;
-        let app_id = node.canonical_app_id(&f.app);
-        if !apps.contains(&app_id) {
+        if !apps.contains(&f.app) {
             return Err(bad_follow_up(&format!(
                 "{} is not one of the key's apps",
                 f.app
             )));
         }
-        let app = node.app(&app_id).await?;
+        let app = node.app(&f.app).await?;
         let p = gate(node, headers, &app, &f.method, true).await?;
         if read_only_in(node, &app, p.caller.account(), p.sys_index).await {
             return Err(ApiError::forbidden("read-only in this team"));
@@ -1705,7 +1704,7 @@ async fn follow_ups(
             )));
         }
         out.push(crate::types::KeyFollowUp {
-            app: app_id,
+            app: f.app.clone(),
             ..f.clone()
         });
     }
@@ -1998,11 +1997,10 @@ async fn apikey_create(
         Err(e) => return ApiError::bad_request("BAD_REQUEST", &e.to_string()).into_response(),
     };
     if let Some(first) = body.then.first() {
-        let app = node.canonical_app_id(&first.app);
         if let Some(relayed) = super::relay::for_subject(
             &node,
             None,
-            Some(&app),
+            Some(&first.app),
             &method,
             &uri,
             &headers,
@@ -2206,8 +2204,7 @@ async fn alias_set(
     let p = signed_in(&node, &headers).await?;
     p.settings_write()?;
     let account = p.account()?;
-    let app = node.canonical_app_id(&body.app);
-    let rec = node.app(&app).await?;
+    let rec = node.app(&body.app).await?;
     p.within(&node, &rec)?;
     if !reaches(&node, &rec, Some(&account)) {
         return Err(ApiError::not_found("no such app"));
@@ -2216,7 +2213,7 @@ async fn alias_set(
         .sys_write(&SystemCmd::SetAlias {
             account,
             alias,
-            app: Some(app),
+            app: Some(body.app.clone()),
         })
         .await?;
     Ok(Json(json!({})))

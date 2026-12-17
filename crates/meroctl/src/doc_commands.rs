@@ -7,7 +7,7 @@ use std::process::Command;
 use clap::error::ErrorKind;
 use clap::Parser as _;
 
-use super::{old_spellings, Cli};
+use super::Cli;
 
 const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const SEPARATORS: [&str; 9] = ["|", "||", "&&", ";", "&", "<", ">", ">>", "2>"]; // end a command
@@ -61,8 +61,7 @@ fn is_fence(line: &str) -> bool {
 }
 
 /// What is wrong with the `meroctl` commands a Markdown file shows, and how many its code
-/// blocks hold. Code blocks are parsed whole; an inline span is often only part of a
-/// command, so it is held only to the spellings meroctl refuses.
+/// blocks hold. Only code blocks are parsed; inline spans are left to `scripts/check-vocabulary.py`.
 fn problems(path: &str, text: &str) -> (Vec<String>, usize) {
     let (mut wrong, mut count) = (Vec::new(), 0);
     let (mut fenced, mut joined) = (false, String::new());
@@ -72,14 +71,8 @@ fn problems(path: &str, text: &str) -> (Vec<String>, usize) {
             fenced = !fenced;
             joined.clear();
         } else if !fenced {
-            for span in line.split('`').skip(1).step_by(2) {
-                let words: Vec<String> = span.split_whitespace().map(str::to_owned).collect();
-                if words.first().is_some_and(|w| w == "meroctl") {
-                    for (old, new) in old_spellings(&words) {
-                        wrong.push(format!("{at}: `{span}`: `{old}` was renamed `{new}`"));
-                    }
-                }
-            }
+            // An inline span is often only part of a command; `check-vocabulary.py` holds them.
+            continue;
         } else if let Some(head) = line.trim_end().strip_suffix('\\') {
             joined.push_str(head);
         } else {
@@ -177,15 +170,14 @@ fn commands_are_read_out_of_shell_lines() {
 fn a_refused_command_is_reported_where_it_stands() {
     let (wrong, count) = problems(
         "a.md",
-        "Run `meroctl call -c kv get`.\n```bash\nmeroctl instance presence list docs \\\n  -c docs\nmeroctl whoami\nmeroctl --help\nmeroctl call --args '{\n```\n",
+        "Run `meroctl call -c kv get` in prose.\n| meroctl | the command line |\n```bash\nmeroctl instance presence list docs \\\n  -c docs\nmeroctl whoami\nmeroctl --help\nmeroctl call --args '{\n```\n",
     );
     assert_eq!(count, 3);
-    assert_eq!(wrong.len(), 3, "{wrong:?}");
-    assert!(wrong[0].starts_with("a.md:1: "), "{wrong:?}");
-    assert!(wrong[1].starts_with("a.md:4: "), "{wrong:?}");
-    assert!(wrong[1].contains("'-c'"), "{wrong:?}");
+    assert_eq!(wrong.len(), 2, "{wrong:?}");
+    assert!(wrong[0].starts_with("a.md:5: "), "{wrong:?}");
+    assert!(wrong[0].contains("'-c'"), "{wrong:?}");
     assert!(
-        wrong[2].starts_with("a.md:7: not a shell line"),
+        wrong[1].starts_with("a.md:8: not a shell line"),
         "{wrong:?}"
     );
 }

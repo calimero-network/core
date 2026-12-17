@@ -328,7 +328,6 @@ async fn intents(
             "this idempotency key is the node's own",
         ));
     }
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, &body.method, true).await?;
     component_intents(&node, &app, p, body).await
@@ -366,7 +365,6 @@ async fn views(
     Json(body): Json<ViewBody>,
 ) -> Result<Response, ApiError> {
     not_reserved(&body.method)?;
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, &body.method, false).await?;
     let args = body.args.parse()?;
@@ -444,7 +442,6 @@ async fn events(
     Path(app_id): Path<String>,
     Query(q): Query<EventsQuery>,
 ) -> Result<Response, ApiError> {
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, "*", false).await?;
     let subscriber = p.caller.account().map(str::to_owned);
@@ -532,7 +529,6 @@ async fn presence_publish(
     Path(app_id): Path<String>,
     Json(body): Json<PresenceBody>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, "*", false).await?;
     let account = p.account()?;
@@ -565,7 +561,6 @@ async fn presence_get(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> ApiResult<Json<PresenceList>> {
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let _p = gate(&node, &headers, &app, "*", false).await?;
     Ok(Json(PresenceList {
@@ -582,7 +577,6 @@ async fn presence_stream(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> Result<Response, ApiError> {
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, "*", false).await?;
     let slot = stream_slot(&node, &p, &app_id)?;
@@ -656,7 +650,7 @@ async fn app_method(
     };
     not_reserved(&method)?;
     let _judged = stated_budget(body.max_usage.as_ref())?;
-    let app = node.app(&node.canonical_app_id(&app_id)).await?;
+    let app = node.app(&app_id).await?;
     let view = bytes.is_none()
         && node
             .prepared_for(&node.running_bundle(&app))
@@ -695,7 +689,6 @@ async fn app_run(
     headers: HeaderMap,
     Path((app_id, run)): Path<(String, String)>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, "*", false).await?;
     let files = may_handle_files(&node, &app, p.caller.account());
@@ -721,7 +714,6 @@ async fn app_runs(
     Path(app_id): Path<String>,
     Query(q): Query<PageQuery>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, "*", false).await?;
     let files = may_handle_files(&node, &app, p.caller.account());

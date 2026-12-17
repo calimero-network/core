@@ -79,8 +79,7 @@ can later prove which node answered what at which log index.
 1. **Open.** The sealed envelope wraps the whole router: the node opens the
    request and routes the inner one afresh, so a sealed request meets exactly
    the handlers and limits a direct one would.
-2. **Name the app.** `{app}` may be the app id or its context id
-   (`hex(SHA-256(app_id))`); the node maps one to the other. The app record is
+2. **Name the app.** `{app}` is the app id. The app record is
    read from the system state, waiting briefly if it was just created through
    another node.
 3. **Authenticate.** The `Authorization` header holds a session token or an API

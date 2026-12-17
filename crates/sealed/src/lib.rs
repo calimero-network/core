@@ -27,9 +27,8 @@
 //!             the node runs it only if the original cannot have run
 //! ```
 //!
-//! Nodes up to 1.0.0-rc.24 served the two at `/sealed/v2/handshake` and
-//! `/sealed/v2`; those paths are gone. The `v2` there never named the wire
-//! format, which the version byte does.
+//! The two paths are `/sealed/handshake` and `/sealed`; the wire format is
+//! named by the version byte, not the path.
 //!
 //! Spec: [The sealed channel](https://calimero-network.github.io/core/protocol/networking/#the-sealed-channel),
 //! [Encryption in transit](https://calimero-network.github.io/core/protocol/encryption/#in-transit).

@@ -669,7 +669,7 @@ fn the_orgs_rows_are_the_bytes_they_were_before_the_area_owned_them() {
         let _new = s.orgs.invites.insert(
             "1e".repeat(32),
             serde_json::from_value(serde_json::json!({
-                "org": "o1", "role": OrgRole::Member, "expiresAt": 9, "usesLeft": 2,
+                "org": "o1", "role": OrgRole::Member, "expiresAt": 9, "usesLeft": 2, "createdBy": "alice", "createdAt": 1,
             }))
             .unwrap(),
         );
@@ -693,7 +693,7 @@ fn the_orgs_rows_are_the_bytes_they_were_before_the_area_owned_them() {
         (rows.len(), hex::encode(digest.finish())),
         (
             11,
-            "cbf22fcd64ee621c429ba5a0a86a6502ec36b0ab9878fc836b10a403ba9dd979".to_owned()
+            "2bc3a26eaffa2e45d0b1158fdc95e4cc723674b9cb0763140455db048996662a".to_owned()
         )
     );
 }
@@ -732,7 +732,7 @@ fn fill_remaining_areas(s: &mut SystemState) {
     let _new = s.packages.unbound_publishers.insert("pub2".into(), 4);
     let _new = s.packages.package_origins.insert(
         "pkg".into(),
-        any(json!({"package": "pkg", "rpId": "x.com", "addedBy": "alice", "addedAt": 1})),
+        any(json!({"package": "pkg", "rpId": "x.com", "addedBy": "alice", "addedAt": 1, "registration": "r1"})),
     );
     let _new = s.apps.records.insert("app".into(), any(json!({"appId": "app", "name": "a", "group": 3, "bundle": "b1", "owner": "alice", "org": "o1", "replicas": [1], "createdAt": 1})));
     *s.apps.next_group = 11;
@@ -800,7 +800,7 @@ fn the_remaining_areas_rows_are_the_bytes_they_were_before_the_areas_owned_them(
         (rows.len(), hex::encode(digest.finish())),
         (
             56,
-            "9253165ace6312d762c76f4ff3b6141b3216db8d693284c2a7a17fd6e7f4dfd9".to_owned()
+            "90223ed8a5e4cd5b2f8940865e102ff2a0271cdfc644d978ad9e2af2ef7e7dec".to_owned()
         )
     );
 }

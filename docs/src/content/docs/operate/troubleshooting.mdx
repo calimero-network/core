@@ -87,7 +87,7 @@ See the [node API reference](/operate/admin-api/#errors) for the full list.
 | You see | Cause | Fix |
 | --- | --- | --- |
 | warn `apps whose holder set no backup key are not on the recovery disk` | `--recovery-dir` is set, but the operator or an organization has no backup key | Set one: `meroctl ops backup-key --public-key HEX` (operator), `POST /orgs/{org}/backup-key` (organization). |
-| `409 FEATURE_NOT_ACTIVE` on a backup key | A registered node runs a release before 1.0.0-rc.20 | Finish the rollout ([Runbooks](/operate/runbooks/#409-feature_not_active)). |
+| `409 FEATURE_NOT_ACTIVE` on a backup key | A registered node runs an earlier release | Finish the rollout ([Runbooks](/operate/runbooks/#409-feature_not_active)). |
 | `409 NO_BACKUP_DIR` | The node has neither `--recovery-dir` nor `--recover-from` | Start it with the disk mounted and the flag set. |
 | `409 NOT_RECOVERING` on `ops recover` | The node was not started with `--bootstrap --recover-from`, or its system state is not empty | Run it against the founder, on an empty data directory. |
 | `409 OLD_CLUSTER_ANSWERS` | A node of the cluster the backups came from still answers | Stop it for good first: two clusters must never hold the same data. |

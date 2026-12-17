@@ -26,7 +26,7 @@ pub struct Apps {
     pub next_group: Tracked<u64>,
     /// What each person lets an app do as them (`SetDelegation`): account -> source app ->
     /// target app -> the target's methods the source's runs for that person call as them.
-    /// Left out when empty, so state from before reads and writes as it did.
+    /// Left out when empty, so the default adds nothing to the encoding.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub delegations: TrackedMap<AccountId, BTreeMap<AppId, BTreeMap<AppId, Vec<String>>>>,
     /// Tenant-owned: apps this tenant let go to another organization
@@ -35,8 +35,8 @@ pub struct Apps {
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub moved_out: TrackedMap<AppId, OrgId>,
     /// Instance invites ([`crate::types::AppInvite`]), by the token's Ed25519 public key:
-    /// whoever redeems one becomes a guest of its instance. Left out when empty, so a
-    /// state from before reads and writes as it did.
+    /// whoever redeems one becomes a guest of its instance. Left out when empty, so it
+    /// adds nothing to the encoding.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub app_invites: TrackedMap<String, crate::types::AppInvite>,
     /// Plaintext bytes of the files each app holds (`ChargeFileBytes`).
@@ -1376,7 +1376,7 @@ fn upgrade_failed(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Reje
     // The release it runs is judged as the candidates and the gate judge it
     // (`SystemState::running`: its record's, else the one its bundle is governed
     // by), so an app without `release` is judged alike. An entry without
-    // `from_release` (logged before the field) is judged on its target alone.
+    // `from_release` is judged on its target alone.
     if by == super::AUTO_UPDATE {
         let app = state.apps.records.get(&app_id).ok_or(NO_SUCH_APP)?;
         let runs = state.running(app);
@@ -2083,7 +2083,7 @@ const APP_NOT_FOUND: Rejection = Rejection::new(RejectionKind::NotFound, "no suc
 /// records of the instance's organization alone, whatever root's records say: the actor holds
 /// no role in the organization, does not own the instance, and no grant names it, on the
 /// instance or on the one a guest's reach is judged on (`SystemState::guest_holder`); and the
-/// instance is not open to anyone. A guest, a personal organization's named account and an
+/// instance is not open to anyone. A guest, an organization's named account and an
 /// owner all appear there, so none of them is caught. `false` for an instance this state does
 /// not hold (one made a moment ago may not have applied here yet).
 pub(super) fn named_nowhere(s: &SystemState, cmd: &SystemCmd) -> bool {
@@ -2257,8 +2257,8 @@ impl SystemState {
     /// checked, and everyone it brings is found, before anything changes.
     ///
     /// - **Who:** the actor manages the app where it is now
-    ///   ([`Self::manages_app`]: a personal app's owner, an organization's
-    ///   app's owner while a member, or an admin there) and is an admin or the
+    ///   ([`Self::manages_app`]: an app's owner
+    ///   while a member of its organization, or an admin there) and is an admin or the
     ///   owner of `to_org`.
     /// - **Grants:** an `org` or app-team grant becomes a `team` grant on
     ///   the target's app team of the app's package, made when missing: open,

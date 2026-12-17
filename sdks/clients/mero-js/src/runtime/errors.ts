@@ -184,8 +184,8 @@ export class ReleaseDeadlineError extends CalimeroError {
 export class RuntimeTooOld extends CalimeroError {
   /** The runtime the release needs. */
   readonly minRuntimeVersion: string;
-  /** Each node that falls short, and what it runs (`{ before }`: older than that). */
-  readonly nodes: { node: number; runtime: string | { before: string } | null }[];
+  /** Each node that falls short, and the version it runs. */
+  readonly nodes: { node: number; runtime: string }[];
 
   constructor(message: string, details: Record<string, unknown> = {}) {
     super(409, 'RUNTIME_TOO_OLD', message, details);

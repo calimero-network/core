@@ -583,10 +583,7 @@ pub fn apply_mirror(
     records: Vec<TenantRecord>,
 ) -> Result<(), Rejection> {
     // A mirror computed while the organization lived but committed after its
-    // `DeleteOrg` would put its record, apps and invites back on root. Earlier
-    // logs applied such a mirror; none is replayed by this release, which
-    // follows the rc.41 hard cutover in `.github/upgrade-from`
-    // (https://calimero-network.github.io/core/operate/compatibility/#declaring-a-hard-cutover).
+    // `DeleteOrg` would put its record, apps and invites back on root.
     match s.tenant_groups.get(org) {
         None => return Err(MIRROR_OF_DELETED_ORG.into()),
         Some(bound) if *bound != group => return Err(MIRROR_OF_EARLIER_ORG.into()),

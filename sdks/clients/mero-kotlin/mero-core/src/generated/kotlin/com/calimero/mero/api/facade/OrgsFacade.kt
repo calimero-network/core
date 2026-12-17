@@ -84,7 +84,7 @@ class OrgsFacade internal constructor(
     /**
      * The organization's invites
      *
-     * Their keys and terms, never a token: `expiresAt` Unix seconds; `createdBy` and `createdAt` are `null` on an invite from before they were kept.
+     * Their keys and terms, never a token: `expiresAt` Unix seconds.
      *
      * **Who:** a passkey session (an API key is refused).
      *

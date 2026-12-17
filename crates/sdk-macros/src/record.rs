@@ -72,10 +72,6 @@ fn parse_table(input: &DeriveInput) -> syn::Result<TableAttr> {
                 field_sets(&meta, &mut table.index)
             } else if meta.path.is_ident("count") {
                 field_sets(&meta, &mut table.count)
-            } else if meta.path.is_ident("search") {
-                Err(meta.error(
-                    "full-text search moved to Confidential Docs: query its `$text` / `$search` instead",
-                ))
             } else if meta.path.is_ident("partition") {
                 Err(meta.error("partition is reserved: an app keeps one log for all its keys"))
             } else {

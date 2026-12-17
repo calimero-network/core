@@ -137,7 +137,6 @@ struct StatsWire {
     files: Vec<(String, u64, String)>,
     #[serde(default)]
     content_types: std::collections::BTreeMap<String, String>,
-    #[serde(default)]
     hidden_files: u64,
 }
 
@@ -3637,26 +3636,6 @@ impl Node {
                 return self.sys(&f);
             }
         }
-    }
-
-    /// The app record, as applied here (waiting briefly for a fresh one).
-    /// An app's id from either its id or its context id, hex (`SHA-256(app_id)`):
-    /// the id SDK 0.12 apps saw and handed to each other and to their users, so
-    /// either names the app here. A component reads its id with `env::app_id()`.
-    #[must_use]
-    pub fn canonical_app_id(&self, id: &str) -> String {
-        if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return id.to_owned();
-        }
-        let wanted = id.to_ascii_lowercase();
-        self.sys(|s| {
-            s.apps
-                .records
-                .keys()
-                .find(|a| hex::encode(calimero_identity::sha256(a.as_bytes())) == wanted)
-                .cloned()
-        })
-        .unwrap_or_else(|| id.to_owned())
     }
 
     /// One not found here is looked for on a state that caught up with the
@@ -7712,24 +7691,5 @@ mod sys_read_lease_tests {
         check_sys_read_lease(max, &raft).unwrap();
         let e = check_sys_read_lease(max + Duration::from_millis(1), &raft).unwrap_err();
         assert!(e.to_string().contains(&max.as_millis().to_string()), "{e}");
-    }
-}
-
-#[cfg(test)]
-mod stats_wire_tests {
-    use super::StatsWire;
-    use crate::app::StorageStats;
-    use serde_json::json;
-
-    #[test]
-    fn a_stats_reply_from_an_earlier_release_has_no_hidden_files() {
-        let old = json!({ "keys": 1, "bytes": 2, "blobBytes": 3, "blobs": [], "files": [] });
-        let stats: StorageStats = serde_json::from_value::<StatsWire>(old).unwrap().into();
-        assert_eq!(stats.hidden_files, 0);
-        let new = json!({
-            "keys": 1, "bytes": 2, "blobBytes": 3, "blobs": [], "files": [], "hiddenFiles": 4
-        });
-        let stats: StorageStats = serde_json::from_value::<StatsWire>(new).unwrap().into();
-        assert_eq!(stats.hidden_files, 4);
     }
 }

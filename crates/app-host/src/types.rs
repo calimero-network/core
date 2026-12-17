@@ -305,7 +305,7 @@ pub trait Directory: Send + Sync {
     /// Whether the team exists, for checking event audiences.
     fn team_exists(&self, team: &str) -> bool;
     /// The account's membership in the app's own org, with its role: at most that one
-    /// org, and nothing for a personal app.
+    /// org.
     fn orgs_of(&self, account: &str) -> Vec<(String, OrgRole)>;
     /// The app linked under `name` (a reference of the app's release: a unit member or an
     /// attached app). None by default.

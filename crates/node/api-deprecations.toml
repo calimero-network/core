@@ -493,3 +493,8 @@ why = "an upgrade run's `failed` map is each item's `status: failed` and `error`
 field = "targets"
 pr = 6093
 why = "an upgrade run's `targets` map is each item's `target` in its paged `items`"
+
+[[cutover]]
+field = "outsideOrgs"
+pr = 6133
+why = "every instance is in an organization, so the count was always 0; clients reading it from GET /deployments/{id}/orgs must drop it"

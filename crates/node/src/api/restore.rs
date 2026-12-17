@@ -530,7 +530,6 @@ pub(super) async fn ops_restore(
     Path(app_id): Path<String>,
     Json(b): Json<RestoreBody>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     operator(&node, &headers)?;
     if let Some(r) = b.recovery {
         if b.backup.is_some() {

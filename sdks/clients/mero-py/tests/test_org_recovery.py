@@ -1,5 +1,5 @@
 """
-Organization recovery through CloudClient ([Organization recovery](https://calimero-network.github.io/core/protocol/organizations/#recovery)):
+Organization recovery through Client ([Organization recovery](https://calimero-network.github.io/core/protocol/organizations/#recovery)):
 the owner sets a recovery key, an account holding the seed starts a recovery
 that waits 72 hours, the owner can cancel it, a wrong seed and a non-owner are
 refused, and rotating the key makes the old seed useless. Waiting out the
@@ -13,7 +13,7 @@ from core 1.0.0-rc.10 or later: the first release with these routes).
 
 import pytest
 
-from calimero_client_py import CloudClient, CloudError
+from calimero_client_py import Client, CloudError
 from test_cloud_v2 import Cluster, code, person
 from test_cloud_v2 import pytestmark as needs_merod
 
@@ -29,38 +29,38 @@ def test_the_seed_signs_the_bytes_core_verifies():
     # core: calimero_identity::recovery::the_wire_bytes_are_pinned_for_the_clients
     seed = "01" * 32
     assert (
-        CloudClient.recovery_public_key(seed)
+        Client.recovery_public_key(seed)
         == "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
     )
-    assert CloudClient.sign_recovery(seed, "o", "a", "n") == (
+    assert Client.sign_recovery(seed, "o", "a", "n") == (
         "bbbHMaH2SC50zQADskIDS5xg8WxZFrtxdasJzhzCOMZh-aBrUxeDKro2_UUIyU4PzH5LmsS1gQRQmVfx3E1eDw"
     )
-    fresh = CloudClient.new_recovery_seed()
+    fresh = Client.new_recovery_seed()
     assert len(fresh) == 71 and fresh.count("-") == 7
     with pytest.raises(ValueError):
-        CloudClient.recovery_public_key("not a seed")
+        Client.recovery_public_key("not a seed")
 
 
 @needs_merod
 def test_an_org_is_recovered_only_with_its_current_seed(cluster):
     alice, apk = person(cluster, 0, "alice-recovery")
     bob, bpk = person(cluster, 1, "bob-recovery")
-    seed = CloudClient.new_recovery_seed()
+    seed = Client.new_recovery_seed()
     org = alice.json.orgs.create(
-        name="Recoverable", recovery_key=CloudClient.recovery_public_key(seed)
+        name="Recoverable", recovery_key=Client.recovery_public_key(seed)
     )["orgId"]
     assert alice.json.orgs.get(org=org)["recovery"][
         "publicKey"
-    ] == CloudClient.recovery_public_key(seed)
+    ] == Client.recovery_public_key(seed)
 
     # A wrong seed is refused, and so is a non-owner managing the key.
     with pytest.raises(CloudError) as e:
-        bob.start_recovery(org, CloudClient.new_recovery_seed())
+        bob.start_recovery(org, Client.new_recovery_seed())
     assert code(e.value) == "WRONG_RECOVERY_KEY"
     with pytest.raises(CloudError):
         bob.json.orgs.recovery_set(
             org=org,
-            public_key=CloudClient.recovery_public_key(CloudClient.new_recovery_seed()),
+            public_key=Client.recovery_public_key(Client.new_recovery_seed()),
             confirm=bpk,
         )
 
@@ -81,9 +81,9 @@ def test_an_org_is_recovered_only_with_its_current_seed(cluster):
     assert alice.json.orgs.get(org=org)["recovery"]["pending"] is None
 
     # Rotating the key leaves the old seed useless.
-    new_seed = CloudClient.new_recovery_seed()
+    new_seed = Client.new_recovery_seed()
     alice.json.orgs.recovery_set(
-        org=org, public_key=CloudClient.recovery_public_key(new_seed), confirm=apk
+        org=org, public_key=Client.recovery_public_key(new_seed), confirm=apk
     )
     with pytest.raises(CloudError) as e:
         bob.start_recovery(org, seed)

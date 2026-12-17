@@ -60,10 +60,6 @@ source app's group. A failed run sends nothing. The outbox holds at most
 `MAX_OUTBOX` (10,000) messages; one past it goes to the dead letters at once,
 and the messages already queued stay queued and are delivered in order.
 
-Before the logged cluster version brings `xcallKeepsQueue` (1.0.0-rc.39), an
-xcall past a full outbox also skipped every message queued before it; an entry
-logged then replays as it applied, so replicas keep one outbox.
-
 ## Delivery
 
 The source's leader delivers the head of its outbox one message at a time, so
@@ -137,9 +133,7 @@ person's events works unchanged under a scheduling plugin.
   passkey confirmation is refused (`ConfirmRequired`); a plugin never confirms for
   them. A target that wants less for a call through an app reads `env::via()`.
 
-Grants exist only once every node runs 1.0.0-rc.31, and a
-message's outbox row names its person from the logged cluster version that brings
-it, so every replica keeps the row alike.
+A message's outbox row names its person, so every replica keeps the row alike.
 
 ## Synchronous calls and views
 
@@ -237,10 +231,7 @@ than running with no client calling it. A chain of a few hops, or a delivered
 run that fans out to a few apps, stays well inside the budget.
 
 The leader of the sending run sets the budget, and replicas dead-letter a spent
-one, only once the logged cluster version brings `xcallBudget`
-(1.0.0-rc.39): an earlier release would queue it. A message logged without a
-budget (an earlier release's) starts a chain when it is delivered, or when its
-`onXcallFailed` runs.
+one.
 
 ## Bytes in xcalls
 

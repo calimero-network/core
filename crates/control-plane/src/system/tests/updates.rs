@@ -86,7 +86,7 @@ fn an_updates_class_is_judged_against_the_log_and_recorded() {
 /// An organization's update policy, and an app's own over it, are set by an owner or
 /// admin with their passkey over exactly that policy; the hold is a day to a week; an app
 /// follows its own, else its organization's, else the defaults (nothing on its own, one
-/// approval). A state from before policies reads with none and writes as it did.
+/// approval). A state with no policy reads with none and writes as it did.
 #[test]
 fn an_update_policy_is_an_owners_or_admins_and_bounded() {
     use super::{BAD_UPGRADE_POLICY, NOT_AN_UPGRADE_APPROVER};
@@ -731,7 +731,7 @@ fn an_upgrade_is_undone_within_a_week_back_to_its_restore_point() {
     }
     let _ok = m.run_unproven(manual("1.0.2", None)).unwrap();
     assert!(m.state.apps.records["inst"].restore_point.is_none());
-    // A state from before restore points reads with none and writes as it did.
+    // A state with no restore point reads with none and writes as it did.
     let shown = serde_json::to_value(&m.state.apps.records["rawapp"]).unwrap();
     assert!(shown.get("restorePoint").is_none(), "{shown}");
 }
@@ -1268,11 +1268,11 @@ fn an_automatic_failure_that_lost_to_another_move_records_nothing() {
     assert!(!last.ok, "the release's own failure is noted: {last:?}");
 }
 
-/// An app whose record names no release (`release` absent: a record from before, or its
+/// An app whose record names no release (`release` absent: a raw upload, or its
 /// release inferred from its bundle) runs the release `running` derives. An automatic
 /// update names that one as where it began, and apply judges it against the same: its own
 /// failure is noted, one that another move overtook is not. An automatic failure logged
-/// without `from_release` is judged on its target alone, as before the field.
+/// without `from_release` (an app with no release to name) is judged on its target alone.
 #[test]
 fn an_automatic_failure_is_judged_on_the_derived_release_of_an_app_without_one() {
     let mut m = auto_fixture();
@@ -1330,7 +1330,7 @@ fn auto_unit_fixture() -> SystemMachine {
             version.into(),
             serde_json::from_value(json!({
                 "version": version, "mpk": version, "mpkSize": 1, "visibility": "public", "source": "upload",
-                "services": { "": "bq" }, "installedBy": "pam", "installedAt": 0
+                "services": { "": "bq" }, "partSizes": { "bq": 1 }, "installedBy": "pam", "installedAt": 0
             }))
             .unwrap(),
         );
@@ -1439,7 +1439,7 @@ fn another_orgs_private_member_release_does_not_refuse_an_update_on_its_own() {
     }
     let private: super::PackageVersion = serde_json::from_value(json!({
         "version": "0.1.2", "mpk": "0.1.2", "mpkSize": 1, "source": "registry",
-        "services": { "": "bq" }, "installedBy": "zed", "installedAt": 0,
+        "services": { "": "bq" }, "partSizes": { "bq": 1 }, "installedBy": "zed", "installedAt": 0,
         "visibility": "private", "orgs": [p("other")],
     }))
     .unwrap();

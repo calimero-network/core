@@ -33,6 +33,7 @@ impl TeeConfig {
 
 /// Configuration for the mero-kms TDX cluster that releases storage keys.
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct KmsConfig {
     /// URL of the mero-kms service.
@@ -40,9 +41,6 @@ pub struct KmsConfig {
     /// Optional TLS hardening settings for KMS transport.
     #[serde(default)]
     pub tls: KmsTlsConfig,
-    // An `attestation` table (v1's `[tee.kms.attestation]` allowlists) still
-    // parses and is ignored: a KMS is trusted only through the signed release
-    // policy. Test: `an_attestation_table_parses_and_pins_nothing`.
 }
 
 /// TLS configuration for KMS transport hardening.
@@ -85,20 +83,15 @@ pub fn normalize_attestation_measurement(value: &str) -> String {
 mod tests {
     use super::*;
 
-    /// A `[tee.kms]` table written for an earlier release, with allowlists
-    /// under `attestation`, still loads; the allowlists go nowhere.
+    /// A KMS is trusted only through the signed release policy, so config
+    /// allowlists are refused rather than silently ignored.
     #[test]
-    fn an_attestation_table_parses_and_pins_nothing() {
-        let kms: KmsConfig = serde_json::from_value(serde_json::json!({
+    fn an_attestation_table_is_refused() {
+        let err = serde_json::from_value::<KmsConfig>(serde_json::json!({
             "url": "http://kms.example.com/",
-            "attestation": {
-                "enabled": true,
-                "accept_mock": false,
-                "allowed_mrtd": ["aa".repeat(48)],
-                "policy_json_path": "/etc/calimero/kms-policy.json"
-            }
+            "attestation": { "enabled": true }
         }))
-        .expect("an old [tee.kms] table still parses");
-        assert_eq!(kms.url.as_str(), "http://kms.example.com/");
+        .expect_err("an attestation table is an unknown field");
+        assert!(err.to_string().contains("unknown field"), "{err}");
     }
 }

@@ -1,4 +1,4 @@
-"""`Client` (also `CloudClient`): a client for one Calimero 1.0 cluster.
+"""`Client`: a client for one Calimero 1.0 cluster.
 
 The routes are `calimero_client_py.openapi`, generated from core's OpenAPI
 document; `Client.api()` gives the generated calls a client whose transport
@@ -27,7 +27,7 @@ from .byte_calls import ViewStream, call_with_body, view_stream
 from .openapi import AuthenticatedClient
 from .sealed import error_from, sealed_client
 
-__all__ = ["Client", "CloudClient", "Visitor", "new_visitor_seed"]
+__all__ = ["Client", "Visitor", "new_visitor_seed"]
 
 _SealedClient = _native.SealedClient
 Visitor = _native.Visitor
@@ -39,7 +39,7 @@ def new_visitor_seed() -> bytes:
     return secrets.token_bytes(32)
 
 
-# The fields of a session, as earlier releases answered it (core's `Session`).
+# The fields of a session (core's `Session`).
 _SESSION = ("accountId", "sessionToken", "expiresAt", "refreshToken")
 
 
@@ -494,8 +494,7 @@ class Client:
     def sign_up(self, passkey: Any, name: str, origin: Optional[str] = None) -> Any:
         """Create an account with a new passkey and sign in. Returns the session.
         The node then asks the new passkey to sign the account it creates
-        (`412 CONFIRM_REQUIRED`), which `passkey` answers; a node from before
-        that answers the registration at once. `origin`: the web origin the
+        (`412 CONFIRM_REQUIRED`), which `passkey` answers. `origin`: the web origin the
         passkey is made for (one a package registered, `add_package_origin`);
         without it, the node's own."""
         begin_body: Dict[str, Any] = {"name": name}
@@ -714,6 +713,3 @@ class Client:
 for _name in facade.GROUPS:
     setattr(Client, _name, _GroupAttribute(_name))
 del _name
-
-# The name earlier releases used; one class, two names.
-CloudClient = Client

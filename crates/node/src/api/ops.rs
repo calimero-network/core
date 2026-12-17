@@ -588,7 +588,6 @@ async fn ops_set_replicas(
     Path(app_id): Path<String>,
     Json(b): Json<ReplicaBody>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     operator(&node, &headers)?;
     let target: std::collections::BTreeSet<u64> = b.replicas.iter().copied().collect();
     if target.len() != b.replicas.len() {
@@ -1406,7 +1405,7 @@ pub(super) enum JobNodeVerdict {
 
 /// `GET /ops/status`: this node's view of the cluster: its system group, governance, the app
 /// groups it hosts (a page, by app id), the registered nodes, counts, its rollback counter (`null`: unprotected)
-/// and its outbound service (absent on a node of an earlier release).
+/// and its outbound service (absent when it has none).
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct OpsStatus {
     node: u64,

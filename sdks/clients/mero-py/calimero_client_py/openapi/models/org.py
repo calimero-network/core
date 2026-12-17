@@ -50,6 +50,7 @@ class Org:
             metadata (Any): Free-form JSON: its shape is not this API's (see the description around it for whose it is).
             member_metadata (OrgMemberMetadata):
             upgrade_runs (OrgUpgradeRuns):
+            new_work_stopped (Union['OrgNewWorkStoppedType0', None]):
             recovery (Union[Unset, OrgRecovery]):
             all_apps (Union[Unset, list[str]]):
             allow_guests (Union[Unset, bool]):
@@ -67,7 +68,6 @@ class Org:
             mode (Union[Unset, OrgMode]):
             release_approvers (Union[Unset, list[str]]):
             publishes (Union[Unset, list[str]]):
-            new_work_stopped (Union['OrgNewWorkStoppedType0', None, Unset]):
             next_ (Union[None, Unset, str]):
     """
 
@@ -82,6 +82,7 @@ class Org:
     metadata: Any
     member_metadata: "OrgMemberMetadata"
     upgrade_runs: "OrgUpgradeRuns"
+    new_work_stopped: Union["OrgNewWorkStoppedType0", None]
     recovery: Union[Unset, "OrgRecovery"] = UNSET
     all_apps: Union[Unset, list[str]] = UNSET
     allow_guests: Union[Unset, bool] = UNSET
@@ -93,7 +94,6 @@ class Org:
     mode: Union[Unset, OrgMode] = UNSET
     release_approvers: Union[Unset, list[str]] = UNSET
     publishes: Union[Unset, list[str]] = UNSET
-    new_work_stopped: Union["OrgNewWorkStoppedType0", None, Unset] = UNSET
     next_: Union[None, Unset, str] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -131,6 +131,12 @@ class Org:
         member_metadata = self.member_metadata.to_dict()
 
         upgrade_runs = self.upgrade_runs.to_dict()
+
+        new_work_stopped: Union[None, dict[str, Any]]
+        if isinstance(self.new_work_stopped, OrgNewWorkStoppedType0):
+            new_work_stopped = self.new_work_stopped.to_dict()
+        else:
+            new_work_stopped = self.new_work_stopped
 
         recovery: Union[Unset, dict[str, Any]] = UNSET
         if not isinstance(self.recovery, Unset):
@@ -170,14 +176,6 @@ class Org:
         if not isinstance(self.publishes, Unset):
             publishes = self.publishes
 
-        new_work_stopped: Union[None, Unset, dict[str, Any]]
-        if isinstance(self.new_work_stopped, Unset):
-            new_work_stopped = UNSET
-        elif isinstance(self.new_work_stopped, OrgNewWorkStoppedType0):
-            new_work_stopped = self.new_work_stopped.to_dict()
-        else:
-            new_work_stopped = self.new_work_stopped
-
         next_: Union[None, Unset, str]
         if isinstance(self.next_, Unset):
             next_ = UNSET
@@ -199,6 +197,7 @@ class Org:
                 "metadata": metadata,
                 "memberMetadata": member_metadata,
                 "upgradeRuns": upgrade_runs,
+                "newWorkStopped": new_work_stopped,
             }
         )
         if recovery is not UNSET:
@@ -223,8 +222,6 @@ class Org:
             field_dict["releaseApprovers"] = release_approvers
         if publishes is not UNSET:
             field_dict["publishes"] = publishes
-        if new_work_stopped is not UNSET:
-            field_dict["newWorkStopped"] = new_work_stopped
         if next_ is not UNSET:
             field_dict["next"] = next_
 
@@ -266,6 +263,23 @@ class Org:
         member_metadata = OrgMemberMetadata.from_dict(d.pop("memberMetadata"))
 
         upgrade_runs = OrgUpgradeRuns.from_dict(d.pop("upgradeRuns"))
+
+        def _parse_new_work_stopped(
+            data: object,
+        ) -> Union["OrgNewWorkStoppedType0", None]:
+            if data is None:
+                return data
+            try:
+                if not isinstance(data, dict):
+                    raise TypeError()
+                new_work_stopped_type_0 = OrgNewWorkStoppedType0.from_dict(data)
+
+                return new_work_stopped_type_0
+            except:  # noqa: E722
+                pass
+            return cast(Union["OrgNewWorkStoppedType0", None], data)
+
+        new_work_stopped = _parse_new_work_stopped(d.pop("newWorkStopped"))
 
         _recovery = d.pop("recovery", UNSET)
         recovery: Union[Unset, OrgRecovery]
@@ -316,25 +330,6 @@ class Org:
 
         publishes = cast(list[str], d.pop("publishes", UNSET))
 
-        def _parse_new_work_stopped(
-            data: object,
-        ) -> Union["OrgNewWorkStoppedType0", None, Unset]:
-            if data is None:
-                return data
-            if isinstance(data, Unset):
-                return data
-            try:
-                if not isinstance(data, dict):
-                    raise TypeError()
-                new_work_stopped_type_0 = OrgNewWorkStoppedType0.from_dict(data)
-
-                return new_work_stopped_type_0
-            except:  # noqa: E722
-                pass
-            return cast(Union["OrgNewWorkStoppedType0", None, Unset], data)
-
-        new_work_stopped = _parse_new_work_stopped(d.pop("newWorkStopped", UNSET))
-
         def _parse_next_(data: object) -> Union[None, Unset, str]:
             if data is None:
                 return data
@@ -356,6 +351,7 @@ class Org:
             metadata=metadata,
             member_metadata=member_metadata,
             upgrade_runs=upgrade_runs,
+            new_work_stopped=new_work_stopped,
             recovery=recovery,
             all_apps=all_apps,
             allow_guests=allow_guests,
@@ -367,7 +363,6 @@ class Org:
             mode=mode,
             release_approvers=release_approvers,
             publishes=publishes,
-            new_work_stopped=new_work_stopped,
             next_=next_,
         )
 

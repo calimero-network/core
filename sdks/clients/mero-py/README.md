@@ -100,8 +100,7 @@ python scripts/generate_openapi_client.py --check   # what CI runs (openapi-pyth
 `Client` talks to one node of a Calimero 1.0 cluster (`merod`). Every method
 blocks until the node answers and returns a plain Python value. Attestation, the sealed
 channel and passkey handling run in core's Rust `calimero-client`, so Python
-applies the same trust check as every other client. `Client` is the preferred
-name; `CloudClient` is the same class, kept for existing imports.
+applies the same trust check as every other client.
 
 ```python
 from calimero_client_py import Client, CloudError

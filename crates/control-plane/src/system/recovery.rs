@@ -26,7 +26,7 @@ pub struct Recovery {
     /// Recovery codes: the code's public key ([`crate::proof::recovery_key`],
     /// hex) -> the account it recovers. At most one per account; the code
     /// itself is never logged. Stored as the state's `recovery_keys` field was, and left out
-    /// when empty, so state from before reads and writes as it did.
+    /// when empty, so the default adds nothing to the encoding.
     #[serde(
         rename = "recoveryKeys",
         default,
@@ -46,7 +46,7 @@ pub struct Recovery {
     /// The public keys the recovery disk encrypts backups to, by
     /// [`BackupHolder::key`] (`SetBackupKey`): whoever upgrades an app holds
     /// the key that opens its backups ([`SystemState::backup_holder`]). Left
-    /// out when empty, so state from before reads and writes as it did.
+    /// out when empty, so the default adds nothing to the encoding.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub backup_keys: TrackedMap<String, BackupKey>,
 }

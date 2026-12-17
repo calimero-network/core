@@ -44,7 +44,6 @@ use calimero_client::{Client, Error as ClientError, Request, Session};
 use calimero_identity::testing::SoftAuthenticator;
 use futures_util::StreamExt;
 use serde_json::{json, Map, Value};
-use sha2::Digest as _;
 
 use crate::cluster::{home_org, typed, wire, Cluster, ORIGIN};
 use crate::py;
@@ -1091,12 +1090,6 @@ fn validate_steps(steps: &Value, accounts: &[String], where_: &str) -> Result<()
     Ok(())
 }
 
-/// An app's context id (`SHA-256(app_id)`, the id SDK 0.12 apps saw); the node accepts
-/// it for the app.
-fn context_id(app: &str) -> String {
-    hex::encode(sha2::Sha256::digest(app.as_bytes()))
-}
-
 /// An account's public key as apps see it (`env::executor_id`): its id's 32 bytes in hex.
 fn account_key(account: &str) -> Option<String> {
     base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -1754,7 +1747,7 @@ impl<'a> Runner<'a> {
                     .map(|x| {
                         x.get("appId")
                             .and_then(Value::as_str)
-                            .map_or(Value::Null, |a| Value::String(context_id(a)))
+                            .map_or(Value::Null, |a| Value::String(a.to_owned()))
                     })
                     .collect()
             })
@@ -1910,17 +1903,16 @@ impl<'a> Runner<'a> {
     /// merobox's steps were slow enough for the replicas to catch up before the next step
     /// read, and the converted scenarios read right after the call.
     async fn settle(&self, app: &str) -> Result<(), Fail> {
-        let Some(first) = self.c.nodes.iter().flatten().next() else {
+        if self.c.nodes.iter().flatten().next().is_none() {
             return Ok(());
-        };
-        let app = first.node.canonical_app_id(app);
+        }
         let observe = || {
             self.c
                 .nodes
                 .iter()
                 .enumerate()
                 .filter_map(|(i, r)| {
-                    let g = r.as_ref()?.node.hosted(&app)?;
+                    let g = r.as_ref()?.node.hosted(app)?;
                     Some(Progress {
                         node: format!("node {} ({})", i + 1, self.c.urls[i]),
                         applied: g.applied(),
@@ -1928,7 +1920,7 @@ impl<'a> Runner<'a> {
                 })
                 .collect::<Vec<_>>()
         };
-        settle_until(&app, SETTLE_TIMEOUT, observe)
+        settle_until(app, SETTLE_TIMEOUT, observe)
             .await
             .map_err(Fail::Workflow)
     }
@@ -1962,7 +1954,7 @@ impl<'a> Runner<'a> {
                     .and_then(|id| account_key(&id));
                 Ok(json!({
                     "appId": app,
-                    "contextId": context_id(&app),
+                    "contextId": app,
                     "bundle": bundle,
                     "memberPublicKey": key,
                 }))
@@ -1987,7 +1979,7 @@ impl<'a> Runner<'a> {
                     self.create_from_bundle(&cl, step, &s(step, "bundle"))
                         .await?
                 };
-                Ok(json!({ "appId": app, "contextId": context_id(&app) }))
+                Ok(json!({ "appId": app, "contextId": app }))
             }
             "install_package" => {
                 let mpk = self.file(&s(step, "mpk"))?;
@@ -2039,7 +2031,6 @@ impl<'a> Runner<'a> {
                 for a in listed["apps"].as_array().cloned().unwrap_or_default() {
                     let id = a["appId"].as_str().unwrap_or_default().to_owned();
                     let v = a.get("version").cloned().unwrap_or(Value::Null);
-                    let _p = versions.insert(context_id(&id), v.clone());
                     let _p = versions.insert(id, v);
                 }
                 if let Some(unknown) = apps.iter().find(|a| !versions.contains_key(*a)) {

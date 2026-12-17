@@ -73,7 +73,7 @@ fn sign_up_invite(token: &str, uses: u32, expires_at: u64) -> SystemCmd {
     }
 }
 
-/// Alice (an account from before, whatever the policy) owns `org`,
+/// Alice (an existing account, whatever the policy) owns `org`,
 /// which has a one-use member invite under `token`.
 fn org_invite(m: &mut SystemMachine, token: &str) {
     let _prev = m.state.accounts.records.insert(
@@ -93,7 +93,7 @@ fn org_invite(m: &mut SystemMachine, token: &str) {
     let _prev = m.state.orgs.invites.insert(
         crate::proof::invite_key(token),
         serde_json::from_value(json!({
-            "org": "org", "role": "member", "teams": [], "expiresAt": 100, "usesLeft": 1,
+            "org": "org", "role": "member", "teams": [], "expiresAt": 100, "usesLeft": 1, "createdAt": 1,
             "createdBy": "alice",
         }))
         .unwrap(),
@@ -318,11 +318,11 @@ fn the_policy_changes_only_with_the_operators_signature() {
     assert!(m.state.runs_sign_up(OPERATOR).is_err());
 }
 
-/// State from before sign-up policies reads as `open` with no
-/// sign-up invites, and writes the bytes it did; a `CreateAccount`
-/// from before (no `invite`) applies as before.
+/// State with no sign-up policy reads as `open` with no
+/// sign-up invites, and writes the same bytes; a `CreateAccount`
+/// with no `invite` applies as it does under `open`.
 #[test]
-fn state_from_before_sign_up_reads_as_open() {
+fn state_without_sign_up_policies_reads_as_open() {
     let mut m = SystemMachine::default();
     let _ok = m
         .run_authorized(super::genesis(Governance::default()))

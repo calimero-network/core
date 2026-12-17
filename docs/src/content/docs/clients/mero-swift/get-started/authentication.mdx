@@ -16,7 +16,7 @@ checks API keys, all inside the sealed channel.
 ## Passkeys
 
 - `signUp(passkey, name:invite:origin:)`: `POST /auth/passkey/register/{begin,finish}`.
-  A sign-up prompts twice (core rc.9+): once to make the passkey, once for that
+  A sign-up prompts twice: once to make the passkey, once for that
   passkey to sign the account it creates (the finish's `412 CONFIRM_REQUIRED`,
   which `signUp` answers).
 - `signIn(passkey, origin:)`: `POST /auth/passkey/login/{begin,finish}`. Begin and finish reach the same node.
@@ -27,7 +27,7 @@ checks API keys, all inside the sealed channel.
 
 ## Who may sign up
 
-A cluster's sign-up policy (core rc.9+) is `open`, `invite` (an organization
+A cluster's sign-up policy is `open`, `invite` (an organization
 invite or a cluster sign-up invite) or `closed` (a sign-up invite only). Read it
 without a session, before any passkey prompt, and sign up with an invite:
 
@@ -45,7 +45,7 @@ invite's role. A refused sign-up is `SignUpRefused` with a `reason`
 ## Sign-in from a registered web origin
 
 A package's manager may register web origins its frontend signs people in
-from (core rc.9+), approved with their passkey:
+from, approved with their passkey:
 
 ```swift
 try await client.addPackageOrigin("com.example.chat", origin: "https://chat.example.com", passkey: passkey)
@@ -64,10 +64,10 @@ ends the sessions opened there.
 ```swift
 let (keyId, key) = try await client.createApiKey(label: "agent", readOnly: true, passkey: passkey)
 try await client.listApiKeys()                      // never the keys themselves
-try await client.revokeApiKey(keyId, passkey: passkey)   // approved with the passkey (core rc.9+)
+try await client.revokeApiKey(keyId, passkey: passkey)   // approved with the passkey
 ```
 
-An **upgrade key** (core rc.10+) is made once, with the passkey, for one app:
+An **upgrade key** is made once, with the passkey, for one app:
 it upgrades that app to signed releases of its package with no passkey, for a
 CI job, and the node refuses it everything else (`403 UPGRADE_KEY_ONLY`).
 
@@ -100,11 +100,11 @@ in the Keychain (`KeychainCloudSessionStore`); `MeroClient` does this for you.
 `callConfirmed`, `postConfirmed` and every facade method the document marks
 `x-calimero-step-up` (`orgs.delete`, `apps.upgrade`, `orgs.releaseApproval`,
 …) answer it with the `passkey:` you give them (else the client's
-`useStepUp` passkey) and send the request once more with `confirm`. On core rc.7+ these
+`useStepUp` passkey) and send the request once more with `confirm`. These
 are step-ups too, so they take a `passkey:`: adding (`addPasskey(_:approver:)`,
 approved by a passkey the account already has) and removing passkeys, creating
 API keys, setting and removing members and team members, capabilities, and
-creating invites. On core rc.9+ revoking an API key, registering and removing
+creating invites. Revoking an API key, registering and removing
 a package origin, and setting an organization's recovery key, cancelling and
 finishing a recovery are too. Redeeming an invite is not. `CalimeroAppBackend` takes the
 signed-in passkey (`MeroAppSession` passes it) for its member and invite calls.

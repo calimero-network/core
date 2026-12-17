@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 
-from rv2 import items, run_apps, run_targets
+from rv2 import run_apps, run_targets
 from upgrade_deep import (DeepCase, Failed, check, decision, eq, install, join, new_org, people, person, refused,
                           scrub, subset, until)
 from upgrade_path import case
@@ -228,7 +228,7 @@ class AttachedAppDelegation(DeepCase):
 
     @staticmethod
     def _link(bran, s):
-        rows = items(bran.get(f"apps/{s['app']}/links"), "links") or []
+        rows = bran.get(f"apps/{s['app']}/links")["items"] or []
         return next((r for r in rows if r.get("name") == "calendar"), None)
 
     def check(self, w, s):

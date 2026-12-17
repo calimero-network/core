@@ -23,7 +23,7 @@ a `Counter`, the two state types most apps start from.
 
 <Aside type="note">
   The code on this page is complete: the crate, its test and its scenario
-  build and pass as shown against `calimero-sdk` at 1.0.0-rc.20. The commands
+  build and pass as shown against `calimero-sdk` at 1.0.0. The commands
   are `crates/merod` and the CLI definitions in
   `crates/meroctl/src`; every command is in the
   [meroctl reference](/operate/meroctl/).
@@ -95,12 +95,12 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
-calimero-sdk = { git = "https://github.com/calimero-network/core", tag = "1.0.0-rc.20" }
+calimero-sdk = { git = "https://github.com/calimero-network/core", tag = "1.0.0" }
 
 # The test harness (TestApp) and the builder, for `cargo test` on the host.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-calimero-sdk = { git = "https://github.com/calimero-network/core", tag = "1.0.0-rc.20", features = ["testing"] }
-calimero-app-build = { git = "https://github.com/calimero-network/core", tag = "1.0.0-rc.20" }
+calimero-sdk = { git = "https://github.com/calimero-network/core", tag = "1.0.0", features = ["testing"] }
+calimero-app-build = { git = "https://github.com/calimero-network/core", tag = "1.0.0" }
 serde_json = "1"
 
 # Its own workspace root.

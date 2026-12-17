@@ -3,18 +3,18 @@
 
 use super::*;
 
-/// A release recorded before `installers` existed (system log entries and
+/// A release recorded with no `installers` (system log entries and
 /// snapshots are JSON) reads with none and writes back byte for byte as
 /// before; installing the same release again records the new installer,
 /// who then sees it, and the record restores from a snapshot with them.
 #[test]
-fn a_release_from_before_installers_reads_and_records_who_installs_it_again() {
+fn a_release_without_installers_reads_and_records_who_installs_it_again() {
     use super::{PackageVersion, OPERATOR};
 
     // `PackageVersion` as the previous release wrote it.
     let old = json!({
         "version": "1.0.0", "mpk": "ab", "mpkSize": 3, "visibility": "private", "source": "upload",
-        "services": { "": "cd" }, "metadata": null, "outbound": [],
+        "services": { "": "cd" }, "partSizes": { "cd": 1 }, "metadata": null, "outbound": [],
         "installedBy": "alice", "installedAt": 7,
     });
     let release: PackageVersion = serde_json::from_value(old.clone()).unwrap();
@@ -113,7 +113,7 @@ fn a_private_release_is_used_only_in_the_organizations_it_was_installed_for() {
         signer_id: "did:key:z".into(),
         release: serde_json::from_value(json!({
             "version": "1.0.0", "mpk": "ab", "mpkSize": 1, "source": "registry",
-            "services": { "": "b1" }, "installedBy": by, "installedAt": 1,
+            "services": { "": "b1" }, "partSizes": { "b1": 1 }, "installedBy": by, "installedAt": 1,
             "visibility": visibility, "orgs": orgs.iter().map(|o| p(o)).collect::<Vec<_>>(),
         }))
         .unwrap(),
@@ -198,7 +198,7 @@ fn reaching_an_instance_never_reads_another_packages_release_of_its_wasm() {
                 signer_id: "did:key:z".into(),
                 release: serde_json::from_value(json!({
                     "version": "1.0.0", "mpk": package, "mpkSize": 1, "source": "registry",
-                    "services": { "": "b1" }, "installedBy": by, "installedAt": 1,
+                    "services": { "": "b1" }, "partSizes": { "b1": 1 }, "installedBy": by, "installedAt": 1,
                     "visibility": visibility, "orgs": [p(by)],
                 }))
                 .unwrap(),
@@ -231,7 +231,7 @@ fn a_private_release_for_no_organization_is_its_installers_alone() {
         signer_id: "did:key:z".into(),
         release: serde_json::from_value(json!({
             "version": "1.0.0", "mpk": "ab", "mpkSize": 1, "source": "upload",
-            "services": { "": "b1" }, "installedBy": by, "installedAt": 1,
+            "services": { "": "b1" }, "partSizes": { "b1": 1 }, "installedBy": by, "installedAt": 1,
             "visibility": "private", "orgs": orgs,
         }))
         .unwrap(),
@@ -265,17 +265,18 @@ fn an_uninstall_takes_only_the_releases_its_actor_may_use() {
         let _ok = m.run_authorized(account(who)).unwrap();
         own_org(&mut m, who);
     }
-    let install =
-        |by: &str, version: &str, visibility: &str, orgs: &[String]| SystemCmd::InstallPackage {
+    let install = |by: &str, version: &str, visibility: &str, orgs: &[String]| {
+        SystemCmd::InstallPackage {
             package: "p".into(),
             signer_id: "did:key:z".into(),
             release: serde_json::from_value(json!({
                 "version": version, "mpk": version, "mpkSize": 1, "source": "registry",
-                "services": { "": format!("b-{version}") }, "installedBy": by,
+                "services": { "": format!("b-{version}") }, "partSizes": { format!("b-{version}"): 1 }, "installedBy": by,
                 "installedAt": 1, "visibility": visibility, "orgs": orgs,
             }))
             .unwrap(),
-        };
+        }
+    };
     let _ok = m
         .run_authorized(install("bob", "1.0.0", "public", &[]))
         .unwrap();
@@ -319,7 +320,7 @@ fn an_app_team_reads_only_the_releases_its_actor_may_use() {
     let release = |version: &str, visibility: &str, name: &str| {
         json!({
             "version": version, "mpk": version, "mpkSize": 1, "source": "upload",
-            "services": { "": format!("b-{version}") }, "installedBy": "bob",
+            "services": { "": format!("b-{version}") }, "partSizes": { format!("b-{version}"): 1 }, "installedBy": "bob",
             "installedAt": 1, "visibility": visibility, "orgs": ["elsewhere"],
             "metadata": { "name": name }
         })
@@ -422,7 +423,10 @@ fn a_compute_component_is_recorded_beside_its_service_and_never_run_as_an_app() 
                 .map(|j| BTreeMap::from([(String::new(), j.to_owned())]))
                 .unwrap_or_default(),
             compute_methods: BTreeMap::new(),
-            part_sizes: BTreeMap::new(),
+            part_sizes: BTreeMap::from([(main.to_owned(), 1)])
+                .into_iter()
+                .chain(job.map(|j| (j.to_owned(), 1)))
+                .collect(),
             metadata: Value::Null,
             outbound: Vec::new(),
             secrets: BTreeMap::new(),
@@ -587,7 +591,10 @@ fn a_release_whose_compute_component_an_app_still_uses_is_not_uninstalled() {
             services: BTreeMap::from([(String::new(), main.to_owned())]),
             compute: BTreeMap::from([(String::new(), job.to_owned())]),
             compute_methods: BTreeMap::new(),
-            part_sizes: BTreeMap::new(),
+            part_sizes: BTreeMap::from([(main.to_owned(), 1)])
+                .into_iter()
+                .chain([(job.to_owned(), 1)])
+                .collect(),
             metadata: Value::Null,
             outbound: Vec::new(),
             secrets: BTreeMap::new(),
@@ -842,7 +849,7 @@ fn a_packages_instances_are_upgraded_by_their_organization_whatever_it_declares(
         signer_id: signer.clone(),
         release: serde_json::from_value::<PackageVersion>(json!({
             "version": version, "mpk": version, "mpkSize": 1, "visibility": "public", "source": "upload",
-            "services": { "": format!("h{version}") }, "installedBy": "pam",
+            "services": { "": format!("h{version}") }, "partSizes": { format!("h{version}"): 1 }, "installedBy": "pam",
             "installedAt": 0, "upgrades": upgrades
         }))
         .unwrap(),
@@ -913,7 +920,7 @@ fn a_wasm_of_one_package_gives_another_no_authority() {
         signer_id: evil_signer.clone(),
         release: serde_json::from_value(json!({
             "version": version, "mpk": version, "mpkSize": 1, "visibility": "public", "source": "upload",
-            "services": { "": wasm }, "installedBy": "eve", "installedAt": at,
+            "services": { "": wasm }, "partSizes": { wasm: 1 }, "installedBy": "eve", "installedAt": at,
             "upgrades": "publisher"
         }))
         .unwrap(),
@@ -954,7 +961,7 @@ fn a_wasm_of_one_package_gives_another_no_authority() {
             signer_id: signer.clone(),
             release: serde_json::from_value(json!({
                 "version": "1.0.0", "mpk": "p2-1", "mpkSize": 1, "visibility": "public", "source": "upload",
-                "services": { "": "b1" }, "installedBy": "pam", "installedAt": 6,
+                "services": { "": "b1" }, "partSizes": { "b1": 1 }, "installedBy": "pam", "installedAt": 6,
                 "upgrades": "publisher"
             }))
             .unwrap(),
@@ -1047,10 +1054,26 @@ fn install_q(by: &str) -> SystemCmd {
         signer_id: "did:key:q".into(),
         release: serde_json::from_value(json!({
             "version": "1.0.0", "mpk": "q1", "mpkSize": 1, "visibility": "public", "source": "upload",
-            "services": { "": "b-q" }, "installedBy": by, "installedAt": 1
+            "services": { "": "b-q" }, "partSizes": { "b-q": 1 }, "installedBy": by, "installedAt": 1
         }))
         .unwrap(),
     }
+}
+
+/// A release that leaves a part's size out is refused where it applies, so the bundle quota
+/// never meets a part it cannot weigh.
+#[test]
+fn a_release_without_a_parts_size_is_refused() {
+    let mut m = SystemMachine::default();
+    let _ok = m.run_authorized(genesis(all(Authority::Owner))).unwrap();
+    let _ok = m.run_authorized(account("alice")).unwrap();
+    let mut cmd = install_q("alice");
+    if let SystemCmd::InstallPackage { release, .. } = &mut cmd {
+        release.part_sizes.clear();
+    }
+    let refused = m.run_authorized(cmd).unwrap_err();
+    assert!(refused.message().contains("names its size"), "{refused:?}");
+    let _ok = m.run_authorized(install_q("alice")).unwrap();
 }
 
 /// Registering and removing a package's origin applies only with its
@@ -1233,8 +1256,8 @@ fn package_origins_are_unique_bounded_and_go_with_their_package() {
 }
 
 /// A served origin (a custom domain) applies only with its manager's
-/// consent naming it served: the consent to the same origin unserved,
-/// as a client from before signs it, does not make it served. One
+/// consent naming it served: the consent to the same origin unserved
+/// does not make it served. One
 /// registration holds an origin either way, at most
 /// `MAX_SERVED_ORIGINS_PER_PACKAGE` of a package's are served, and one
 /// with a port is refused where it applies.
@@ -1331,19 +1354,20 @@ fn served_origins_carry_their_own_consent_and_limit() {
     );
 }
 
-/// A registration and an `AddPackageOrigin` from before served origins
-/// read as unserved and write the bytes they did.
+/// A registration and an `AddPackageOrigin` without `served` read as unserved
+/// and write without it.
 #[test]
-fn origins_from_before_served_ones_read_unserved_and_write_as_before() {
+fn origins_without_served_read_unserved_and_write_without_it() {
     let record = json!({
-        "package": "p", "rpId": "notes.example.com", "addedBy": "alice", "addedAt": 1
+        "package": "p", "rpId": "notes.example.com", "addedBy": "alice", "addedAt": 1,
+        "registration": "r1"
     });
     let o: crate::origins::PackageOrigin = serde_json::from_value(record.clone()).unwrap();
     assert!(!o.served);
     assert_eq!(serde_json::to_value(&o).unwrap(), record);
     let cmd = json!({
         "op": "addPackageOrigin", "args": { "package": "p", "origin": NOTES,
-        "rp_id": "notes.example.com", "actor": "alice", "at": 1, "consent": null }
+        "rp_id": "notes.example.com", "registration": "r1", "actor": "alice", "at": 1, "consent": null }
     });
     let read: SystemCmd = serde_json::from_value(cmd.clone()).unwrap();
     assert!(matches!(
@@ -1353,10 +1377,10 @@ fn origins_from_before_served_ones_read_unserved_and_write_as_before() {
     assert_eq!(serde_json::to_value(&read).unwrap(), cmd);
 }
 
-/// State, refresh records and session claims from before package origins
+/// State, refresh records and session claims with no package origins
 /// read with none and write the bytes they did.
 #[test]
-fn state_from_before_package_origins_reads_with_none_and_writes_as_before() {
+fn state_without_package_origins_reads_with_none_and_writes_as_before() {
     let mut m = SystemMachine::default();
     let _ok = m.run_authorized(genesis(all(Authority::Owner))).unwrap();
     let _ok = m.run_authorized(account("alice")).unwrap();
@@ -1407,7 +1431,7 @@ fn an_uploader_keeps_a_raw_bundle_a_private_release_later_ships() {
             signer_id: "did:key:z".into(),
             release: serde_json::from_value(json!({
                 "version": "1.0.0", "mpk": "ab", "mpkSize": 1, "source": "registry",
-                "services": { "": "b9" }, "installedBy": "bob", "installedAt": 1,
+                "services": { "": "b9" }, "partSizes": { "b9": 1 }, "installedBy": "bob", "installedAt": 1,
                 "visibility": "private", "orgs": [p("bob")],
             }))
             .unwrap(),
@@ -1981,7 +2005,7 @@ fn install_package_of(name: &str, signer: &ed25519_dalek::SigningKey) -> SystemC
         signer_id: did(signer),
         release: serde_json::from_value(json!({
             "version": "1.0.0", "mpk": name, "mpkSize": 1, "visibility": "public", "source": "upload",
-            "services": { "": format!("b-{name}") }, "installedBy": "alice", "installedAt": 5
+            "services": { "": format!("b-{name}") }, "partSizes": { format!("b-{name}"): 1 }, "installedBy": "alice", "installedAt": 5
         }))
         .unwrap(),
     }

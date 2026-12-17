@@ -8,7 +8,7 @@
 //! requests. Each lock is private and each operation takes it for one step. Attesting a node,
 //! the directory, the replicas' releases and the requests themselves need the system state,
 //! the configuration and HTTP, so they stay [`Node`] methods ([`Node::job_attestation`],
-//! [`Node::replicas_take_logs`], [`Node::job_call`], [`Node::job_transfer`]), which call in here.
+//! [`Node::replicas_on_this_release`], [`Node::job_call`], [`Node::job_transfer`]), which call in here.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
@@ -41,7 +41,7 @@ const MAX_JOB_RESPONSE_BYTES: usize = 64 * 1024;
 /// The most a run's status may weigh: a signed report with its result and outputs.
 pub(crate) const MAX_JOB_STATUS_BYTES: usize = 1024 * 1024;
 
-/// How long a look at the replicas' releases answers [`Node::replicas_take_logs`]: the check asks each one.
+/// How long a look at the replicas' releases answers [`Node::replicas_on_this_release`]: the check asks each one.
 const REPLICAS_CURRENT_TTL: Duration = Duration::from_secs(5);
 
 /// A flag and when it was set; it answers only while fresh, so an unknown value is no answer.
@@ -79,7 +79,7 @@ pub(super) struct JobNodes {
     attested: Mutex<HashMap<NodeId, (Instant, u64, JobPeer)>>,
     /// Job nodes whose admission is under way, so a tick starts one at a time per node.
     admitting: Mutex<std::collections::HashSet<NodeId>>,
-    /// Whether every replica was lately at this release: what [`Node::replicas_take_logs`] answers.
+    /// Whether every replica was lately at this release: what [`Node::replicas_on_this_release`] answers.
     replicas_current: TtlFlag,
     /// Bounds the transfers to job nodes under way at once.
     ops: tokio::sync::Semaphore,
@@ -129,12 +129,12 @@ impl JobNodes {
         }
     }
 
-    /// What [`Node::replicas_take_logs`] last found, while fresh.
+    /// What [`Node::replicas_on_this_release`] last found, while fresh.
     fn replicas_current(&self) -> Option<bool> {
         self.replicas_current.get(REPLICAS_CURRENT_TTL)
     }
 
-    /// Note what [`Node::replicas_take_logs`] found.
+    /// Note what [`Node::replicas_on_this_release`] found.
     fn set_replicas_current(&self, current: bool) {
         self.replicas_current.set(current);
     }
@@ -688,9 +688,9 @@ fn release_at_least(release: Option<&str>, own: &str) -> bool {
 }
 
 impl Node {
-    /// Whether every replica runs at least this release, so each reads a final entry that carries
-    /// a run's log, or an attempt its job node's attestation, as this node does.
-    pub(crate) async fn replicas_take_logs(&self) -> bool {
+    /// Whether every replica runs at least this release, so each reads an attempt's job node
+    /// attestation as this node does.
+    pub(crate) async fn replicas_on_this_release(&self) -> bool {
         #[cfg(feature = "testing")]
         if self
             .probes

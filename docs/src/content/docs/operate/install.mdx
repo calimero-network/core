@@ -14,7 +14,7 @@ command line).
 | Platform | `merod` | `meroctl` |
 | --- | --- | --- |
 | Linux (x86_64, aarch64; glibc 2.35 or newer: Ubuntu 22.04, Debian 12 and later) | native | native |
-| macOS (Apple silicon) | native, from 1.0.0-rc.25 (or in Docker) | native |
+| macOS (Apple silicon) | native (or in Docker) | native |
 | Windows | not supported | not supported |
 
 Production nodes run in Intel TDX VMs, which are Linux only; on a laptop you
@@ -34,7 +34,7 @@ curl -fsSL https://raw.githubusercontent.com/calimero-network/core/master/script
 
 # merod and meroctl, a pinned release
 curl -fsSL https://raw.githubusercontent.com/calimero-network/core/master/scripts/install.sh \
-  | sh -s -- merod meroctl --version 1.0.0-rc.24
+  | sh -s -- merod meroctl --version 1.0.0
 ```
 
 It replaces the `calimero-network/install-sh` repository's scripts. Homebrew
@@ -44,7 +44,7 @@ installs the same binaries:
 brew install calimero-network/tap/meroctl calimero-network/tap/merod
 ```
 
-With a release before 1.0.0-rc.25, which shipped no macOS `merod`, the installer
+For a release that has no macOS `merod` build, the installer
 skips it on a Mac with a note. `meroctl local up` runs the node in the release's
 Docker image anyway; `merod` is only needed for `--local`.
 

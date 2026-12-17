@@ -31,7 +31,6 @@ pub(super) async fn stream(
     headers: HeaderMap,
     Path((app_id, id)): Path<(String, String)>,
 ) -> Result<Response, ApiError> {
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, "*", false).await?;
     let account = p.account()?;

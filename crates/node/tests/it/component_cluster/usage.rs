@@ -129,7 +129,7 @@ async fn actions_and_timed_out_calls_are_metered() {
     );
 
     // The handler's own fuel, called the same way by hand: the action's attempt is what the
-    // round added past it (an earlier release added the handler's alone).
+    // round added past it.
     let _r = alice
         .apps()
         .call(
@@ -189,8 +189,7 @@ async fn actions_and_timed_out_calls_are_metered() {
     assert!(cpu_after > cpu, "its CPU is counted: {cpu} -> {cpu_after}");
 
     // The fuel cap reads the book: set just above today's fuel, a call runs, times out, and
-    // the fuel it burned alone takes the developer over, so the next call is refused (an
-    // earlier release let it run).
+    // the fuel it burned alone takes the developer over, so the next call is refused.
     let ops = c.client(1);
     ops.use_api_key("ops-secret").await;
     let used = figure(&developer_usage(&alice, &app).await["developerFuelToday"]);
@@ -559,9 +558,8 @@ async fn only_the_owner_and_org_admins_read_an_apps_usage() {
 }
 
 /// An org app's runs are the organization's, not its owner's. An instance made
-/// without naming an organization is in the owner's personal organization, so its
-/// runs are that organization's too; the owner's `/auth/usage` counts only apps
-/// outside any organization, and each organization's admins read its own.
+/// without naming an organization gets one made for it, so its runs are that
+/// organization's too; each organization's admins read its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_org_apps_runs_count_toward_the_org_not_its_owner() {
     let c = Cluster::start(3).await;

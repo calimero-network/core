@@ -506,7 +506,6 @@ mod segment_tests {
                 sha256: calimero_log::Bytes(vec![9; 32]),
                 segments: vec![hex::encode([7; 32])],
                 output: false,
-                log: false,
                 held: false,
                 final_refs: 0,
                 uploader: None,

@@ -189,7 +189,7 @@ async fn set_through(cl: &Client, app: &str, key: &str, value: &str) -> Result<(
     wrote
 }
 
-async fn deploy(cl: &Client, name: &str, wasm: Vec<u8>, options: Value) -> (String, String) {
+async fn deploy(cl: &Client, name: &str, wasm: Vec<u8>, options: Value) -> String {
     let bundle = cl
         .packages()
         .bundle_put(wasm)
@@ -205,9 +205,7 @@ async fn deploy(cl: &Client, name: &str, wasm: Vec<u8>, options: Value) -> (Stri
         })
         .await
         .unwrap();
-    // The context id is derived from the app id (the API accepts either).
-    let ctx = hex::encode(calimero_identity::sha256(created.app_id.as_bytes()));
-    (created.app_id, ctx)
+    created.app_id
 }
 
 /// Poll a strong view until `done` holds (follow-ups run after their entry).

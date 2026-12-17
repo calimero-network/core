@@ -344,7 +344,7 @@ fn refresh_token(
 /// made by alice, its owner.
 fn keep_invite(m: &mut SystemMachine, token: &str, role: &str, teams: &[&str], uses: u32) {
     let invite: crate::types::Invite = serde_json::from_value(json!({
-        "org": "org", "role": role, "teams": teams, "expiresAt": 100, "usesLeft": uses,
+        "org": "org", "role": role, "teams": teams, "expiresAt": 100, "usesLeft": uses, "createdAt": 1,
         "createdBy": "alice",
     }))
     .unwrap();
@@ -377,7 +377,7 @@ fn moving() -> (SystemMachine, Soft, Soft) {
             "name": "p", "signerId": "did:key:zp", "owner": "alice",
             "versions": { "1.0.0": {
                 "version": "1.0.0", "mpk": "00", "mpkSize": 1, "visibility": "public", "source": "upload",
-                "services": { "": "b1" }, "metadata": { "name": "Pad" },
+                "services": { "": "b1" }, "partSizes": { "b1": 1 }, "metadata": { "name": "Pad" },
                 "installedBy": "alice", "installedAt": 0
             } }
         }))
@@ -571,12 +571,12 @@ fn publishing(signer: &str, upgrades: &str) -> SystemMachine {
             "versions": {
                 "1.0.0": {
                     "version": "1.0.0", "mpk": "00", "mpkSize": 1, "source": "upload",
-                    "services": { "": "b1" }, "installedBy": "pam", "installedAt": 0,
+                    "services": { "": "b1" }, "partSizes": { "b1": 1 }, "installedBy": "pam", "installedAt": 0,
                     "upgrades": upgrades, "visibility": "public"
                 },
                 "1.1.0": {
                     "version": "1.1.0", "mpk": "01", "mpkSize": 1, "source": "upload",
-                    "services": { "": "b2" }, "installedBy": "pam", "installedAt": 0,
+                    "services": { "": "b2" }, "partSizes": { "b2": 1 }, "installedBy": "pam", "installedAt": 0,
                     "upgrades": upgrades, "visibility": "public"
                 }
             }
@@ -641,7 +641,7 @@ fn install_at(by: &str, version: &str, at: u64) -> SystemCmd {
         signer_id: "did:key:z".into(),
         release: serde_json::from_value(json!({
             "version": version, "mpk": version, "mpkSize": 1, "visibility": "private", "source": "upload",
-            "services": { "": format!("b-{version}") }, "installedBy": by, "installedAt": at
+            "services": { "": format!("b-{version}") }, "partSizes": { format!("b-{version}"): 1 }, "installedBy": by, "installedAt": at
         }))
         .unwrap(),
     }
@@ -727,7 +727,7 @@ fn lineage_fixture_as(passkey: Option<&mut Soft>) -> SystemMachine {
         signer_id: "did:key:q".into(),
         release: serde_json::from_value(json!({
             "version": "1.0.0", "mpk": "q", "mpkSize": 1, "visibility": "public", "source": "upload",
-            "services": { "": "b-q" }, "installedBy": "alice", "installedAt": 5
+            "services": { "": "b-q" }, "partSizes": { "b-q": 1 }, "installedBy": "alice", "installedAt": 5
         }))
         .unwrap(),
     };
@@ -823,7 +823,7 @@ fn install_declaring(by: &str, version: &str) -> SystemCmd {
         signer_id: "did:key:z".into(),
         release: serde_json::from_value(json!({
             "version": version, "mpk": version, "mpkSize": 1, "visibility": "public", "source": "upload",
-            "services": { "": format!("b-{version}") }, "installedBy": by, "installedAt": 5,
+            "services": { "": format!("b-{version}") }, "partSizes": { format!("b-{version}"): 1 }, "installedBy": by, "installedAt": 5,
             "outbound": ["https://api.example.com/"],
             "secrets": { "API_KEY": { "host": "api.example.com", "paths": ["/"], "header": "x-api-key" } },
         }))
@@ -849,7 +849,7 @@ fn install_release(package: &str, version: &str, secrets: &[&str], uses: Value) 
         signer_id: "did:key:z".into(),
         release: serde_json::from_value(json!({
             "version": version, "mpk": format!("{package}-{version}"), "mpkSize": 1, "visibility": "public",
-            "source": "upload", "services": { "": format!("b-{package}-{version}") },
+            "source": "upload", "services": { "": format!("b-{package}-{version}") }, "partSizes": { format!("b-{package}-{version}"): 1 },
             "installedBy": "alice", "installedAt": 5,
             "outbound": ["https://api.example.com/"], "secrets": secrets, "uses": uses,
         }))
@@ -857,7 +857,7 @@ fn install_release(package: &str, version: &str, secrets: &[&str], uses: Value) 
     }
 }
 
-/// An app of `org` (or of alice's personal organization, `p-alice`) in a
+/// An app of `org` (default `p-alice`) in a
 /// machine whose file quota is `quota`.
 fn machine_with_apps(quota: u64, apps: &[(&str, Option<&str>)]) -> SystemMachine {
     let mut m = SystemMachine::default();
@@ -951,7 +951,7 @@ fn classified() -> SystemMachine {
                 version.into(),
                 serde_json::from_value(json!({
                     "version": version, "mpk": mpk, "mpkSize": 1, "source": "upload",
-                    "services": { "": bundle }, "installedBy": "pam", "installedAt": 0,
+                    "services": { "": bundle }, "partSizes": { bundle: 1 }, "installedBy": "pam", "installedAt": 0,
                     "outbound": outbound, "visibility": "public"
                 }))
                 .unwrap(),
@@ -1041,7 +1041,7 @@ fn auto_fixture() -> SystemMachine {
                 version.into(),
                 serde_json::from_value(json!({
                     "version": version, "mpk": mpk, "mpkSize": 1, "source": "upload",
-                    "services": { "": bundle }, "installedBy": "pam", "installedAt": at,
+                    "services": { "": bundle }, "partSizes": { bundle: 1 }, "installedBy": "pam", "installedAt": at,
                     "outbound": outbound, "visibility": "public"
                 }))
                 .unwrap(),
@@ -1129,7 +1129,7 @@ fn instance_of_a_shared_bundle() -> SystemMachine {
             signer_id: "did:key:z".into(),
             release: serde_json::from_value(json!({
                 "version": "1.0.0", "mpk": "q1", "mpkSize": 1, "visibility": "public", "source": "upload",
-                "services": { "": "b-1.0.0" }, "installedBy": "alice", "installedAt": 1
+                "services": { "": "b-1.0.0" }, "partSizes": { "b-1.0.0": 1 }, "installedBy": "alice", "installedAt": 1
             }))
             .unwrap(),
         })

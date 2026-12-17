@@ -8,8 +8,7 @@ The mero-kms client a TEE node fetches its keys with. It was merod's (`src/kms`,
   `MERO_KMS_VERSION`, `MERO_KMS_RELEASE_TAG`), fetched and Sigstore-verified with
   `calimero-tee-release`. No release named: no key. Nothing else pins a KMS:
   `fetch_storage_key` and `probe_storage_key` take the policy, not an option,
-  and there is no config allowlist and no `USE_ENV_POLICY` bypass (both were
-  removed; a set `USE_ENV_POLICY` is only warned about).
+  and there is no config allowlist.
 - **Trust model** (a TDX node on mero-tee's image): the image's root filesystem,
   merod and its init script included, is behind dm-verity, and its root hash is
   on the kernel command line, which RTMR2 measures, so the quote names the code
@@ -49,8 +48,8 @@ The mero-kms client a TEE node fetches its keys with. It was merod's (`src/kms`,
   `the_rollback_macs_match_the_published_vectors`. `disk_key::fetch_disk_key_and_counters`
   is what merod calls.
 - **Config** (`config.rs`): `TeeConfig` / `KmsConfig` (the KMS URL and TLS
-  settings). An `attestation` table under `[tee.kms]` still parses and is
-  ignored. merod's `config.toml` has no `[tee]` section at all and refuses one.
+  settings; an `attestation` table is refused as an unknown field).
+  merod's `config.toml` has no `[tee]` section at all and refuses one.
 - **mock-attestation** (feature, off by default): the release-policy check
   accepts a mock quote when `MEROD_ALLOW_MOCK_KMS_ATTESTATION` is also set.
   Tests only. Never in a shipped build.

@@ -389,7 +389,7 @@ async fn a_follower_answers_a_strong_view_after_a_read_index() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_app_answers_to_its_context_id_too() {
+async fn an_app_does_not_answer_to_a_context_id() {
     let c = Cluster::start(3).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let bundle = alice
@@ -409,7 +409,7 @@ async fn an_app_answers_to_its_context_id_too() {
     assert!(created.get("contextId").is_none(), "{created}");
     let ctx = hex::encode(calimero_identity::sha256(app.as_bytes()));
     let ctx = ctx.as_str();
-    let _ = alice
+    let e = alice
         .apps()
         .call(
             ctx,
@@ -420,19 +420,8 @@ async fn an_app_answers_to_its_context_id_too() {
             None,
         )
         .await
-        .unwrap();
-    let v = alice
-        .apps()
-        .view(
-            app,
-            "get",
-            Some(json!({ "key": "a" })),
-            Some(ViewsRequestConsistency::Strong),
-            None,
-        )
-        .await
-        .unwrap();
-    assert_eq!(v.result, json!("1"));
+        .unwrap_err();
+    assert_eq!(e.code(), Some("NOT_FOUND"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

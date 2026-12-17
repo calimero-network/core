@@ -23,7 +23,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from calimero_client_py import Client, CloudClient, CloudError
+from calimero_client_py import Client, CloudError
 from test_sealed_refusals import StandInNode
 
 
@@ -164,7 +164,7 @@ def _reaches_the_node(client):
 
 
 def test_without_ca_bundle_a_node_under_a_private_root_is_refused(node):
-    client = CloudClient(node, allow_mock=True)
+    client = Client(node, allow_mock=True)
     with pytest.raises(CloudError) as e:
         client.json.packages.bundle_put(body=b"x" * 16)
     message, status, code, _details = e.value.args
@@ -173,14 +173,14 @@ def test_without_ca_bundle_a_node_under_a_private_root_is_refused(node):
 
 
 def test_with_ca_bundle_a_node_under_that_root_is_reached(node, pki):
-    _reaches_the_node(CloudClient(node, allow_mock=True, ca_bundle=pki["root"]))
+    _reaches_the_node(Client(node, allow_mock=True, ca_bundle=pki["root"]))
 
 
 def test_ca_bundle_takes_a_path_object(node, pki):
     import pathlib
 
     _reaches_the_node(
-        CloudClient(node, allow_mock=True, ca_bundle=pathlib.Path(pki["root"]))
+        Client(node, allow_mock=True, ca_bundle=pathlib.Path(pki["root"]))
     )
 
 
@@ -202,7 +202,7 @@ def test_without_ca_bundle_the_directory_under_a_private_root_is_refused(node):
 def test_a_missing_ca_bundle_fails_at_construction(tmp_path):
     missing = tmp_path / "nope.pem"
     with pytest.raises(FileNotFoundError) as e:
-        CloudClient("https://127.0.0.1:9", allow_mock=True, ca_bundle=str(missing))
+        Client("https://127.0.0.1:9", allow_mock=True, ca_bundle=str(missing))
     assert "ca_bundle" in str(e.value) and str(missing) in str(e.value)
 
 
@@ -210,7 +210,7 @@ def test_a_ca_bundle_with_no_certificate_fails_at_construction(tmp_path):
     empty = tmp_path / "empty.pem"
     empty.write_text("not a certificate\n")
     with pytest.raises(ValueError) as e:
-        CloudClient("https://127.0.0.1:9", allow_mock=True, ca_bundle=str(empty))
+        Client("https://127.0.0.1:9", allow_mock=True, ca_bundle=str(empty))
     assert "ca_bundle" in str(e.value) and "no PEM certificate" in str(e.value)
 
 
@@ -220,7 +220,7 @@ def test_a_ca_bundle_with_a_broken_certificate_fails_at_construction(tmp_path):
         "-----BEGIN CERTIFICATE-----\nAAAAAAAAAAAA\n-----END CERTIFICATE-----\n"
     )
     with pytest.raises(ValueError) as e:
-        CloudClient("https://127.0.0.1:9", allow_mock=True, ca_bundle=str(broken))
+        Client("https://127.0.0.1:9", allow_mock=True, ca_bundle=str(broken))
     assert "ca_bundle" in str(e.value)
 
 
@@ -243,7 +243,7 @@ def test_ca_bundle_adds_to_the_public_roots(pki):
     """A site under a public root still verifies with `ca_bundle` set: it is
     not a node, so the attestation fails, but not on its certificate."""
     for ca_bundle in (None, pki["root"]):
-        client = CloudClient(
+        client = Client(
             "https://example.com", allow_mock=True, ca_bundle=ca_bundle
         )
         with pytest.raises(CloudError) as e:
@@ -259,4 +259,4 @@ def test_the_bundle_mdma_builds_parses(tmp_path, pki):
     bundle = tmp_path / "bundle.pem"
     root = open(pki["root"]).read()
     bundle.write_text(root + "\n# a comment between certificates\n" + root)
-    CloudClient("https://127.0.0.1:9", allow_mock=True, ca_bundle=str(bundle))
+    Client("https://127.0.0.1:9", allow_mock=True, ca_bundle=str(bundle))

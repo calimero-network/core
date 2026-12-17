@@ -12,7 +12,6 @@ from __future__ import annotations
 import hashlib
 import json
 
-from rv2 import items
 from upgrade_path import Case, case
 
 MIB = 1 << 20
@@ -64,7 +63,7 @@ class Accounts(Case):
         me = alice.http("GET", "auth/me", key=self.extra_key)
         w.check(me.get("accountId") == self.ids["alice"], f"alice's second key answers {me}")
         keys = alice.cli("account", "api-key", "list")  # a passkey session's route
-        keys = items(keys, "keys") if isinstance(keys, dict) else keys
+        keys = keys["items"] if isinstance(keys, dict) else keys
         labels = {k.get("label") for k in keys}
         w.check(self.labels <= labels, f"alice's keys {sorted(labels)}, want {sorted(self.labels)}")
 

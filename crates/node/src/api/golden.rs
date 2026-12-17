@@ -160,7 +160,8 @@ fn an_origin_answers_as_before() {
         "rpId": "example.com",
         "addedBy": "alice",
         "addedAt": 1_700_000_000_u64,
-        "served": true
+        "served": true,
+        "registration": "r1"
     }))
     .expect("an origin");
     assert_eq!(

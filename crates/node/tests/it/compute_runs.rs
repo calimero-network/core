@@ -319,7 +319,6 @@ impl Rig {
             message: String::new(),
             result: Vec::new(),
             outputs: Vec::new(),
-            log: None,
             usage: ReportUsage::default(),
         };
         let digest: [u8; 32] = hex::decode(&self.record(run).attempts[0].assignment_digest)
@@ -338,7 +337,6 @@ impl Rig {
             report: Some(report),
             signature: Some(signature),
             outputs: Vec::new(),
-            log: None,
             usage: ReportUsage::default(),
             result: Outcome::default(),
             base_index: g.read_local(|m, _| m.state.last_index),
@@ -563,7 +561,6 @@ async fn a_final_not_signed_by_the_assigned_job_node_changes_nothing() {
         message: String::new(),
         result: Vec::new(),
         outputs: Vec::new(),
-        log: None,
         usage: ReportUsage::default(),
     };
     let digest: [u8; 32] = hex::decode(&rig.record(&run).attempts[0].assignment_digest)
@@ -578,7 +575,6 @@ async fn a_final_not_signed_by_the_assigned_job_node_changes_nothing() {
         report: Some(report),
         signature: Some(signature),
         outputs: Vec::new(),
-        log: None,
         usage: ReportUsage::default(),
         result: Outcome::default(),
         base_index: g.read_local(|m, _| m.state.last_index),
@@ -1910,58 +1906,6 @@ async fn a_queued_run_says_why_it_waits_and_proceeds_once_its_pool_has_a_job_nod
     assert!(ended["queue"].is_null(), "{ended}");
 }
 
-impl Rig {}
-
-impl Rig {}
-
-impl Rig {
-    /// A run of the argument-less compute method `method`, ended.
-    async fn ended(&self, method: &str) -> (String, Value) {
-        let run = self.begin("startRun", json!({ "method": method })).await;
-        let outcome = self.outcome(&run).await;
-        (run, outcome)
-    }
-}
-
-/// An app's log lines may hold user data, which neither Calimero nor the operator may see: a
-/// run, done or failed, keeps no log.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_compute_run_keeps_no_log() {
-    let rig = Rig::start(&[JOB_A]).await;
-    for (method, status) in [("chatter", "done"), ("failLoudly", "failed")] {
-        let (run, outcome) = rig.ended(method).await;
-        assert_eq!(outcome["status"], status, "{method}: {outcome}");
-        assert!(rig.record(&run).log.is_none(), "{method}");
-        let shown =
-            serde_json::to_value(rig.alice.apps().run(&rig.app, &run).await.unwrap()).unwrap();
-        assert_eq!(shown["logs"], json!([]), "{method}: {shown}");
-    }
-}
-
-/// A leader asks for no log, so a report that names one (signed, from a job node that keeps logs
-/// anyway) does not hold up: every such attempt is lost, and the run ends lost with no log.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_report_naming_a_log_does_not_hold_up() {
-    let rig = Rig::start(&[JOB_A]).await;
-    rig.jobs[0].running.name_logs();
-    let run = rig.begin("startRun", json!({ "method": "chatter" })).await;
-    let outcome = rig.outcome_within(&run, 120).await;
-    assert_eq!(outcome["status"], "failed", "{outcome}");
-    assert_eq!(outcome["reason"], "lost", "{outcome}");
-    let record = rig.record(&run);
-    assert_eq!(record.attempts.len(), 3, "each attempt was lost");
-    assert!(record.log.is_none());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_stranger_sees_no_logs_field_on_a_run() {
-    let rig = Rig::start_with(&[JOB_A], json!({ "grants": [{ "kind": "anyone" }] })).await;
-    let (run, _) = rig.ended("chatter").await;
-    let (bob, _pk) = signed_up(&rig.c, 1, "bob").await;
-    let shown = serde_json::to_value(bob.apps().run(&rig.app, &run).await.unwrap()).unwrap();
-    assert!(shown.get("logs").is_none(), "{shown}");
-}
-
 /// What the compute meters of every live node show for the app, summed as a scraper sums them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Billed {
@@ -2197,7 +2141,7 @@ async fn a_lost_job_nodes_attempt_is_counted_unaccounted_and_the_next_is_billed(
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn reports_that_do_not_hold_up_are_not_billed_and_count_as_unaccounted() {
     let rig = Rig::start(&[JOB_A]).await;
-    rig.jobs[0].running.name_logs();
+    rig.jobs[0].running.tamper_reports();
     let run = rig.begin("startRun", json!({ "method": "chatter" })).await;
     let outcome = rig.outcome_within(&run, 120).await;
     assert_eq!(outcome["reason"], "lost", "{outcome}");

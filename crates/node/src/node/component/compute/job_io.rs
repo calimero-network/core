@@ -307,9 +307,7 @@ impl Drive<'_> {
         Ok(())
     }
 
-    /// Sends the assignment. No request about a run carries `x-run-log`, the header a job node of
-    /// 1.0.0-rc.35 or before answers with the run's log to: a leader asks for no log, as an
-    /// app's log lines may hold user data, so every job node answers its report without one.
+    /// Sends the assignment.
     async fn assign_call(&self, peer: &JobPeer, body: &[u8]) -> eyre::Result<JobAnswer> {
         self.node
             .job_transfer(
@@ -416,20 +414,8 @@ impl Drive<'_> {
         }
     }
 
-    /// Whether `report` is the signed word of `attempt`'s job node for this run and assignment.
-    /// A report that names a log does not hold up: no job node keeps one for a leader that does
-    /// not ask (an app's log lines may hold user data), so one that names a log is misbehaving.
-    pub(super) fn report_is_valid(
-        &self,
-        attempt: &Attempt,
-        report: &Report,
-        signature: &str,
-    ) -> bool {
-        report.log.is_none() && self.report_is_signed(attempt, report, signature)
-    }
-
-    /// Whether `attempt`'s job node signed `report` for this run and assignment: its word, the
-    /// usage in it included, whether or not the report holds up otherwise.
+    /// Whether `report` is the signed word of `attempt`'s job node for this run and assignment,
+    /// the usage in it included.
     pub(super) fn report_is_signed(
         &self,
         attempt: &Attempt,
@@ -448,7 +434,7 @@ impl Drive<'_> {
             && verify_report(&key, &digest, report, signature)
     }
 
-    /// [`Self::report_is_valid`] for the attempt number `attempt` as recorded, when the job node
+    /// [`Self::report_is_signed`] for the attempt number `attempt` as recorded, when the job node
     /// is `peer`.
     fn report_is_valid_for(
         &self,
@@ -459,7 +445,7 @@ impl Drive<'_> {
     ) -> bool {
         self.rec
             .attempt(attempt)
-            .is_some_and(|a| a.node == peer.id && self.report_is_valid(a, report, signature))
+            .is_some_and(|a| a.node == peer.id && self.report_is_signed(a, report, signature))
     }
 
     /// Segment `k` of output `i`, at most one segment, fetched from the job node.

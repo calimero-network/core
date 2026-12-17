@@ -319,8 +319,7 @@ node ever holds that key's private half.
 
 ### Before: set the backup key
 
-Do this once the cluster is formed, on every release from 1.0.0-rc.20 (`409
-FEATURE_NOT_ACTIVE` while an older node is registered):
+Do this once the cluster is formed:
 
 ```bash
 # on a machine that is not a node; keep operator-backup.key offline
@@ -498,7 +497,7 @@ drop the field, and its snapshots would bring the cap back to 0. So a non-zero c
 written only once every node runs a release that knows it (see `UPGRADE_PENDING`
 below).
 
-After setting the fuel cap, don't add nodes older than release `1.0.0-rc.12`. A node
+After setting the fuel cap, don't add nodes on an earlier release than the cluster's. A node
 that old, added later and then sent a quota change itself, writes the quotas without
 the cap, and every node then applies 0, no limit (#4809).
 
@@ -614,8 +613,7 @@ app's data moves only to nodes on a release approved for it.
   A hard-cutover release (its notes list the breaking PR) cannot read what the releases
   before it stored, so a cluster is not rolled onto it: mdma refuses the rollout
   (`release_compat` `CUTOVERS`) and the cluster is recreated on the new release
-  instead, with an empty state. 1.0.0-rc.20 is one: every app is in an
-  organization, and a cluster from an earlier release is recreated.
+  instead, with an empty state. 1.0.0 is one: a cluster from an earlier release is recreated.
 </Aside>
 
 <Aside type="caution" title="New nodes, not new images under old nodes">

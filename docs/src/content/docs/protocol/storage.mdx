@@ -205,7 +205,7 @@ rather than to K_c, so they open after every mero-kms is gone
 ([Recover after every key service is gone](/operate/runbooks/#recover-after-every-key-service-is-gone)).
 Each holder has a directory, named for its key with `:` made `-`: `operator/`
 when the operator holds app upgrades, else `org-<id>/` for the app's organization
-(`recovery_disk::holder_dir`, `SystemState::backup_holder`; since 1.0.0-rc.20 every
+(`recovery_disk::holder_dir`, `SystemState::backup_holder`; every
 app is in an organization, so no account holds backups). In it, every
 `RECOVERY_EVERY` (5 minutes), each node writes:
 

@@ -32,8 +32,7 @@ sidebar:
   nothing was done. `details` is `{"feature", "needs", "active"}` (`active` is
   `null` until every node said which version it supports). It works once the
   old nodes have left the cluster; for instance `client.apps.move(...)`, or
-  `client.orgs.app_teams_scope(...)` naming a package's `join`/`keep`, on a cluster still holding a node from
-  before 1.0.0-rc.15.
+  `client.orgs.app_teams_scope(...)` naming a package's `join`/`keep`, on a cluster still holding a node on an earlier release.
 - **`StreamError`** (not a `CloudError`; `code` is `BAD_ANSWER` or `TAMPERED`) -
   a streamed view (`view_stream`) failed a check here: a bad segment hash, a bad
   or missing trailer, a stream cut short or continued past its trailer, a bad

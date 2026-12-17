@@ -74,9 +74,8 @@ fn up(home: &Path, dir: &Path, extra: &[&str]) -> std::process::Output {
         .unwrap()
 }
 
-// A first `local up` that stopped before any node started (Docker not running)
-// left a `merod.log` behind, and the next `up` took it for a cluster an earlier
-// meroctl had made: three nodes, refusing `--nodes 1`, the default.
+// A first `local up` that stops before any node starts (Docker not running) leaves
+// no cluster the next `up` would have to match.
 #[test]
 fn an_up_that_never_started_leaves_no_cluster_behind() {
     let tmp = tempfile::tempdir().unwrap();

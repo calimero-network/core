@@ -239,7 +239,6 @@ fn a_final_is_charged_for_its_result_methods_files_only() {
         report: None,
         signature: None,
         outputs: vec![file(10), file(20)],
-        log: None,
         usage: ReportUsage::default(),
         result: Outcome {
             files: vec![file(4)],
@@ -286,7 +285,6 @@ fn a_joined_file_is_charged_as_the_parts_it_consumes_were() {
             report: None,
             signature: None,
             outputs: Vec::new(),
-            log: None,
             usage: ReportUsage::default(),
             result: result(joins),
             base_index: 0,
@@ -328,7 +326,6 @@ fn big_final(result_bytes: usize, outputs: usize) -> ComponentCmd {
         report: None,
         signature: None,
         outputs: (0..outputs).map(file).collect(),
-        log: None,
         usage: ReportUsage::default(),
         result: Outcome {
             diff: vec![crate::app::Write {

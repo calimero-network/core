@@ -38,8 +38,7 @@ pub struct Orgs {
     /// written by `CreateInvite`). Routing metadata only — never the authority
     /// for a redemption, which the tenant re-checks against its own invite record
     /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
-    /// Left out when empty, so a state from before sharding reads and writes as
-    /// it did.
+    /// Left out when empty, so the default adds nothing to the encoding.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub invite_org: TrackedMap<String, OrgId>,
     /// Root-owned: organizations deleted within the last
@@ -48,8 +47,8 @@ pub struct Orgs {
     /// has dropped its tenant group, so creating and deleting organizations in
     /// a loop keeps no more groups alive than the quota allows. Forgotten by
     /// the next `CreateOrg` or `DeleteOrg` past the hold. Stored as the state's
-    /// `held_deleted_orgs` field was, and left out when empty, so state from before
-    /// reads and writes as it did.
+    /// `held_deleted_orgs` field was, and left out when empty, so the default adds nothing to the
+    /// encoding.
     #[serde(
         rename = "heldDeletedOrgs",
         default,

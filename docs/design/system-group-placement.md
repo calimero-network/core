@@ -106,7 +106,7 @@ group back on the system voters. So placement waits for every node to support it
 - `Feature::PlacedSystemGroups` in `system::cluster_version::FEATURES`, with the release it
   ships in.
 - Founders and leaders use sections 1 and 2 once the logged cluster version brings it
-  (`SystemState::cluster_brings`), and the old founding and following below it, exactly as
+  (`SystemState::cluster_version`), and the old founding and following below it, exactly as
   now.
 
 The system leader raises the cluster version only once every node runs a release that has the

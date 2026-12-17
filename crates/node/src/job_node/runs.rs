@@ -154,9 +154,7 @@ impl Run {
         let _ended = self.finished.send_replace(true);
     }
 
-    /// The status. A report never names a log: the node keeps none, as an app's log lines may
-    /// hold user data, and a leader of an earlier release asking with `x-run-log` gets the
-    /// report it got before logs.
+    /// The status. A job node keeps no log, as an app's log lines may hold user data.
     fn status(&self) -> Value {
         status_of(&locked(&self.state))
     }
@@ -852,7 +850,6 @@ mod tests {
             message: String::new(),
             result: Vec::new(),
             outputs: Vec::new(),
-            log: None,
             usage: crate::job_wire::ReportUsage::default(),
         };
         Phase::Done(Box::new(Finished {
