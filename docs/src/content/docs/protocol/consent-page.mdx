@@ -411,6 +411,30 @@ account page passes this one on (`account_page_register_begin` and
 `account_page_register_finish` in `api/auth.rs`), already checked to offer the
 package of the origin the session returns to.
 
+In mero-js, `client.openAccountPage({ package, returnTo, mode })` makes the
+seal key, asks for the request with the client's holder key and opens the
+page; `client.finishAccountPage()` on `returnTo` opens the box and uses the
+session.
+
+Why the handoff is safe:
+
+- Only the app's own page receives the answer: `returnTo` is an origin the
+  cluster serves it on or registered for it, and the box opens only with the private half of `sealKey`, which
+  never leaves that page.
+- A refresh token copied out of it does not refresh: it is bound to the
+  app's holder key, as every browser session is.
+- The session is package-bound, as one opened on the app's own page is: the
+  app gains nothing it could not get from an in-app sign-in.
+- The page approves nothing for the app: a request names no organization
+  and no step-up, and someone who drives the page with a software key only
+  makes an account of their own.
+
+A cluster whose nodes predate the account page answers `404` for
+`POST /account/requests`, so a client falls back to its in-app sign-up. The
+page writes only the entries an in-app sign-up or sign-in writes
+(`CreateAccount`, `CreateRefresh`), which every node applies alike, so it
+needs no cluster version of its own.
+
 ### Sign-up gates
 
 A deployment's managers may name a **sign-up gate**: a check (a captcha, an
@@ -444,6 +468,19 @@ sign-in, and a sign-up through a deployment that names no gate, never go
 there. An app no longer passes an admission itself: the gate runs on the
 node's page, before the passkey.
 
+**What a gate binds.** A gate binds only sign-ups on the node's account page
+whose request names the deployment: one made from the deployment's host, or
+one naming it from another origin of the package. It does not bind a sign-up
+that names no deployment (`POST /auth/passkey/register/*` directly, or an
+account request from an origin that is not the deployment's host and names
+none). The account such a sign-up makes, like every account that already
+exists, signs in through the deployment and installs from it as any other
+does: a gate is not access control for the deployment. The cluster's sign-up
+policy is what closes those paths: under `invite` or `closed` each of them
+needs a sign-up invite, as every sign-up does; under `open` they stay open,
+so a cluster that wants every new account to pass a gate must not take
+sign-ups as `open`.
+
 ### The account screens
 
 `GET /account` on the node's own origin is the person's own page, under the
@@ -468,30 +505,6 @@ that passkey is removed, the key opens nothing. With it, `POST
 
 Each change asks `412` and is approved with a passkey on this page, as on the
 consent page.
-
-In mero-js, `client.openAccountPage({ package, returnTo, mode })` makes the
-seal key, asks for the request with the client's holder key and opens the
-page; `client.finishAccountPage()` on `returnTo` opens the box and uses the
-session.
-
-Why the handoff is safe:
-
-- Only the app's own page receives the answer: `returnTo` is an origin the
-  cluster serves it on or registered for it, and the box opens only with the private half of `sealKey`, which
-  never leaves that page.
-- A refresh token copied out of it does not refresh: it is bound to the
-  app's holder key, as every browser session is.
-- The session is package-bound, as one opened on the app's own page is: the
-  app gains nothing it could not get from an in-app sign-in.
-- The page approves nothing for the app: a request names no organization
-  and no step-up, and someone who drives the page with a software key only
-  makes an account of their own.
-
-A cluster whose nodes predate the account page answers `404` for
-`POST /account/requests`, so a client falls back to its in-app sign-up. The
-page writes only the entries an in-app sign-up or sign-in writes
-(`CreateAccount`, `CreateRefresh`), which every node applies alike, so it
-needs no cluster version of its own.
 
 ## What the page shows
 

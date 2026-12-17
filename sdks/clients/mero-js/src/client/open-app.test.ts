@@ -204,6 +204,32 @@ describe('openApp', () => {
     expect(h.installs).toHaveLength(0);
   });
 
+  it('runs one flow for calls made while one is under way', async () => {
+    const h = harness({ instances: [[instance('a1')], [instance('a1')]] });
+    const [first, second] = await Promise.all([openApp(h.host), openApp(h.host)]);
+    expect(second).toEqual(first);
+    expect(h.popups).toHaveLength(1);
+    expect(h.opened).toHaveLength(1);
+  });
+
+  it('leaves the return to the page that opened the popup when it runs in that popup', async () => {
+    const h = harness({ href: `${PAGE}#state=1.r&box=b` });
+    let finished = 0;
+    h.host.finishAccountPage = async () => {
+      finished += 1;
+      return null;
+    };
+    const win = h.host.window as { name?: string; opener?: unknown };
+    win.name = POPUP_NAME;
+    win.opener = {};
+    expect(await openApp(h.host)).toEqual({ status: 'inPopup' });
+    expect(finished).toBe(0);
+    expect(h.popups).toHaveLength(0);
+    const consent = harness({ session: true, href: `${PAGE}?request_id=c1&result=approved` });
+    Object.assign(consent.host.window as object, { name: POPUP_NAME, opener: {} });
+    expect(await openApp(consent.host)).toEqual({ status: 'inPopup' });
+  });
+
   it('throws a typed error against a node without the account page', async () => {
     const h = harness({ accountPage: async () => Promise.reject(new NotFound('')) });
     await expect(openApp(h.host)).rejects.toBeInstanceOf(AccountPageUnavailable);

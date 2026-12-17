@@ -38,7 +38,9 @@
 //! captcha, an email code) and sends the person back to the page with an admission it signed
 //! over [`crate::proof::admission_message`] for this request alone, lasting at most
 //! [`MAX_ADMISSION_SECS`]. The begin checks it (`check_admission`) and the request keeps that
-//! it was admitted; without one, `403 ADMISSION_REQUIRED`. The node names no provider.
+//! it was admitted; without one, `403 ADMISSION_REQUIRED`. The node names no provider. A
+//! gate binds only sign-ups whose request names the deployment: one that names none (here, or
+//! `register/*` directly) is the cluster's sign-up policy's to refuse.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};

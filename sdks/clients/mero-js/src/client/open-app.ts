@@ -21,7 +21,10 @@
  * A redirect leaves the page: the call answers `redirecting`, and the same
  * call on the page the person comes back to goes on from where it stopped
  * (it reads the account page's or the consent page's return first). A popup
- * the browser blocks falls back to a redirect.
+ * the browser blocks falls back to a redirect. In the popup itself, where the
+ * node's pages send the person back to this page, the call answers `inPopup`
+ * and leaves the return to the page that opened it. A call made while one is
+ * under way in the same window answers what that one answers.
  *
  * Node side: `crates/node/src/account_page.rs` and the consent page in core;
  * [The account page](https://calimero-network.github.io/core/protocol/consent-page/#the-account-page).
@@ -133,13 +136,19 @@ export type OpenAppResult =
   /** The page is being sent to the node; call `openApp` again where the person comes back. */
   | { status: 'redirecting' }
   /** The person cancelled the sign-in, or declined (or closed) the install sheet. */
-  | { status: 'cancelled'; step: 'signIn' | 'install' };
+  | { status: 'cancelled'; step: 'signIn' | 'install' }
+  /** This page is the flow's popup: the page that opened it reads the return and goes on. */
+  | { status: 'inPopup' };
 
 /** A window the flow opens pages in (the browser's, or a test's). */
 export interface OpenAppWindow {
   open(url: string, target: string, features: string): PopupWindow | null;
   matchMedia?(query: string): { matches: boolean };
   location: { href: string };
+  /** The window's name: {@link POPUP_NAME} in the flow's popup. */
+  name?: string;
+  /** The window that opened this one, if any. */
+  opener?: unknown;
 }
 
 /** What the flow reads of a popup. */
@@ -216,9 +225,26 @@ function unavailable(error: unknown): unknown {
   return error;
 }
 
+/** The flow under way in each window: one popup at a time, so one flow. */
+const running = new WeakMap<object, Promise<OpenAppResult>>();
+
 /** The flow of {@link CalimeroClient.openApp}. */
-export async function openApp(host: OpenAppHost, options: OpenAppOptions = {}): Promise<OpenAppResult> {
+export function openApp(host: OpenAppHost, options: OpenAppOptions = {}): Promise<OpenAppResult> {
   const win = host.window ?? (globalThis as { window?: OpenAppWindow }).window;
+  const underWay = win && running.get(win);
+  if (underWay) return underWay;
+  // Run up to its first await now, so a popup still opens within the click.
+  const flow = run(host, win, options);
+  if (!win) return flow;
+  running.set(win, flow);
+  const settled = () => {
+    if (running.get(win) === flow) running.delete(win);
+  };
+  flow.then(settled, settled);
+  return flow;
+}
+
+async function run(host: OpenAppHost, win: OpenAppWindow | undefined, options: OpenAppOptions): Promise<OpenAppResult> {
   const sleep = host.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const pkg = options.package ?? host.package;
   if (!pkg) throw new Error('openApp needs the package: pass `package`, or connect with `connectHere` on a page the cluster serves');
@@ -231,6 +257,11 @@ export async function openApp(host: OpenAppHost, options: OpenAppOptions = {}): 
   const wantsPopup = options.display === 'popup' || (options.display !== 'redirect' && !mobile);
   const fromAccountPage = hasAccountReturn(href);
   const fromConsent = !fromAccountPage && consentReturn(href) !== null;
+  // The node's page sent the person back into the flow's popup: the opener reads this URL, so
+  // it is left as it is (reading it here would take the return off it first).
+  if ((fromAccountPage || fromConsent) && win?.name === POPUP_NAME && win.opener) {
+    return { status: 'inPopup' };
+  }
 
   // Opened before anything is awaited: a browser lets a page open a popup only close to the click.
   let popup: PopupWindow | null = null;
