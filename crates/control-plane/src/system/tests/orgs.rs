@@ -3412,6 +3412,12 @@ fn an_accounts_override_raises_its_orgs_alone_and_none_is_cut() {
         ))
         .unwrap();
     assert_eq!(m.state.max_orgs_of("alice"), 8);
+    for payer in ["org:acme", "account:nobody"] {
+        assert!(
+            m.run(set(payer, Some(8), over(payer, Some(8)))).is_err(),
+            "{payer}: maxOrgs is read for an existing account only"
+        );
+    }
     assert_eq!(m.state.max_orgs_of("carol"), 5);
     assert_eq!(orgs_until_refused(&mut m, "alice"), 8);
     assert_eq!(orgs_until_refused(&mut m, "carol"), 5);
