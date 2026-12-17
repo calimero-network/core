@@ -23,7 +23,19 @@
   function gated() { return model && model.gate && !model.gate.admitted && !admission; }
 
   function post(path, body) { return postJson(base + path, body); }
-  function refused(r) { return new Error((r.body && r.body.message) || "refused: " + r.status); }
+  function refused(r) {
+    var e = new Error((r.body && r.body.message) || "refused: " + r.status);
+    e.reason = r.body && ((r.body.details && r.body.details.reason) || r.body.error);
+    return e;
+  }
+  // Refusals a retry here does not mend: what to do next, and the app is the way out.
+  var DEAD_ENDS = { SITE_PASSKEY: "", ADMISSION_REQUIRED: "Try the check again, or go back to the app." };
+  function failure(e) {
+    var hint = DEAD_ENDS[e && e.reason], text = String((e && e.message) || e);
+    if (hint === undefined) return text;
+    $("cancel").textContent = "Back to the app";
+    return hint ? text + ". " + hint : text;
+  }
   function busy(on, text) {
     $("go").disabled = on; $("cancel").disabled = on; $("name").disabled = on;
     $("status").textContent = text || "";
@@ -132,7 +144,7 @@
       }
       // A spent ceremony: the next click begins a new one.
       if (!confirming) { begun = null; begin().catch(function () {}); }
-      busy(false, String((e && e.message) || e));
+      busy(false, failure(e));
     });
   }
   function finished() {
@@ -286,6 +298,6 @@
     .catch(function (e) {
       document.querySelectorAll(".host").forEach(function (h) { h.textContent = location.host; });
       if (!model) $("headline").textContent = "Nothing to do here";
-      $("status").textContent = String(e.message || e);
+      $("status").textContent = failure(e);
     });
 })();

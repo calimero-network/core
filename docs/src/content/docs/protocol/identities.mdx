@@ -110,10 +110,11 @@ back a session bound to its package and to its holder key, sealed to a key
 only its page holds. Before it goes back, the page offers a recovery code and
 a second passkey, made there too. App pages make no passkey for a new
 account: an app sends its sign-up to the account page. On the cluster's own pages a passkey held to a site is
-refused with that advice (`ASSERTION_REFUSED` on the consent page): make an
-account passkey on the account page, then approve again. An account whose only
-passkeys were made inside an app before the account page has no way to add one
-there yet; it signs up again.
+refused (`ASSERTION_REFUSED` on the consent page, `401` with `details.reason:
+SITE_PASSKEY` on the account page), and the person is told to go back to the
+app, sign in the way they did before, add a Calimero passkey from there and
+try again. The account page offers the way back to the app; it never offers a
+new account for them.
 
 ## Sessions
 

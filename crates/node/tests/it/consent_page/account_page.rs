@@ -453,7 +453,7 @@ async fn a_passkey_made_on_the_account_page_approves_on_the_consent_page() {
         refused["message"]
             .as_str()
             .unwrap()
-            .contains("account page"),
+            .contains("add a Calimero passkey"),
         "says what to do: {refused}"
     );
     let keys = HandoffKeys::new();
@@ -463,6 +463,12 @@ async fn a_passkey_made_on_the_account_page_approves_on_the_consent_page() {
     let page = Page::new(made["url"].as_str().unwrap());
     let (code, refused) = sign_in_on_page(&page, &mut dave_page).await;
     assert_eq!(code, 401, "a site's passkey on the account page: {refused}");
+    assert_eq!(refused["details"]["reason"], "SITE_PASSKEY", "{refused}");
+    let said = refused["message"].as_str().unwrap();
+    assert!(
+        said.contains("back to the app") && !said.contains("account page"),
+        "{refused}"
+    );
 }
 
 /// The account page refuses a bad `returnTo`, package, key or body before anything is held;

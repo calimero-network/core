@@ -77,3 +77,54 @@ test('a gate named after the page read its model sends the next click to the gat
     await browser.close();
   }
 });
+
+test('a gate that did not admit the person says so and offers the way back', async () => {
+  const browser = await launch();
+  try {
+    const page = await browser.newPage();
+    await serve(page, 'signUp', (step) =>
+      step === 'begin'
+        ? json(refusal('ADMISSION_REQUIRED', 'the admission has expired', { gate: GATE }), 403)
+        : null,
+    );
+    await page.goto(`${NODE}/account/${ID}#admission=sig&expires=99`);
+    await expect(page.locator('#status')).toContainText('Try the check again');
+    await expect(page.locator('#status')).toContainText('go back to the app');
+    await expect(page.locator('#cancel')).toHaveText('Back to the app');
+    await expect(page.locator('#go')).toBeEnabled();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a passkey made inside an app points the person back to the app, not to a new account', async () => {
+  const browser = await launch();
+  try {
+    const page = await browser.newPage();
+    await page.addInitScript(() => {
+      const bytes = () => new Uint8Array(4).fill(1).buffer;
+      navigator.credentials.get = async () => ({
+        rawId: bytes(),
+        response: { authenticatorData: bytes(), clientDataJSON: bytes(), signature: bytes() },
+      });
+    });
+    await serve(page, 'signIn', (step) => {
+      if (step === 'begin')
+        return json({
+          challengeId: 'c',
+          options: { challenge: 'AQ', rpId: 'localhost', userVerification: 'preferred', timeout: 1000 },
+        });
+      if (step === 'finish')
+        return json(refusal('UNAUTHENTICATED', SITE_PASSKEY, { reason: 'SITE_PASSKEY' }), 401);
+      return null;
+    });
+    await page.goto(`${NODE}/account/${ID}`);
+    await expect(page.locator('#go-label')).toBeVisible();
+    await page.click('#go');
+    await expect(page.locator('#status')).toContainText('go back to the app');
+    await expect(page.locator('#status')).not.toContainText('Create account');
+    await expect(page.locator('#cancel')).toHaveText('Back to the app');
+  } finally {
+    await browser.close();
+  }
+});

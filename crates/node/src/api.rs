@@ -771,7 +771,9 @@ async fn claimed_app(node: &Node, client_data_json: &str) -> Option<AppOrigin> {
 /// Why a passkey held to an app's site approves nothing on the cluster's own pages
 /// ([Accounts made on the account page](https://calimero-network.github.io/core/protocol/identities/#accounts-made-on-the-account-page)).
 const SITE_PASSKEY_ON_THE_CLUSTER: &str = "this passkey was made inside an app and answers only there; \
-     create an account passkey on the account page (the app's \"Create account\" opens it), then try again";
+     go back to the app, sign in the way you did before and add a Calimero passkey from there, then try again";
+/// The `details.reason` of that refusal, which a page reads to send the person back to the app.
+const SITE_PASSKEY_REASON: &str = "SITE_PASSKEY";
 
 /// Whether a passkey registered on `site` (none: the cluster's) answers a ceremony on `app`: a
 /// site's on its own site alone, whose code may hold its key; the cluster's off registered origins.
@@ -1893,11 +1895,12 @@ async fn check_assertion_for(
     if !site_admits(site.as_deref(), app.as_ref()) {
         // On the cluster's own pages (the consent page, the account page): an account made
         // inside an app holds only that app's passkey, and needs an account passkey here.
-        return Err(ApiError::unauthenticated(if app.is_none() {
-            SITE_PASSKEY_ON_THE_CLUSTER
+        return Err(if app.is_none() {
+            ApiError::unauthenticated(SITE_PASSKEY_ON_THE_CLUSTER)
+                .with_details(json!({ "reason": SITE_PASSKEY_REASON }))
         } else {
-            "this passkey was registered for another site"
-        }));
+            ApiError::unauthenticated("this passkey was registered for another site")
+        });
     }
     let rp = rp_with(base, app.as_ref());
     let count = verify_assertion(&rp, challenge, &cred, assertion).map_err(|e| match e {
