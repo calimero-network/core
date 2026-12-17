@@ -462,3 +462,11 @@ not_covered("Deployments", "A customer's instance outside every deployment on a 
             "`on_a_granted_cluster_a_customer_creates_only_from_an_offer` (`deployments.rs`) and "
             "`system::tests::deployments::on_a_granted_cluster_an_instance_outside_every_deployment_is_a_deployers` and "
             "`..._keeps_out_of_a_deployers_package` cover it on one build")
+
+not_covered("Deployments", "A deployment's sign-up gate (`PUT /deployments/{id}/gate`, `SetDeploymentGate`, its "
+            "`deployment_gates` row) and the admission a sign-up on the node's account page passes before its passkey",
+            "the command is gated at cluster version 1.0.2, which the release in `.github/upgrade-from` cannot log, so "
+            "nothing populated there can carry the row across; the admission itself lives in one node's memory with its "
+            "account request for minutes and is never stored. "
+            "`a_deployments_managers_name_its_sign_up_gate` (control plane) and "
+            "`a_deployments_gate_admits_a_sign_up_before_its_passkey` (`consent_page/account_page.rs`) cover it on one build")

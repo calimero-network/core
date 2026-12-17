@@ -1295,6 +1295,55 @@ async fn deployment_secret_clear(
     ))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct DeploymentGateBody {
+    /// The gate to name; `null` drops the deployment's.
+    gate: Option<crate::system::SignUpGate>,
+    /// The manager's passkey, once the node asked for it (`412`).
+    #[serde(default)]
+    confirm: Option<ConfirmBody>,
+}
+
+/// Name the deployment's sign-up gate, or drop it (`gate: null`), with a manager's passkey
+/// assertion over `deployment:{id} / __set_gate / { gate }`: a sign-up through the deployment on
+/// the node's sign-in page then goes to the gate first, and goes on only with its admission
+/// ([`crate::account_page`]).
+async fn deployment_gate_set(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<DeploymentGateBody>,
+) -> ApiResult {
+    if let Some(gate) = &body.gate {
+        gate.check().map_err(crate::node::rejected)?;
+    }
+    let p = holder(&node, &headers).await?;
+    let account = p.account()?;
+    let _d = managed_deployment(&node, &p, &id).await?;
+    let consent = consent(
+        &node,
+        &p,
+        &format!("deployment:{id}"),
+        "__set_gate",
+        &crate::system::gate_args(body.gate.as_ref()),
+        body.confirm,
+    )
+    .await?;
+    let standings = node.deployment_standings(&[&account], Some(&id), &[]).await;
+    Ok(Json(
+        node.sys_write(&SystemCmd::SetDeploymentGate {
+            deployment: id,
+            gate: body.gate,
+            actor: account,
+            at: now_secs(),
+            consent,
+            standings,
+        })
+        .await?,
+    ))
+}
+
 /// One customer organization of a deployment, as its listing counts it.
 struct Customer<'a> {
     instances: u64,
@@ -1418,6 +1467,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
             "/deployments/{id}/secrets/{name}",
             put(deployment_secret_set).delete(deployment_secret_clear),
         )
+        .route("/deployments/{id}/gate", put(deployment_gate_set))
 }
 
 /// The typed answers write the bytes the `json!` they replaced wrote: each

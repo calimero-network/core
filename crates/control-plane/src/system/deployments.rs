@@ -47,6 +47,11 @@ pub struct DeploymentTables {
     /// before reads and writes as it did.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub deployment_secrets: TrackedMap<String, crate::secrets::InstanceSecrets>,
+    /// The sign-up gate each deployment's managers named (`SetDeploymentGate`), by deployment
+    /// id: a sign-up through it on the node's sign-in page needs the gate's admission first
+    /// ([`SignUpGate`]). Left out when empty, so state from before reads and writes as it did.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub deployment_gates: TrackedMap<String, SignUpGate>,
     /// The cluster operator's secret values (`SetOperatorSecret`), by name, each scoped to
     /// packages, signers and hosts and reaching only the instances it grants
     /// ([`SystemState::operator_secrets_for`]). Never in an answer, a report or a log line.
@@ -74,6 +79,7 @@ impl DeploymentTables {
         self.cluster_owner = Tracked::load(store, "cluster_owner");
         self.records = TrackedMap::load(store, "deployments");
         self.deployment_secrets = TrackedMap::load(store, "deployment_secrets");
+        self.deployment_gates = TrackedMap::load(store, "deployment_gates");
         self.operator_secrets = TrackedMap::load(store, "operator_secrets");
         self.operator_secrets_version = Tracked::load(store, "operator_secrets_version");
         self.operator_secret_use = TrackedMap::load(store, "operator_secret_use");
@@ -85,6 +91,7 @@ impl DeploymentTables {
         self.cluster_owner.flush("cluster_owner", store);
         self.records.flush("deployments", store);
         self.deployment_secrets.flush("deployment_secrets", store);
+        self.deployment_gates.flush("deployment_gates", store);
         self.operator_secrets.flush("operator_secrets", store);
         self.operator_secrets_version
             .flush("operator_secrets_version", store);
@@ -97,6 +104,7 @@ impl DeploymentTables {
         self.cluster_owner.write("cluster_owner", out);
         self.records.write_all("deployments", out);
         self.deployment_secrets.write_all("deployment_secrets", out);
+        self.deployment_gates.write_all("deployment_gates", out);
         self.operator_secrets.write_all("operator_secrets", out);
         self.operator_secrets_version
             .write("operator_secrets_version", out);
@@ -191,6 +199,83 @@ pub struct DeploymentSecretSet {
     pub fingerprint: String,
     pub set_by: String,
     pub set_at: u64,
+}
+
+/// A deployment's sign-up gate: where the node's sign-in page sends a person signing up
+/// through the deployment before their passkey is made (`url`, the account request bound in),
+/// and the Ed25519 key whose signed admission for that request the node accepts (`key`,
+/// base64url of 32 bytes; [`crate::proof::admission_message`]). What runs at the gate (a
+/// captcha, an email code) is the gate's: the node names no provider.
+///
+/// Spec: [Sign-up gates](https://calimero-network.github.io/core/protocol/consent-page/#sign-up-gates)
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SignUpGate {
+    /// An `https` URL (`http` on a localhost name, for a gate beside a local node), at most
+    /// [`MAX_GATE_URL_BYTES`], with no fragment: the page adds the request's parameters to it.
+    pub url: String,
+    /// Base64url of the gate's Ed25519 public key.
+    pub key: String,
+}
+
+/// The longest URL a sign-up gate is named with.
+pub const MAX_GATE_URL_BYTES: usize = 512;
+/// The bytes of a gate's Ed25519 public key.
+const GATE_KEY_BYTES: usize = 32;
+
+/// A sign-up gate whose URL is not one the page may send a person to.
+const BAD_GATE_URL: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a sign-up gate's URL is https (http on a localhost name), without a fragment, at most 512 bytes",
+);
+/// A sign-up gate whose key is not an Ed25519 public key.
+const BAD_GATE_KEY: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a sign-up gate's key is an Ed25519 public key: 32 bytes, base64url",
+);
+/// A removal of a gate the deployment does not have.
+const NO_DEPLOYMENT_GATE: Rejection = Rejection::new(
+    RejectionKind::NotFound,
+    "this deployment names no sign-up gate",
+);
+
+impl SignUpGate {
+    /// Whether the gate is one a deployment may name: its URL a web page the sign-in page may
+    /// send a person to, its key an Ed25519 public key.
+    ///
+    /// # Errors
+    /// `400 REJECTED`, saying which.
+    pub fn check(&self) -> Result<(), Rejection> {
+        if self.url.len() > MAX_GATE_URL_BYTES {
+            return Err(BAD_GATE_URL);
+        }
+        let url = url::Url::parse(&self.url).map_err(|_| BAD_GATE_URL)?;
+        let loopback = url.host_str().is_some_and(crate::origins::is_localhost);
+        let scheme_ok = url.scheme() == "https" || (url.scheme() == "http" && loopback);
+        if !scheme_ok || url.fragment().is_some() || url.host().is_none() {
+            return Err(BAD_GATE_URL);
+        }
+        let key = calimero_identity::from_b64url(&self.key).map_err(|_| BAD_GATE_KEY)?;
+        if key.len() != GATE_KEY_BYTES {
+            return Err(BAD_GATE_KEY);
+        }
+        Ok(())
+    }
+}
+
+/// What `SetDeploymentGate` answers: the deployment's gate after (`None`: dropped).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeploymentGateSet {
+    pub deployment: String,
+    pub gate: Option<SignUpGate>,
+}
+
+/// What a manager consents to when naming or dropping a deployment's gate (`deployment:{id} /
+/// __set_gate`).
+#[must_use]
+pub fn gate_args(gate: Option<&SignUpGate>) -> Value {
+    json!({ "gate": gate })
 }
 
 /// What `ClearDeploymentSecret` answers.
@@ -818,6 +903,15 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             "__clear_secret",
             &|args| args["name"] == json!(name),
         ),
+        SystemCmd::SetDeploymentGate {
+            deployment,
+            gate,
+            actor,
+            consent,
+            ..
+        } => manager_consent(proofs, actor, consent, deployment, "__set_gate", &|args| {
+            *args == gate_args(gate.as_ref())
+        }),
         cmd @ (SystemCmd::SetOperatorSecret { version, proof, .. }
         | SystemCmd::ClearOperatorSecret { version, proof, .. }
         | SystemCmd::GrantOperatorSecret { version, proof, .. }
@@ -1002,6 +1096,19 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             state,
             deployment,
             name,
+            &actor,
+            &SystemState::judged_orgs(standings),
+        ),
+        SystemCmd::SetDeploymentGate {
+            deployment,
+            gate,
+            actor,
+            standings,
+            ..
+        } => set_deployment_gate(
+            state,
+            deployment,
+            gate,
             &actor,
             &SystemState::judged_orgs(standings),
         ),
@@ -1433,6 +1540,7 @@ fn delete_deployment(
     }
     let _gone = state.deployments.records.remove(&deployment);
     let _secrets = state.deployments.deployment_secrets.remove(&deployment);
+    let _gate = state.deployments.deployment_gates.remove(&deployment);
     state.forget_operator_grants(&Grantee::Deployment(deployment.clone()));
     Ok(json!(DeploymentDeleted { deployment }))
 }
@@ -1527,6 +1635,37 @@ fn clear_deployment_secret(
         let _empty = state.deployments.deployment_secrets.remove(&deployment);
     }
     Ok(json!(DeploymentSecretCleared { deployment, name }))
+}
+
+/// Name a deployment's sign-up gate, or drop it: a manager of it, a gate it may name.
+fn set_deployment_gate(
+    state: &mut SystemState,
+    deployment: String,
+    gate: Option<SignUpGate>,
+    actor: &str,
+    extra: &BTreeMap<OrgId, Org>,
+) -> Result<Value, Rejection> {
+    let _managed = managed_deployment(state, &deployment, actor, extra)?;
+    match &gate {
+        Some(g) => {
+            g.check()?;
+            let _prev = state
+                .deployments
+                .deployment_gates
+                .insert(deployment.clone(), g.clone());
+        }
+        None => {
+            if state
+                .deployments
+                .deployment_gates
+                .remove(&deployment)
+                .is_none()
+            {
+                return Err(NO_DEPLOYMENT_GATE);
+            }
+        }
+    }
+    Ok(json!(DeploymentGateSet { deployment, gate }))
 }
 
 /// Set the operator's secret `name`, within [`MAX_OPERATOR_SECRETS`]: a name it holds takes
