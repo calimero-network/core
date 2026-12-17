@@ -32,6 +32,7 @@ pub const MAX_ACCOUNT_BODY_BYTES: usize = 64 * 1024; // the largest body a reque
 const SEAL_KEY_BYTES: usize = 65; // an uncompressed P-256 point
 pub const SEAL_INFO: &str = "calimero.account-page.v1"; // HKDF label, apart from the served-page handoff's
 const SEALED_VERSION: u32 = 1; // the sealed answer's JSON `v`
+const MAX_DEPLOYMENT_ID_BYTES: usize = 128; // the longest deployment id a request names
 
 const PAGE_HTML: &str = include_str!("account_page/page.html");
 const PAGE_CSS: &str = include_str!("account_page/page.css");
@@ -66,6 +67,10 @@ pub struct AccountRequestBody {
     invite: Option<String>,
     #[serde(default)]
     name: Option<String>,
+    /// The deployment the app's page comes from: one offering `package`, and the one whose
+    /// host `returnTo` is, when it is a deployment's host.
+    #[serde(default)]
+    deployment: Option<String>,
 }
 
 /// `POST /account/requests`: the request, the page to send the person to and when it lapses.
@@ -86,6 +91,8 @@ struct AccountRequest {
     holder: String,
     seal_key: Vec<u8>,
     return_to: Url,
+    /// The deployment the person comes through ([`deployment_of`]).
+    deployment: Option<String>,
     invite: Option<String>,
     name: String,
     /// The app's display name and publisher, from its newest release.
@@ -357,6 +364,7 @@ pub async fn create(
     // A registered origin binds the session to it as well (`SessionClaims::origin`).
     let (return_to, from) =
         crate::consent_page::package_return_to(&node, &body.package, &body.return_to).await?;
+    let deployment = deployment_of(&node, &body.package, &from, body.deployment)?;
     if body.mode == Mode::SignUp {
         crate::api::refuse_sign_up(&node, body.invite.as_deref()).await?;
     }
@@ -372,6 +380,7 @@ pub async fn create(
             holder: body.holder_key,
             seal_key,
             return_to,
+            deployment,
             invite: body.invite,
             name,
             app_name,
@@ -391,6 +400,50 @@ pub async fn create(
         url: url.into(),
         expires_at,
     }))
+}
+
+/// The deployment a request comes through: the one whose host `from` is, and a deployment it
+/// names must be that one; on any other of the package's origins, the one it names, which must
+/// offer `package`, so one app's page never speaks for another app's deployment.
+fn deployment_of(
+    node: &Node,
+    package: &str,
+    from: &AppOrigin,
+    named: Option<String>,
+) -> Result<Option<String>, ApiError> {
+    let refused = || {
+        ApiError::bad_request(
+            "DEPLOYMENT_NOT_FOR_PACKAGE",
+            "the deployment is not the one this origin serves, or offers no release of the app",
+        )
+    };
+    if named
+        .as_ref()
+        .is_some_and(|d| d.len() > MAX_DEPLOYMENT_ID_BYTES)
+    {
+        return Err(refused());
+    }
+    let hosted = node
+        .sys(|s| node.app_origin_site_in(s, &from.origin))
+        .and_then(|site| site.deployment);
+    match (hosted, named) {
+        (Some(h), Some(n)) if h != n => Err(refused()),
+        (Some(h), _) => Ok(Some(h)),
+        (None, Some(n)) => {
+            let offers = node.sys(|s| {
+                s.deployments
+                    .records
+                    .get(&n)
+                    .is_some_and(|d| d.apps.values().any(|o| o.package == package))
+            });
+            if offers {
+                Ok(Some(n))
+            } else {
+                Err(refused())
+            }
+        }
+        (None, None) => Ok(None),
+    }
 }
 
 /// A seal key: base64url of an uncompressed P-256 point, one ECDH takes.
@@ -596,6 +649,7 @@ fn model(node: &Node, id: &str) -> Result<Value, ApiError> {
             "name": r.app_name,
             "publisher": r.publisher,
             "returnOrigin": r.return_to.origin().ascii_serialization(),
+            "deployment": r.deployment,
         },
         "cluster": node.config.cluster,
         "rpId": node.config.rp_id,
@@ -811,6 +865,7 @@ mod tests {
             holder: String::new(),
             seal_key: Vec::new(),
             return_to: Url::parse("https://app.example/").unwrap(),
+            deployment: None,
             invite: None,
             name: String::new(),
             app_name: None,
