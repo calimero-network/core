@@ -2473,7 +2473,7 @@ async fn upgrade_request(
     let unit = if member_of_unit {
         None
     } else {
-        crate::egress::judged_update(node, &app, (&package, &target.version), false).await?
+        crate::egress::judged_update(node, &app, (&package, &target.version), (false, true)).await?
     };
     let mut points = vec![
         json!(if moves {
@@ -2675,9 +2675,13 @@ async fn unit_upgrade_request(
         .flat_map(|m| m["notes"].as_array().cloned().unwrap_or_default())
         .collect();
     // The whole unit moves: its egress after is the members' targets', classified once.
-    let unit =
-        crate::egress::judged_update(node, &plan.app, (&plan.target.package, &version), true)
-            .await?;
+    let unit = crate::egress::judged_update(
+        node,
+        &plan.app,
+        (&plan.target.package, &version),
+        (true, true),
+    )
+    .await?;
     if let Some(c) = &unit {
         points.insert(points.len() - 1, json!(destinations_point(c, true)));
     }

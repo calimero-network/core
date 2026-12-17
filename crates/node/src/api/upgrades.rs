@@ -38,7 +38,7 @@ pub(crate) async fn move_class(
     app_id: &str,
     release: Option<&PackageRef>,
 ) -> Option<crate::types::UpgradeClass> {
-    class_of(node, app_id, release, false).await
+    class_of(node, app_id, release, (false, true)).await
 }
 
 /// [`move_class`] as the classifier's whole verdict, with what the log does not keep
@@ -48,12 +48,13 @@ pub(crate) async fn move_verdict(
     app_id: &str,
     release: Option<&PackageRef>,
 ) -> Option<calimero_bundle::update::Classification> {
-    verdict_of(node, app_id, release, false).await
+    verdict_of(node, app_id, release, (false, true)).await
 }
 
 /// The class an upgrade run's `UpgradeApp` of `app_id` carries: for the instance of a
 /// unit's run, the whole unit's (its members moving to the run's targets), as apply
-/// judges it ([`crate::system::SystemState::run_update_gate`]); else [`move_class`].
+/// judges it ([`crate::system::SystemState::run_update_gate`]); else [`move_class`]. A run
+/// creates no member, so none it lacks is counted.
 async fn run_class(
     node: &Node,
     app_id: &str,
@@ -61,17 +62,18 @@ async fn run_class(
     run: Option<&str>,
 ) -> Option<crate::types::UpgradeClass> {
     let whole_unit = node.sys(|s| s.is_unit_instance(run, app_id));
-    class_of(node, app_id, release, whole_unit).await
+    class_of(node, app_id, release, (whole_unit, false)).await
 }
 
-/// [`move_class`], or with `whole_unit` the class of the unit's move (`upgrade-unit`).
+/// [`move_class`], or with `whole_unit` the class of the unit's move (`upgrade-unit`); with
+/// `creates`, counting the members it creates (`egress::update`).
 async fn class_of(
     node: &Node,
     app_id: &str,
     release: Option<&PackageRef>,
-    whole_unit: bool,
+    scope: (bool, bool),
 ) -> Option<crate::types::UpgradeClass> {
-    verdict_of(node, app_id, release, whole_unit)
+    verdict_of(node, app_id, release, scope)
         .await
         .and_then(upgrade_class)
 }
@@ -81,7 +83,7 @@ async fn verdict_of(
     node: &Node,
     app_id: &str,
     release: Option<&PackageRef>,
-    whole_unit: bool,
+    (whole_unit, creates): (bool, bool),
 ) -> Option<calimero_bundle::update::Classification> {
     let to = release?;
     let app = node.sys(|s| s.apps.records.get(app_id).cloned())?;
@@ -96,7 +98,8 @@ async fn verdict_of(
         return None;
     }
     let whole_unit = whole_unit && !moves;
-    match crate::egress::judged_update(node, &app, (&to.package, &to.version), whole_unit).await {
+    let scope = (whole_unit, creates);
+    match crate::egress::judged_update(node, &app, (&to.package, &to.version), scope).await {
         Ok(c) => c,
         Err(e) => {
             warn!(app = %app_id, status = e.status, code = %e.code, "the upgrade was not classified");
@@ -367,6 +370,9 @@ pub(crate) async fn upgrade_app(
         return Err(ApiError::forbidden(
             "an upgrade key does not create the apps a release uses: upgrade with a passkey",
         ));
+    }
+    if let Some(to) = release.as_ref() {
+        let _created = super::apps::judge_adds(node, &app, to, &adds).await?;
     }
     let mut args = json!({ "bundle": bundle, "migrate": body.migrate, "manifest": manifest });
     if !adds.is_empty() {
@@ -733,6 +739,7 @@ pub(crate) async fn auto_upgrade(
     let adds = adds_to(node, app, Some(to)).await?;
     if !adds.is_empty() {
         target.class = Some(move_class(node, &app.app_id, Some(to)).await);
+        let _created = super::apps::judge_adds(node, app, to, &adds).await?;
         let node = node
             .shared()
             .ok_or_else(|| ApiError::unavailable("the node is shutting down"))?;
@@ -1945,7 +1952,7 @@ pub(crate) async fn unit_gate(
         })
     })
     .map_err(crate::node::rejected)?;
-    let class = class_of(node, &plan.app.app_id, Some(&plan.target), true).await;
+    let class = class_of(node, &plan.app.app_id, Some(&plan.target), (true, true)).await;
     let now = command_time(node);
     node.sys(|s| {
         s.update_gate(
@@ -2133,7 +2140,9 @@ pub(crate) async fn update_view(
             .as_ref()
             .map(|r| r.package.clone())
             .unwrap_or_default();
-        match crate::egress::judged_update(node, &app, (&package, &version), whole_unit).await {
+        match crate::egress::judged_update(node, &app, (&package, &version), (whole_unit, true))
+            .await
+        {
             Ok(Some(c)) => {
                 let summary = crate::consent_page::update_summary(&c);
                 // Unclassified: what compares the two sides is unknown (`null`), not unchanged.

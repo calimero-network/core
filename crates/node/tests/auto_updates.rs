@@ -1259,8 +1259,8 @@ async fn an_update_that_would_move_the_units_members_waits_for_a_person() {
 }
 
 /// An update whose release uses an app the instance lacks creates it on its own when the
-/// move stays green, linked before the instance moves; one whose new member sends data out
-/// is red, so it waits for a person and creates nothing.
+/// move stays green, linked before the instance moves; one whose new member sends data out,
+/// or creates in turn an app that does, is red, so it waits for a person and creates nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_update_creates_the_member_it_adds_on_its_own_unless_that_member_sends_data_out() {
     shift_update_clock(0);
@@ -1269,18 +1269,47 @@ async fn an_update_creates_the_member_it_adds_on_its_own_unless_that_member_send
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[59; 32]);
     let org = home_org(&alice).await;
     let uses = |kv: &str| json!({ "kv": { "package": kv, "range": "^0.1", "version": "0.1.0" } });
+    let index = "com.test.add-nested-index";
+    let nested_uses = json!({ "index": { "package": index, "range": "^0.1", "version": "0.1.0" } });
+    let _ = alice
+        .packages()
+        .upload(
+            release_sending(
+                index,
+                "0.1.0",
+                &kv_wasm(),
+                &publisher,
+                Value::Null,
+                &["https://api.example.com/"],
+            ),
+            None,
+        )
+        .await
+        .unwrap();
     let pairs = [
-        ("com.test.add-quiet", "com.test.add-quiet-kv", &[][..]),
+        (
+            "com.test.add-quiet",
+            "com.test.add-quiet-kv",
+            &[][..],
+            Value::Null,
+        ),
         (
             "com.test.add-chatty",
             "com.test.add-chatty-kv",
             &["https://api.example.com/"][..],
+            Value::Null,
+        ),
+        (
+            "com.test.add-nested",
+            "com.test.add-nested-kv",
+            &[][..],
+            nested_uses,
         ),
     ];
     let mut apps = Vec::new();
-    for (notes, kv, sends) in pairs {
+    for (notes, kv, sends, kv_uses) in pairs.clone() {
         for mpk in [
-            release_sending(kv, "0.1.0", &kv_wasm(), &publisher, Value::Null, sends),
+            release_sending(kv, "0.1.0", &kv_wasm(), &publisher, kv_uses, sends),
             release_of(notes, "0.1.0", &kv_wasm(), &publisher, Value::Null),
         ] {
             let _ = alice.packages().upload(mpk, None).await.unwrap();
@@ -1304,7 +1333,7 @@ async fn an_update_creates_the_member_it_adds_on_its_own_unless_that_member_send
         )
         .await
         .unwrap();
-    for (notes, kv, _) in pairs {
+    for (notes, kv, _, _) in pairs {
         let mpk = release_of(
             notes,
             "0.2.0",
@@ -1314,8 +1343,8 @@ async fn an_update_creates_the_member_it_adds_on_its_own_unless_that_member_send
         );
         let _ = alice.packages().upload(mpk, None).await.unwrap();
     }
-    let (quiet, chatty) = (&apps[0], &apps[1]);
-    for (app, class) in [(quiet, "green"), (chatty, "red")] {
+    let (quiet, chatty, nested) = (&apps[0], &apps[1], &apps[2]);
+    for (app, class) in [(quiet, "green"), (chatty, "red"), (nested, "red")] {
         let update = get_until(&alice, &format!("apps/{app}/update"), 15, |u| {
             u["available"]["version"] == "0.2.0"
         })
@@ -1338,11 +1367,13 @@ async fn an_update_creates_the_member_it_adds_on_its_own_unless_that_member_send
     for _ in 0..3 {
         let _ = pass(&c).await;
     }
-    let held = get(&alice, &format!("apps/{chatty}")).await.unwrap();
-    assert_eq!(held["release"]["version"], "0.1.0", "{held}");
-    assert!(
-        held["links"].is_null(),
-        "a held update created its member: {held}"
-    );
+    for app in [chatty, nested] {
+        let held = get(&alice, &format!("apps/{app}")).await.unwrap();
+        assert_eq!(held["release"]["version"], "0.1.0", "{held}");
+        assert!(
+            held["links"].is_null(),
+            "a held update created its member: {held}"
+        );
+    }
     shift_update_clock(0);
 }

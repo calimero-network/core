@@ -220,13 +220,14 @@ async fn placed(
 
 /// The update of `app` to `version` of the package it runs, classified: with `whole_unit`, the instance's members move to the
 /// releases the target's `uses` pick for them (`POST /apps/{app}/upgrade-unit`), else they
-/// stay where they are (`POST /apps/{app}/upgrade`); either way the members it lacks join. `None` when the instance runs no
-/// package release.
+/// stay where they are (`POST /apps/{app}/upgrade`); with `creates` (every path but an
+/// organization's, operator's or publisher's run) the members it lacks join. `None` when the
+/// instance runs no package release.
 pub(crate) async fn update(
     node: &Node,
     app: &AppRecord,
     to: (&str, &str),
-    whole_unit: bool,
+    (whole_unit, creates): (bool, bool),
 ) -> Result<Option<Classification>, ApiError> {
     let Some(before) = instance_unit(node, app).await? else {
         return Ok(None);
@@ -240,13 +241,16 @@ pub(crate) async fn update(
         service: running.at.service.clone(),
         compute: false,
     };
-    // Either upgrade creates the members the target uses that the instance lacks.
     let mut moves = unit_members(node, &target, &app.owner, app.deployment.as_deref())
         .await?
         .members;
-    if !whole_unit {
-        moves.retain(|name, _| !app.links.contains_key(name));
-    }
+    moves.retain(|name, _| {
+        if app.links.contains_key(name) {
+            whole_unit
+        } else {
+            creates
+        }
+    });
     let Some(after) = placed(node, app, Some((&target, &moves))).await? else {
         return Ok(None);
     };
@@ -264,7 +268,7 @@ pub(crate) async fn judged_update(
     node: &Node,
     app: &AppRecord,
     to: (&str, &str),
-    whole_unit: bool,
+    scope: (bool, bool),
 ) -> Result<Option<Classification>, ApiError> {
     let unclassified = node.sys(|s| s.unclassified(app, to, &BTreeMap::new()));
     if let Some(c) = unclassified {
@@ -278,7 +282,7 @@ pub(crate) async fn judged_update(
             signer_changed: false,
         }));
     }
-    update(node, app, to, whole_unit).await
+    update(node, app, to, scope).await
 }
 
 /// Whether an update on its own may take this move, as far as the verdict goes: green and

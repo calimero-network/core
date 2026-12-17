@@ -1110,7 +1110,7 @@ async fn a_deployment_instance_gains_a_member_under_its_offer() {
 }
 
 /// `POST /apps/{app}/upgrade` also creates the members the new release uses that the app
-/// lacks, linked before it moves; with no room for one, the app stays where it was.
+/// lacks, linked before it moves; with no room for one, it is refused before the passkey.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_plain_upgrade_creates_the_members_its_new_release_uses() {
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[37; 32]);
@@ -1152,10 +1152,11 @@ async fn a_plain_upgrade_creates_the_members_its_new_release_uses() {
     ops.use_api_key("ops-secret").await;
     let upgrade = || typed(json!({ "version": "0.2.0" }));
 
+    // No room for kv: refused before any passkey.
     crate::common::set_app_cap(&ops, 1).await;
     let e = alice
         .apps()
-        .upgrade(&notes, upgrade(), Some(&mut pk))
+        .upgrade(&notes, upgrade(), None)
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("QUOTA_EXCEEDED"), "{e}");
@@ -1191,6 +1192,60 @@ async fn a_plain_upgrade_creates_the_members_its_new_release_uses() {
         strong_view(&alice, &kv, "unitOf", json!({})).await,
         json!(notes)
     );
+}
+
+/// An organization's run creates no member, so the members its target release would create
+/// are not counted in the class it logs: green, though the one it lacks sends data out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_org_run_counts_no_member_it_does_not_create() {
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[45; 32]);
+    let c = Cluster::start(3).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let org = new_org(&alice, "alice org").await;
+    let uses =
+        json!({ "kv": { "package": "com.calimero.run-kv", "range": "^0.1", "version": "0.1.0" } });
+    for (package, version, u, sends) in [
+        ("com.calimero.run-kv", "0.1.0", Value::Null, &[SENDS_TO][..]),
+        ("com.calimero.run-notes", "0.1.0", Value::Null, &[]),
+        ("com.calimero.run-notes", "0.2.0", uses, &[]),
+    ] {
+        let _ = alice
+            .packages()
+            .upload(
+                mpk_using(package, version, &kv_wasm(), &publisher, sends, u),
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    let notes = alice
+        .apps()
+        .create(typed(json!({
+            "name": "notes", "package": "com.calimero.run-notes", "version": "0.1.0", "org": org,
+        })))
+        .await
+        .map(wire)
+        .unwrap()["appId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let run = alice
+        .orgs()
+        .upgrade(
+            &org,
+            typed(json!({ "package": "com.calimero.run-notes", "version": "0.2.0" })),
+            Some(&mut pk),
+        )
+        .await
+        .map(wire)
+        .unwrap();
+    let status = finished_run(&alice, &org, run["runId"].as_str().unwrap()).await;
+    assert!(run_apps(&status, "failed").is_empty(), "{status}");
+    let record = alice.apps().get(&notes).await.map(wire).unwrap();
+    assert_eq!(record["release"]["version"], json!("0.2.0"), "{record}");
+    assert!(record["links"].is_null(), "{record}");
+    assert_eq!(record["lastUpgrade"]["class"], "green", "{record}");
 }
 
 /// Until every node supports `unitJoin`, an upgrade that would create a member is

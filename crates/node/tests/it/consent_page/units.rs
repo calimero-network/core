@@ -104,7 +104,11 @@ async fn page_names_the_apps_its_upgrade_creates(unit: bool) {
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[37; 32]);
     let (kv, index) = ("com.test.add-kv", "com.test.add-index");
     // Its own name per variant: `break_init` holds for every cluster in this process.
-    let log = if unit { "com.test.add-log" } else { "com.test.plain-log" };
+    let log = if unit {
+        "com.test.add-log"
+    } else {
+        "com.test.plain-log"
+    };
     let member = |package: &str| json!({ "package": package, "range": "^0.1", "version": "0.1.0" });
     let uses = Declares {
         uses: Some(json!({ "kv": member(kv), "log": member(log) })),
