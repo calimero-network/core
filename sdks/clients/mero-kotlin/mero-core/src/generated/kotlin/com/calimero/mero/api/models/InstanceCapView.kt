@@ -30,7 +30,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * A deployment's instance cap (`cap`: `total`, the instances made from it that exist at once, a unit's apps not counted, and `perMinute`, those made in one minute; a bound absent is none, `{}` no cap), the instances counted against it (`instances`: those made from it, with the places installs underway hold) and those made this minute (`madeThisMinute`).
+ * A deployment's instance cap (`cap`: `total`, the instances made from it that exist at once, a unit's apps not counted, and `perMinute`, the installs the whole cluster admits in one minute; a bound absent is none, `{}` no cap), the instances counted against it (`instances`: those made from it, with the places installs underway hold) and the installs admitted this minute (`madeThisMinute`).
  *
  * @param deployment 
  * @param cap 

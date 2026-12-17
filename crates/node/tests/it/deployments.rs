@@ -3021,11 +3021,8 @@ async fn served_pages_count_their_bytes_under_whoever_the_request_names() {
     );
 }
 
-/// The operator caps the instances made from a deployment: an install past it is refused
-/// `409 INSTANCES_FULL` before anything is made for it, so the new organization it asked
-/// for (`newOrg`) is never made, nor the sheet asking the person to approve one; raising the
-/// cap lets the next install through, and the operator reads what counts against it. No
-/// caller marks an instance as a unit's member (`metadata.unit`), which is not counted.
+/// An install past a deployment's cap is refused `429 QUOTA_EXCEEDED` before anything is made
+/// for it, new organization included; raising the cap lets the next one through.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_install_past_a_deployments_cap_makes_nothing() {
     let c = Cluster::start(3).await;
@@ -3115,7 +3112,7 @@ async fn an_install_past_a_deployments_cap_makes_nothing() {
     let _first = loop {
         match carol.apps().create(install("first")).await {
             Ok(made) => break made,
-            Err(e) if e.code() == Some("INSTANCES_FULL") => {
+            Err(e) if e.code() == Some("QUOTA_EXCEEDED") => {
                 assert!(std::time::Instant::now() < deadline, "{e}");
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
@@ -3131,9 +3128,9 @@ async fn an_install_past_a_deployments_cap_makes_nothing() {
         .unwrap();
 
     let refused = carol.apps().create(install("second")).await.unwrap_err();
-    assert_eq!(refused.code(), Some("INSTANCES_FULL"), "{refused}");
+    assert_eq!(refused.code(), Some("QUOTA_EXCEEDED"), "{refused}");
     assert!(
-        matches!(refused, calimero_client::Error::Api { status: 409, .. }),
+        matches!(refused, calimero_client::Error::Api { status: 429, .. }),
         "{refused}"
     );
     let sheet = carol
@@ -3152,7 +3149,7 @@ async fn an_install_past_a_deployments_cap_makes_nothing() {
         )
         .await
         .unwrap_err();
-    assert_eq!(sheet.code(), Some("INSTANCES_FULL"), "{sheet}");
+    assert_eq!(sheet.code(), Some("QUOTA_EXCEEDED"), "{sheet}");
     assert_eq!(
         carol.auth().me().await.map(wire).unwrap()["orgs"],
         orgs,

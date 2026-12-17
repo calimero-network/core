@@ -2035,9 +2035,8 @@ fn check_app_metadata(
     if !manages {
         return Err(ONLY_OWNER_OR_ADMIN_SETS_METADATA);
     }
-    // `unit` marks the apps a release creates, which a deployment's cap does not count: the
-    // node's alone (`POST /apps` takes it from no caller), so no one adds or changes it on an
-    // instance from a deployment ([`SystemState::instances_from`]).
+    // `unit` marks the apps a release creates, which a deployment's cap does not count: only the
+    // node sets it, so no one adds or changes it on an instance from a deployment.
     if app.deployment.is_some()
         && metadata.get("unit").is_some()
         && metadata.get("unit") != app.metadata.get("unit")

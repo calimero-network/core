@@ -79,7 +79,7 @@ def sync_detailed(
     """A deployment's instance cap
 
      On fresh state: its cap, the instances counted against it (those made from it, with the places
-    installs underway hold) and those made this minute; `404` for no such deployment.
+    installs underway hold) and the installs admitted this minute; `404` for no such deployment.
 
     **Who:** the ops token.
 
@@ -113,7 +113,7 @@ def sync(
     """A deployment's instance cap
 
      On fresh state: its cap, the instances counted against it (those made from it, with the places
-    installs underway hold) and those made this minute; `404` for no such deployment.
+    installs underway hold) and the installs admitted this minute; `404` for no such deployment.
 
     **Who:** the ops token.
 
@@ -142,7 +142,7 @@ async def asyncio_detailed(
     """A deployment's instance cap
 
      On fresh state: its cap, the instances counted against it (those made from it, with the places
-    installs underway hold) and those made this minute; `404` for no such deployment.
+    installs underway hold) and the installs admitted this minute; `404` for no such deployment.
 
     **Who:** the ops token.
 
@@ -174,7 +174,7 @@ async def asyncio(
     """A deployment's instance cap
 
      On fresh state: its cap, the instances counted against it (those made from it, with the places
-    installs underway hold) and those made this minute; `404` for no such deployment.
+    installs underway hold) and the installs admitted this minute; `404` for no such deployment.
 
     **Who:** the ops token.
 

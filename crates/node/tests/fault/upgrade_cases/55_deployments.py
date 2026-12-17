@@ -246,7 +246,7 @@ class DeploymentInstanceCap(DeepCase):
              "deployment's instances (`PUT /ops/deployments/{id}/instance-cap`: a total of that one instance and "
              "a rate per minute); each install under a cap holds its place on root first (`ReserveInstance`)")
     verifies = ("the cap and the instances counted as the operator reads them, an instance and the place its install "
-                "held counted once; an install past the total is refused `409 INSTANCES_FULL` and makes no "
+                "held counted once; an install past the total is refused `429 QUOTA_EXCEEDED` and makes no "
                 "organization, into a named one or a new one; raised by one on the new release, the next install is "
                 "made, and the cap is taken off")
 
@@ -269,10 +269,10 @@ class DeploymentInstanceCap(DeepCase):
         eq(read.get("cap"), {"total": s["total"], "perMinute": 60}, "the deployment's cap")
         eq(read.get("instances"), s["total"], "the instances made from it")
         orgs = _orgs(cus)
-        refused("INSTANCES_FULL", lambda: cus.raw("post", "apps", {"name": "past-cap", "deployment": d,
+        refused("QUOTA_EXCEEDED", lambda: cus.raw("post", "apps", {"name": "past-cap", "deployment": d,
                                                                    "package": OFFERED, "org": s["org"]}),
                 "an install past the deployment's total")
-        refused("INSTANCES_FULL", lambda: cus.raw("post", "apps", {"name": "past-cap", "deployment": d,
+        refused("QUOTA_EXCEEDED", lambda: cus.raw("post", "apps", {"name": "past-cap", "deployment": d,
                                                                    "package": OFFERED,
                                                                    "newOrg": {"name": "Past Cap"}}),
                 "an install past the deployment's total into a new organization")

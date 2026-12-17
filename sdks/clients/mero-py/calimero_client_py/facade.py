@@ -933,7 +933,7 @@ class Apps(Group):
     ):
         """Create an app instance (`POST /apps`, `app_create`).
 
-        From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON; `unit` in an instance from a deployment's `metadata` is `400 BAD_REQUEST`, the node's mark on the apps a release creates). An instance from a deployment past the cap the operator set on it is refused `409 INSTANCES_FULL` before its organization or any app is made. Answers once `init` committed; `compute` says whether the app has a compute component.
+        From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON; `unit` in an instance from a deployment's `metadata` is `400 BAD_REQUEST`, the node's mark on the apps a release creates). An instance from a deployment past the cap the operator set on it is refused `429 QUOTA_EXCEEDED` before its organization or any app is made. Answers once `init` committed; `compute` says whether the app has a compute component.
 
         **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
 
@@ -3825,7 +3825,7 @@ class Ops(Group):
     def instance_cap_get(self, *, id):
         """A deployment's instance cap (`GET /ops/deployments/{id}/instance-cap`, `ops_instance_cap_get`).
 
-        On fresh state: its cap, the instances counted against it (those made from it, with the places installs underway hold) and those made this minute; `404` for no such deployment.
+        On fresh state: its cap, the instances counted against it (those made from it, with the places installs underway hold) and the installs admitted this minute; `404` for no such deployment.
 
         **Who:** the ops token.
 
@@ -3841,7 +3841,7 @@ class Ops(Group):
     ):
         """Cap the instances made from a deployment (`PUT /ops/deployments/{id}/instance-cap`, `ops_instance_cap_set`).
 
-        Sets the whole cap: `total`, the instances made from it that exist at once (the apps a unit creates with one not counted), and `perMinute`, those made in one minute of the commands' own times; a bound left out is none, and neither removes the cap. Past either, an install from it is refused `409 INSTANCES_FULL` before anything is made, judged where root logs the place it holds, so two installs racing for the last place make one instance; instances that exist are kept. Signed over `cluster / __set_instance_cap / { deployment, cap }`; `404` for no such deployment, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+        Sets the whole cap: `total`, the instances made from it that exist at once (the apps a unit creates with one not counted), and `perMinute`, the installs the whole cluster admits in one minute of the commands' own times; a bound left out is none, and neither removes the cap. Past either, an install from it is refused `429 QUOTA_EXCEEDED` before anything is made, judged where root logs the place it holds, so two installs racing for the last place make one instance; instances that exist are kept. Signed over `cluster / __set_instance_cap / { deployment, cap }`; `404` for no such deployment, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
 
         **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 

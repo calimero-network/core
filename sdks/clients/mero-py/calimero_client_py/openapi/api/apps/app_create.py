@@ -120,7 +120,7 @@ def sync_detailed(
     earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's
     `init` and `metadata` is kept as given (both free-form JSON; `unit` in an instance from a
     deployment's `metadata` is `400 BAD_REQUEST`, the node's mark on the apps a release creates). An
-    instance from a deployment past the cap the operator set on it is refused `409 INSTANCES_FULL`
+    instance from a deployment past the cap the operator set on it is refused `429 QUOTA_EXCEEDED`
     before its organization or any app is made. Answers once `init` committed; `compute` says whether
     the app has a compute component.
 
@@ -166,7 +166,7 @@ def sync(
     earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's
     `init` and `metadata` is kept as given (both free-form JSON; `unit` in an instance from a
     deployment's `metadata` is `400 BAD_REQUEST`, the node's mark on the apps a release creates). An
-    instance from a deployment past the cap the operator set on it is refused `409 INSTANCES_FULL`
+    instance from a deployment past the cap the operator set on it is refused `429 QUOTA_EXCEEDED`
     before its organization or any app is made. Answers once `init` committed; `compute` says whether
     the app has a compute component.
 
@@ -207,7 +207,7 @@ async def asyncio_detailed(
     earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's
     `init` and `metadata` is kept as given (both free-form JSON; `unit` in an instance from a
     deployment's `metadata` is `400 BAD_REQUEST`, the node's mark on the apps a release creates). An
-    instance from a deployment past the cap the operator set on it is refused `409 INSTANCES_FULL`
+    instance from a deployment past the cap the operator set on it is refused `429 QUOTA_EXCEEDED`
     before its organization or any app is made. Answers once `init` committed; `compute` says whether
     the app has a compute component.
 
@@ -251,7 +251,7 @@ async def asyncio(
     earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's
     `init` and `metadata` is kept as given (both free-form JSON; `unit` in an instance from a
     deployment's `metadata` is `400 BAD_REQUEST`, the node's mark on the apps a release creates). An
-    instance from a deployment past the cap the operator set on it is refused `409 INSTANCES_FULL`
+    instance from a deployment past the cap the operator set on it is refused `429 QUOTA_EXCEEDED`
     before its organization or any app is made. Answers once `init` committed; `compute` says whether
     the app has a compute component.
 

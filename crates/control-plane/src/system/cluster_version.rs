@@ -402,6 +402,15 @@ mod tests {
     const NEWEST_SHIPPED: &str = "1.0.1";
     const KNOWN_TO_IT: usize = 7;
 
+    /// `cmd` uses exactly `feature`: refused `409 FEATURE_NOT_ACTIVE` naming it at the newest
+    /// shipped cluster version, and let through at the one this build supports.
+    fn assert_gated(cmd: &SystemCmd, feature: Feature) {
+        assert_eq!(cmd.features(), vec![feature], "{cmd:?}");
+        let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
+        assert_eq!(refused.details()["feature"], feature.name());
+        assert!(check(Some(supported()), &cmd.features()).is_ok());
+    }
+
     /// A machine with nodes 1..=`nodes` registered.
     fn registered(nodes: u64) -> SystemMachine {
         let mut m = SystemMachine::default();
@@ -479,9 +488,8 @@ mod tests {
         assert!(install(json!({})).features().is_empty());
     }
 
-    /// A deployment's instance cap, and the place an install holds under it (which an older
-    /// node would not judge), are refused `409 FEATURE_NOT_ACTIVE` below the version that
-    /// brings them.
+    /// A deployment's instance cap and the place an install holds under it are refused
+    /// `409 FEATURE_NOT_ACTIVE` below the version that brings them.
     #[test]
     fn an_instance_cap_and_a_reservation_need_their_cluster_version() {
         let reserve = SystemCmd::ReserveInstance {
@@ -499,14 +507,11 @@ mod tests {
             app: "a".into(),
         };
         for cmd in [reserve, release, cap] {
-            assert_eq!(cmd.features(), vec![Feature::InstanceCaps], "{cmd:?}");
-            let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
-            assert_eq!(refused.details()["feature"], "instanceCaps");
+            assert_gated(&cmd, Feature::InstanceCaps);
             assert!(matches!(
                 admit(Some(NEWEST_SHIPPED), Some(NEWEST_SHIPPED), &cmd.features()),
                 Admission::Refused(_)
             ));
-            assert!(check(Some(supported()), &cmd.features()).is_ok());
         }
     }
 

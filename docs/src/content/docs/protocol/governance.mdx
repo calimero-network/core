@@ -647,7 +647,7 @@ The operator caps the instances made from a deployment
 (`PUT /ops/deployments/{id}/instance-cap { total?, perMinute? }`, signed over
 `cluster / __set_instance_cap / { deployment, cap }`; `SetInstanceCap`, kept in
 `DeploymentTables::instance_caps`): `total` bounds the instances from it that exist
-at once, and `perMinute` those made in one minute. The apps a unit creates with an
+at once, and `perMinute` the installs the whole cluster admits in one minute, however many nodes it has. The apps a unit creates with an
 instance are not counted, so a unit is one instance: each is marked as a member by
 the node that creates it (`metadata.unit`, which `POST /apps` refuses from a caller
 for an instance from a deployment, and `SetAppMetadata` refuses to add or change on
@@ -655,7 +655,7 @@ one), so a member whose instance was never made is not counted either. A bound l
 is bounded by nothing but the quotas, so a cluster that sets none behaves as before.
 Lowering a cap removes nothing: the instances that exist stay, and only new ones are
 refused. `GET /ops/deployments/{id}/instance-cap` answers the cap, the instances that
-count against it and those made this minute, so the operator can raise an alert
+count against it and the installs admitted this minute, so the operator can raise an alert
 before it fills.
 
 An install's instance is created in its organization's own group, which holds neither
@@ -666,15 +666,17 @@ place it holds on root (`ReserveInstance { deployment, app, at }`, the instance'
 and the install's time, kept in `DeploymentTables::instance_reservations`), and the
 cap is judged where that applies. Root applies every reservation of every install in
 one order, so of two installs racing for the last place, on one node or two, into an
-existing organization or a new one, the second is refused `409 INSTANCES_FULL` and
+existing organization or a new one, the second is refused `429 QUOTA_EXCEEDED` and
 makes nothing; neither needs the other's instance to have reached root first.
 
-Both bounds count the instances root holds (its mirror of every organization's apps)
-and the places installs hold for instances the mirror does not hold yet: the total as
-they stand, the rate by the `createdAt` each instance's own command carries (a place,
-by its own `at`, the same time), judged against the time the reservation carries,
-never a replica's clock. An instance or place stamped in a later minute (a proposer's
-clock ahead of another's) counts against the command's minute too. A place goes once
+The total counts the instances root holds (its mirror of every organization's apps)
+and the places installs hold for instances the mirror does not hold yet. The rate counts
+the installs admitted: each reservation adds one to the minute of its own `at`
+(`DeploymentTables::instance_windows`), whether or not its instance is kept, so an instance
+deleted in the minute gives nothing back. It is judged against the time the reservation
+carries, never a replica's clock. A reservation stamped in a minute behind the one counted
+(a proposer's clock behind another's) counts in that minute, and one in a later minute
+starts a window of its own. A place goes once
 the mirror holds its instance, which then counts itself. An install that fails after
 reserving its place, or whose request is dropped, before its instance is logged gives the
 place back (`ReleaseInstance { deployment, app }`), so a refused install does not hold the
@@ -686,7 +688,7 @@ later reservation carries, and then goes. The guarantee is that the instances ma
 deployment, with the installs underway, never pass its cap.
 
 The API and the consent page's `install` sheet read the same count first and refuse
-`409 INSTANCES_FULL` before the person is asked anything; the reservation on root is
+`429 QUOTA_EXCEEDED` before the person is asked anything; the reservation on root is
 what decides. `SetInstanceCap`, `ReserveInstance` and `ReleaseInstance` need cluster version 1.0.2
 (`instanceCaps`), and are refused `409 FEATURE_NOT_ACTIVE` below it. From that version
 every install from a deployment logs its reservation, capped or not, so a cap set while

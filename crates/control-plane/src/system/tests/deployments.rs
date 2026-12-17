@@ -3485,12 +3485,10 @@ fn reserve(app: &str, deployment: &str, at: u64) -> SystemCmd {
     }
 }
 
-/// An install that failed before its instance was made gives its place back
-/// (`ReleaseInstance`), so failed installs do not hold the deployment full until their
-/// places expire; a release naming another deployment, or an instance made, changes nothing.
+/// An install that failed before its instance was made gives its place back; a release naming
+/// another deployment, or an instance made, changes nothing.
 #[test]
 fn a_failed_install_gives_its_place_back() {
-    use super::super::INSTANCES_FULL;
     const T: u64 = 6_000;
     let release = |app: &str, deployment: &str| SystemCmd::ReleaseInstance {
         deployment: deployment.into(),
@@ -3499,26 +3497,26 @@ fn a_failed_install_gives_its_place_back() {
     let mut m = offering();
     let _ok = m.run_unproven(instance_cap("a", Some(1), None)).unwrap();
     let _ok = m.run_unproven(reserve("i1", "a", T)).unwrap();
-    assert_eq!(
-        m.run_unproven(reserve("i2", "a", T)).unwrap_err(),
-        INSTANCES_FULL
-    );
+    assert!(m
+        .run_unproven(reserve("i2", "a", T))
+        .unwrap_err()
+        .is_quota());
     // Naming another deployment frees nothing.
     let _ok = m.run_unproven(release("i1", "zz")).unwrap();
-    assert_eq!(
-        m.run_unproven(reserve("i2", "a", T)).unwrap_err(),
-        INSTANCES_FULL
-    );
+    assert!(m
+        .run_unproven(reserve("i2", "a", T))
+        .unwrap_err()
+        .is_quota());
     let _ok = m.run_unproven(release("i1", "a")).unwrap();
     assert!(m.state.deployments.instance_reservations.is_empty());
     let _ok = m.run_unproven(reserve("i2", "a", T)).unwrap();
     let _ok = m.run_unproven(instance_at("i2", "a", T)).unwrap();
     // A made instance counts itself: releasing its place does not free it.
     let _ok = m.run_unproven(release("i2", "a")).unwrap();
-    assert_eq!(
-        m.run_unproven(reserve("i3", "a", T)).unwrap_err(),
-        INSTANCES_FULL
-    );
+    assert!(m
+        .run_unproven(reserve("i3", "a", T))
+        .unwrap_err()
+        .is_quota());
 }
 
 /// bob's new organization `id`, made at `at`.
@@ -3549,14 +3547,10 @@ fn offering() -> SystemMachine {
     m
 }
 
-/// A deployment's total: an install past it is refused `409 INSTANCES_FULL` where its place
-/// is reserved (root, which holds the cap and its mirror of every organization's apps),
-/// before its organization is made, so a refused install leaves nothing; deleting an
-/// instance frees its place, instances that exist are kept when the cap is lowered, and a
-/// deployment with no cap holds no place.
+/// An install past a deployment's total is refused `429 QUOTA_EXCEEDED` at its reservation;
+/// deleting an instance frees its place, and lowering the cap removes nothing.
 #[test]
 fn an_install_past_a_deployments_total_is_refused_its_place() {
-    use super::super::INSTANCES_FULL;
     const T: u64 = 6_000;
     let mut m = offering();
     let _ok = m.run_unproven(instance_cap("a", Some(2), None)).unwrap();
@@ -3567,10 +3561,10 @@ fn an_install_past_a_deployments_total_is_refused_its_place() {
     assert_eq!(m.state.instances_from("a", T), 2);
 
     let e = m.run_unproven(reserve("i3", "a", T)).unwrap_err();
-    assert_eq!(e, INSTANCES_FULL);
-    assert_eq!(e.status(), 409);
-    assert_eq!(e.code(), "INSTANCES_FULL");
-    assert_eq!(m.state.instance_room("a", T), Err(INSTANCES_FULL));
+    assert!(e.is_quota(), "{e}");
+    assert_eq!(e.status(), 429);
+    assert_eq!(e.code(), "QUOTA_EXCEEDED");
+    assert!(m.state.instance_room("a", T).unwrap_err().is_quota());
     // None for a deployment that does not exist, nor twice for one instance.
     assert!(m.run_unproven(reserve("i4", "zz", T)).is_err());
     let _gone = m.state.apps.records.remove("i2");
@@ -3579,10 +3573,10 @@ fn an_install_past_a_deployments_total_is_refused_its_place() {
     // Lowered under what exists: nothing is removed, nothing new is made.
     let _ok = m.run_unproven(instance_cap("a", Some(1), None)).unwrap();
     assert_eq!(m.state.instances_from("a", T), 1);
-    assert_eq!(
-        m.run_unproven(reserve("i3", "a", T)).unwrap_err(),
-        INSTANCES_FULL
-    );
+    assert!(m
+        .run_unproven(reserve("i3", "a", T))
+        .unwrap_err()
+        .is_quota());
     let _gone = m.state.apps.records.remove("i1");
     let _ok = m.run_unproven(reserve("i3", "a", T)).unwrap();
 
@@ -3595,33 +3589,27 @@ fn an_install_past_a_deployments_total_is_refused_its_place() {
 }
 
 /// An install reserved before its deployment had a cap still holds its place once a cap is
-/// set: root judges the installs after it against the cap with that place counted, so the
-/// first cap is not exceeded by the installs underway when it came.
+/// set, so the first cap is not exceeded by installs underway.
 #[test]
 fn an_install_underway_when_a_cap_comes_holds_its_place() {
-    use super::super::INSTANCES_FULL;
     const T: u64 = 6_000;
     let mut m = offering();
     let _ok = m.run_unproven(reserve("i1", "a", T)).unwrap();
     let _ok = m.run_unproven(instance_cap("a", Some(1), None)).unwrap();
     assert_eq!(m.state.instances_from("a", T), 1);
-    assert_eq!(
-        m.run_unproven(reserve("i2", "a", T)).unwrap_err(),
-        INSTANCES_FULL
-    );
+    assert!(m
+        .run_unproven(reserve("i2", "a", T))
+        .unwrap_err()
+        .is_quota());
     let _ok = m.run_unproven(instance_at("i1", "a", T)).unwrap();
     assert_eq!(m.state.instances_from("a", T), 1);
     assert!(m.state.deployments.instance_reservations.is_empty());
 }
 
-/// Two installs racing for a deployment's last place, from two nodes that each read it free:
-/// their places are reserved on root, one after the other, before either makes anything, so
-/// the second is refused `409 INSTANCES_FULL` though neither instance (nor, for a new
-/// organization, its organization) exists yet; the instance the first makes takes its place
-/// without counting twice. The same for the rate of one minute.
+/// Two installs racing for the last place are reserved on root one after the other: the second
+/// is refused though no instance exists yet, and the rate of one minute is judged the same.
 #[test]
 fn two_installs_racing_for_the_last_place_make_one_instance() {
-    use super::super::INSTANCES_FULL;
     const T: u64 = 6_000;
     let mut m = offering();
     let _ok = m.run_unproven(instance_cap("a", Some(2), None)).unwrap();
@@ -3630,22 +3618,22 @@ fn two_installs_racing_for_the_last_place_make_one_instance() {
     // Into an organization that exists: both read one place free; the first holds it.
     assert_eq!(m.state.instance_room("a", T), Ok(()));
     let _ok = m.run_unproven(reserve("i1", "a", T)).unwrap();
-    assert_eq!(
-        m.run_unproven(reserve("i2", "a", T)).unwrap_err(),
-        INSTANCES_FULL
-    );
+    assert!(m
+        .run_unproven(reserve("i2", "a", T))
+        .unwrap_err()
+        .is_quota());
     let _ok = m.run_unproven(instance_at("i1", "a", T)).unwrap();
     assert_eq!(m.state.instances_from("a", T), 2);
-    assert_eq!(m.state.instance_room("a", T), Err(INSTANCES_FULL));
+    assert!(m.state.instance_room("a", T).unwrap_err().is_quota());
 
     // Into new organizations: the place comes before the organization, so the refused
     // install makes none.
     let _ok = m.run_unproven(instance_cap("a", Some(3), None)).unwrap();
     let _ok = m.run_unproven(reserve("n1", "a", T)).unwrap();
-    assert_eq!(
-        m.run_unproven(reserve("n2", "a", T)).unwrap_err(),
-        INSTANCES_FULL
-    );
+    assert!(m
+        .run_unproven(reserve("n2", "a", T))
+        .unwrap_err()
+        .is_quota());
     let _ok = m.run_unproven(new_org("o1", T)).unwrap();
     assert_eq!(m.state.instances_from("a", T), 3);
 
@@ -3653,31 +3641,26 @@ fn two_installs_racing_for_the_last_place_make_one_instance() {
     let _ok = m.run_unproven(instance_cap("a", None, Some(1))).unwrap();
     const NEXT: u64 = T + 60;
     let _ok = m.run_unproven(reserve("r1", "a", NEXT)).unwrap();
-    assert_eq!(
-        m.run_unproven(reserve("r2", "a", NEXT + 1)).unwrap_err(),
-        INSTANCES_FULL
-    );
+    assert!(m
+        .run_unproven(reserve("r2", "a", NEXT + 1))
+        .unwrap_err()
+        .is_quota());
 }
 
-/// A place whose instance is never made (its install failed part way) holds no capacity for
-/// ever: it counts until [`INSTANCE_RESERVATION_SECS`] past its own time, judged by the time
-/// a later command carries, then goes; a place whose instance root's mirror holds goes as
-/// the instance comes, so deleting the instance frees its place at once.
-///
-/// [`INSTANCE_RESERVATION_SECS`]: super::super::INSTANCE_RESERVATION_SECS
+/// A place whose instance is never made expires after [`INSTANCE_RESERVATION_SECS`]; one whose
+/// instance root holds goes as the instance comes.
 #[test]
 fn a_place_whose_instance_is_never_made_expires() {
-    use super::super::{INSTANCES_FULL, INSTANCE_RESERVATION_SECS as HOLD};
+    use super::super::INSTANCE_RESERVATION_SECS as HOLD;
     const T: u64 = 6_000;
     let mut m = offering();
     let _ok = m.run_unproven(instance_cap("a", Some(1), None)).unwrap();
     let _ok = m.run_unproven(reserve("lost", "a", T)).unwrap();
     assert_eq!(m.state.instances_from("a", T + HOLD - 1), 1);
-    assert_eq!(
-        m.run_unproven(reserve("i1", "a", T + HOLD - 1))
-            .unwrap_err(),
-        INSTANCES_FULL
-    );
+    assert!(m
+        .run_unproven(reserve("i1", "a", T + HOLD - 1))
+        .unwrap_err()
+        .is_quota());
     assert_eq!(m.state.instances_from("a", T + HOLD), 0);
     let _ok = m.run_unproven(reserve("i1", "a", T + HOLD)).unwrap();
     assert!(!m
@@ -3694,31 +3677,39 @@ fn a_place_whose_instance_is_never_made_expires() {
     let _ok = m.run_unproven(reserve("i2", "a", T + HOLD)).unwrap();
 }
 
-/// A deployment's rate: the instances made in one minute, each by the time its own command
-/// carries (a place, by its own), judged against the time the install's command carries,
-/// never a node's clock. Past it, an install is refused until the next minute; a command
-/// stamped by a clock behind counts the later minute's instances too.
+/// A deployment's rate counts installs admitted in a minute by the time each command carries;
+/// a stamp behind the minute counted counts in it.
 #[test]
 fn an_install_past_a_deployments_rate_waits_for_the_next_minute() {
-    use super::super::INSTANCES_FULL;
     const MINUTE: u64 = 100 * 60;
     let mut m = offering();
     let _ok = m.run_unproven(instance_cap("a", None, Some(2))).unwrap();
-    let _ok = m.run_unproven(instance_at("i0", "a", MINUTE - 1)).unwrap();
-    let _ok = m.run_unproven(instance_at("i1", "a", MINUTE)).unwrap();
+    let _ok = m.run_unproven(reserve("i0", "a", MINUTE - 1)).unwrap();
+    let _ok = m.run_unproven(reserve("i1", "a", MINUTE)).unwrap();
     let _ok = m.run_unproven(reserve("i2", "a", MINUTE + 59)).unwrap();
-    assert_eq!(m.state.made_in_minute("a", MINUTE + 30), 2);
-    assert_eq!(
-        m.run_unproven(reserve("i3", "a", MINUTE + 1)).unwrap_err(),
-        INSTANCES_FULL
-    );
+    assert_eq!(m.state.admitted_in_minute("a", MINUTE + 30), 2);
+    let refused = m.run_unproven(reserve("i3", "a", MINUTE + 1)).unwrap_err();
+    assert!(refused.is_quota(), "{refused}");
     // An earlier minute's stamp (a proposer's clock behind) is no way around it.
-    assert_eq!(
-        m.run_unproven(reserve("i3", "a", MINUTE - 60)).unwrap_err(),
-        INSTANCES_FULL
-    );
+    let refused = m.run_unproven(reserve("i3", "a", MINUTE - 60)).unwrap_err();
+    assert!(refused.is_quota(), "{refused}");
     // The next minute starts again.
     let _ok = m.run_unproven(reserve("i3", "a", MINUTE + 60)).unwrap();
+}
+
+/// The rate counts installs admitted, not instances that still exist: an instance made and
+/// deleted in the minute still holds its place in it.
+#[test]
+fn a_deleted_instance_still_counts_in_its_minute() {
+    const MINUTE: u64 = 100 * 60;
+    let mut m = offering();
+    let _ok = m.run_unproven(instance_cap("a", None, Some(1))).unwrap();
+    let _ok = m.run_unproven(reserve("i1", "a", MINUTE)).unwrap();
+    let _ok = m.run_unproven(instance_at("i1", "a", MINUTE)).unwrap();
+    let _gone = m.state.apps.records.remove("i1");
+    let refused = m.run_unproven(reserve("i2", "a", MINUTE + 1)).unwrap_err();
+    assert!(refused.is_quota(), "{refused}");
+    let _ok = m.run_unproven(reserve("i2", "a", MINUTE + 60)).unwrap();
 }
 
 /// `owner`'s app `id` of `kv@0.1.0` from `deployment`, a member of a unit as the node marks
@@ -3736,13 +3727,10 @@ fn marked_member(id: &str, deployment: &str) -> SystemCmd {
     .unwrap()
 }
 
-/// The apps a unit creates with an instance carry its deployment but are not instances of
-/// their own: marked as members by the node that made them, they are not counted, so a unit
-/// is one instance of its deployment; nor are members whose instance was never made (its
-/// `CreateApp` failed after theirs), which no instance's `links` names.
+/// The apps a unit creates with an instance are marked as members and not counted, so a unit
+/// is one instance; nor are members whose instance was never made.
 #[test]
 fn a_units_apps_count_as_their_instance() {
-    use super::super::INSTANCES_FULL;
     let mut m = offering();
     let _ok = m.run_unproven(install_member_release("alice")).unwrap();
     let _ok = m.run_unproven(instance_cap("a", Some(2), None)).unwrap();
@@ -3757,7 +3745,7 @@ fn a_units_apps_count_as_their_instance() {
     assert_eq!(m.state.instances_from("a", 10), 1);
     assert_eq!(m.state.instance_room("a", 10), Ok(()));
     let _ok = m.run_unproven(instance_at("i2", "a", 10)).unwrap();
-    assert_eq!(m.state.instance_room("a", 10), Err(INSTANCES_FULL));
+    assert!(m.state.instance_room("a", 10).unwrap_err().is_quota());
 }
 
 /// The operator alone sets a deployment's cap: its signature over `{ deployment, cap }`,
@@ -3814,8 +3802,22 @@ fn an_instance_cap_carries_the_operators_signature() {
     let _ok = m.run(set("a", &cap, over("a", &cap))).unwrap();
     assert_eq!(m.state.deployments.instance_caps["a"], cap);
 
+    // The minute's count goes with the rate, and with the deployment.
+    let _ok = m.run_unproven(reserve("i1", "a", 600)).unwrap();
+    assert_eq!(m.state.admitted_in_minute("a", 600), 1);
+    let no_rate = InstanceCap {
+        per_minute: None,
+        ..cap.clone()
+    };
+    let _ok = m.run(set("a", &no_rate, over("a", &no_rate))).unwrap();
+    assert!(m.state.deployments.instance_windows.is_empty());
+    let _ok = m.run(set("a", &cap, over("a", &cap))).unwrap();
+    let _ok = m.run_unproven(reserve("i2", "a", 600)).unwrap();
+    assert_eq!(m.state.admitted_in_minute("a", 600), 1);
+
     let _ok = m.run_unproven(delete_deployment("a", "alice")).unwrap();
     assert!(m.state.deployments.instance_caps.is_empty());
+    assert!(m.state.deployments.instance_windows.is_empty());
 }
 
 /// State from before instance caps reads with none and writes as it was: deployment tables
@@ -3840,12 +3842,10 @@ fn state_from_before_instance_caps_reads_and_writes_as_before() {
     assert_eq!(serde_json::to_value(&restored).unwrap(), held);
 }
 
-/// An instance from a deployment does not leave its cap by its metadata: `unit` (which marks
-/// the apps a release creates, uncounted) is the node's, so its owner neither adds nor changes
-/// it, and its other metadata it sets as before. Before the version that brings caps, as then.
+/// An instance's owner neither adds nor changes `unit` in its metadata, which marks the apps
+/// a release creates and is not counted; its other metadata is set as before.
 #[test]
 fn an_owner_does_not_mark_an_instance_out_of_its_cap() {
-    use super::super::INSTANCES_FULL;
     const T: u64 = 6_000;
     let set = |metadata: Value| SystemCmd::SetAppMetadata {
         app_id: "i1".into(),
@@ -3867,10 +3867,10 @@ fn an_owner_does_not_mark_an_instance_out_of_its_cap() {
         .run_unproven(set(json!({ "unit": { "of": "x", "as": "y" } })))
         .is_err());
     assert_eq!(m.state.instances_from("a", T), 1);
-    assert_eq!(
-        m.run_unproven(reserve("i2", "a", T)).unwrap_err(),
-        INSTANCES_FULL
-    );
+    assert!(m
+        .run_unproven(reserve("i2", "a", T))
+        .unwrap_err()
+        .is_quota());
     let _ok = m.run_unproven(set(json!({ "title": "mine" }))).unwrap();
     assert_eq!(m.state.apps.records["i1"].metadata["title"], "mine");
 }

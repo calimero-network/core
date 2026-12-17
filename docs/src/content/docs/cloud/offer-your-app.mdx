@@ -237,8 +237,8 @@ log checks again, where `CreateApp` applies, that the deployment exists and
 offers that release.
 
 The cluster's operator may cap the instances made from your deployment: how many
-exist at once, and how many are made in a minute. Past it, an install is refused
-`409 INSTANCES_FULL` before anything is made (no instance, and no organization made
+exist at once, and how many installs the cluster admits in a minute. Past it, an install is refused
+`429 QUOTA_EXCEEDED` before anything is made (no instance, and no organization made
 for one), so your frontend can say the app is full and to try again later; the
 instances that exist keep running. See
 [Instance cap](/protocol/governance/#instance-cap).

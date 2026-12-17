@@ -16,6 +16,8 @@
 )]
 use super::*;
 
+pub const INSTANCE_RESERVATION_SECS: u64 = 10 * 60; // seconds an unmade instance's place counts
+
 /// The deployments area's tables. [`SystemState`] holds them flattened (`deployments`), so the state's rows
 /// and its JSON are what they were when these were its own fields: each keeps its row name.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -65,17 +67,18 @@ pub struct DeploymentTables {
     /// writes as it did.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub operator_secret_use: TrackedMap<String, BTreeMap<String, SecretUse>>,
-    /// The operator's cap on the instances made from each deployment (`SetInstanceCap`), by
-    /// deployment id ([`InstanceCap`]). Left out when empty, so state from before reads and
-    /// writes as it did.
+    /// The operator's cap on each deployment's instances (`SetInstanceCap`), by deployment id.
+    /// Left out when empty, so state from before reads and writes as it did.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub instance_caps: TrackedMap<String, InstanceCap>,
-    /// The places installs hold under a deployment's cap (`ReserveInstance`), by the id
-    /// of the instance each makes, until root's mirror holds it or the place expires
-    /// ([`InstanceReservation`]). Left out when empty, so state from before reads and
-    /// writes as it did.
+    /// The places installs hold under a deployment's cap (`ReserveInstance`), by instance id. Left
+    /// out when empty, so state from before reads and writes as it did.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub instance_reservations: TrackedMap<AppId, InstanceReservation>,
+    /// The installs admitted in a minute under a deployment's rate, by deployment id. Left out when
+    /// empty, so state from before reads and writes as it did.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub instance_windows: TrackedMap<String, InstanceWindow>,
 }
 
 impl DeploymentTables {
@@ -90,6 +93,7 @@ impl DeploymentTables {
         self.operator_secret_use = TrackedMap::load(store, "operator_secret_use");
         self.instance_caps = TrackedMap::load(store, "instance_caps");
         self.instance_reservations = TrackedMap::load(store, "instance_reservations");
+        self.instance_windows = TrackedMap::load(store, "instance_windows");
     }
 
     /// Hand what changed to `store` ([`SystemState::flush`]).
@@ -105,6 +109,7 @@ impl DeploymentTables {
         self.instance_caps.flush("instance_caps", store);
         self.instance_reservations
             .flush("instance_reservations", store);
+        self.instance_windows.flush("instance_windows", store);
     }
 
     /// Every row of these fields, into `out` ([`SystemState::to_rows`]).
@@ -121,6 +126,7 @@ impl DeploymentTables {
         self.instance_caps.write_all("instance_caps", out);
         self.instance_reservations
             .write_all("instance_reservations", out);
+        self.instance_windows.write_all("instance_windows", out);
     }
 }
 
@@ -201,10 +207,7 @@ pub struct DeploymentTransferCancelled {
     pub deployment: String,
 }
 
-/// The operator's cap on the instances made from one deployment
-/// ([`DeploymentTables::instance_caps`]): how many exist at once and how many are made in one
-/// minute. A bound left out is no bound; neither is no cap.
-///
+/// The operator's cap on one deployment's instances: how many exist at once, and how many installs the cluster admits a minute.
 /// Spec: [Instance cap](https://calimero-network.github.io/core/protocol/governance/#instance-cap)
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -213,7 +216,8 @@ pub struct InstanceCap {
     /// counted ([`SystemState::instances_from`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total: Option<u32>,
-    /// Instances made from it in one minute of the commands' own times (Unix seconds / 60).
+    /// Installs admitted for it in one minute of the commands' own times (Unix seconds / 60),
+    /// counted once for the whole cluster, however many nodes it has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub per_minute: Option<u32>,
 }
@@ -226,12 +230,7 @@ impl InstanceCap {
     }
 }
 
-/// A place an install holds under its deployment's cap (`ReserveInstance`,
-/// [`DeploymentTables::instance_reservations`]), keyed by the instance's id: it counts
-/// against the cap until root's mirror holds that instance (which then counts itself), or
-/// until [`INSTANCE_RESERVATION_SECS`] past `at`, so an install that fails part way holds
-/// no place for long.
-///
+/// A place an install holds under its deployment's cap (`ReserveInstance`), counted until root holds its instance or it expires.
 /// Spec: [Instance cap](https://calimero-network.github.io/core/protocol/governance/#instance-cap)
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -241,11 +240,14 @@ pub struct InstanceReservation {
     pub at: u64,
 }
 
-/// How long a place an install holds counts while root's mirror does not hold its instance
-/// (seconds past the reservation's own time): longer than an install takes to create its
-/// unit and its instance and the mirror to bring it, so a made instance is never counted
-/// short; an install that failed frees its place this long after.
-pub const INSTANCE_RESERVATION_SECS: u64 = 10 * 60;
+/// The installs admitted under a deployment's rate in one minute, counted at reservation so a
+/// deleted instance gives nothing back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InstanceWindow {
+    pub minute: u64,
+    pub count: u32,
+}
 
 /// Whether a place an install holds still counts at `at`: [`INSTANCE_RESERVATION_SECS`]
 /// past its own time. One stamped after `at` (a proposer's clock ahead) counts.
@@ -261,11 +263,10 @@ pub fn instance_cap_args(deployment: &str, cap: &InstanceCap) -> Value {
 }
 
 /// Why an instance from a deployment, or the organization made for it, is refused: the
-/// deployment holds as many instances as its cap allows, or made as many this minute.
-pub const INSTANCES_FULL: Rejection = Rejection::new(
-    RejectionKind::InstancesFull,
-    "this deployment takes no more instances now; try again later",
-);
+/// deployment holds as many instances as its cap allows, or admitted as many this minute.
+fn instances_full() -> Rejection {
+    Rejection::quota("instances of this deployment")
+}
 
 /// What `SetInstanceCap` answers: the cap now in force (empty: none).
 #[derive(Debug, Serialize, Deserialize)]
@@ -1546,6 +1547,7 @@ fn delete_deployment(
     let _gone = state.deployments.records.remove(&deployment);
     let _secrets = state.deployments.deployment_secrets.remove(&deployment);
     let _cap = state.deployments.instance_caps.remove(&deployment);
+    let _window = state.deployments.instance_windows.remove(&deployment);
     state
         .deployments
         .instance_reservations
@@ -1656,6 +1658,9 @@ fn set_instance_cap(
     if !state.deployments.records.contains_key(&deployment) {
         return Err(NO_SUCH_DEPLOYMENT);
     }
+    if cap.per_minute.is_none() {
+        let _gone = state.deployments.instance_windows.remove(&deployment);
+    }
     if cap.is_empty() {
         let _gone = state.deployments.instance_caps.remove(&deployment);
     } else {
@@ -1667,10 +1672,8 @@ fn set_instance_cap(
     Ok(json!(InstanceCapSet { deployment, cap }))
 }
 
-/// Hold a place for instance `app` under `deployment`'s cap at `at`, the install's own
-/// time, refused [`INSTANCES_FULL`] past it; places expired as of `at`, or whose instance
-/// root's mirror holds now, go first. A deployment with no cap holds one too: a cap set
-/// while the install is underway counts it.
+/// Hold a place for instance `app` under `deployment`'s cap at `at`, refused `429 QUOTA_EXCEEDED`
+/// past it; held with no cap too, so a cap set mid-install counts it.
 fn reserve_instance(
     state: &mut SystemState,
     deployment: String,
@@ -1687,6 +1690,7 @@ fn reserve_instance(
         return Err(super::apps::APP_EXISTS);
     }
     state.instance_room(&deployment, at)?;
+    state.count_admission(&deployment, at);
     let _prev = state.deployments.instance_reservations.insert(
         app.clone(),
         InstanceReservation {
@@ -1935,33 +1939,18 @@ impl SystemState {
         }
     }
 
-    /// The instances made from `deployment` that count against its cap at `at` (Unix
-    /// seconds): those root's mirror of every organization's apps holds, but the apps a unit
-    /// creates with an instance, and the places installs hold for instances it does not hold
-    /// yet ([`InstanceReservation`]), live as of `at`.
+    /// The instances that count against `deployment`'s cap at `at`: those root holds, a unit's apps
+    /// not counted, and the places installs hold for instances it does not hold yet.
     #[must_use]
     pub fn instances_from(&self, deployment: &str, at: u64) -> u64 {
-        self.instances_where(deployment, at, |_| true)
-    }
-
-    /// Of [`Self::instances_from`], those made in the minute of `at` (Unix seconds), each
-    /// by its own `createdAt` (a place, by its own time); one stamped in a later minute (a
-    /// proposer's clock ahead of another's) counts as this one's.
-    #[must_use]
-    pub fn made_in_minute(&self, deployment: &str, at: u64) -> u64 {
-        self.instances_where(deployment, at, |made| made / 60 >= at / 60)
-    }
-
-    fn instances_where(&self, deployment: &str, at: u64, counted: impl Fn(u64) -> bool) -> u64 {
-        // A unit's member is marked by the node that creates it (`metadata.unit`, which
-        // `POST /apps` takes from no caller), not by its instance's `links`: a member whose
-        // instance was never made is not an instance either.
+        // A unit's member is marked by the node (`metadata.unit`), not by its instance's `links`:
+        // a member whose instance was never made is not an instance either.
         let made = self
             .apps
             .records
             .values()
             .filter(|a| a.deployment.as_deref() == Some(deployment))
-            .filter(|a| a.metadata.get("unit").is_none() && counted(a.created_at))
+            .filter(|a| a.metadata.get("unit").is_none())
             .count();
         let held = self
             .deployments
@@ -1971,15 +1960,49 @@ impl SystemState {
                 r.deployment == deployment
                     && reservation_live(r, at)
                     && !self.apps.records.contains_key(*app)
-                    && counted(r.at)
             })
             .count();
         (made + held) as u64
     }
 
-    /// Forget the places installs hold that expired as of `at`, or whose instance root's
-    /// mirror holds now (it counts itself from here on, and a place kept would count it again
-    /// once it is deleted).
+    /// The installs admitted for `deployment` in the minute of `at` (Unix seconds); a stamp
+    /// behind the minute already counted (a proposer's clock behind another's) counts in it.
+    #[must_use]
+    pub fn admitted_in_minute(&self, deployment: &str, at: u64) -> u32 {
+        self.deployments
+            .instance_windows
+            .get(deployment)
+            .filter(|w| w.minute >= at / 60)
+            .map_or(0, |w| w.count)
+    }
+
+    /// Count an install admitted for `deployment` at `at`, when its rate is bounded: a later
+    /// minute starts a window of its own, an earlier one counts in the window held.
+    fn count_admission(&mut self, deployment: &str, at: u64) {
+        if self
+            .deployments
+            .instance_caps
+            .get(deployment)
+            .is_none_or(|cap| cap.per_minute.is_none())
+        {
+            return;
+        }
+        let window = InstanceWindow {
+            minute: self
+                .deployments
+                .instance_windows
+                .get(deployment)
+                .map_or(at / 60, |w| w.minute.max(at / 60)),
+            count: self.admitted_in_minute(deployment, at).saturating_add(1),
+        };
+        let _prev = self
+            .deployments
+            .instance_windows
+            .insert(deployment.to_owned(), window);
+    }
+
+    /// Forget the places that expired as of `at`, or whose instance root holds now (it counts
+    /// itself from here on).
     pub(crate) fn forget_instance_reservations(&mut self, at: u64) {
         let apps = &self.apps.records;
         self.deployments
@@ -1987,11 +2010,8 @@ impl SystemState {
             .retain(|app, r| reservation_live(r, at) && !apps.contains_key(app));
     }
 
-    /// Whether `deployment` takes one more instance at `at`, the command's own time: under
-    /// its cap's total and its rate for the minute. A deployment with no cap always does.
-    ///
-    /// # Errors
-    /// [`INSTANCES_FULL`].
+    /// Whether `deployment` takes one more instance at `at`: under its cap's total and its rate.
+    /// # Errors: `429 QUOTA_EXCEEDED`.
     pub fn instance_room(&self, deployment: &str, at: u64) -> Result<(), Rejection> {
         let Some(cap) = self.deployments.instance_caps.get(deployment) else {
             return Ok(());
@@ -2000,13 +2020,13 @@ impl SystemState {
             .total
             .is_some_and(|total| self.instances_from(deployment, at) >= u64::from(total))
         {
-            return Err(INSTANCES_FULL);
+            return Err(instances_full());
         }
         if cap
             .per_minute
-            .is_some_and(|rate| self.made_in_minute(deployment, at) >= u64::from(rate))
+            .is_some_and(|rate| self.admitted_in_minute(deployment, at) >= rate)
         {
-            return Err(INSTANCES_FULL);
+            return Err(instances_full());
         }
         Ok(())
     }

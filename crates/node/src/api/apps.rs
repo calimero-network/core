@@ -591,10 +591,8 @@ async fn create_instance(
                     "`unit` in metadata is the node's: it marks the apps a release creates",
                 ));
             }
-            // Before anything is made for it (its organization, its unit's apps): its place
-            // under the deployment's cap, held on root, which judges every install of the
-            // deployment in order ([Instance cap](https://calimero-network.github.io/core/protocol/governance/#instance-cap)).
-            // Held whether or not this replica sees a cap: one set meanwhile counts it.
+            // Before anything is made: its place under the deployment's cap, held on root, even with no
+            // cap yet ([Instance cap](https://calimero-network.github.io/core/protocol/governance/#instance-cap)).
             if node.feature_logged(crate::system::cluster_version::Feature::InstanceCaps) {
                 let _held = node
                     .sys_write(&SystemCmd::ReserveInstance {
@@ -795,9 +793,8 @@ async fn create_instance(
     // against the organization this read sees
     // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     let baked_org = node.org_of(&org).map(Box::new);
-    // From the moment the instance is proposed its place stays held, through a dropped
-    // request too: an entry the log may yet take would otherwise make an instance past the
-    // cap while its place is free.
+    // Once the instance is proposed its place stays held, through a dropped request too: the log
+    // may yet take the entry.
     if let Some(held) = &mut held {
         held.fate.proposed();
     }
@@ -874,9 +871,8 @@ fn refused_outright(e: &ApiError) -> bool {
     (400..500).contains(&e.status) && e.status != 408
 }
 
-/// The place an install holds under its deployment's cap (`ReserveInstance`), given back
-/// (`ReleaseInstance`) when the install fails, or its request is dropped, before its instance
-/// is logged: a refused install does not hold the deployment full until its place expires.
+/// The place an install holds under its deployment's cap, given back (`ReleaseInstance`) when
+/// it fails or is dropped before its instance is logged.
 struct HeldPlace {
     node: Arc<Node>,
     deployment: String,

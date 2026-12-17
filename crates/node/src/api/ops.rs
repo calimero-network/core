@@ -1064,7 +1064,7 @@ fn instance_cap_view(node: &Node, deployment: &str) -> Result<InstanceCapView, A
                     .cloned()
                     .unwrap_or_default(),
                 instances: s.instances_from(deployment, at),
-                made_this_minute: s.made_in_minute(deployment, at),
+                made_this_minute: u64::from(s.admitted_in_minute(deployment, at)),
             })
     })
     .ok_or_else(|| ApiError::not_found("no such deployment"))
@@ -1081,9 +1081,8 @@ async fn ops_instance_cap_get(
     Ok(Json(json!(instance_cap_view(&node, &id)?)))
 }
 
-/// `PUT /ops/deployments/{id}/instance-cap`: set the cap on the instances made from a
-/// deployment; signed (`cluster / __set_instance_cap / { deployment, cap }`). Judged against
-/// the cluster version before the operator is asked to sign.
+/// `PUT /ops/deployments/{id}/instance-cap`: set the cap, signed over `cluster / __set_instance_cap /
+/// { deployment, cap }`, judged against the cluster version before the operator signs.
 async fn ops_instance_cap_set(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,

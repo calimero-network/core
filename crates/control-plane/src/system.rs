@@ -63,8 +63,7 @@ pub use deployments::{
     SecretUseNote, BAD_GRANTEE, SECRET_TOTAL,
 };
 pub use deployments::{
-    instance_cap_args, InstanceCap, InstanceCapSet, InstanceReservation, INSTANCES_FULL,
-    INSTANCE_RESERVATION_SECS,
+    instance_cap_args, InstanceCap, InstanceCapSet, InstanceReservation, INSTANCE_RESERVATION_SECS,
 };
 pub use deployments::{
     unit_matches, utc_month, MAX_SECRET_LIMIT_PATTERN_BYTES, MAX_SECRET_LIMIT_UNITS,
@@ -7484,12 +7483,8 @@ pub enum SystemCmd {
         #[serde(default)]
         proof: Value,
     },
-    /// Node-written, before anything is made for an install from `deployment` (its
-    /// organization, its unit's apps): holds a place under the deployment's cap for instance
-    /// `app`, refused `409 INSTANCES_FULL` past it. Root applies every one in order, so two
-    /// installs racing for the last place are judged one after the other; the place is held
-    /// until root's mirror holds the instance, or [`INSTANCE_RESERVATION_SECS`] after `at` for
-    /// an instance never made ([`SystemState::instance_room`]).
+    /// Node-written, before an install from `deployment` makes anything: holds a place under its cap for
+    /// `app`, refused `429 QUOTA_EXCEEDED` past it; root judges every install in order.
     ReserveInstance {
         deployment: String,
         /// The id the instance is created with.
@@ -7497,9 +7492,8 @@ pub enum SystemCmd {
         /// The install's time (Unix seconds), the instance's `createdAt`.
         at: u64,
     },
-    /// Node-written, when an install that held a place under `deployment`'s cap
-    /// (`ReserveInstance`) failed or was dropped before its instance was made: the place goes
-    /// now, not when it expires. An instance root's mirror holds counts itself either way.
+    /// Node-written: an install that held a place under `deployment`'s cap failed before its instance
+    /// was made, so the place goes now, not when it expires.
     ReleaseInstance {
         deployment: String,
         /// The id the instance would have been created with.
