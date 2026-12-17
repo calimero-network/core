@@ -7,7 +7,7 @@
 //! `compute run` runs one compute method alone, as a job node would.
 
 use std::io::Write as _;
-use std::net::TcpStream;
+use std::net::{Ipv4Addr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
@@ -315,13 +315,13 @@ fn urls(nodes: u16, base_port: u16) -> Vec<String> {
         .collect()
 }
 
+/// Whether a node of this cluster answers on its port; nodes listen on the loopback address.
 fn listening(url: &str) -> bool {
-    let addr = url
-        .trim_start_matches("http://")
-        .trim_end_matches('/')
-        .replace("localhost", "127.0.0.1");
+    let Some(port) = url::Url::parse(url).ok().and_then(|u| u.port()) else {
+        return false;
+    };
     TcpStream::connect_timeout(
-        &addr.parse().expect("127.0.0.1:port"),
+        &(Ipv4Addr::LOCALHOST, port).into(),
         Duration::from_millis(300),
     )
     .is_ok()
