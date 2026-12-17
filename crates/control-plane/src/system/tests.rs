@@ -376,7 +376,7 @@ fn moving() -> (SystemMachine, Soft, Soft) {
         serde_json::from_value(json!({
             "name": "p", "signerId": "did:key:zp", "owner": "alice",
             "versions": { "1.0.0": {
-                "version": "1.0.0", "mpk": "00", "mpkSize": 1, "source": "upload",
+                "version": "1.0.0", "mpk": "00", "mpkSize": 1, "visibility": "public", "source": "upload",
                 "services": { "": "b1" }, "metadata": { "name": "Pad" },
                 "installedBy": "alice", "installedAt": 0
             } }
@@ -640,7 +640,7 @@ fn install_at(by: &str, version: &str, at: u64) -> SystemCmd {
         package: "p".into(),
         signer_id: "did:key:z".into(),
         release: serde_json::from_value(json!({
-            "version": version, "mpk": version, "mpkSize": 1, "source": "upload",
+            "version": version, "mpk": version, "mpkSize": 1, "visibility": "private", "source": "upload",
             "services": { "": format!("b-{version}") }, "installedBy": by, "installedAt": at
         }))
         .unwrap(),
@@ -726,7 +726,7 @@ fn lineage_fixture_as(passkey: Option<&mut Soft>) -> SystemMachine {
         package: "q".into(),
         signer_id: "did:key:q".into(),
         release: serde_json::from_value(json!({
-            "version": "1.0.0", "mpk": "q", "mpkSize": 1, "source": "upload",
+            "version": "1.0.0", "mpk": "q", "mpkSize": 1, "visibility": "public", "source": "upload",
             "services": { "": "b-q" }, "installedBy": "alice", "installedAt": 5
         }))
         .unwrap(),
@@ -822,7 +822,7 @@ fn install_declaring(by: &str, version: &str) -> SystemCmd {
         package: "p".into(),
         signer_id: "did:key:z".into(),
         release: serde_json::from_value(json!({
-            "version": version, "mpk": version, "mpkSize": 1, "source": "upload",
+            "version": version, "mpk": version, "mpkSize": 1, "visibility": "public", "source": "upload",
             "services": { "": format!("b-{version}") }, "installedBy": by, "installedAt": 5,
             "outbound": ["https://api.example.com/"],
             "secrets": { "API_KEY": { "host": "api.example.com", "paths": ["/"], "header": "x-api-key" } },
@@ -848,7 +848,7 @@ fn install_release(package: &str, version: &str, secrets: &[&str], uses: Value) 
         package: package.into(),
         signer_id: "did:key:z".into(),
         release: serde_json::from_value(json!({
-            "version": version, "mpk": format!("{package}-{version}"), "mpkSize": 1,
+            "version": version, "mpk": format!("{package}-{version}"), "mpkSize": 1, "visibility": "public",
             "source": "upload", "services": { "": format!("b-{package}-{version}") },
             "installedBy": "alice", "installedAt": 5,
             "outbound": ["https://api.example.com/"], "secrets": secrets, "uses": uses,
@@ -1128,7 +1128,7 @@ fn instance_of_a_shared_bundle() -> SystemMachine {
             package: "q".into(),
             signer_id: "did:key:z".into(),
             release: serde_json::from_value(json!({
-                "version": "1.0.0", "mpk": "q1", "mpkSize": 1, "source": "upload",
+                "version": "1.0.0", "mpk": "q1", "mpkSize": 1, "visibility": "public", "source": "upload",
                 "services": { "": "b-1.0.0" }, "installedBy": "alice", "installedAt": 1
             }))
             .unwrap(),

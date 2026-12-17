@@ -56,8 +56,7 @@ async fn idle_groups_go_quiet_and_a_write_still_commits() {
 /// replaced), is refused there, never handled as that node's own. It comes over
 /// the real peer path (`peer_post`: an identified channel, `api::peer`) from
 /// the genuine leader, so the sender and membership checks pass: only the
-/// addressee is wrong. A message without an addressee (a peer on the previous
-/// release) is still handled, and both are counted.
+/// addressee is wrong. It is counted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_raft_message_for_another_node_is_refused_and_the_group_stays_healthy() {
     let c = Cluster::start(3).await;
@@ -84,7 +83,7 @@ async fn a_raft_message_for_another_node_is_refused_and_the_group_stays_healthy(
                 .parse()
                 .unwrap()
         };
-        (count("not_addressee"), count("no_target"))
+        count("not_addressee")
     };
     let counted_before = misaddressed().await;
 
@@ -114,30 +113,8 @@ async fn a_raft_message_for_another_node_is_refused_and_the_group_stays_healthy(
         "{refused}"
     );
 
-    // No addressee (a peer on the previous release): handled as before. The
-    // leader's vote for a term long past changes nothing and is answered as a
-    // vote.
-    let stale_vote = json!({
-        "group": 1,
-        "rpc": { "Vote": {
-            "vote": { "leader_id": { "term": 0, "node_id": leader_id }, "committed": false },
-            "last_log_id": null,
-        } },
-    });
-    let answered = node(leader)
-        .peer_post(&c.urls[reached], "internal/raft", &stale_vote)
-        .await
-        .expect("a message without an addressee is handled");
-    assert!(answered.get("Vote").is_some(), "{answered}");
-
-    // Both are counted where they arrived: one refused, one accepted without an
-    // addressee. Nothing else in this process sends either.
     let counted = misaddressed().await;
-    assert_eq!(
-        (counted.0 - counted_before.0, counted.1 - counted_before.1),
-        (1, 1),
-        "not_addressee and no_target deltas"
-    );
+    assert_eq!(counted - counted_before, 1, "not_addressee delta");
 
     // The group is unharmed: same leader, same term on every node, and a write
     // through the node the message reached commits.

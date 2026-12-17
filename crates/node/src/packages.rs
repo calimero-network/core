@@ -13,7 +13,6 @@
 //! rule. An uploaded release has no registry to come from, so a majority of
 //! nodes hold it and the rest fetch it from them.
 
-use crate::system::cluster_version::Feature;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -47,30 +46,6 @@ pub const INSTALL_ACCOUNT_HEADER: &str = "x-calimero-install-account";
 /// The refusal when the registry takes the install account as linked to no Cloud developer.
 pub const ACCOUNT_NOT_LINKED: &str = "ACCOUNT_NOT_LINKED";
 const REGISTRY_NOT_LINKED: &str = "account_not_linked"; // the registry's `error` for it
-
-/// How a create or upgrade reaches the release it names, besides the account's own rule.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Via {
-    /// The account's own rule ([`SystemState::sees_release`]).
-    Account,
-    /// A session bound to the package's frontend ([`SystemState::sees_release_from`]).
-    Frontend,
-}
-
-impl Via {
-    /// Whether `who` may use release `v`, the release's serving organizations
-    /// resolved from `extra` (their tenant groups), for the access gate
-    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
-    fn sees_with(
-        self,
-        s: &SystemState,
-        v: &PackageVersion,
-        actor: &str,
-        extra: &std::collections::BTreeMap<crate::types::OrgId, crate::types::Org>,
-    ) -> bool {
-        s.sees_release_from_with(v, actor, self == Self::Frontend, extra)
-    }
-}
 
 /// The release a bundle hash came from, as the system log recorded it.
 #[derive(Clone, Debug)]
@@ -316,7 +291,7 @@ impl Node {
         // Before the fetch, judged by the key the package is pinned to (none
         // yet: unbound, as for a package the actor may not use); `record_release` judges
         // the verified key again.
-        let pinned = if self.package_used_fresh(package, actor, false) {
+        let pinned = if self.package_used_fresh(package, actor) {
             self.sys(|s| s.packages.records.get(package).map(|p| p.signer_id.clone()))
                 .unwrap_or_default()
         } else {
@@ -572,13 +547,13 @@ impl Node {
         let (after, orgs_after) = match &kept {
             Some(v) => (
                 if visibility == Visibility::Public {
-                    Some(visibility)
+                    visibility
                 } else {
                     v.visibility
                 },
                 v.orgs.union(&orgs).cloned().collect(),
             ),
-            None => (Some(visibility), orgs.clone()),
+            None => (visibility, orgs.clone()),
         };
         // An install again that would leave the release one its installer may not use (an
         // account in no organization, of a release private to some) is refused, as the
@@ -639,7 +614,7 @@ impl Node {
                 // Every release says, absent being `either`.
                 instance_org: Some(manifest.instance_org.unwrap_or_default()),
                 guests: Some(manifest.guests.unwrap_or_default()),
-                visibility: Some(visibility),
+                visibility,
                 orgs,
             },
             wasm: wasm_by_hash,
@@ -675,16 +650,11 @@ impl Node {
         );
         let services = v.release.services.clone();
         let version = v.release.version.clone();
-        let mut release = v.release;
-        if !self.feature_logged(Feature::DeclaredXcalls) {
-            // An older node drops the methods, so the records would differ between replicas.
-            release.uses.values_mut().for_each(|u| u.methods = None);
-        }
         let _ok = self
             .sys_write(&SystemCmd::InstallPackage {
                 package: v.package.clone(),
                 signer_id: v.signer_id.clone(),
-                release,
+                release: v.release,
             })
             .await?;
         Ok(PackageInstalled {
@@ -767,7 +737,7 @@ impl Node {
             // credential. Private, or recorded before: with it, naming no account. Pinned by the
             // recorded hash below.
             BundleSource::Registry => {
-                let public = v.visibility == Some(Visibility::Public);
+                let public = v.visibility == Visibility::Public;
                 let anonymous = if public {
                     match self.registry(false)?.fetch(package, &v.version).await {
                         Ok(found) => found,
@@ -808,18 +778,16 @@ impl Node {
     /// the release from the registry first, for `org`, if the fleet lacks it. A release
     /// `actor` may not see (`SystemState::sees_release`) counts as lacking:
     /// installing it from the registry makes it theirs too, and one the
-    /// registry does not have answers as a missing release does. `via`: how the caller
-    /// reaches it besides its account's own rule.
+    /// registry does not have answers as a missing release does.
     pub async fn resolve_release(
         &self,
         package: &str,
         version: Option<&str>,
         service: Option<&str>,
         (actor, org): (&str, Option<&str>),
-        via: Via,
     ) -> Result<String, ApiError> {
         let (bundle, _compute, _release) = self
-            .resolve_release_parts(package, version, service, (actor, org), via)
+            .resolve_release_parts(package, version, service, (actor, org))
             .await?;
         Ok(bundle)
     }
@@ -833,7 +801,6 @@ impl Node {
         version: Option<&str>,
         service: Option<&str>,
         (actor, org): (&str, Option<&str>),
-        via: Via,
     ) -> Result<(String, Option<String>, PackageRef), ApiError> {
         // No version: the latest installed release `actor` sees. A registry
         // install always names its version.
@@ -844,22 +811,15 @@ impl Node {
         let version = match version {
             Some(v) => v.to_owned(),
             None => self.sys(|s| {
-                let versions = s.packages.records.get(package).map(|p| &p.versions);
-                versions
+                s.packages
+                    .records
+                    .get(package)
                     .into_iter()
-                    .flat_map(|v| v.values())
-                    .filter(|v| via.sees_with(s, v, actor, &extra))
+                    .flat_map(|p| p.versions.values())
+                    .filter(|v| s.sees_release_with(v, actor, &extra))
                     .max_by(|a, b| compare_versions(&a.version, &b.version))
                     .map(|v| v.version.clone())
-                    .ok_or_else(|| {
-                        // A release open to any session its frontend opened is no secret.
-                        let frontend_sees = via == Via::Account
-                            && versions.is_some_and(|vs| {
-                                vs.values()
-                                    .any(|v| Via::Frontend.sees_with(s, v, actor, &extra))
-                            });
-                        version_required(package, frontend_sees)
-                    })
+                    .ok_or_else(|| version_required(package))
             })?,
         };
         let seen = |s: &SystemState| {
@@ -867,7 +827,7 @@ impl Node {
                 .records
                 .get(package)
                 .and_then(|p| p.versions.get(&version))
-                .filter(|v| via.sees_with(s, v, actor, &extra))
+                .filter(|v| s.sees_release_with(v, actor, &extra))
                 .map(|v| (v.app_parts().clone(), v.compute.clone()))
         };
         let (services, compute) = match self.sys(seen) {
@@ -897,31 +857,18 @@ impl Node {
 }
 
 /// `400 VERSION_REQUIRED`: `package` was named with no version, and no release of it that the
-/// caller may use is installed. `frontend_sees`: one is installed that a session its package's
-/// frontend opened may use (a release recorded with no visibility,
-/// `SystemState::sees_release_from`, which a 1.0 cluster never records), so the answer says so
-/// (`details.reason` `notVisible`).
-/// Otherwise `notInstalled`, the same words whether no one installed it or a private release
-/// the caller may not see is installed, so the answer shows nothing of such a release
+/// caller may use is installed (`details.reason` `notInstalled`), the same words whether no one
+/// installed it or a private release the caller may not see is installed, so the answer shows
+/// nothing of such a release
 /// (<https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/packages.mdx>).
-pub(crate) fn version_required(package: &str, frontend_sees: bool) -> ApiError {
-    let (reason, message) = if frontend_sees {
-        (
-            "notVisible",
-            format!(
-                "{package} is installed but not visible to this account: open it from the package's frontend, or install it yourself (name the version)"
-            ),
-        )
-    } else {
-        (
-            "notInstalled",
-            format!(
-                "no release of {package} that this account may use is installed: name the version to install it from the registry, or upload the package"
-            ),
-        )
-    };
-    ApiError::bad_request("VERSION_REQUIRED", &message)
-        .with_details(serde_json::json!({ "reason": reason }))
+pub(crate) fn version_required(package: &str) -> ApiError {
+    ApiError::bad_request(
+        "VERSION_REQUIRED",
+        &format!(
+            "no release of {package} that this account may use is installed: name the version to install it from the registry, or upload the package"
+        ),
+    )
+    .with_details(serde_json::json!({ "reason": "notInstalled" }))
 }
 
 /// `404`: the registry does not serve `package@version` to this account.

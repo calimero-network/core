@@ -67,7 +67,7 @@ async fn managed(node: &Node, account: &str, package: &str) -> Result<(), ApiErr
         if s.manages_package(package, account) {
             return Ok(());
         }
-        if s.package_used(package, account, false).is_some() {
+        if s.package_used(package, account).is_some() {
             return Err(ApiError::forbidden(
                 "only the package's manager handles its origins: its publisher's MANAGE_PACKAGE holders, or whoever installed it first",
             ));

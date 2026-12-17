@@ -563,14 +563,6 @@ pub(super) async fn ops_restore(
     found
         .check_release(env!("CARGO_PKG_VERSION"))
         .map_err(|e| refused(&e))?;
-    // A backup from before manifests names its group only in its file name,
-    // which nothing seals: it is taken only for the group the app is in now.
-    if found.manifest.is_none() && found.group != app.group {
-        return Err(ApiError::bad_request(
-            "BAD_BACKUP",
-            "this backup has no manifest and is not of the app's current group",
-        ));
-    }
     let (bundle, compute_bundle) =
         off_workers(|| backup_code(&key, &found)).map_err(|e| refused(&e))?;
     if node.sys(|s| !s.packages.bundles.contains_key(&bundle)) {

@@ -189,10 +189,8 @@ async fn internal_cluster_key(
 #[derive(Deserialize)]
 struct RaftBody {
     group: u64,
-    /// The node the sender meant (`PeerTransport::send`). Absent from a peer
-    /// on a release before it; accepted then, until every peer sends it.
-    #[serde(default)]
-    target: Option<calimero_log::NodeId>,
+    /// The node the sender meant (`PeerTransport::send`).
+    target: calimero_log::NodeId,
     rpc: calimero_log::RpcRequest,
 }
 
@@ -208,22 +206,8 @@ async fn internal_raft(
     // cluster: a reused port, a node moved or replaced) is refused, never
     // handled as this node's. A genuine member's vote or append there would
     // move this node's term or log for a sender that meant someone else.
-    match body.target {
-        Some(target) if target != node.config.node_id => return Err(not_addressee(&node, target)),
-        Some(_) => {}
-        // No addressee: a peer on a release before it. Accepted this release,
-        // counted, and warned about at most once per `NO_TARGET_WARN_EVERY`;
-        // the release after refuses it (crates/node/AGENTS.md, "Raft addressee").
-        None => {
-            let seen = crate::metrics::raft_misaddressed(crate::metrics::RaftAddressee::NoTarget);
-            if no_target_warning_due() {
-                warn!(
-                    group = body.group,
-                    seen,
-                    "accepted a Raft message without an addressee (a peer on an earlier release); the release after this one refuses them"
-                );
-            }
-        }
+    if body.target != node.config.node_id {
+        return Err(not_addressee(&node, body.target));
     }
     #[cfg(feature = "testing")]
     if crate::testing::raft_held(&node.config.public_url, body.group) {
@@ -325,7 +309,7 @@ fn admit_raft(
 
 #[derive(Deserialize)]
 struct RaftBatchBody {
-    /// The node the sender meant, as in [`RaftBody`]; always named.
+    /// The node the sender meant, as in [`RaftBody`].
     target: calimero_log::NodeId,
     items: Vec<RaftItem>,
 }
@@ -405,8 +389,7 @@ async fn internal_raft_batch(
 /// body answers the command's output, as the node's own propose would; the headers
 /// `x-calimero-applied-group` and `x-calimero-applied-index` (`node::APPLIED_GROUP_HEADER`,
 /// `node::APPLIED_INDEX_HEADER`) name the group and log index it committed at, so the forwarding
-/// node answers its client once its own replica applied it. A forwarding node of an earlier
-/// release ignores them
+/// node answers its client once its own replica applied it
 /// (<https://calimero-network.github.io/core/protocol/write-path/#forwarded-system-writes-are-read-where-they-were-asked>).
 async fn internal_system(
     State(node): State<Arc<Node>>,
@@ -1063,9 +1046,6 @@ async fn internal_read_index(
     Json(body): Json<crate::node::read_index::ReadIndexRequest>,
 ) -> ApiResult {
     let _caller = peer(&node, &headers, key).await?;
-    if node.read_index_route_gone() {
-        return Err(ApiError::new(404, "NOT_FOUND", "no such route"));
-    }
     if body.groups.len() > crate::node::read_index::MAX_READ_INDEXES {
         return Err(ApiError::new(
             413,

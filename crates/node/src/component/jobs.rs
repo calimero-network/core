@@ -1370,7 +1370,7 @@ pub fn pin_for(
     let signer = own.map_or("", |(p, _)| p.signer_id.as_str());
     let private_for = own
         .map(|(_, v)| v)
-        .filter(|v| v.visibility == Some(Visibility::Private))
+        .filter(|v| v.visibility == Visibility::Private)
         .map(|v| &v.orgs);
     let same = own.is_some_and(|(p, v)| p.name == package && v.version == version);
     let mut pin = JobPin {

@@ -254,7 +254,7 @@ class AttachedAppDelegation(DeepCase):
         eq(bree.result(s["cal"], "myEvents"), s["mine"], "the booking on the new release in bree's calendar")
         bree.raw("delete", f"apps/{s['app']}/delegations/{s['cal']}", approve=False)
         s["granted"] = False
-        until("the cluster version brings declaredXcalls",
+        until("the grant taken back stops the listed method",
               lambda: "DELEGATION_REQUIRED" in str(getattr(decision(lambda: bree.result(s["app"], "freeSlots")), "detail", "")), 90)
         _delegation_required(lambda: bree.call(s["app"], "book", {"at": self.SLOTS[2], "title": "after the grant"}),
                              "a booking once the grant is taken back")

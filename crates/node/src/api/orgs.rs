@@ -1050,7 +1050,7 @@ pub(super) struct TeamDeleteBody {
     /// Keep the instances only the team (and the teams below it) admit, without its grants:
     /// they keep their other grants (named members, guests, `anyone`, public links), or with
     /// none left only their owner reaches them. Absent or `false`: they are deleted with the
-    /// team. Needs cluster version 1.0.0-rc.33 (`409 FEATURE_NOT_ACTIVE`).
+    /// team.
     #[serde(default)]
     keep_apps: bool,
     #[serde(default)]
@@ -1698,7 +1698,7 @@ async fn app_teams_scope(
         body.apps
             .iter()
             .flatten()
-            .any(|a| s.package_used(&a.package, &actor, false).is_none())
+            .any(|a| s.package_used(&a.package, &actor).is_none())
     });
     if unusable {
         return Err(crate::node::rejected("no such package"));

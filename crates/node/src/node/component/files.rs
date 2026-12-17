@@ -176,8 +176,6 @@ pub(crate) struct Probes {
     pub hand_over_lost: std::sync::atomic::AtomicBool,
     /// While set, this node's system reads fail.
     pub system_outage: std::sync::atomic::AtomicBool,
-    /// While set, this node answers `internal/read-index` `404`, as a release before the route.
-    pub read_index_route_gone: std::sync::atomic::AtomicBool,
     /// While set, this node's read-index requests to other groups' leaders wait in their
     /// queues unsent (`Node::hold_leader_indexes`).
     pub leader_indexes_held: std::sync::atomic::AtomicBool,
@@ -268,7 +266,6 @@ impl Default for Probes {
             replica_behind: std::sync::atomic::AtomicBool::new(false),
             hand_over_lost: std::sync::atomic::AtomicBool::new(false),
             system_outage: std::sync::atomic::AtomicBool::new(false),
-            read_index_route_gone: std::sync::atomic::AtomicBool::new(false),
             leader_indexes_held: std::sync::atomic::AtomicBool::new(false),
             leader_indexes_go: tokio::sync::Notify::new(),
             deliveries_held: std::sync::atomic::AtomicBool::new(false),

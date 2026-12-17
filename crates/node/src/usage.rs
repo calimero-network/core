@@ -127,7 +127,7 @@ pub fn account_payer(account: &str) -> String {
 /// `deployment` is the [`Deployment`] the app names, if it still exists.
 ///
 /// The daily fuel cap (`Quotas::max_fuel_per_developer_per_day`) always follows the developer;
-/// the per-payer quotas do from `Feature::DeploymentQuotaPayer` (`SystemState::quota_payer`).
+/// the per-payer quotas do (`SystemState::quota_payer`).
 ///
 /// [`Deployment`]: crate::system::Deployment
 #[must_use]

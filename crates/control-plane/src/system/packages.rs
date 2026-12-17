@@ -14,7 +14,6 @@
     clippy::wildcard_imports,
     reason = "the arms moved here from `system.rs` read its items"
 )]
-use super::cluster_version::Feature;
 use super::*;
 
 /// The packages area's tables. [`SystemState`] holds them flattened (`packages`), so the state's rows
@@ -169,11 +168,6 @@ const HANDOVER_TO_SAME_KEY: Rejection = Rejection::new(
 const BAD_HANDOVER_TARGET: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "a package is handed to the did:key of an Ed25519 key, not the development key",
-);
-/// A handover, or an import that brings one, before the cluster version that brings it.
-pub(super) const HANDOVER_NOT_ACTIVE: Rejection = Rejection::new(
-    RejectionKind::Rejected,
-    "package handovers are not active at this cluster version",
 );
 /// A handover of an organization-governed package carried by someone without `APPROVE_RELEASES` there.
 pub(super) const HANDOVER_NEEDS_APPROVE_RELEASES: Rejection = Rejection::new(
@@ -517,8 +511,7 @@ fn new_part_bytes(state: &SystemState, package: &str, release: &PackageVersion) 
 
 /// A release installed again: other bytes under its version are a different,
 /// conflicting release. The same release again changes nothing but who
-/// installed it (it is theirs too), and what the record had not kept yet:
-/// its `uses` (and the methods each lists), its instance mode and whether it takes guests.
+/// installed it (it is theirs too), and its visibility and organizations.
 fn reinstall(
     state: &mut SystemState,
     package: String,
@@ -541,21 +534,8 @@ fn reinstall(
     if !recorded.installed_by_any(&actor) {
         let _new = recorded.installers.insert(actor);
     }
-    for (name, u) in release.uses {
-        let kept = recorded.uses.entry(name).or_insert_with(|| u.clone());
-        if kept.methods.is_none() {
-            kept.methods = u.methods;
-        }
-    }
-    if recorded.instance_org.is_none() && release.instance_org.is_some() {
-        recorded.instance_org = release.instance_org;
-    }
-    if recorded.guests.is_none() && release.guests.is_some() {
-        recorded.guests = release.guests;
-    }
-    // The registry serving it to anyone makes it public; nothing makes it private again,
-    // and a private install leaves a record from before as it is.
-    if release.visibility == Some(Visibility::Public) {
+    // The registry serving it to anyone makes it public; nothing makes it private again.
+    if release.visibility == Visibility::Public {
         recorded.visibility = release.visibility;
     }
     recorded.orgs.extend(release.orgs);
@@ -699,15 +679,11 @@ fn bind_publisher(state: &mut SystemState, here: &str, cmd: SystemCmd) -> Result
     if !state.holds_approve_releases(&org, &actor) {
         return Err(NEEDS_APPROVE_RELEASES);
     }
-    // The refusals below bind only where handovers are active: older nodes replay the log
-    // without them.
-    let strict = state.cluster_brings(Feature::PackageHandover);
-    if strict
-        && state
-            .packages
-            .publishers
-            .get(&signer_id)
-            .is_some_and(|b| b.org != org)
+    if state
+        .packages
+        .publishers
+        .get(&signer_id)
+        .is_some_and(|b| b.org != org)
     {
         return Err(KEY_BOUND_ELSEWHERE);
     }
@@ -777,9 +753,6 @@ fn hand_over_package(
     }
     if cluster != here {
         return Err(OTHER_CLUSTER);
-    }
-    if !state.cluster_brings(Feature::PackageHandover) {
-        return Err(HANDOVER_NOT_ACTIVE);
     }
     if !state.accounts.records.contains_key(&actor) {
         return Err(UNKNOWN_ACCOUNT);

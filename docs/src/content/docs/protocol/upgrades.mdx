@@ -217,7 +217,7 @@ Only an `APPROVE_RELEASES` holder of that organization may bind the new key (`PO
 A key bound to an organization stays bound to it: a package is published by another organization under a new key.
 A handover to a key bound to an organization other than the one governing the package is refused, an ungoverned package included, and so is a handover of a package the operator manages.
 An organization that governs or publishes a package is not deleted, and an import is refused where the package's governing organization is not on the cluster or its key is bound here to another.
-A handover is refused below cluster version 1.0.2, and so is an import (`ImportHolder`) whose slice carries handover state; an import keeps the package's count at least at the one a removed package of that name left.
+An import (`ImportHolder`) keeps the package's count at least at the one a removed package of that name left.
 A package signed with the development key is not handed over.
 The passkeys users made on the package's own host under earlier keys stay valid under the new key's frontend: users' site passkeys carry over, so a new key's holder serves the same sign-in as the old one.
 Handovers chain (A to B, then B to C).
@@ -234,7 +234,6 @@ The update is red (`movesLineage`): the consent page and the update view name th
 Where the app's policy asks for a second approver, another owner or admin first approves the same target (`POST /apps/{app}/upgrade-approvals { package, version }`), which is refused unless the instance's owner may use the release, and the move is applied by the other.
 The move is per instance and never in bulk: an organization's or publisher's run, an upgrade key, an auto-update and the operator never make it, and neither does the publisher, and the target must be a release the person moving it may use.
 Versions of unrelated packages are not compared: the instance is pinned to the new package and its signer from then on, with the floor at the target, and moves only forward from there.
-Below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`.
 A move link can name any public package, so an admin may be sent one for a package they have no reason to trust: the red page naming both signers and the passkey statement are the barrier, and an admin reads the signer on the page before approving.
 
 An operator cannot restore a pinned instance to older code, and a pinned release that is broken is fixed only by its publisher shipping a newer one.
@@ -859,18 +858,12 @@ the cluster's system log; the other nodes go on.
 | Feature | Command or field | Since |
 | --- | --- | --- |
 | `clusterVersion` | `SetClusterVersion` | 1.0.0 |
-| `foundingUntilVoters` | `MarkGroupsFormed` keeps a group's founding voters until `NoteGroupVoters` (an apply rule; nothing refused) | 1.0.0 |
-| `callEgressRows` | an app call's entry carries an egress row (`egressed`) and the apps its files came from (`opened`); a call opening files for a caller outside the organization is refused until it is active | 1.0.1 |
-| `packageHandover` | `HandOverPackage` | 1.0.2 |
-| `lineageMove` | an `UpgradeApp` or `ApproveUpgrade` whose class says `movesLineage` | 1.0.2 |
-| `pageKeyRetention` | a call entry marked `pageKey` keeps a `page:` idempotency key as long as the key it wraps (an apply rule on the mark; nothing refused) | 1.0.1 |
-| `declaredXcalls` | a release's record keeps the methods it calls as the person (`uses.<ref>.methods`), and an outbox row records whether its sender's release lists its method (`declared`); the node refuses a listed method the person has not granted only once it is active, and below it the call runs as the app | 1.0.2 |
-| `deploymentQuotaPayer` | the file, run and fuel quotas of a deployment's instances count against the deployment's owner, not the customer's organization, as one pool per developer, each customer capped at its own limit inside it; the entry that logs 1.0.2 sets each developer's limits to the sum of its customers' (an apply rule; nothing refused) | 1.0.2 |
+| `packageHandover` | `HandOverPackage` | 1.0.0 |
+| `lineageMove` | an `UpgradeApp` or `ApproveUpgrade` whose class says `movesLineage` | 1.0.0 |
 
-Until every registered node runs a release that brings `callEgressRows`, calls that open a file for a
-non-member or a page session answer `409 FEATURE_NOT_ACTIVE`. The system leader raises the logged
-version in the background, every 10 seconds, to what every registered node advertises; one node that
-never upgrades, or does not answer, keeps the version where it is.
+The system leader raises the logged version in the background, every 10 seconds, to what every
+registered node advertises; one node that never upgrades, or does not answer, keeps the version
+where it is.
 
 1.0.0 starts the list. It is a hard cutover from its release candidates: a
 cluster is founded again from genesis, and no entry or state a release

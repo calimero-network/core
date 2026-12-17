@@ -1301,7 +1301,7 @@ fn a_later_report_replaces_the_slots_a_node_reported_before() {
 
 /// Instances `a1` (org x) and `b1` (org y) of deployment `d` owned by org `dev`, which
 /// may hold one run; `a3` (org x) is made from a release.
-fn deployment_runs(version: &str) -> SystemMachine {
+fn deployment_runs() -> SystemMachine {
     let mut m = machine();
     for id in ["a1", "b1"] {
         m.state.apps.records.get_mut(id).unwrap().deployment = Some("d".into());
@@ -1314,7 +1314,6 @@ fn deployment_runs(version: &str) -> SystemMachine {
         }))
         .unwrap(),
     );
-    *m.state.cluster_version = Some(version.into());
     set_org(&mut m, "dev", runs_cap(1));
     job_node(&mut m, 5);
     job_node(&mut m, 6);
@@ -1334,7 +1333,7 @@ fn acquire_as(app: &str, run: &str, payer: &str) -> SystemCmd {
 
 #[test]
 fn instances_of_one_deployment_share_the_developers_run_quota() {
-    let mut m = deployment_runs("1.0.2");
+    let mut m = deployment_runs();
     m.run(acquire_as("a1", "r1", "dev")).unwrap();
     m.run(acquire_as("b1", "r2", "dev")).unwrap();
     m.run(acquire("a3", "r3", 1)).unwrap();
@@ -1346,7 +1345,7 @@ fn instances_of_one_deployment_share_the_developers_run_quota() {
 
 #[test]
 fn a_run_of_an_instance_names_the_developer_as_its_payer() {
-    let mut m = deployment_runs("1.0.2");
+    let mut m = deployment_runs();
     assert_eq!(
         refusal(m.run(acquire_as("a1", "r", "x"))),
         ("NOT_PAYER".into(), true)
@@ -1355,20 +1354,8 @@ fn a_run_of_an_instance_names_the_developer_as_its_payer() {
 }
 
 #[test]
-fn without_the_feature_a_run_counts_against_the_customer_org() {
-    let mut m = deployment_runs("1.0.1");
-    assert_eq!(
-        refusal(m.run(acquire_as("a1", "r", "dev"))),
-        ("NOT_PAYER".into(), true)
-    );
-    m.run(acquire_as("a1", "r1", "x")).unwrap();
-    m.run(acquire_as("b1", "r2", "y")).unwrap();
-    assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("b1", "r2")]));
-}
-
-#[test]
 fn a_customer_at_its_run_cap_waits_while_another_customer_of_the_developer_runs() {
-    let mut m = deployment_runs("1.0.2");
+    let mut m = deployment_runs();
     set_org(&mut m, "dev", runs_cap(3));
     set_org(&mut m, "x", runs_cap(1));
     m.run(acquire_as("a1", "r1", "dev")).unwrap();
@@ -1382,115 +1369,10 @@ fn a_customer_at_its_run_cap_waits_while_another_customer_of_the_developer_runs(
 
 #[test]
 fn a_customers_own_apps_do_not_count_against_its_cap_in_the_pool() {
-    let mut m = deployment_runs("1.0.2");
+    let mut m = deployment_runs();
     set_org(&mut m, "dev", runs_cap(3));
     set_org(&mut m, "x", runs_cap(1));
     m.run(acquire("a3", "r3", 1)).unwrap();
     m.run(acquire_as("a1", "r1", "dev")).unwrap();
     assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("a3", "r3")]));
-}
-
-fn replicas(m: &mut SystemMachine, n: u64) {
-    for id in 1..=n {
-        m.run_authorized(SystemCmd::RegisterNode {
-            node: serde_json::from_value(
-                json!({ "id": id, "addr": format!("http://n{id}"), "role": "replica" }),
-            )
-            .unwrap(),
-            proof: serde_json::Value::Null,
-        })
-        .unwrap();
-    }
-}
-
-fn log_version(
-    m: &mut SystemMachine,
-    version: &str,
-    nodes: u64,
-) -> Result<serde_json::Value, Rejection> {
-    m.run_authorized(SystemCmd::SetClusterVersion {
-        version: version.into(),
-        nodes: (1..=nodes).map(|id| (id, version.to_owned())).collect(),
-    })
-}
-
-#[test]
-fn logging_the_version_counts_held_runs_against_the_developer() {
-    let mut m = deployment_runs("1.0.1");
-    replicas(&mut m, 4);
-    m.run(acquire_as("a1", "r1", "x")).unwrap();
-    m.run(acquire_as("b1", "r2", "y")).unwrap();
-    assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("b1", "r2")]));
-
-    let _ok = log_version(&mut m, "1.0.2", 4).unwrap();
-    assert_eq!(m.state.compute.runs["a1"]["r1"].payer, "dev");
-    assert_eq!(m.state.compute.runs["b1"]["r2"].payer, "dev");
-    // Granted runs stay; the operator then lowers the developer's pool, which holds the next back.
-    set_org(&mut m, "dev", runs_cap(1));
-    m.run(acquire_as("a1", "r3", "dev")).unwrap();
-    assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("b1", "r2")]));
-    m.run(release("a1", "r1")).unwrap();
-    m.run(release("b1", "r2")).unwrap();
-    assert_eq!(granted(&m), pairs(&[("a1", "r3")]));
-}
-
-/// A version logged after the feature is on counts nothing again.
-#[test]
-fn a_later_version_leaves_the_counts_as_they_are() {
-    let mut m = deployment_runs("1.0.1");
-    replicas(&mut m, 4);
-    let _ok = log_version(&mut m, "1.0.2", 4).unwrap();
-    m.run(acquire_as("a1", "r1", "dev")).unwrap();
-    m.state
-        .compute
-        .runs
-        .get_mut("a1")
-        .unwrap()
-        .get_mut("r1")
-        .unwrap()
-        .payer = "marked".into();
-    let _ok = log_version(&mut m, "1.0.3", 4).unwrap();
-    assert_eq!(m.state.compute.runs["a1"]["r1"].payer, "marked");
-}
-
-#[test]
-fn logging_the_version_counts_a_queued_run_against_the_developer_too() {
-    let mut m = deployment_runs("1.0.1");
-    m.state.apps.records.get_mut("a2").unwrap().deployment = Some("d".into());
-    set_org(&mut m, "x", runs_cap(1));
-    replicas(&mut m, 4);
-    m.run(acquire_as("a1", "r1", "x")).unwrap();
-    m.run(acquire_as("a2", "r2", "x")).unwrap();
-    assert_eq!(granted(&m), pairs(&[("a1", "r1")]));
-
-    // The queued run is the developer's now; x's own cap of one still holds it back.
-    let _ok = log_version(&mut m, "1.0.2", 4).unwrap();
-    assert_eq!(m.state.compute.runs["a2"]["r2"].payer, "dev");
-    assert_eq!(granted(&m), pairs(&[("a1", "r1")]));
-    set_org(&mut m, "x", runs_cap(2));
-    assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("a2", "r2")]));
-    set_org(&mut m, "dev", runs_cap(2));
-    m.run(acquire_as("b1", "r3", "dev")).unwrap();
-    assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("a2", "r2")]));
-    m.run(release("a1", "r1")).unwrap();
-    assert_eq!(granted(&m), pairs(&[("a2", "r2"), ("b1", "r3")]));
-}
-
-/// The version already logged is refused (`NOT_FORWARD`) before anything is counted again.
-#[test]
-fn logging_the_same_version_again_changes_nothing() {
-    let mut m = deployment_runs("1.0.1");
-    replicas(&mut m, 4);
-    let _ok = log_version(&mut m, "1.0.2", 4).unwrap();
-    m.run(acquire_as("a1", "r1", "dev")).unwrap();
-    m.state
-        .compute
-        .runs
-        .get_mut("a1")
-        .unwrap()
-        .get_mut("r1")
-        .unwrap()
-        .payer = "marked".into();
-    assert!(log_version(&mut m, "1.0.2", 4).is_err());
-    assert_eq!(m.state.compute.runs["a1"]["r1"].payer, "marked");
 }

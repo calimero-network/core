@@ -1634,7 +1634,7 @@ pub(super) struct OpsPools {
 #[serde(rename_all = "camelCase")]
 pub(super) struct BackupWritten {
     written: u64,
-    /// The three below are left out when empty, as a node before 1.0.0-rc.43 leaves them.
+    /// The three below are left out when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     backed_up: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -309,9 +309,7 @@ pub fn latest(
     Ok(Some((index.parse()?, rows)))
 }
 
-/// The backup format this release writes: a snapshot file and its sealed
-/// [`Manifest`]. Format 0 is a snapshot file alone, as releases before
-/// manifests wrote it; this release reads both.
+/// The backup format this release writes: a snapshot file and its sealed [`Manifest`].
 pub const FORMAT: u32 = 1;
 
 /// What a manifest's file name ends with, beside its snapshot's.
@@ -393,7 +391,7 @@ pub enum BackupError {
     Bad(String),
     #[error(
         "this backup was written in backup format {format} (by merod {merod}), which this \
-         release does not read (formats 0 to {FORMAT}); restore it on that release or a newer one"
+         release does not read (formats up to {FORMAT}); restore it on that release or a newer one"
     )]
     UnknownFormat { format: u32, merod: String },
     #[error(
@@ -432,15 +430,14 @@ pub struct Found {
     pub snapshot_id: String,
     /// SHA-256 of the file, hex.
     pub sha256: String,
-    /// `None`: format 0, a backup written before manifests.
-    pub manifest: Option<Manifest>,
+    pub manifest: Manifest,
 }
 
 impl Found {
     /// The backup format it was written in.
     #[must_use]
     pub fn format(&self) -> u32 {
-        self.manifest.as_ref().map_or(0, |m| m.format)
+        self.manifest.format
     }
 
     /// Refuse a backup a newer `merod` than `own` wrote: its state may hold
@@ -449,9 +446,7 @@ impl Found {
     /// # Errors
     /// [`BackupError::NewerRelease`].
     pub fn check_release(&self, own: &str) -> Result<(), BackupError> {
-        let Some(m) = &self.manifest else {
-            return Ok(());
-        };
+        let m = &self.manifest;
         let newer = match (
             semver::Version::parse(&m.merod),
             semver::Version::parse(own),
@@ -497,12 +492,10 @@ pub fn file_sha256(path: &Path) -> eyre::Result<String> {
 /// Find the backup `name` of `app_id` under `dir` (the newest when `None`),
 /// and check it against its manifest: the manifest opens under this cluster's
 /// key for this app and file name, its format is one this release reads, and
-/// it names the file's index, group, snapshot and SHA-256. A file without a
-/// manifest is format 0, judged by its name alone (the caller checks that its
-/// group is the app's).
+/// it names the file's index, group, snapshot and SHA-256.
 ///
 /// # Errors
-/// No such backup, a manifest that does not open or match, or an unknown format.
+/// No such backup, no manifest or one that does not open or match, or an unknown format.
 pub fn find(
     dir: &Path,
     cluster_key: &[u8; 32],
@@ -550,21 +543,21 @@ pub fn find(
         ));
     }
     let manifest = match std::fs::read(&manifest_path) {
-        Ok(bytes) => Some(open_manifest(cluster_key, app_id, &name, &bytes)?),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Ok(bytes) => open_manifest(cluster_key, app_id, &name, &bytes)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(BackupError::Bad("the backup has no manifest".into()))
+        }
         Err(e) => return Err(bad(e)),
     };
-    if let Some(m) = &manifest {
-        let matches = m.app == app_id
-            && m.index == index
-            && m.group == group
-            && m.snapshot_id == snapshot_id
-            && m.sha256 == sha256;
-        if !matches {
-            return Err(BackupError::Bad(
-                "the backup file is not the one its manifest names".into(),
-            ));
-        }
+    let matches = manifest.app == app_id
+        && manifest.index == index
+        && manifest.group == group
+        && manifest.snapshot_id == snapshot_id
+        && manifest.sha256 == sha256;
+    if !matches {
+        return Err(BackupError::Bad(
+            "the backup file is not the one its manifest names".into(),
+        ));
     }
     let snapshot_id = snapshot_id.to_owned();
     Ok(Found {
@@ -794,15 +787,13 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_without_a_manifest_is_format_0() {
+    fn a_backup_without_a_manifest_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("app")).unwrap();
         let name = file_name(5, 2, "5-1-abc");
         std::fs::write(dir.path().join("app").join(&name), b"frames").unwrap();
-        let found = find(dir.path(), &[7; 32], "app", None).unwrap();
-        assert_eq!(found.format(), 0);
-        assert!(found.manifest.is_none());
-        found.check_release("0.0.1").unwrap();
+        let e = find(dir.path(), &[7; 32], "app", None).unwrap_err();
+        assert!(e.to_string().contains("no manifest"), "{e}");
     }
 
     #[test]

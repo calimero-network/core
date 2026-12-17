@@ -213,7 +213,7 @@ impl Node {
             "hosted": applied.is_some(),
             "entriesSince": applied.map(|i| i.saturating_sub(file.source.index)),
             "lastWriteMs": last_write,
-            "takenAt": found.manifest.as_ref().map(|m| m.written_at),
+            "takenAt": Some(found.manifest.written_at),
         }))
     }
 

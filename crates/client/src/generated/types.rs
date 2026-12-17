@@ -770,7 +770,7 @@ pub struct AppsReport {
     pub extra: Map<String, Value>,
 }
 
-/// What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups the node stopped holding while the backup ran and so skipped (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three.
+/// What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups the node stopped holding while the backup ran and so skipped (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none (`behind`). Each list is left out when empty.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BackupWritten {
     pub written: u64,
@@ -4061,21 +4061,13 @@ pub struct FeatureNotActive {
     pub active: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-#[allow(clippy::large_enum_variant, reason = "an answer, read once")]
-pub enum RuntimeTooOldNodesItemRuntime {
-    Text(String),
-    Before { before: String },
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RuntimeTooOldNodesItem {
     pub node: u64,
-    pub runtime: RuntimeTooOldNodesItemRuntime,
+    pub runtime: String,
 }
 
-/// `details` of a `409 RUNTIME_TOO_OLD`: the runtime the release needs and the replicas known to fall short of it, each with what it runs (a version, or `{ before }`: a release older than that one).
+/// `details` of a `409 RUNTIME_TOO_OLD`: the runtime the release needs and the replicas known to fall short of it, each with what it runs.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RuntimeTooOld {
     #[serde(rename = "minRuntimeVersion")]
@@ -4087,8 +4079,6 @@ pub struct RuntimeTooOld {
 pub enum VersionRequiredReason {
     /// `notInstalled`.
     NotInstalled,
-    /// `notVisible`.
-    NotVisible,
     /// A value this client does not know yet.
     Other(String),
 }
@@ -4099,7 +4089,6 @@ impl VersionRequiredReason {
     pub fn as_str(&self) -> &str {
         match self {
             Self::NotInstalled => "notInstalled",
-            Self::NotVisible => "notVisible",
             Self::Other(s) => s,
         }
     }
@@ -4115,13 +4104,12 @@ impl<'de> Deserialize<'de> for VersionRequiredReason {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         Ok(match String::deserialize(d)?.as_str() {
             "notInstalled" => Self::NotInstalled,
-            "notVisible" => Self::NotVisible,
             other => Self::Other(other.to_owned()),
         })
     }
 }
 
-/// `details` of a `400 VERSION_REQUIRED` for a package named with no version and no release of it the caller may use (other `VERSION_REQUIRED` answers carry none): `notVisible`, one is installed that a session the package's frontend opened may use (a release recorded before releases were public or private), so open it from there or install it yourself; `notInstalled`, none is, or only a private release the caller may not see, which answers the same so nothing of it shows.
+/// `details` of a `400 VERSION_REQUIRED` for a package named with no version and no release of it the caller may use (other `VERSION_REQUIRED` answers carry none): `notInstalled`, none is, or only a private release the caller may not see, which answers the same so nothing of it shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VersionRequired {
     pub reason: VersionRequiredReason,
@@ -6086,7 +6074,7 @@ pub struct Upgrade {
     pub extra: Map<String, Value>,
 }
 
-/// A package and a page of the releases of it the caller may see, oldest first by version; `latest` is the newest of all of those, `next` the `cursor` of the next page (`null` on the last). A release's `visibility`: `public` (everyone here uses it; a release the operator installed, the cluster's catalog, is always), `private` (members of the organizations it was installed for; none: the accounts that installed it), absent for one recorded before the node kept it. `orgs`: of a private release's organizations, only those the caller is a member of.
+/// A package and a page of the releases of it the caller may see, oldest first by version; `latest` is the newest of all of those, `next` the `cursor` of the next page (`null` on the last). A release's `visibility`: `public` (everyone here uses it; a release the operator installed, the cluster's catalog, is always), `private` (members of the organizations it was installed for; none: the accounts that installed it). `orgs`: of a private release's organizations, only those the caller is a member of.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Package {
     pub package: String,
@@ -6258,8 +6246,7 @@ pub struct PackageRelease {
     pub installed_by: String,
     #[serde(rename = "installedAt")]
     pub installed_at: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub visibility: Option<PackageReleaseVisibility>,
+    pub visibility: PackageReleaseVisibility,
     pub orgs: Vec<PackageReleaseOrgsItem>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
@@ -7073,18 +7060,10 @@ impl<'de> Deserialize<'de> for ReportAppLatestBlockedReason {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-#[allow(clippy::large_enum_variant, reason = "an answer, read once")]
-pub enum ReportAppLatestBlockedNodesItemRuntime {
-    Text(String),
-    Before { before: String },
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ReportAppLatestBlockedNodesItem {
     pub node: u64,
-    pub runtime: Option<ReportAppLatestBlockedNodesItemRuntime>,
+    pub runtime: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

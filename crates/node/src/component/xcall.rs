@@ -75,9 +75,8 @@ pub struct XcallOut {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_behalf_of: Option<crate::types::Caller>,
     /// Whether the sending release lists this method of the target to call as the person, as
-    /// its leader judged it when it logged the run. `None`: it could not say (the cluster
-    /// version is below `Feature::DeclaredXcalls`, or the release's record kept no methods),
-    /// and the delivery reads the release then.
+    /// its leader judged it when it logged the run. `None`: it could not say (the release's
+    /// record kept no methods), and the delivery reads the release then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declared: Option<bool>,
     /// Deliveries this message and every xcall it leads to may take ([`share_budget`]),
@@ -192,15 +191,14 @@ impl XcallHead {
     }
 
     /// Append an `Ok` entry's xcalls sent by app `source` at `ts_ms`; one past [`MAX_OUTBOX`], or one with
-    /// no budget left, is dead-lettered at once. With `keep_queue` (the entry's
-    /// `Outcome::keep_queue`) one past a full outbox goes alone; without it, as an earlier
-    /// release applied it, the outbox also skips every message queued before it.
+    /// no budget left, is dead-lettered at once; one past a full outbox goes alone, the messages
+    /// queued before it staying queued
+    /// ([Outbox](https://calimero-network.github.io/core/protocol/xcall/#outbox)).
     pub fn send(
         &mut self,
         tx: &mut StateTx<'_>,
         tables: &AppTables,
         xcalls: &[XcallOut],
-        keep_queue: bool,
         (ts_ms, source): (u64, &str),
         blobs: &mut BlobTable,
     ) {
@@ -217,7 +215,7 @@ impl XcallHead {
                 );
                 continue;
             }
-            if keep_queue && self.pending() >= MAX_OUTBOX {
+            if self.pending() >= MAX_OUTBOX {
                 // Never queued, so it takes no sequence number, and the queue stays whole.
                 self.dead(
                     tables,
@@ -236,12 +234,6 @@ impl XcallHead {
             }
             let seq = self.next;
             self.next += 1;
-            if self.next - self.first > MAX_OUTBOX {
-                // An earlier release's entry: it skips the queued messages as it did then.
-                self.first = self.next;
-                self.dead(tables, seq, &x.app, &x.method, "the outbox is full", ts_ms);
-                continue;
-            }
             for id in &x.refs {
                 if let Some(raw) = parse_hex32(id) {
                     blobs.retain_idle(tx, &raw, ts_ms);

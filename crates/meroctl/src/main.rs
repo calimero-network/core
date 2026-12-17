@@ -125,11 +125,6 @@ struct Cli {
     cmd: Cmd,
 }
 
-/// A subcommand still parsed under an old spelling, but out of the help.
-fn hidden(cmd: clap::Command) -> clap::Command {
-    cmd.hide(true)
-}
-
 fn default_home() -> PathBuf {
     dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -167,17 +162,7 @@ enum Cmd {
     /// Make an app and ship its signed package (v1's application): new,
     /// build, codegen, abi, uses, signer, pack, sign, inspect, publish,
     /// check, release. No node, but for `release` and `check --against VERSION`.
-    #[command(
-        subcommand,
-        mut_subcommand("install", hidden),
-        mut_subcommand("list", hidden),
-        mut_subcommand("get", hidden),
-        mut_subcommand("versions", hidden),
-        mut_subcommand("get-latest-version", hidden),
-        mut_subcommand("uninstall", hidden),
-        mut_subcommand("watch", hidden),
-        mut_subcommand("origins", hidden)
-    )]
+    #[command(subcommand)]
     App(app::AppCmd),
     /// The packages installed on the cluster: install, list, get, versions,
     /// uninstall, watch (push a build), origins.
@@ -929,55 +914,14 @@ mod tests {
             "meroctl attest app kv",
             "meroctl app new my-app",
             "meroctl package install com.example.kv",
-            "meroctl app install com.example.kv",
         ] {
             assert_eq!(found(current), [], "{current}");
         }
     }
 
-    /// `meroctl package` handles installed packages; under `app` the same
-    /// commands still parse (scripts written before), but its help does not
-    /// list them: `app` makes and ships an app.
+    /// `meroctl package origins ...`.
     #[test]
-    fn package_commands_are_packages_and_hidden_under_app() {
-        let mut cli = Cli::command();
-        cli.build();
-        let package = cli.find_subcommand("package").expect("package");
-        let names: Vec<String> = package
-            .get_subcommands()
-            .map(|c| c.get_name().to_owned())
-            .collect();
-        assert!(names.iter().any(|n| n == "install"), "{names:?}");
-        let app = cli.find_subcommand("app").expect("app");
-        for name in names.iter().filter(|n| *n != "help") {
-            let under_app = app
-                .find_subcommand(name)
-                .unwrap_or_else(|| panic!("`app {name}` no longer parses"));
-            assert!(
-                under_app.is_hide_set(),
-                "`app {name}` is listed in app's help"
-            );
-            assert!(
-                !package.find_subcommand(name).expect(name).is_hide_set(),
-                "`package {name}` is hidden"
-            );
-        }
-        // And nothing `app` lists is a package command.
-        for c in app
-            .get_subcommands()
-            .filter(|c| !c.is_hide_set() && c.get_name() != "help")
-        {
-            assert!(
-                !names.iter().any(|n| n == c.get_name()),
-                "`app {}` is listed under app",
-                c.get_name()
-            );
-        }
-    }
-
-    /// `meroctl package origins ...`, and `app origins ...` as before.
-    #[test]
-    fn package_origins_parse_under_both_names() {
+    fn package_origins_parse() {
         for args in [
             &["meroctl", "package", "origins", "list", "com.example.kv"][..],
             &[
@@ -989,25 +933,6 @@ mod tests {
                 "https://kv.example.com",
                 "--rp-id",
                 "example.com",
-            ][..],
-            &[
-                "meroctl",
-                "app",
-                "origins",
-                "add",
-                "com.example.kv",
-                "https://kv.example.com",
-                "--served",
-            ][..],
-            &[
-                "meroctl",
-                "app",
-                "origins",
-                "rm",
-                "com.example.kv",
-                "https://kv.example.com",
-                "--dev-passkey",
-                "pk.json",
             ][..],
         ] {
             let parsed = Cli::try_parse_from(args);

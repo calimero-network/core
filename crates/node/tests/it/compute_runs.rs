@@ -1641,8 +1641,6 @@ async fn a_run_whose_compute_component_is_missing_is_refused_promptly_without_a_
             body_hash: None,
             egressed: None,
             opened: None,
-            page_key: false,
-            judged: false,
             via: None,
             max_usage: None,
             method: "ping".into(),

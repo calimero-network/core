@@ -30,8 +30,6 @@ const STATE_FILE: &str = "meroctl-local.json";
 const CLUSTER_FILE: &str = "cluster.json";
 /// A new cluster's nodes.
 const DEFAULT_NODES: u16 = 1;
-/// The node count every cluster had before `cluster.json` recorded one.
-const LEGACY_NODES: u16 = 3;
 const READY_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Debug, Args)]
@@ -194,7 +192,7 @@ fn web(a: &ClusterArgs, dir: &Path) -> Web {
     let kept = if a.fresh {
         Web::default()
     } else {
-        made(dir, a.base_port).map(|m| m.web).unwrap_or_default()
+        made(dir).map(|m| m.web).unwrap_or_default()
     };
     Web {
         origins: if a.origins.is_empty() {
@@ -207,10 +205,8 @@ fn web(a: &ClusterArgs, dir: &Path) -> Web {
     }
 }
 
-/// The Docker volume and container of the cluster kept in `dir`: named after
-/// the directory, so two state directories never share one. Before this they
-/// were named after the port only, so a second `--dir` (or another home) on
-/// the same port took over the first one's data.
+/// The Docker volume and container of the cluster kept in `dir`: named after the directory,
+/// so two state directories never share one.
 fn volume_of(dir: &Path) -> String {
     let id = calimero_identity::sha256(dir.as_os_str().as_encoded_bytes());
     format!("meroctl-local-{}", hex::encode(&id[..6]))
@@ -236,10 +232,9 @@ fn node_dirs(dir: &Path) -> u64 {
     u64::try_from(count).unwrap_or(u64::MAX)
 }
 
-/// What the cluster kept in `dir` was made with: `cluster.json`, else what an
-/// earlier meroctl left (its `merod.log`: 3 nodes, a volume named after the
-/// port, or a native cluster's node directories), else none (a new cluster).
-fn made(dir: &Path, base_port: u16) -> Option<Made> {
+/// What the cluster kept in `dir` was made with: `cluster.json`, else a native
+/// cluster's node directories, else none (a new cluster).
+fn made(dir: &Path) -> Option<Made> {
     if let Some(m) = std::fs::read_to_string(dir.join(CLUSTER_FILE))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
@@ -247,16 +242,9 @@ fn made(dir: &Path, base_port: u16) -> Option<Made> {
         return Some(m);
     }
     let native = node_dirs(&dir.join("cluster"));
-    if native > 0 {
-        return Some(Made {
-            nodes: u16::try_from(native).unwrap_or(u16::MAX),
-            volume: None,
-            web: Web::default(),
-        });
-    }
-    dir.join("merod.log").exists().then(|| Made {
-        nodes: LEGACY_NODES,
-        volume: Some(format!("meroctl-local-{base_port}")),
+    (native > 0).then(|| Made {
+        nodes: u16::try_from(native).unwrap_or(u16::MAX),
+        volume: None,
         web: Web::default(),
     })
 }
@@ -266,11 +254,7 @@ fn made(dir: &Path, base_port: u16) -> Option<Made> {
 /// reaches a majority with fewer nodes), and the kept volume, else one named
 /// after the directory. `--fresh` starts over, so nothing kept counts.
 fn plan(a: &ClusterArgs, dir: &Path) -> eyre::Result<(u16, String)> {
-    let kept = if a.fresh {
-        None
-    } else {
-        made(dir, a.base_port)
-    };
+    let kept = if a.fresh { None } else { made(dir) };
     let nodes = match (a.nodes, &kept) {
         (Some(0), _) => bail!("--nodes must be at least 1"),
         (Some(n), Some(k)) if n != k.nodes => bail!(
@@ -330,18 +314,9 @@ fn default_dir(home: &Home) -> PathBuf {
     home.dir.join("meroctl").join("local")
 }
 
-/// The state directory `down` and `status` act on: `--dir`, else the default;
-/// failing that, a cluster an older meroctl started in `./.merod-local`.
+/// The state directory `down` and `status` act on: `--dir`, else the default.
 fn found_dir(home: &Home, dir: Option<PathBuf>) -> PathBuf {
-    dir.unwrap_or_else(|| {
-        let default = default_dir(home);
-        let legacy = PathBuf::from(".merod-local");
-        if read_state(&default).is_none() && read_state(&legacy).is_some() {
-            legacy
-        } else {
-            default
-        }
-    })
+    dir.unwrap_or_else(|| default_dir(home))
 }
 
 fn read_state(dir: &Path) -> Option<State> {
@@ -365,9 +340,7 @@ pub fn up(a: &ClusterArgs, home: &Home, own: bool) -> eyre::Result<(Value, Optio
         }
         // The running cluster was started with its kept settings: other ones
         // would be silently ignored.
-        let running = made(&state_dir, a.base_port)
-            .map(|m| m.web)
-            .unwrap_or_default();
+        let running = made(&state_dir).map(|m| m.web).unwrap_or_default();
         if web(a, &state_dir) != running {
             bail!(
                 "a cluster is running from {} with other --origins, --rp-id or --apps-domain: \
@@ -383,7 +356,7 @@ pub fn up(a: &ClusterArgs, home: &Home, own: bool) -> eyre::Result<(Value, Optio
     // A new cluster (`--fresh`, or none kept here) knows no account a saved
     // session names: forget those, or the next command answers `401
     // UNAUTHENTICATED` with a session the old cluster signed.
-    let new_cluster = a.fresh || made(&dir, a.base_port).is_none();
+    let new_cluster = a.fresh || made(&dir).is_none();
     let (nodes, volume) = plan(a, &dir)?;
     let urls = urls(nodes, a.base_port);
     if let Some(busy) = urls.iter().find(|u| listening(u)) {
@@ -967,25 +940,6 @@ mod tests {
         );
     }
 
-    // A cluster an earlier meroctl made has no `cluster.json`: 3 nodes, in the
-    // volume named after its port (Docker) or its node directories (`--local`).
-    #[test]
-    fn a_cluster_from_before_keeps_its_nodes_and_volume() {
-        let tmp = tempfile::tempdir().unwrap();
-        let docker = tmp.path().join("docker");
-        std::fs::create_dir_all(&docker).unwrap();
-        std::fs::write(docker.join("merod.log"), "").unwrap();
-        assert_eq!(
-            plan(&cluster(&["--base-port", "2600"]), &docker).unwrap(),
-            (3, "meroctl-local-2600".to_owned())
-        );
-        let native = tmp.path().join("native");
-        for i in 1..=2 {
-            std::fs::create_dir_all(native.join("cluster").join(format!("node{i}"))).unwrap();
-        }
-        assert_eq!(plan(&cluster(&[]), &native).unwrap().0, 2);
-    }
-
     // A page on http://localhost:8080 could not call a `local up` cluster:
     // `up` had no `--origins` (nor `--rp-id`, `--apps-domain`) to pass to
     // `merod local`, which answered CORS for its defaults only.
@@ -1042,9 +996,6 @@ mod tests {
         assert_eq!(changed.origins, ["http://localhost:9000"]);
         assert_eq!(changed.rp_id.as_deref(), Some("localhost"));
         assert_eq!(web(&cluster(&["--fresh"]), tmp.path()), Web::default());
-        // A `cluster.json` written before these settings reads as none.
-        std::fs::write(tmp.path().join(CLUSTER_FILE), r#"{"nodes":3,"volume":"v"}"#).unwrap();
-        assert_eq!(web(&cluster(&[]), tmp.path()), Web::default());
     }
 
     // `meroctl package install PACKAGE@VERSION` on a fresh `local up` answered

@@ -189,29 +189,23 @@ pub(crate) fn no_organization(needs: &str) -> ApiError {
     )
 }
 
-/// The instance mode of `release` (`instanceOrg` in its signed manifest): the one its
-/// record keeps, else (a release recorded before the node kept it) its `.mpk`'s. A raw
-/// bundle, or a release no longer installed, is `either`.
-pub(crate) async fn instance_org_of(
+/// The instance mode of `release` (`instanceOrg` in its signed manifest) its record keeps.
+/// A raw bundle, or a release no longer installed, is `either`.
+pub(crate) fn instance_org_of(
     node: &Node,
     release: Option<&PackageRef>,
-) -> Result<calimero_bundle::InstanceOrg, ApiError> {
-    let Some(r) = release else {
-        return Ok(calimero_bundle::InstanceOrg::Either);
-    };
-    let Some(v) = node.sys(|s| {
-        s.packages
-            .records
-            .get(&r.package)
-            .and_then(|p| p.versions.get(&r.version))
-            .cloned()
-    }) else {
-        return Ok(calimero_bundle::InstanceOrg::Either);
-    };
-    if let Some(mode) = v.instance_org {
-        return Ok(mode);
-    }
-    crate::consent_page::declared_instance_org(node, &r.package, &v).await
+) -> calimero_bundle::InstanceOrg {
+    release
+        .and_then(|r| {
+            node.sys(|s| {
+                s.packages
+                    .records
+                    .get(&r.package)
+                    .and_then(|p| p.versions.get(&r.version))
+                    .and_then(|v| v.instance_org)
+            })
+        })
+        .unwrap_or_default()
 }
 
 /// The name an organization made with an instance gets: the one the request gives, else
@@ -264,7 +258,7 @@ async fn instance_org(
             "name an organization (`org`) or ask for a new one (`newOrg`), not both",
         ));
     }
-    let mode = instance_org_of(node, release).await?;
+    let mode = instance_org_of(node, release);
     let label = release.map_or_else(|| "this bundle".to_owned(), |r| r.package.clone());
     if let Some(org) = &body.org {
         if mode == InstanceOrg::Standalone {
@@ -366,11 +360,6 @@ pub(super) struct CreateAppBody {
     /// there. The node's own, never a client's.
     #[serde(skip)]
     unit_release: Option<PackageRef>,
-    /// Asked by a session bound to the package's own frontend through the consent page's
-    /// install sheet: it runs a release that frontend sees, as `POST /apps` from that
-    /// session does. The node's own, never a client's.
-    #[serde(skip)]
-    from_frontend: bool,
 }
 
 /// What the consent page's install sheet creates (`install`), in `POST /apps`'s terms.
@@ -383,8 +372,6 @@ pub(crate) struct Install {
     pub org: Option<String>,
     pub new_org: Option<String>,
     pub init_args: Value,
-    /// Asked from the package's own frontend (a session bound to it).
-    pub from_frontend: bool,
 }
 
 /// Create the instance an install sheet showed, for `owner`, as `POST /apps` does.
@@ -408,7 +395,6 @@ pub(crate) async fn create_installed(
         deployment: i.deployment,
         unit_offer: None,
         unit_release: None,
-        from_frontend: i.from_frontend,
     };
     create_instance(node, p, owner, body, 0, None).await
 }
@@ -573,12 +559,6 @@ async fn create_instance(
         }
         // An app from a release or a bundle.
         (None, None) => {
-            // Checked above: a bound session names its own package only.
-            let via = if p.bound_app().is_some() || body.from_frontend {
-                Via::Frontend
-            } else {
-                Via::Account
-            };
             bundle_named(
                 node,
                 body.bundle.clone(),
@@ -586,7 +566,6 @@ async fn create_instance(
                 body.version.as_deref(),
                 body.service.as_deref(),
                 (&owner, body.org.as_deref()),
-                via,
             )
             .await?
         }
@@ -707,7 +686,6 @@ async fn create_instance(
                         deployment: body.deployment.clone(),
                         unit_offer: unit_offer.clone(),
                         unit_release: Some(chosen),
-                        from_frontend: body.from_frontend,
                     };
                     let made = Box::pin(create_instance(
                         node,

@@ -156,7 +156,7 @@ fn manage_package_lets_a_member_approve_outbound_but_not_upgrade() {
         serde_json::from_value(json!({
             "name": "p", "signerId": "did:key:zP", "owner": "alice",
             "versions": { "1.0.0": {
-                "version": "1.0.0", "mpk": "00", "mpkSize": 1, "source": "upload",
+                "version": "1.0.0", "mpk": "00", "mpkSize": 1, "visibility": "public", "source": "upload",
                 "services": { "": "b1" }, "outbound": ["https://api.example.com/v1/"],
                 "installedBy": "alice", "installedAt": 0
             } }
@@ -300,7 +300,7 @@ fn a_team_deleted_keeping_its_instances_leaves_them_their_other_grants() {
     let (mut m, mut alice, _bob, _carol) = proven_cluster();
     let _ok = m.run_unproven(account("erin")).unwrap();
     let release = json!({
-        "version": "1.0.0", "mpk": "g-mpk", "mpkSize": 1, "source": "upload",
+        "version": "1.0.0", "mpk": "g-mpk", "mpkSize": 1, "visibility": "public", "source": "upload",
         "services": { "": "b-g" }, "installedBy": "alice", "installedAt": 5, "guests": "allowed",
     });
     let _ok = m
@@ -1241,7 +1241,7 @@ fn a_new_app_team_gives_its_all_apps_members_a_row() {
             serde_json::from_value(json!({
                 "name": "com.notes", "signerId": "did:key:zN", "owner": "alice",
                 "versions": { "1.0.0": {
-                    "version": "1.0.0", "mpk": "00", "mpkSize": 1, "source": "upload",
+                    "version": "1.0.0", "mpk": "00", "mpkSize": 1, "visibility": "public", "source": "upload",
                     "services": { "": "bn" }, "installedBy": "alice", "installedAt": 0
                 } }
             }))
@@ -1388,7 +1388,7 @@ fn chat_org(m: &mut SystemMachine) {
         serde_json::from_value(json!({
             "name": "com.chat", "signerId": "did:key:zC", "owner": "alice",
             "versions": { "1.0.0": {
-                "version": "1.0.0", "mpk": "00", "mpkSize": 1, "source": "upload",
+                "version": "1.0.0", "mpk": "00", "mpkSize": 1, "visibility": "public", "source": "upload",
                 "services": { "": "bc" }, "installedBy": "alice", "installedAt": 0
             } }
         }))
@@ -1914,7 +1914,7 @@ fn an_organization_made_from_an_app_starts_with_its_app_team() {
             serde_json::from_value(json!({
                 "name": "com.chat", "signerId": "did:key:z", "owner": "alice",
                 "versions": { "1.0.0": {
-                    "version": "1.0.0", "mpk": "m", "mpkSize": 1, "source": "upload",
+                    "version": "1.0.0", "mpk": "m", "mpkSize": 1, "visibility": "public", "source": "upload",
                     "services": { "": "b" }, "installedBy": "alice", "installedAt": 0,
                     "metadata": { "name": "Chat" }
                 } }
@@ -2280,7 +2280,7 @@ fn an_organization_with_an_app_team_and_capabilities_is_all_or_nothing() {
         serde_json::from_value(json!({
             "name": "com.chat", "signerId": "did:key:z", "owner": "alice",
             "versions": { "1.0.0": {
-                "version": "1.0.0", "mpk": "m", "mpkSize": 1, "source": "upload",
+                "version": "1.0.0", "mpk": "m", "mpkSize": 1, "visibility": "public", "source": "upload",
                 "services": { "": "b" }, "installedBy": "alice", "installedAt": 0,
                 "metadata": { "name": "Chat" }
             } }
@@ -3038,8 +3038,8 @@ fn an_app_moved_to_a_deleted_organization_is_removed_on_root() {
     );
 }
 
-/// Root's half of a move of the instance `notes`, on cluster version `version`: root, after.
-fn root_after_moving_an_instance(version: &str) -> SystemState {
+/// Root's half of a move of the instance `notes`: root, after.
+fn root_after_moving_an_instance() -> SystemState {
     let (mut root, mut tenant) = root_and_acme_tenant();
     tenant.apps.records.get_mut("notes").unwrap().deployment = Some("d".into());
     let _prev = root.state.deployments.records.insert(
@@ -3050,7 +3050,6 @@ fn root_after_moving_an_instance(version: &str) -> SystemState {
         }))
         .unwrap(),
     );
-    *root.state.cluster_version = Some(version.into());
     let mirror = |root: &mut SystemMachine, tenant: &SystemState, base, through| {
         let records = super::tenant_sync::mirror_diff("acme", &root.state, tenant);
         root.run_unproven(SystemCmd::MirrorTenant {
@@ -3093,18 +3092,10 @@ fn root_after_moving_an_instance(version: &str) -> SystemState {
 /// Root's half of a move leaves a deployment instance's bytes and runs with the developer.
 #[test]
 fn root_keeps_a_moved_instances_runs_with_the_developer() {
-    let s = root_after_moving_an_instance("1.0.2");
+    let s = root_after_moving_an_instance();
     assert_eq!(s.apps.records["notes"].org.as_str(), "other");
     assert_eq!((s.file_bytes("dev"), s.file_bytes("other")), (100, 0));
     assert_eq!(s.compute.runs["notes"]["r"].payer, "dev");
-}
-
-/// Before the feature the target is the payer, as it always was.
-#[test]
-fn without_the_feature_root_moves_an_instances_runs_to_the_target() {
-    let s = root_after_moving_an_instance("1.0.1");
-    assert_eq!((s.file_bytes("dev"), s.file_bytes("other")), (0, 100));
-    assert_eq!(s.compute.runs["notes"]["r"].payer, "other");
 }
 
 /// Creating and deleting organizations in a loop keeps no more tenant groups
@@ -3208,10 +3199,9 @@ fn root_records_a_formed_groups_voters_until_its_organization_goes() {
 }
 
 /// A formed tenant group stays on root's record of where it votes until its leader records its
-/// voters: from `FoundingUntilVoters` on, `MarkGroupsFormed` keeps its founding voters and
-/// `NoteGroupVoters` replaces them, so a group placed in between counts the one formed before
-/// it. Below the feature the mark drops them, as it did; an organization's deletion drops
-/// them too
+/// voters: `MarkGroupsFormed` keeps its founding voters and `NoteGroupVoters` replaces them,
+/// so a group placed in between counts the one formed before it; an organization's deletion
+/// drops them too
 /// ([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
 #[test]
 fn a_formed_group_keeps_its_founding_voters_until_root_records_its_voters() {
@@ -3224,7 +3214,6 @@ fn a_formed_group_keeps_its_founding_voters_until_root_records_its_voters() {
     };
 
     let (mut root, _tenant) = root_and_acme_tenant();
-    *root.state.cluster_version = Some("1.0.0".to_owned());
     let group = root.state.tenant_groups["acme"];
     let _ok = root.run_unproven(found(group)).unwrap();
     let _ok = root.run_unproven(formed(group)).unwrap();
@@ -3241,7 +3230,6 @@ fn a_formed_group_keeps_its_founding_voters_until_root_records_its_voters() {
 
     // Formed, its voters not recorded yet, then its organization deleted: nothing is left.
     let (mut root, _tenant) = root_and_acme_tenant();
-    *root.state.cluster_version = Some("1.0.0".to_owned());
     let group = root.state.tenant_groups["acme"];
     let _ok = root.run_unproven(found(group)).unwrap();
     let _ok = root.run_unproven(formed(group)).unwrap();
@@ -3253,14 +3241,5 @@ fn a_formed_group_keeps_its_founding_voters_until_root_records_its_voters() {
             at: 0,
         })
         .unwrap();
-    assert!(root.state.founding.get(&group).is_none());
-
-    // Below the feature, the mark drops them at once.
-    let (mut root, _tenant) = root_and_acme_tenant();
-    *root.state.cluster_version = Some("0.9.0".to_owned());
-    let group = root.state.tenant_groups["acme"];
-    let _ok = root.run_unproven(found(group)).unwrap();
-    let _ok = root.run_unproven(formed(group)).unwrap();
-    assert!(root.state.formed_groups.contains(&group));
     assert!(root.state.founding.get(&group).is_none());
 }

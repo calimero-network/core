@@ -441,13 +441,9 @@ fn check_new_sign_up(
     Ok(())
 }
 
-/// The sign-up adds its passkey and signs in with it, at the time the entry
-/// carries (none: an earlier release's).
+/// The sign-up adds its passkey and signs in with it, at the time the entry carries.
 fn stamp_sign_up_times(account: &mut Account, refresh: Option<&mut RefreshGrant>, at: u64) {
     account.passkey_times = BTreeMap::new();
-    if at == 0 {
-        return;
-    }
     let signs_in = refresh.is_some();
     for credential in &account.passkeys {
         let mut times = crate::types::PasskeyTimes {

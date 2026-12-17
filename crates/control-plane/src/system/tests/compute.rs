@@ -230,14 +230,6 @@ fn an_app_made_from_a_release_still_counts_against_its_own_org() {
 }
 
 #[test]
-fn without_the_feature_an_instance_counts_against_its_own_org() {
-    let mut m = deployment_machine(json!({ "org": "dev" }), "1.0.1");
-    let _ok = m.run_unproven(charge("inst", 500)).unwrap();
-    assert_eq!(m.state.file_bytes("cust"), 500);
-    assert_eq!(m.state.file_bytes("dev"), 0);
-}
-
-#[test]
 fn a_deployment_changing_hands_moves_its_instances_bytes_with_it() {
     let mut m = deployment_machine(json!({ "org": "dev" }), DEPLOYMENT_QUOTAS);
     let _ok = m.run_unproven(charge("inst", 60)).unwrap();

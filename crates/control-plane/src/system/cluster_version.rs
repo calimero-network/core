@@ -36,12 +36,6 @@ use super::{compare_versions, PackageRecord, SystemCmd, SystemState, MAX_RELEASE
 pub enum Feature {
     /// `SetClusterVersion` itself.
     ClusterVersion,
-    /// Root keeps a system-family group's founding voters (`SystemState::founding`) once it
-    /// is formed (`MarkGroupsFormed`), until its leader records its voters
-    /// (`NoteGroupVoters`), so a group just formed still weighs on its voters when the next
-    /// one is placed. An apply rule, judged at the entry's position
-    /// (`SystemState::cluster_brings`); no command is refused for it.
-    FoundingUntilVoters,
     /// The operator's monthly ceiling on a secret it grants: `SetOperatorSecret` with
     /// `limits`, and the nodes' `NoteOperatorSecretUse`
     /// ([The operator's ceiling](https://calimero-network.github.io/core/protocol/secrets/#the-operators-ceiling)).
@@ -50,26 +44,12 @@ pub enum Feature {
     ManagedPackages,
     /// A grant of an operator's secret to a deployment (`Grantee::Deployment`).
     DeploymentGrants,
-    /// A call entry's egress row (`CallEntry::egressed`) and the apps its files came from
-    /// (`CallEntry::opened`), kept in the call's idempotency record: an older node applies
-    /// such a call without logging the row.
-    CallEgressRows,
-    /// A page session's idempotency key (`page:`) takes the retention class of the key it wraps,
-    /// for an entry the leader marked (`CallEntry::page_key`): an older node gives it its own.
-    PageKeyRetention,
     /// `HandOverPackage`: a package's signing key hands it to another, and its pinned instances
     /// follow.
     PackageHandover,
     /// An `UpgradeApp` carrying `Reason::MovesLineage`: the owner moves a pinned instance to
     /// another lineage.
     LineageMove,
-    /// A release's record keeps the methods it calls as the person (`ReleaseUse::methods`), and
-    /// an outbox row whether its sender's release lists its method (`XcallOut::declared`): an
-    /// older node drops both.
-    DeclaredXcalls,
-    /// A deployment's instances count against its owner's per-payer quotas, each customer capped
-    /// at its own limit inside the pool, seeded at the crossing with the sum (`quota_payer`). An apply rule.
-    DeploymentQuotaPayer,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -78,16 +58,11 @@ pub enum Feature {
 /// Every feature, oldest first.
 pub const FEATURES: &[Feature] = &[
     Feature::ClusterVersion,
-    Feature::FoundingUntilVoters,
     Feature::OperatorSecretLimits,
     Feature::ManagedPackages,
     Feature::DeploymentGrants,
-    Feature::CallEgressRows,
-    Feature::PageKeyRetention,
     Feature::PackageHandover,
     Feature::LineageMove,
-    Feature::DeclaredXcalls,
-    Feature::DeploymentQuotaPayer,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -102,16 +77,11 @@ impl Feature {
     pub const fn name(self) -> &'static str {
         match self {
             Self::ClusterVersion => "clusterVersion",
-            Self::FoundingUntilVoters => "foundingUntilVoters",
             Self::OperatorSecretLimits => "operatorSecretLimits",
             Self::ManagedPackages => "managedPackages",
             Self::DeploymentGrants => "deploymentGrants",
-            Self::CallEgressRows => "callEgressRows",
-            Self::PageKeyRetention => "pageKeyRetention",
             Self::PackageHandover => "packageHandover",
             Self::LineageMove => "lineageMove",
-            Self::DeclaredXcalls => "declaredXcalls",
-            Self::DeploymentQuotaPayer => "deploymentQuotaPayer",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -123,16 +93,11 @@ impl Feature {
     pub const fn since(self) -> &'static str {
         match self {
             Self::ClusterVersion
-            | Self::FoundingUntilVoters
             | Self::OperatorSecretLimits
             | Self::ManagedPackages
-            | Self::DeploymentGrants => "1.0.0",
-            // Above 1.0.0, which every build before them advertises (`supported`).
-            Self::CallEgressRows | Self::PageKeyRetention => "1.0.1",
-            // Above 1.0.1, which rc.45 and rc.46 already advertise.
-            Self::PackageHandover | Self::LineageMove => "1.0.2",
-            Self::DeclaredXcalls => "1.0.2",
-            Self::DeploymentQuotaPayer => "1.0.2",
+            | Self::DeploymentGrants
+            | Self::PackageHandover
+            | Self::LineageMove => "1.0.0",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -386,11 +351,6 @@ impl SystemCmd {
                 grantee: super::Grantee::Deployment(_),
                 ..
             } => vec![Feature::DeploymentGrants],
-            Self::InstallPackage { release, .. }
-                if release.uses.values().any(|u| u.methods.is_some()) =>
-            {
-                vec![Feature::DeclaredXcalls]
-            }
             _ => Vec::new(),
         }
     }
@@ -418,9 +378,9 @@ mod tests {
     const V1_0: &str = "1.0.0";
     const V1_1: &str = "1.1.0";
     const V1_2: &str = "1.2.0";
-    // The newest cluster version a published release advertises, and the features it knows.
-    const NEWEST_SHIPPED: &str = "1.0.1";
-    const KNOWN_TO_IT: usize = 7;
+    // The cluster version the first release of this cluster epoch advertises, and the features it knows.
+    const NEWEST_SHIPPED: &str = "1.0.0";
+    const KNOWN_TO_IT: usize = 6;
 
     /// A machine with nodes 1..=`nodes` registered.
     fn registered(nodes: u64) -> SystemMachine {
@@ -474,29 +434,6 @@ mod tests {
             proof: Value::Null,
         };
         assert!(remove.features().is_empty());
-    }
-
-    /// A release that keeps the methods it calls as the person is an entry an older node
-    /// applies without them: it is refused below the version that brings them.
-    #[test]
-    fn installing_a_release_with_methods_needs_declared_xcalls() {
-        let install = |uses: Value| {
-            let release = serde_json::from_value(json!({
-                "version": "1.0.0", "mpk": "", "mpkSize": 0, "source": "upload",
-                "services": {}, "installedBy": "alice", "installedAt": 0, "uses": uses,
-            }))
-            .unwrap();
-            SystemCmd::InstallPackage {
-                package: "p".into(),
-                signer_id: String::new(),
-                release,
-            }
-        };
-        let with = json!({ "cal": { "package": "q", "range": "^1", "methods": ["send"] } });
-        let without = json!({ "cal": { "package": "q", "range": "^1" } });
-        assert_eq!(install(with).features(), vec![Feature::DeclaredXcalls]);
-        assert!(install(without).features().is_empty());
-        assert!(install(json!({})).features().is_empty());
     }
 
     /// A later feature's entry is proposed only after the version that brings it
@@ -682,38 +619,19 @@ mod tests {
         assert_eq!(advertised(&json!({ "release": "x".repeat(65) })), None);
     }
 
-    /// A build before them advertises 1.0.0 (`supported`): the features after it are above that,
-    /// so such a node holds them back, and a build that has them does not.
-    #[test]
-    fn the_features_after_the_last_release_candidate_need_more_than_it_advertises() {
-        for f in [Feature::CallEgressRows, Feature::PageKeyRetention] {
-            assert!(check(Some(V1_0), &[f]).is_err(), "{f:?}");
-            assert!(check(Some(supported()), &[f]).is_ok(), "{f:?}");
-            assert!(matches!(
-                admit(Some(V1_0), Some(V1_0), &[f]),
-                Admission::Refused(_)
-            ));
-        }
-        assert_eq!(
-            compare_versions(supported(), V1_0),
-            std::cmp::Ordering::Greater
-        );
-    }
-
     /// What the newest shipped release (`git show <tag>:` this file) advertises, and the features
     /// it lists: any other feature must need more, or a node of that release passes the gate and
     /// stops on an entry it cannot decode.
     #[test]
     fn features_outside_the_shipped_list_need_more_than_it_advertises() {
-        const SHIPPED_ADVERTISES: &str = "1.0.1";
-        const SHIPPED: [&str; 7] = [
+        const SHIPPED_ADVERTISES: &str = "1.0.0";
+        const SHIPPED: [&str; 6] = [
             "clusterVersion",
-            "foundingUntilVoters",
             "operatorSecretLimits",
             "managedPackages",
             "deploymentGrants",
-            "callEgressRows",
-            "pageKeyRetention",
+            "packageHandover",
+            "lineageMove",
         ];
         for &f in FEATURES.iter().filter(|f| !SHIPPED.contains(&f.name())) {
             assert_eq!(
@@ -758,109 +676,5 @@ mod tests {
                 f.since()
             );
         }
-    }
-
-    /// Logging the version that brings `DeploymentQuotaPayer` counts a deployment
-    /// instance's files and runs against the developer from then on, on every
-    /// replica alike (five nodes, so a replica quorum exists).
-    #[test]
-    fn logging_the_version_moves_an_instances_usage_to_the_developer() {
-        let mut m = registered(5);
-        *m.state.cluster_version = Some(V1_0.into());
-        for (id, org) in [("inst", "cust"), ("own", "cust")] {
-            let app = serde_json::from_value(json!({
-                "appId": id, "name": id, "group": 2, "bundle": "b", "owner": "alice",
-                "org": org, "replicas": [1], "createdAt": 0
-            }))
-            .unwrap();
-            let _prev = m.state.apps.records.insert(id.into(), app);
-        }
-        m.state.apps.records.get_mut("inst").unwrap().deployment = Some("d".into());
-        let _prev = m.state.deployments.records.insert(
-            "d".into(),
-            serde_json::from_value(json!({
-                "id": "d", "name": "labs", "owner": { "org": "dev" }, "apps": {},
-                "createdBy": "alice", "createdAt": 0
-            }))
-            .unwrap(),
-        );
-        for app in ["inst", "own"] {
-            let _ok = m
-                .run_unproven(SystemCmd::ChargeFileBytes {
-                    app_id: app.into(),
-                    delta: 10,
-                })
-                .unwrap();
-        }
-        assert_eq!(m.state.file_bytes("cust"), 20);
-
-        let all: Vec<(u64, &str)> = (1..=5).map(|id| (id, "1.0.2")).collect();
-        let _ok = m.run_authorized(set("1.0.2", &all)).unwrap();
-        assert_eq!(m.state.file_bytes("dev"), 10);
-        assert_eq!(m.state.file_bytes("cust"), 10);
-    }
-
-    /// A developer's pool at the crossing is the sum of its customers' limits (an override of a
-    /// customer counted), once per customer organization however many instances it has, plus its
-    /// own limit when it keeps apps of its own. A developer with no customers keeps its limits.
-    #[test]
-    fn the_crossing_gives_a_developer_the_sum_of_its_customers_limits() {
-        use crate::system::OrgQuotas;
-        let mut m = registered(5);
-        *m.state.cluster_version = Some(V1_0.into());
-        m.state.fleet.quotas.max_file_bytes_per_org = 100;
-        m.state.fleet.quotas.max_concurrent_runs_per_org = 4;
-        m.state.fleet.quotas.compute_fuel_per_org = 1_000;
-        let mut app = |id: &str, org: &str, deployment: Option<&str>| {
-            let app = serde_json::from_value(json!({
-                "appId": id, "name": id, "group": 2, "bundle": "b", "owner": "alice",
-                "org": org, "replicas": [1], "createdAt": 0, "deployment": deployment,
-            }))
-            .unwrap();
-            let _prev = m.state.apps.records.insert(id.into(), app);
-        };
-        // dev has customers c1 (two instances), c2 (an override) and c3, and an app of its own;
-        // solo has a deployment and no instance.
-        for (id, org, d) in [
-            ("i1", "c1", Some("d")),
-            ("i2", "c1", Some("d")),
-            ("i3", "c2", Some("d")),
-            ("i4", "c3", Some("d")),
-            ("own", "dev", None),
-        ] {
-            app(id, org, d);
-        }
-        for (id, owner) in [("d", "dev"), ("e", "solo")] {
-            let _prev = m.state.deployments.records.insert(
-                id.into(),
-                serde_json::from_value(json!({
-                    "id": id, "name": id, "owner": { "org": owner }, "apps": {},
-                    "createdBy": "alice", "createdAt": 0
-                }))
-                .unwrap(),
-            );
-        }
-        let c2 = OrgQuotas {
-            max_concurrent_runs: Some(1),
-            compute_fuel: Some(5),
-            max_file_bytes: Some(10),
-        };
-        let _prev = m.state.fleet.org_quotas.insert("c2".into(), c2);
-        let dev_own = OrgQuotas {
-            max_file_bytes: Some(30),
-            ..OrgQuotas::default()
-        };
-        let _prev = m.state.fleet.org_quotas.insert("dev".into(), dev_own);
-
-        let all: Vec<(u64, &str)> = (1..=5).map(|id| (id, "1.0.2")).collect();
-        let _ok = m.run_authorized(set("1.0.2", &all)).unwrap();
-        // files 100 + 10 + 100 + its own 30; runs 4 + 1 + 4 + 4; fuel 1000 + 5 + 1000 + 1000.
-        assert_eq!(m.state.payer_quotas("dev"), (13, 3_005, 240));
-        assert_eq!(m.state.payer_quotas("solo"), (4, 1_000, 100));
-        assert_eq!(
-            m.state.payer_quotas("c2"),
-            (1, 5, 10),
-            "a customer's own are kept"
-        );
     }
 }

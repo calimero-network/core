@@ -106,7 +106,6 @@ use crate::api::{
 };
 use crate::error::ApiError;
 use crate::node::Node;
-use crate::packages::Via;
 use crate::system::{PackageRef, PackageVersion, ReleaseScope};
 use crate::types::{now_secs, Caller, OrgRole};
 
@@ -409,7 +408,6 @@ pub struct UpgradeSubject {
 /// person may see it.
 async fn requested_release(
     node: &Node,
-    p: &Principal,
     account: &str,
     app: &crate::types::AppRecord,
     (package, service): (&str, Option<&str>),
@@ -445,17 +443,7 @@ async fn requested_release(
         )),
         (None, Some(version)) => {
             let bundle = node
-                .resolve_release(
-                    package,
-                    Some(version),
-                    service,
-                    (account, Some(&app.org)),
-                    if p.bound_app() == Some(package) {
-                        Via::Frontend
-                    } else {
-                        Via::Account
-                    },
-                )
+                .resolve_release(package, Some(version), service, (account, Some(&app.org)))
                 .await?;
             Ok((version.to_owned(), bundle))
         }
@@ -933,35 +921,6 @@ fn remember(
     facts
 }
 
-/// The `minRuntimeVersion` release `v` of `package` declares, from its
-/// verified `.mpk` (cached with its other facts): for a release recorded
-/// without it (`PackageVersion::min_runtime_version`).
-pub(crate) async fn declared_min_runtime(
-    node: &Node,
-    package: &str,
-    v: &PackageVersion,
-) -> Result<String, ApiError> {
-    Ok(release_facts(node, package, v)
-        .await?
-        .manifest
-        .min_runtime_version
-        .clone())
-}
-
-/// The instance mode release `v` of `package` declares in its verified manifest
-/// (`instanceOrg`; absent is `either`), for a release recorded before the node kept it.
-pub(crate) async fn declared_instance_org(
-    node: &Node,
-    package: &str,
-    v: &PackageVersion,
-) -> Result<calimero_bundle::InstanceOrg, ApiError> {
-    Ok(release_facts(node, package, v)
-        .await?
-        .manifest
-        .instance_org
-        .unwrap_or_default())
-}
-
 /// The capability card of release `v` of `package` for `service` (its sole
 /// one when `None`), before any app of it exists.
 pub(crate) async fn release_capabilities(
@@ -1208,7 +1167,7 @@ async fn manifest_origins(
     account: &str,
     package: &str,
 ) -> Result<BTreeSet<String>, ApiError> {
-    let Some(latest) = node.sys(|s| s.newest_read(package, account, false).cloned()) else {
+    let Some(latest) = node.sys(|s| s.newest_read(package, account).cloned()) else {
         return Ok(BTreeSet::new());
     };
     let facts = release_facts(node, package, &latest).await?;
@@ -1541,7 +1500,7 @@ async fn package_names(
     account: &str,
     package: &str,
 ) -> (Option<String>, Option<String>) {
-    let Some(latest) = node.sys(|s| s.newest_read(package, account, false).cloned()) else {
+    let Some(latest) = node.sys(|s| s.newest_read(package, account).cloned()) else {
         return (None, None);
     };
     match release_facts(node, package, &latest).await {
@@ -2260,7 +2219,6 @@ async fn upgrade_request(
     let service = current.at.service.clone();
     let (to_version, bundle) = requested_release(
         node,
-        p,
         account,
         &app,
         (&package, service.as_deref()),
@@ -4210,7 +4168,7 @@ mod tests {
 
     fn release_with(services: Value) -> PackageVersion {
         serde_json::from_value(json!({
-            "version": "1.0.0", "mpk": "m", "mpkSize": 1, "source": "upload",
+            "version": "1.0.0", "mpk": "m", "mpkSize": 1, "visibility": "public", "source": "upload",
             "services": services, "installedBy": "alice", "installedAt": 1
         }))
         .unwrap()
@@ -4228,7 +4186,7 @@ mod tests {
 
     #[test]
     fn the_outbound_page_picks_the_release_the_approval_applies_to() {
-        // v1 is public; v2 predates `visibility` and Bob shares no organization with its installer.
+        // v1 is public; v2 is private and Bob shares no organization with its installer.
         let s = state_of(
             "p",
             json!({
@@ -4236,10 +4194,11 @@ mod tests {
                     "services": { "": "b1" }, "installedBy": "alice", "installedAt": 1,
                     "visibility": "public" },
                 "2.0.0": { "version": "2.0.0", "mpk": "b", "mpkSize": 1, "source": "upload",
-                    "services": { "": "b2" }, "installedBy": "alice", "installedAt": 2 },
+                    "services": { "": "b2" }, "installedBy": "alice", "installedAt": 2,
+                    "visibility": "private" },
             }),
         );
-        let shown = s.newest_read("p", "bob", false).map(|v| v.version.clone());
+        let shown = s.newest_read("p", "bob").map(|v| v.version.clone());
         assert_eq!(shown.as_deref(), Some("1.0.0"));
     }
 

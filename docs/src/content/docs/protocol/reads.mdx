@@ -343,8 +343,6 @@ round's request is queued for the leader's address. While no request to that lea
 the queue goes at once as one `internal/read-index` naming every group in it, at most
 `MAX_READ_INDEXES`. Requests that arrive while one is in flight go together as the next.
 A queue of one still goes by the group's own route.
-A peer without `internal/read-index` (a release before it, through a rollout) answers `404`. The
-queue is then asked group by group, and so is that peer for `NO_BATCH_FOR`.
 The leader answers each group from a round of that group begun after the request arrived, so each
 index is as fresh as a request of its own would have named.
 A group's leader also shares its rounds with the peers asking it (`led_read_index`, behind the

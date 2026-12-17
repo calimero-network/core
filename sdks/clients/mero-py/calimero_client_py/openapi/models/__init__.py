@@ -598,9 +598,6 @@ from .replicas_set import ReplicasSet
 from .report_app import ReportApp
 from .report_app_latest_blocked import ReportAppLatestBlocked
 from .report_app_latest_blocked_nodes_item import ReportAppLatestBlockedNodesItem
-from .report_app_latest_blocked_nodes_item_runtime_type_1 import (
-    ReportAppLatestBlockedNodesItemRuntimeType1,
-)
 from .report_app_latest_blocked_reason import ReportAppLatestBlockedReason
 from .report_app_package_type_0 import ReportAppPackageType0
 from .report_app_publisher_type_0 import ReportAppPublisherType0
@@ -640,9 +637,6 @@ from .run_queue_state import RunQueueState
 from .run_state import RunState
 from .runtime_too_old import RuntimeTooOld
 from .runtime_too_old_nodes_item import RuntimeTooOldNodesItem
-from .runtime_too_old_nodes_item_runtime_type_1 import (
-    RuntimeTooOldNodesItemRuntimeType1,
-)
 from .scope_apps_body import ScopeAppsBody
 from .scope_apps_body_apps_item import ScopeAppsBodyAppsItem
 from .scoped_team import ScopedTeam
@@ -1332,7 +1326,6 @@ __all__ = (
     "ReportApp",
     "ReportAppLatestBlocked",
     "ReportAppLatestBlockedNodesItem",
-    "ReportAppLatestBlockedNodesItemRuntimeType1",
     "ReportAppLatestBlockedReason",
     "ReportAppPackageType0",
     "ReportAppPublisherType0",
@@ -1372,7 +1365,6 @@ __all__ = (
     "RunState",
     "RuntimeTooOld",
     "RuntimeTooOldNodesItem",
-    "RuntimeTooOldNodesItemRuntimeType1",
     "ScopeAppsBody",
     "ScopeAppsBodyAppsItem",
     "ScopedTeam",

@@ -493,3 +493,18 @@ why = "an upgrade run's `failed` map is each item's `status: failed` and `error`
 field = "targets"
 pr = 6093
 why = "an upgrade run's `targets` map is each item's `target` in its paged `items`"
+
+[[cutover]]
+field = "feature"
+pr = 6133
+why = "a call's saved answer from before the cluster version that logged its files is no longer refused `409 FEATURE_NOT_ACTIVE` by that name: the cluster version gates of 1.0.1 and 1.0.2 apply from genesis; the error's own details are unchanged"
+
+[[cutover]]
+field = "needs"
+pr = 6133
+why = "a call's saved answer from before the cluster version that logged its files is no longer refused `409 FEATURE_NOT_ACTIVE` by that name: the cluster version gates of 1.0.1 and 1.0.2 apply from genesis; the error's own details are unchanged"
+
+[[cutover]]
+field = "active"
+pr = 6133
+why = "a call's saved answer from before the cluster version that logged its files is no longer refused `409 FEATURE_NOT_ACTIVE` by that name: the cluster version gates of 1.0.1 and 1.0.2 apply from genesis; the error's own details are unchanged"

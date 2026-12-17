@@ -39,7 +39,6 @@ use crate::app::{AppMachine, Status};
 use crate::attest::{kms_report_data, report_data, AttestationDoc};
 use crate::error::ApiError;
 use crate::node::{CallRequest, Issuer, JobAttestError, Node, ViewRequest};
-use crate::packages::Via;
 use crate::report::{self, Reader, MAX_REPORT_PAGE};
 use crate::system::{
     deployment_id, deployment_name_fits, deployment_segment_fits, Deployer, Deployers, Deployment,
@@ -1992,7 +1991,6 @@ async fn bundle_named(
     version: Option<&str>,
     service: Option<&str>,
     (actor, org): (&str, Option<&str>),
-    via: Via,
 ) -> Result<(String, Option<String>, Option<PackageRef>), ApiError> {
     match (bundle, package) {
         // A hash names a release's WASM only for who may see that release;
@@ -2006,7 +2004,7 @@ async fn bundle_named(
         (Some(_), None) => Err(crate::node::rejected("unknown bundle")),
         (None, Some(p)) => {
             let (bundle, compute, release) = node
-                .resolve_release_parts(p, version, service, (actor, org), via)
+                .resolve_release_parts(p, version, service, (actor, org))
                 .await?;
             Ok((bundle, compute, Some(release)))
         }
@@ -2567,26 +2565,6 @@ pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 /// How many cluster-key requests one node judges at once (each verifies a
 /// quote, which in TDX mode fetches a release); past it, `429`.
 pub const MAX_CONCURRENT_KEY_RELEASES: usize = 4;
-
-/// How often, at most, `internal_raft` warns that it accepted a Raft message
-/// without an addressee: a peer on an earlier release sends one per heartbeat.
-pub const NO_TARGET_WARN_EVERY: Duration = Duration::from_secs(60);
-
-/// Whether a warning about an accepted message without an addressee is due:
-/// true for the first one, then at most once per `NO_TARGET_WARN_EVERY` (one
-/// slot per process, taken with a compare-and-swap, so concurrent messages
-/// warn once between them). The count in between is in
-/// `calimero_raft_misaddressed_total{reason="no_target"}`.
-fn no_target_warning_due() -> bool {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static LAST: AtomicU64 = AtomicU64::new(0);
-    let now = now_secs().max(1);
-    let last = LAST.load(Ordering::Relaxed);
-    (last == 0 || now.saturating_sub(last) >= NO_TARGET_WARN_EVERY.as_secs())
-        && LAST
-            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
-            .is_ok()
-}
 
 /// A blob id as a client gives it: base58 (what apps print, `BlobId`) or hex.
 fn parse_blob_id(id: &str) -> Result<[u8; 32], ApiError> {
@@ -3924,24 +3902,5 @@ mod tests {
             assert_eq!(id.len(), crate::system::TYPED_ID_CHARS);
             assert!(crate::system::Grantee::Org(id).is_well_formed());
         }
-    }
-
-    /// The warning for a Raft message without an addressee is given once, then
-    /// not again within `NO_TARGET_WARN_EVERY`, however many arrive at once.
-    #[test]
-    fn the_no_target_warning_is_given_at_most_once_a_minute() {
-        let due: usize = std::thread::scope(|s| {
-            let threads: Vec<_> = (0..16)
-                .map(|_| {
-                    s.spawn(|| {
-                        (0..1_000)
-                            .filter(|_| super::no_target_warning_due())
-                            .count()
-                    })
-                })
-                .collect();
-            threads.into_iter().map(|t| t.join().unwrap_or(0)).sum()
-        });
-        assert_eq!(due, 1);
     }
 }

@@ -136,9 +136,8 @@ def sync_detailed(
     admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher)
     moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up
     statement names the target package, version and signer, the pin is re-targeted to it from then on
-    (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409
-    FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same
-    package and version (`POST /apps/{app}/upgrade-approvals`).
+    (versions of unrelated packages are not compared). Where the policy asks for a second approver, the
+    first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -194,9 +193,8 @@ def sync(
     admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher)
     moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up
     statement names the target package, version and signer, the pin is re-targeted to it from then on
-    (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409
-    FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same
-    package and version (`POST /apps/{app}/upgrade-approvals`).
+    (versions of unrelated packages are not compared). Where the policy asks for a second approver, the
+    first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -247,9 +245,8 @@ async def asyncio_detailed(
     admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher)
     moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up
     statement names the target package, version and signer, the pin is re-targeted to it from then on
-    (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409
-    FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same
-    package and version (`POST /apps/{app}/upgrade-approvals`).
+    (versions of unrelated packages are not compared). Where the policy asks for a second approver, the
+    first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -303,9 +300,8 @@ async def asyncio(
     admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher)
     moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up
     statement names the target package, version and signer, the pin is re-targeted to it from then on
-    (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409
-    FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same
-    package and version (`POST /apps/{app}/upgrade-approvals`).
+    (versions of unrelated packages are not compared). Where the policy asks for a second approver, the
+    first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over

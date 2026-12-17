@@ -281,18 +281,14 @@ fn registry() -> std::sync::MutexGuard<'static, Registry> {
 pub enum RaftAddressee {
     /// Addressed to another node: refused (`421 NOT_ADDRESSEE`).
     NotAddressee,
-    /// No addressee (a peer on a release before it): accepted with a warning
-    /// for now, refused from the release after.
-    NoTarget,
 }
 
 impl RaftAddressee {
-    const ALL: [Self; 2] = [Self::NotAddressee, Self::NoTarget];
+    const ALL: [Self; 1] = [Self::NotAddressee];
 
     const fn label(self) -> &'static str {
         match self {
             Self::NotAddressee => "not_addressee",
-            Self::NoTarget => "no_target",
         }
     }
 }
@@ -759,7 +755,7 @@ pub fn render(out: &mut String) {
     }
     let _w = writeln!(
         out,
-        "# HELP calimero_raft_misaddressed_total Raft messages from peers whose addressee did not check out: not_addressee (refused, 421 NOT_ADDRESSEE), no_target (accepted with a warning this release).\n# TYPE calimero_raft_misaddressed_total counter"
+        "# HELP calimero_raft_misaddressed_total Raft messages from peers whose addressee did not check out: not_addressee (refused, 421 NOT_ADDRESSEE).\n# TYPE calimero_raft_misaddressed_total counter"
     );
     for reason in RaftAddressee::ALL {
         let label = reason.label();

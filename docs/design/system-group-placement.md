@@ -98,7 +98,6 @@ voters once the group is formed (`MarkGroupsFormed`), until the group's leader r
 voters (`NoteGroupVoters`, which drops them), so a node that places the next group still counts
 this one: a node that holds no copy of a tenant group sees its voters only on root, and with
 neither record in between a burst of new organizations all landed on the same lowest-id nodes.
-Below `Feature::FoundingUntilVoters` (1.0.0) the mark drops them, as it did.
 
 ### 3. Turned on by the cluster version
 

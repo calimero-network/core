@@ -53,7 +53,7 @@ fn check(g: &Governance) {
         serde_json::from_value(json!({
             "name": "p", "signerId": "did:key:zP", "owner": "alice",
             "versions": { "1.0.0": {
-                "version": "1.0.0", "mpk": "00", "mpkSize": 1, "source": "upload",
+                "version": "1.0.0", "mpk": "00", "mpkSize": 1, "visibility": "public", "source": "upload",
                 "services": { "": "b1" }, "outbound": ["https://api.example.com/v1/"],
                 "installedBy": "alice", "installedAt": 0
             } }

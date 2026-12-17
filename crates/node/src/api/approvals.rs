@@ -141,7 +141,7 @@ pub(crate) fn outbound_release_fresh(
     account: &str,
 ) -> Option<crate::system::PackageVersion> {
     let extra = node.release_org_view(package);
-    node.sys(|s| s.newest_read_with(package, account, false, &extra).cloned())
+    node.sys(|s| s.newest_read_with(package, account, &extra).cloned())
 }
 
 /// Approve URL prefixes a package's publisher may call out to from the apps

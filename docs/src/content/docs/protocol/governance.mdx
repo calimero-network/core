@@ -814,7 +814,6 @@ Code: `system::Governance`, `Authority`, shared with clients in `calimero_client
 - The first leader writes `SystemCmd::Genesis` before any account exists (`CreateAccount` waits for it); a second genesis is refused.
 - Every receipt-key quote binds it (`receipt_key_binding(key, governance, cluster, node)`, `AttestationDoc::governance`), so `verify_app_cluster` proves it.
 - `Node::attest_issuer` requires that bound form.
-  It takes a peer's unbound `receipt-key.v2` quote only while the logged cluster version is below `RECEIPT_KEY_BOUND_SINCE` (`takes_unbound_receipt_key`).
 - Operator routes: `POST /ops/releases` (`operator_releases`, answered by `approved_releases`), `POST /ops/apps/{app}/upgrade` (`UpgradeApp { by_operator }`), `POST /ops/outbound` (`operator_outbound`, `ReleaseScope::Cluster`).
 - Managed packages: `Approvals::managed_packages`, set by `SystemCmd::SetManagedPackage` (`system/approvals.rs`, gated by `Feature::ManagedPackages`) and mirrored to tenant groups in `ClusterRecords`; `SystemState::operator_manages` decides what `SystemState::outbound_approval` reads, and `refuse_operator_managed` (`api/approvals.rs`) refuses the owner's paths before any passkey.
 - The operator's installs (`/ops/packages`, `/ops/packages/install`) are recorded as `system::OPERATOR`, which no account can be and no account quota counts; it deletes only what it installed.

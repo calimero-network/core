@@ -192,7 +192,7 @@ class DeploymentQuotaPayer(DeepCase):
              "keeps (`putBody`), seeded on the old release, where the file bytes count against the customer's "
              "organization")
     verifies = ("the file bytes held in all (customer plus developer) stay the file's size across the roll; once the "
-                "cluster version 1.0.2 is logged the customer's organization holds none and the developer's account "
+                "the roll the customer's organization holds none and the developer's account "
                 "holds them, the developer's override refuses one more byte of the instance (`429 QUOTA_EXCEEDED`) "
                 "while the customer's own quota is far from reached, and the override is put back")
 
@@ -208,7 +208,7 @@ class DeploymentQuotaPayer(DeepCase):
 
     def check(self, w, s):
         dev, cus = people(w, "quota-dev", "quota-cust")
-        # Two requests, which may reach replicas that applied the version's crossing at different times.
+        # Two requests, which may reach replicas that applied the roll at different times.
         until("the instance's file bytes, whoever they count against",
               lambda: eq(_held(cus, s["org"]) + _held(dev, s["payer"]), QUOTA_FILE_BYTES, "the file bytes held"))
 

@@ -566,27 +566,20 @@ pub struct AppLineage {
     pub package: String,
     pub signer_id: String,
     /// The newest release version it has been judged at, raised by every move that applies and
-    /// never lowered: nothing older is reachable again, whatever is installed. Empty in a record
-    /// written before it, which an import raises to the release it runs.
-    #[serde(default)]
+    /// never lowered: nothing older is reachable again, whatever is installed.
     pub floor: String,
 }
 
 impl AppLineage {
     /// Whether `version` is no older than the floor and than `runs`, the release the instance
-    /// runs, all read as semver. An empty floor is none beyond `runs`; with neither, or a
-    /// version that does not parse, nothing is.
+    /// runs, all read as semver; a version or floor that does not parse is older than nothing.
     #[must_use]
     pub fn at_least(&self, version: &str, runs: Option<&str>) -> bool {
         let parse = |v: &str| semver::Version::parse(v).ok();
-        let Some(to) = parse(version) else {
+        let (Some(to), Some(floor)) = (parse(version), parse(&self.floor)) else {
             return false;
         };
-        let floor = (!self.floor.is_empty()).then(|| parse(&self.floor));
-        let runs = runs.map(parse);
-        (floor.is_some() || runs.is_some())
-            && floor.is_none_or(|f| f.is_some_and(|f| to >= f))
-            && runs.is_none_or(|r| r.is_some_and(|r| to >= r))
+        to >= floor && runs.is_none_or(|r| parse(r).is_some_and(|r| to >= r))
     }
 
     /// Raise the floor to `version` when it is newer, or set it where there is none (or none
@@ -1104,8 +1097,7 @@ pub struct RefreshRecord {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub registration: String,
     /// The token's public key (`proof::refresh_key`, hex), which signs its
-    /// exchange (`UseRefresh`). Empty in records from before: those are not
-    /// exchanged, and their holders sign in again.
+    /// exchange (`UseRefresh`). Empty in an exchanged token's record.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub key: String,
     /// When the session was opened (Unix seconds), carried by every exchange

@@ -336,7 +336,7 @@ async fn org_updates(
             break;
         }
         read += 1;
-        let view = super::upgrades::update_view(&node, app, Some(&account), None).await;
+        let view = super::upgrades::update_view(&node, app, Some(&account)).await;
         let pending = view["pendingApprovals"]
             .as_array()
             .is_some_and(|p| !p.is_empty());

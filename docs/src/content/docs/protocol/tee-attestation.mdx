@@ -50,10 +50,7 @@ A receipts quote also binds the cluster name and node id, so a verifier checks
 it against the node it asked for, never the document's own `cluster` and
 `node`: `verify_app_cluster` against the cluster the entry node names in its
 sealed answer and the node id of each replica, a peer against its own cluster
-and the node it reached for. A node of a release before 1.0.0-rc.19 quotes the
-`receipt-key.v2` form, without the cluster and node; a node takes that form
-from a peer only while its cluster's logged version is below 1.0.0-rc.19 (so
-while an earlier node may still be in it), and a client never does.
+and the node it reached for. The `receipt-key.v2` form, without the cluster and node, is never accepted.
 
 `transport_binding` is the second half of the transport form, so a `kms`
 quote still attests the transport key; it also commits to the `kms` record.

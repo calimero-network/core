@@ -314,4 +314,4 @@ Every Raft message names the node it is for (`target`), and a node that is not t
 with `421 NOT_ADDRESSEE`.
 So a genuine member's message that reaches the wrong node (a reused port, a node moved or replaced)
 cannot move that node's term or log.
-Both cases are counted in `calimero_raft_misaddressed_total{reason="not_addressee"|"no_target"}`.
+It is counted in `calimero_raft_misaddressed_total{reason="not_addressee"}`.

@@ -619,8 +619,8 @@ impl Node {
             name: Some(found.name.clone()),
             index: found.index,
             format: found.format(),
-            merod: found.manifest.as_ref().map(|m| m.merod.clone()),
-            release: found.manifest.as_ref().map(|m| m.release.clone()),
+            merod: Some(found.manifest.merod.clone()),
+            release: Some(found.manifest.release.clone()),
         };
         self.seed_with(app_id, group, found.index, backup, |g| {
             g.replace_state(found.group, &found.snapshot_id, &found.path)

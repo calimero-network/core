@@ -44,7 +44,7 @@ pub use restore_points::{
 mod runtime;
 mod segments;
 
-pub use read_index::{LeaderIndexCounts, MAX_READ_INDEXES, NO_BATCH_FOR};
+pub use read_index::{LeaderIndexCounts, MAX_READ_INDEXES};
 pub use segments::{SegmentPin, SEGMENT_GRACE, SWEEP_EVERY};
 
 /// How often a node deletes the compiled components no app uses any more
@@ -58,9 +58,8 @@ pub use component::ComputeLimits;
 pub(crate) use job::JobAttestError;
 pub use job::{JobPeer, JOB_CONTROL_TIMEOUT, MAX_INFLIGHT_JOB_OPS};
 pub use peers::{
-    takes_unbound_receipt_key, Issuer, PeerIdentity, APPLIED_GROUP_HEADER, APPLIED_INDEX_HEADER,
-    ISSUER_ATTEST_WAIT, ISSUER_RETRY_SECS, ISSUER_WARM_EVERY, MAX_CONCURRENT_ISSUER_ATTESTS,
-    PEER_NODE_HEADER,
+    Issuer, PeerIdentity, APPLIED_GROUP_HEADER, APPLIED_INDEX_HEADER, ISSUER_ATTEST_WAIT,
+    ISSUER_RETRY_SECS, ISSUER_WARM_EVERY, MAX_CONCURRENT_ISSUER_ATTESTS, PEER_NODE_HEADER,
 };
 
 pub use component::BodyHold;
@@ -1749,12 +1748,11 @@ impl Node {
     }
 
     /// Whether `who` may use a release of `package` ([`SystemState::package_used`]),
-    /// the serving organizations read fresh from their shards. `frontend`: a
-    /// session bound to the package's frontend.
+    /// the serving organizations read fresh from their shards.
     #[must_use]
-    pub fn package_used_fresh(&self, package: &str, who: &str, frontend: bool) -> bool {
+    pub fn package_used_fresh(&self, package: &str, who: &str) -> bool {
         let extra = self.release_org_view(package);
-        self.sys(|s| s.package_used_with(package, who, frontend, &extra))
+        self.sys(|s| s.package_used_with(package, who, &extra))
     }
 
     /// The organizations a deployment's serve check reads — its owner
@@ -3189,7 +3187,6 @@ impl Node {
                             // Read-your-writes: this node answers once its own replica of the
                             // group applied the write, as it would had it led
                             // (<https://calimero-network.github.io/core/protocol/write-path/#forwarded-system-writes-are-read-where-they-were-asked>).
-                            // A leader of an earlier release names no index: answered at once.
                             if read_here {
                                 self.await_forwarded(&shard, applied, deadline).await;
                             }
@@ -6572,11 +6569,7 @@ impl Node {
         if !req.host {
             crate::types::require_app_component(&app)?;
             let (a, opened) = self.call_here_component(&app, req).await?;
-            #[cfg_attr(not(feature = "testing"), allow(unused_mut))]
-            let mut answer = component::applied_json(&a, &opened)?;
-            #[cfg(feature = "testing")]
-            crate::testing::answer_shaped(&self.config.data_dir, &mut answer);
-            return Ok(answer);
+            return component::applied_json(&a, &opened);
         }
         let a = self.call_here(req).await?;
         serde_json::to_value(a).map_err(|e| ApiError::internal(&e.to_string()))
@@ -6797,8 +6790,7 @@ impl Node {
                         // has applied that far, so the leader runs no WASM.
                         // Every write committed before the request is at or
                         // below that index (as for `Node::sys_fresh`). A
-                        // leader on an earlier release (no route), or a
-                        // replica that cannot catch up in `read_wait`, sends
+                        // replica that cannot catch up in `read_wait` sends
                         // the view to the leader instead.
                         // A round that named an index this replica could not apply in
                         // `read_wait` is not asked again (it would wait as long once more):

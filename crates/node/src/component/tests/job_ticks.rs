@@ -1724,7 +1724,7 @@ fn the_owners_org_membership_never_widens_what_an_app_may_pin() {
             .get_mut("1.0.0")
             .unwrap();
         if app_vis == "public" {
-            v.visibility = Some(crate::system::Visibility::Public);
+            v.visibility = crate::system::Visibility::Public;
         }
         v.orgs.clear();
         let pin = pin_for(&s, &app, None, &Default::default(), "other", "2.0.0").unwrap();

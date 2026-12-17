@@ -273,7 +273,6 @@ pub(crate) async fn upgrade_app(
                 body.version.as_deref(),
                 service.as_deref(),
                 (&account, Some(&app.org)),
-                Via::Account,
             )
             .await?
         }
@@ -285,8 +284,6 @@ pub(crate) async fn upgrade_app(
         ));
     }
     let lineage_class = if moving {
-        node.require_features(&[crate::system::cluster_version::Feature::LineageMove])
-            .await?;
         move_class(node, &app_id, release.as_ref()).await
     } else {
         None
@@ -1193,7 +1190,6 @@ async fn org_upgrade(
             Some(&body.version),
             None,
             (&account, Some(&org)),
-            Via::Account,
         )
         .await;
     let consent = consent(
@@ -1270,13 +1266,7 @@ async fn publisher_upgrade(
     run_refusal(&node, &org, &account)?;
     // Installed from the registry first if the cluster lacks the release.
     let _bundle = node
-        .resolve_release(
-            &package,
-            Some(&body.version),
-            None,
-            (&account, Some(&org)),
-            Via::Account,
-        )
+        .resolve_release(&package, Some(&body.version), None, (&account, Some(&org)))
         .await;
     let consent = consent(
         &node,
@@ -1673,7 +1663,6 @@ pub(crate) async fn unit_plan(
                 Some(version),
                 target.service.as_deref(),
                 (account, Some(&app.org)),
-                Via::Account,
             )
             .await?;
     }
@@ -1897,17 +1886,14 @@ async fn app_update(
 ) -> ApiResult {
     let (app, p) = readable_app(&node, &headers, &app_id).await?;
     let account = p.as_ref().and_then(|p| p.caller.account());
-    let bound = p.as_ref().and_then(Principal::bound_app);
-    Ok(Json(update_view(&node, &app, account, bound).await))
+    Ok(Json(update_view(&node, &app, account).await))
 }
 
-/// `GET /apps/{app}/update`'s answer for `app`, read by `account` (through package
-/// `bound`'s frontend, `SystemState::sees_release_from`); `GET /orgs/{org}/updates` lists the same.
+/// `GET /apps/{app}/update`'s answer for `app`, read by `account`; `GET /orgs/{org}/updates` lists the same.
 pub(crate) async fn update_view(
     node: &Node,
     app: &crate::types::AppRecord,
     account: Option<&str>,
-    bound: Option<&str>,
 ) -> Value {
     let app = app.clone();
     // The release it runs, named by its record even once uninstalled while another ships
@@ -1961,9 +1947,8 @@ pub(crate) async fn update_view(
             version: r.version.clone(),
             service: r.service.clone(),
         };
-        let frontend = bound == Some(r.package.as_str());
         let sees = |v: &crate::system::PackageVersion| {
-            account.is_some_and(|a| s.sees_release_from(v, a, frontend))
+            account.is_some_and(|a| s.sees_release(v, a))
                 || s.sees_release(v, crate::system::OPERATOR)
         };
         let newer = crate::report::newer_versions(s, &current, sees);

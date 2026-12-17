@@ -90,6 +90,15 @@ Every cluster is created afresh at 1.0.0, so no earlier data, entry, peer or com
 - `executor` and `confirmMethods` of an app, `410 UNSUPPORTED_ENGINE`, and the app head's SDK 0.12 rows; a component's entry is the only kind an app group applies.
 - `400 ACCESS_REMOVED`: `POST /apps` refuses a field it does not name (`400 BAD_REQUEST`), `access` included.
 - `MANAGE_APPLICATION`, the old name of `MANAGE_PACKAGE`.
+- A release record without `visibility`, and the rule that read it as visible to the accounts that installed it; a version lookup answers `notInstalled` and no longer `notVisible`.
+- Reading a release's `minRuntimeVersion`, `instanceOrg` and `guests` from its `.mpk` when its record lacks them, and filling a record's `uses`, `instanceOrg` or `guests` when the release is installed again.
+- A node that answers `404` to the runtime question, and `RUNTIME_TOO_OLD`'s `before` runtimes.
+- A refresh record without a key, a passkey without its site, and a sign-up or recovery stamped at time 0.
+- A Raft message without its addressee (`target` is required), a peer without the batched read-index route, and the outbox entry that replayed as an earlier release applied it.
+- A backup without a manifest (`400 BAD_BACKUP`), and a node store with no cluster key beside it.
+- A receipt key bound to no node or cluster (`receipt-key.v2`).
+- `meroctl`: the `.merod-local` and `merod.log` places of a local cluster, and the hidden `app` spellings of the `package` commands.
+- The cluster version gates of 1.0.1 and 1.0.2 (`callEgressRows`, `pageKeyRetention`, `declaredXcalls`, `deploymentQuotaPayer`), and `foundingUntilVoters`: their rules apply from genesis, and `packageHandover` and `lineageMove` are listed at 1.0.0.
 
 **Pipelines run outside the node.** The node has no pipeline engine; the pipeline runner is an app-level service.
 These are gone:

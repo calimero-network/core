@@ -241,10 +241,7 @@ time (`409 MOVE_IN_PROGRESS`).
 **Versions.** A backup restores on the release that wrote it or any later
 one: a later release reads every earlier backup format and state, and
 refuses, by name, a format it has no reader for. A backup is never restored
-on an older release than the one that wrote it. A backup from before
-manifests (format 0, a lone `.snap` file) restores only into the group it
-was taken from, since nothing seals its file name: take a new backup once
-the cluster runs a release that writes manifests.
+on an older release than the one that wrote it. A snapshot file with no manifest is refused.
 
 **Trust.** A backup is sealed under the cluster key K_c, so only a node of
 the same cluster opens it, whatever its release; the operator holding the
@@ -662,7 +659,7 @@ again as a new run.
 An operator cannot restore a pinned instance to older code, and a broken pinned release is fixed only by its publisher shipping a newer one.
 A publisher who rotates a key hands the package to the new key with a signed statement, and the pinned instances follow with no action from you or the owners.
 When the key is lost, the owner of each instance moves it to a release of the publisher's new package, with their passkey (and a second admin's approval where the policy asks for one), one instance at a time.
-Neither path is an operator action, and both are `409 FEATURE_NOT_ACTIVE` until the cluster version is 1.0.2
+Neither path is an operator action
 ([When the publisher's key changes](/protocol/upgrades/#when-the-publishers-key-changes)).
 
 ## Rotate the ops token

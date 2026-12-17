@@ -309,7 +309,7 @@ fn cluster_with_outbound_package() -> (SystemMachine, Soft, Soft) {
         serde_json::from_value(json!({
             "name": "p", "signerId": "did:key:zP", "owner": "alice",
             "versions": { "1.0.0": {
-                "version": "1.0.0", "mpk": "00", "mpkSize": 1, "source": "upload",
+                "version": "1.0.0", "mpk": "00", "mpkSize": 1, "visibility": "public", "source": "upload",
                 "services": { "": "b1" }, "outbound": [SIGN_IN_PREFIX],
                 "installedBy": "alice", "installedAt": 0
             } }
@@ -794,55 +794,24 @@ fn a_refresh_token_is_exchanged_with_its_own_key() {
             .as_deref(),
         Some("BDevice")
     );
-
-    // A token from before keys is not exchanged at all.
-    let (old, old_hash, mut keyless) = refresh_token("alice", &alice.credential_id(), "s3");
-    keyless.key = String::new();
-    let _prev = m
-        .state
-        .sessions
-        .refresh
-        .insert(old_hash.clone(), keyless.clone());
-    let (_n, new_hash, new_record) = refresh_token("alice", &alice.credential_id(), "s3");
-    let message = crate::proof::refresh_use_message(
-        &old_hash,
-        &new_hash,
-        &new_record.key,
-        "s3",
-        new_record.expires_at,
-        5,
-    );
-    assert_eq!(
-        m.run(SystemCmd::UseRefresh {
-            old_hash,
-            new_hash,
-            record: new_record,
-            now: 5,
-            signature: crate::proof::sign_refresh_use(&old, &message),
-        })
-        .unwrap_err(),
-        "this refresh token has no key; sign in again"
-    );
 }
 
 /// Passkey and session times come from the entries: a sign-up's and an
 /// added passkey's `at`, a sign-in's `opened_at`. The latest sign-in wins
 /// whatever order they commit in, and an exchange keeps when its session
-/// opened. Entries an earlier release logged carry none, and leave the
-/// times unknown on every replica instead of making one up.
+/// opened.
 #[test]
 fn passkey_and_session_times_come_from_their_entries() {
     let (mut m, mut alice, _bob, _carol) = proven_cluster();
     let cred = alice.credential_id();
-    // `proven_cluster`'s sign-ups are an earlier release's: no `at`.
-    assert!(m
+    let signed_up = m
         .state
         .accounts
         .records
         .get("alice")
         .unwrap()
         .passkey_times
-        .is_empty());
+        .clone();
     let mut sign_in = |m: &mut SystemMachine, session: &str, opened_at: u64| {
         let (token, hash, record) = refresh_token("alice", &cred, session);
         let record = crate::types::RefreshRecord {
@@ -866,15 +835,10 @@ fn passkey_and_session_times_come_from_their_entries() {
         (token, hash)
     };
     let _old = sign_in(&mut m, "s0", 0);
-    assert!(
-        m.state
-            .accounts
-            .records
-            .get("alice")
-            .unwrap()
-            .passkey_times
-            .is_empty(),
-        "a sign-in an earlier release logged moves nothing"
+    assert_eq!(
+        m.state.accounts.records.get("alice").unwrap().passkey_times,
+        signed_up,
+        "a sign-in with no opening time moves nothing"
     );
     let (token, hash) = sign_in(&mut m, "s1", 40);
     let _later = sign_in(&mut m, "s2", 50);
@@ -882,10 +846,10 @@ fn passkey_and_session_times_come_from_their_entries() {
     assert_eq!(
         m.state.accounts.records.get("alice").unwrap().passkey_times[&cred],
         crate::types::PasskeyTimes {
-            added_at: None,
+            added_at: signed_up[&cred].added_at,
             last_sign_in_at: Some(50),
         },
-        "added before it was kept; the latest sign-in wins"
+        "the latest sign-in wins"
     );
     assert_eq!(m.state.sessions.refresh.get(&hash).unwrap().opened_at, 40);
 

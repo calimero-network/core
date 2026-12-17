@@ -286,13 +286,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             nodes,
         } => genesis(state, governance, release, operator_key, nodes),
         SystemCmd::SetClusterVersion { version, nodes } => {
-            let before = state.cluster_brings(cluster_version::Feature::DeploymentQuotaPayer);
-            let applied = cluster_version::apply(state, version, &nodes)?;
-            if !before && state.cluster_brings(cluster_version::Feature::DeploymentQuotaPayer) {
-                state.seed_developer_limits();
-                state.requota();
-            }
-            Ok(applied)
+            cluster_version::apply(state, version, &nodes)
         }
         // SAFETY: `SystemCmd::area` sends a command only to the module of
         // its area, and this match has an arm for each command of it.

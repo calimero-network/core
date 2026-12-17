@@ -360,7 +360,7 @@ fn a_first_approval_of_a_release_its_approver_may_not_use_is_refused() {
         .get_mut("p")
         .and_then(|p| p.versions.get_mut("1.1.0"))
     {
-        v.visibility = Some(super::Visibility::Private);
+        v.visibility = super::Visibility::Private;
         v.orgs = std::collections::BTreeSet::from(["elsewhere".to_owned()]);
     }
     let approve = SystemCmd::ApproveUpgrade {
@@ -517,10 +517,10 @@ fn an_update_on_its_own_moves_only_to_a_release_its_owner_may_use() {
     let mut m = auto_fixture();
     automatic(&mut m, 24);
     let p = m.state.packages.records.get_mut("p").unwrap();
-    p.versions.get_mut("1.0.0").unwrap().visibility = Some(Visibility::Public);
+    p.versions.get_mut("1.0.0").unwrap().visibility = Visibility::Public;
     for v in ["1.0.1", "1.0.2"] {
         let v = p.versions.get_mut(v).unwrap();
-        v.visibility = Some(Visibility::Private);
+        v.visibility = Visibility::Private;
         v.orgs = BTreeSet::from(["pub".to_owned()]);
     }
     let cmd = auto_upgrade(
@@ -1329,7 +1329,7 @@ fn auto_unit_fixture() -> SystemMachine {
         let _prev = q.versions.insert(
             version.into(),
             serde_json::from_value(json!({
-                "version": version, "mpk": version, "mpkSize": 1, "source": "upload",
+                "version": version, "mpk": version, "mpkSize": 1, "visibility": "public", "source": "upload",
                 "services": { "": "bq" }, "installedBy": "pam", "installedAt": 0
             }))
             .unwrap(),
@@ -1402,7 +1402,7 @@ fn an_update_on_its_own_that_would_move_the_units_members_is_refused() {
         .versions
         .values_mut()
     {
-        v.visibility = Some(super::Visibility::Public);
+        v.visibility = super::Visibility::Public;
     }
     assert_eq!(versions(&m), ["1.0.2"]);
     assert_eq!(m.run(moving()), Err(AUTO_UPDATE_REFUSED));
@@ -1435,7 +1435,7 @@ fn another_orgs_private_member_release_does_not_refuse_an_update_on_its_own() {
     let q = m.state.packages.records.get_mut("q").unwrap();
     q.signer_id = "did:key:other".into();
     for v in q.versions.values_mut() {
-        v.visibility = Some(super::Visibility::Public);
+        v.visibility = super::Visibility::Public;
     }
     let private: super::PackageVersion = serde_json::from_value(json!({
         "version": "0.1.2", "mpk": "0.1.2", "mpkSize": 1, "source": "registry",
@@ -1453,7 +1453,7 @@ fn another_orgs_private_member_release_does_not_refuse_an_update_on_its_own() {
     });
     let p = m.state.packages.records.get_mut("p").unwrap();
     for v in p.versions.values_mut() {
-        v.visibility = Some(super::Visibility::Public);
+        v.visibility = super::Visibility::Public;
     }
     p.versions
         .get_mut("1.0.2")

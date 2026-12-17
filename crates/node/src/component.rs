@@ -123,12 +123,6 @@ pub struct Outcome {
     /// The jobs the run submitted; empty unless `Ok`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub job_changes: Vec<jobs::JobChange>,
-    /// Whether an xcall past a full outbox goes to the dead letters alone, the messages
-    /// queued before it staying queued; the leader sets it for a run that sent any. An entry
-    /// without it skips every queued message
-    /// ([Outbox](https://calimero-network.github.io/core/protocol/xcall/#outbox)).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub keep_queue: bool,
     /// The most linear memory the engine granted the run, in bytes, for this node's memory
     /// meter ([`crate::usage`]); `None` for a run the engine never ran (a fault before it
     /// started). Never in the entry: only the node that ran it bills it.
@@ -537,7 +531,6 @@ impl Outcome {
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
             job_changes: Vec::new(),
-            keep_queue: false,
             peak_memory: None,
         }
     }
@@ -628,14 +621,6 @@ pub struct CallEntry {
     /// carries app data: the idempotency record keeps them, so a replay is judged on the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened: Option<Vec<String>>,
-    /// The leader read the key's retention class past its `page:` prefix: set only once the
-    /// cluster version brings `Feature::PageKeyRetention`, so every replica classes the key alike.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub page_key: bool,
-    /// The entry was written under the logged version that brings `Feature::CallEgressRows`, so
-    /// its record says what the run opened; an unset mark is an entry from before.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub judged: bool,
     /// The app a person's call came through (`CallRequest::via`), as the leader ran it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
@@ -1016,8 +1001,6 @@ struct IdemRecord {
     opened: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     logged: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    judged: bool,
 }
 
 /// What an idempotency key was spent on: the answer, the byte body's hash, the call's
@@ -1029,7 +1012,6 @@ pub struct Spent {
     pub call_hash: Option<String>,
     pub opened: Option<Vec<String>>,
     pub logged: bool,
-    pub judged: bool,
 }
 
 /// The hash a call's idempotency record keeps of its method and arguments (as the guest takes
@@ -1357,25 +1339,17 @@ impl AppMachine {
         self.component_record(caller, key).map(|r| r.applied)
     }
 
-    /// What `key` was spent on, if it was. A `page:` key with no record finds the same caller's
-    /// unjudged record under the bare key: a call sent before the class applied wrote it there.
+    /// What `key` was spent on, if it was.
     pub fn component_record(&self, caller: &Caller, key: &str) -> Option<Spent> {
         let group = self.state.kv.group()?;
-        let read = |key: &str| {
-            let raw = group.get_hidden(rows::CIDEM, idem_key(caller, key).as_bytes())?;
-            crate::stored::read::<IdemRecord>(&raw).ok()
-        };
-        let record = read(key).or_else(|| {
-            let bare = key.strip_prefix(idempotency::PAGE_KEY_PREFIX)?;
-            read(bare).filter(|r| !r.judged)
-        })?;
+        let raw = group.get_hidden(rows::CIDEM, idem_key(caller, key).as_bytes())?;
+        let record = crate::stored::read::<IdemRecord>(&raw).ok()?;
         Some(Spent {
             applied: record.applied,
             body_hash: record.body_hash,
             call_hash: record.call_hash,
             opened: record.opened,
             logged: record.logged,
-            judged: record.judged,
         })
     }
 
@@ -1619,7 +1593,6 @@ impl AppMachine {
                     tx,
                     &c.tables,
                     &outcome.xcalls,
-                    outcome.keep_queue,
                     (ts_ms, &self.app_id),
                     &mut c.blobs,
                 );
@@ -1680,11 +1653,11 @@ impl AppMachine {
         caller: &Caller,
         key: &str,
         (applied, body_hash, call_hash): (&Applied, Option<String>, Option<String>),
-        (opened, logged, page_key, judged): (Option<&[String]>, bool, bool, bool),
+        (opened, logged): (Option<&[String]>, bool),
     ) {
         let id = idem_key(caller, key);
         // The class (and so the TTL) is the call's key's prefix.
-        let class = idempotency::class_of(key, page_key);
+        let class = idempotency::class_of(key);
         let record = IdemRecord {
             applied: applied.clone(),
             expires_ms: ts_ms.saturating_add(idempotency::ttl_ms(class)),
@@ -1692,7 +1665,6 @@ impl AppMachine {
             call_hash,
             opened: opened.map(<[String]>::to_vec),
             logged,
-            judged,
         };
         match crate::stored::row(&record) {
             Ok(v) => idempotency::record(
@@ -1804,7 +1776,7 @@ impl AppMachine {
                 &Caller::System,
                 key,
                 (applied, None, None),
-                (None, false, false, false),
+                (None, false),
             );
         }
     }
@@ -2067,12 +2039,7 @@ impl AppMachine {
                         call.body_hash.clone(),
                         Some(call_hash(&call.method, &call.args)),
                     );
-                    let opened = (
-                        call.opened.as_deref(),
-                        call.egressed.is_some(),
-                        call.page_key,
-                        call.judged,
-                    );
+                    let opened = (call.opened.as_deref(), call.egressed.is_some());
                     self.remember_component(tx, call.ts_ms, &call.caller, key, spent, opened);
                 }
                 if let (Some(e), false) = (&call.egressed, a.conflict) {
@@ -2884,8 +2851,6 @@ mod tests {
                     body_hash: None,
                     egressed: None,
                     opened: None,
-                    page_key: false,
-                    judged: false,
                     via: None,
                     max_usage: None,
                     method: "addNote".into(),
@@ -3148,8 +3113,6 @@ mod tests {
                 body_hash: None,
                 egressed: None,
                 opened: None,
-                page_key: false,
-                judged: false,
                 via: None,
                 max_usage: None,
                 method: "m".into(),
@@ -3399,8 +3362,6 @@ mod tests {
             body_hash: None,
             egressed: None,
             opened: None,
-            page_key: false,
-            judged: false,
             via: None,
             max_usage: None,
             method: "m".into(),
@@ -3525,53 +3486,24 @@ mod tests {
         sorted(r.machine.state.component.head.collect.clone())
     }
 
-    /// A `page:` key is classed past its prefix only on an entry the leader marked, so every
-    /// node gives an unmarked one the expiry it always had, whatever it runs.
+    /// A `page:` key is classed by the key it wraps.
     #[test]
-    fn a_page_key_is_classed_past_its_prefix_only_on_a_marked_entry() {
+    fn a_page_key_is_classed_past_its_prefix() {
         let who = Caller::Account {
             account: "a".into(),
         };
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
-        let (unmarked, marked) = ("page:node:u", "page:node:m");
-        let _u = r.apply(2, &call(1, Some(unmarked), vec![]));
-        let mut entry = entry_value(&call(2, Some(marked), vec![]));
-        entry["args"]["pageKey"] = json!(true);
-        let _m = r.apply(3, &raw_entry(&entry));
+        let (own, node) = ("page:u", "page:node:m");
+        let _u = r.apply(2, &call(1, Some(own), vec![]));
+        let _m = r.apply(3, &call(2, Some(node), vec![]));
         let expires = |key: &str| r.machine.component_expiry(&who, key).expect("a record");
-        assert_eq!(expires(unmarked), 1 + idempotency::ttl_ms(0));
-        assert_eq!(expires(marked), 1 + idempotency::ttl_ms(1));
+        assert_eq!(expires(own), 1 + idempotency::ttl_ms(0));
+        assert_eq!(expires(node), 1 + idempotency::ttl_ms(1));
     }
 
-    /// A `page:` key finds its caller's unjudged record under the bare key, as a call sent
-    /// before the class applied wrote it, and no other caller's, nor a judged one.
-    #[test]
-    fn a_page_key_finds_its_callers_record_under_the_bare_key() {
-        let mine = Caller::Account {
-            account: "a".into(),
-        };
-        let other = Caller::Account {
-            account: "b".into(),
-        };
-        let mut r = Rig::new();
-        let _i = r.apply(1, &init(0));
-        let judged = CallEntry {
-            judged: true,
-            ..call_entry("j", None, false)
-        };
-        let _j = r.apply(2, &enc(&ComponentCmd::Call(Box::new(judged))).unwrap());
-        let _k = r.apply(3, &call(2, Some("k"), vec![]));
-        let found = |who: &Caller, key: &str| r.machine.component_record(who, key).is_some();
-        assert!(found(&mine, "page:k"));
-        assert!(!found(&other, "page:k"));
-        assert!(!found(&mine, "page:other"));
-        assert!(found(&mine, "j"));
-        assert!(!found(&mine, "page:j"), "a judged record is its own key's");
-    }
-
-    /// A call entry with the fields of the egress row and the retention class.
-    fn call_entry(key: &str, egressed: Option<Egressed>, page_key: bool) -> CallEntry {
+    /// A call entry with the fields of the egress row.
+    fn call_entry(key: &str, egressed: Option<Egressed>) -> CallEntry {
         let ComponentCmd::Call(mut entry) =
             serde_json::from_value(entry_value(&call(1, Some(key), vec![]))).unwrap()
         else {
@@ -3579,7 +3511,6 @@ mod tests {
         };
         entry.opened = egressed.as_ref().map(|e| e.refs.clone());
         entry.egressed = egressed;
-        entry.page_key = page_key;
         *entry
     }
 
@@ -3597,10 +3528,10 @@ mod tests {
         };
         let entries = [
             init(0),
-            enc(&ComponentCmd::Call(Box::new(CallEntry {
-                judged: true,
-                ..call_entry("page:node:k", Some(row), true)
-            })))
+            enc(&ComponentCmd::Call(Box::new(call_entry(
+                "page:node:k",
+                Some(row),
+            ))))
             .unwrap(),
         ];
         let [mut leader, mut follower] = [Rig::new(), Rig::new()];
@@ -3615,7 +3546,7 @@ mod tests {
                 r.machine.state.component.blobs.egress_log.rows.clone(),
                 r.machine
                     .component_record(&who, "page:node:k")
-                    .map(|s| (s.opened, s.logged, s.judged)),
+                    .map(|s| (s.opened, s.logged)),
             )
         };
         let got = seen(&leader);
@@ -3664,7 +3595,7 @@ mod tests {
             #[serde(skip_serializing_if = "Option::is_none")]
             call_hash: Option<String>,
         }
-        let e = call_entry("k", None, false);
+        let e = call_entry("k", None);
         let prev = PrevCall {
             method: e.method.clone(),
             args: e.args.clone(),
@@ -3694,7 +3625,6 @@ mod tests {
             call_hash: Some("h".into()),
             opened: None,
             logged: false,
-            judged: false,
         };
         let prev = PrevRecord {
             applied,
@@ -5097,8 +5027,8 @@ mod tests {
     }
 
     /// A replica after an outbox filled to `MAX_OUTBOX`, one more xcall, and its head
-    /// delivered; the two sending entries carry `keep_queue`.
-    fn past_a_full_outbox(keep_queue: bool) -> Value {
+    /// delivered.
+    fn past_a_full_outbox() -> Value {
         let x = XcallOut {
             refs: Vec::new(),
             app: "b".into(),
@@ -5109,13 +5039,7 @@ mod tests {
             budget: None,
         };
         let full = usize::try_from(xcall::MAX_OUTBOX).unwrap();
-        let send = |base, xcalls| {
-            let mut cmd: ComponentCmd = decode_entry(&sending(base, xcalls, vec![])).unwrap();
-            if let ComponentCmd::Call(c) = &mut cmd {
-                c.outcome.keep_queue = keep_queue;
-            }
-            host_cmd(&cmd)
-        };
+        let send = |base, xcalls| sending(base, xcalls, vec![]);
         let delivered = host_cmd(&ComponentCmd::XcallDone {
             seq: 0,
             dead: None,
@@ -5136,26 +5060,13 @@ mod tests {
     /// queued stay queued and are still delivered, in order.
     #[test]
     fn a_full_outbox_keeps_its_queued_messages() {
-        let r = past_a_full_outbox(true);
+        let r = past_a_full_outbox();
         let head = &r["head"]["xcall"];
         let dead = r["deadLetters"].as_array().unwrap();
         assert_eq!(dead.len(), 1, "{dead:?}");
         assert_eq!(dead[0]["reason"], json!("the outbox is full"));
         assert_eq!(head["first"], json!(1), "the head is delivered: {head}");
         assert_eq!(head["next"], json!(xcall::MAX_OUTBOX), "{head}");
-    }
-
-    /// An entry an earlier release logged (no `keepQueue`) replays as it applied then: the
-    /// outbox skipped its queued messages, so a replica replaying it ends where the others
-    /// did.
-    #[test]
-    fn a_full_outbox_entry_logged_before_replays_as_it_applied() {
-        let r = past_a_full_outbox(false);
-        let head = &r["head"]["xcall"];
-        assert_eq!(r["deadLetters"].as_array().unwrap().len(), 1, "{r}");
-        let past = xcall::MAX_OUTBOX + 1;
-        assert_eq!(head["first"], json!(past), "{head}");
-        assert_eq!(head["next"], json!(past), "{head}");
     }
 
     /// An action started, retried twice and failed within one batch ends as it did on

@@ -690,7 +690,7 @@ mod tests {
     fn shared_wasm() -> SystemState {
         let version = |v: &str| {
             json!({
-                "version": v, "mpk": "m", "mpkSize": 1, "source": "upload",
+                "version": v, "mpk": "m", "mpkSize": 1, "visibility": "public", "source": "upload",
                 "services": { "": "b" }, "installedBy": "alice", "installedAt": 0,
             })
         };
@@ -882,7 +882,7 @@ mod tests {
         let mut s = shared_wasm();
         let release = |v: &str, min: Option<&str>| {
             let mut r = json!({
-                "version": v, "mpk": v, "mpkSize": 1, "source": "upload",
+                "version": v, "mpk": v, "mpkSize": 1, "visibility": "public", "source": "upload",
                 "services": { "": "b" }, "installedBy": "alice", "installedAt": 0,
             });
             if let Some(min) = min {

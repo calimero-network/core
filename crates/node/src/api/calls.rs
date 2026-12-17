@@ -12,17 +12,11 @@ use crate::component::budget::Units;
 use crate::event_streams::Full;
 use crate::event_streams::StreamSlot;
 use crate::idempotency::{FOLLOW_UP_KEY_PREFIX, PAGE_KEY_PREFIX};
-use crate::system::cluster_version::Feature;
 use axum::extract::FromRequest;
 
-/// A page session's key as the leader keeps it: with the page prefix once the cluster version
-/// brings its retention class, else as before, so an older API node sends the same key.
-fn page_key(node: &Node, key: String) -> String {
-    if node.feature_logged(Feature::PageKeyRetention) {
-        format!("{PAGE_KEY_PREFIX}{key}")
-    } else {
-        key
-    }
+/// A page session's key as the leader keeps it: with the page prefix.
+fn page_key(key: String) -> String {
+    format!("{PAGE_KEY_PREFIX}{key}")
 }
 
 const MAX_STATED_FUEL: u64 = 1_000_000_000_000_000_000; // a call's maxUsage fuel, 20,000 runs at 10^12 and more
@@ -180,7 +174,7 @@ async fn component_intents(
     crate::types::require_app_component(app)?;
     let args = std::mem::take(&mut body.args).parse()?;
     if p.bound_app().is_some() {
-        body.idempotency_key = (body.idempotency_key.take()).map(|k| page_key(node, k));
+        body.idempotency_key = (body.idempotency_key.take()).map(page_key);
     }
     let app_id = app.app_id.clone();
     let method = node
@@ -297,7 +291,7 @@ pub(super) async fn call_consented(
     let (a, opened) = node
         .call_component_reading(&CallRequest {
             idempotency_key: Some(if p.bound_app().is_some() {
-                page_key(node, idempotency_key)
+                page_key(idempotency_key)
             } else {
                 idempotency_key
             }),

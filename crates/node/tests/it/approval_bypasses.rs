@@ -227,6 +227,7 @@ async fn a_node_on_an_unapproved_release_reaches_no_app_through_internal_routes(
     for sender in [3, 1] {
         let rpc = json!({
             "group": group,
+            "target": 1,
             "rpc": { "Vote": {
                 "vote": { "leader_id": { "term": 1_000, "node_id": sender }, "committed": false },
                 "last_log_id": null,
@@ -252,6 +253,7 @@ async fn a_node_on_an_unapproved_release_reaches_no_app_through_internal_routes(
     // (decision 7: any release may be a system voter).
     let rpc = json!({
         "group": SYSTEM_GROUP,
+        "target": 1,
         "rpc": { "Vote": {
             "vote": { "leader_id": { "term": 0, "node_id": 3 }, "committed": false },
             "last_log_id": null,

@@ -30,7 +30,6 @@ mod reads;
 mod rechecks;
 mod replays;
 mod retries;
-mod rollout;
 mod row_fits;
 mod shared_runs;
 mod streams;

@@ -769,18 +769,10 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             if *m.role != crate::system::shard::ShardId::Root {
                 return Err("formed groups are recorded only on root".into());
             }
-            // From `FoundingUntilVoters` on, a formed group keeps its founding voters until
-            // `NoteGroupVoters` records its voters (`note_group_voters`): in between they are
-            // root's only record of where it votes, which placement counts
+            // A formed group keeps its founding voters until `NoteGroupVoters` records its
+            // voters (`note_group_voters`): in between they are root's only record of where it
+            // votes, which placement counts
             // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md>).
-            if !m
-                .state
-                .cluster_brings(super::cluster_version::Feature::FoundingUntilVoters)
-            {
-                for g in &groups {
-                    let _done = m.state.founding.remove(g);
-                }
-            }
             m.state.formed_groups.extend(groups);
             return Ok(Value::Null);
         }
@@ -1115,7 +1107,7 @@ fn create_org(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejectio
 /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
 /// Record the voters formed tenant or session group `group` has now (`NoteGroupVoters`), on
 /// root only: sorted, each once, at most [`super::MAX_GROUP_VOTERS`]; its founding voters
-/// (`founding`, kept from `FoundingUntilVoters` on) go. A group root does not
+/// (`founding`, kept past forming) go. A group root does not
 /// know as formed, or a tenant group whose organization is gone, is refused, so a note
 /// computed before a deletion never puts the record back.
 fn note_group_voters(
@@ -1331,9 +1323,7 @@ fn delete_org(
                 .get(&p.signer_id)
                 .is_some_and(|b| b.org == org)
     };
-    if state.cluster_brings(super::cluster_version::Feature::PackageHandover)
-        && state.packages.records.values().any(governs)
-    {
+    if state.packages.records.values().any(governs) {
         return Err(GOVERNS_A_PACKAGE);
     }
     // Counted against its owner while its tenant group is being dropped, as
@@ -1355,11 +1345,8 @@ fn delete_org(
     // `NoteGroupVoters` for it is refused (`note_group_voters`).
     if let Some(group) = state.tenant_groups.remove(org) {
         let _gone = state.group_voters.remove(&group);
-        // Its founding voters too, kept past forming from `FoundingUntilVoters` on: no
-        // `NoteGroupVoters` ever drops them now.
-        if state.cluster_brings(super::cluster_version::Feature::FoundingUntilVoters) {
-            let _founded = state.founding.remove(&group);
-        }
+        // Its founding voters too, kept past forming: no `NoteGroupVoters` ever drops them now.
+        let _founded = state.founding.remove(&group);
     }
     // Root's mirror of it ends with it: a mirror computed before the deletion
     // is refused for the binding gone (`tenant_sync::apply_mirror`).

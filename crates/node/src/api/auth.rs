@@ -1192,11 +1192,9 @@ async fn rehome_root_session(
 }
 
 /// Whether `rec`'s token is young enough to be kept rather than exchanged
-/// ([`kept_refresh`]): it uses a key and is younger than
-/// `Config::refresh_rotate_after`.
+/// ([`kept_refresh`]): it is younger than `Config::refresh_rotate_after`.
 fn keepable(node: &Node, rec: &RefreshRecord, now: u64) -> bool {
-    !rec.key.is_empty()
-        && now.saturating_sub(rec.issued_at()) < node.config.refresh_rotate_after.as_secs()
+    now.saturating_sub(rec.issued_at()) < node.config.refresh_rotate_after.as_secs()
 }
 
 /// A refresh that keeps its token and writes nothing to the system log: the
@@ -1207,9 +1205,8 @@ fn keepable(node: &Node, rec: &RefreshRecord, now: u64) -> bool {
 /// recovery or a passkey removal committed through any node before this
 /// refresh ends it here, and no node mints a session for a token the log does
 /// not hold. `None`: the log decides, by exchanging the token (`UseRefresh`):
-/// it is old enough to rotate, it uses no key (`RefreshRecord::key`), this
-/// replica could not catch up, or the fresh state no longer holds it (revoked,
-/// or exchanged elsewhere, which the log then tells from a stolen copy).
+/// it is old enough to rotate, this replica could not catch up, or the fresh state no longer
+/// holds it (revoked, or exchanged elsewhere, which the log then tells from a stolen copy).
 /// Called once the caller made root's and the session group's read-index
 /// rounds ([`keepable`] says when it may be).
 fn kept_refresh(
@@ -1622,7 +1619,7 @@ async fn upgrade_scope(
     // A package with no release the account may use answers as a missing one.
     let signer = node
         .sys(|s| {
-            s.package_used(&package, account, false)
+            s.package_used(&package, account)
                 .map(|p| p.signer_id.clone())
         })
         .ok_or_else(|| ApiError::not_found("no such package"))?;

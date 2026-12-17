@@ -123,18 +123,6 @@ impl Node {
         }
     }
 
-    /// Whether the logged cluster version brings `feature`: what the node's leader may write.
-    pub(crate) fn feature_logged(&self, feature: Feature) -> bool {
-        self.require_logged(feature).is_ok()
-    }
-
-    /// `409 FEATURE_NOT_ACTIVE` unless the logged cluster version brings `feature`; asks no node
-    /// and logs nothing.
-    pub(crate) fn require_logged(&self, feature: Feature) -> Result<(), ApiError> {
-        let logged = self.sys(|s| s.cluster_version.clone());
-        cv::check(logged.as_deref(), &[feature]).map_err(not_active)
-    }
-
     /// On the system leader: log the cluster version every registered node
     /// supports once it is above the logged one (`SetClusterVersion`). Asks
     /// the nodes at most every [`RAISE_EVERY`], in the background, and not at

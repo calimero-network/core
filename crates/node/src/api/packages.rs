@@ -121,15 +121,13 @@ async fn package_install(
 
 /// The releases of `p` that `who` (an account, or `system::OPERATOR`) may see, oldest first,
 /// `None` when that is none, so a package they may not use is not listed and answers `404`
-/// ([`SystemState::sees_release`]). `frontend`: `who` came through `p`'s own frontend
-/// ([`SystemState::sees_release_from`]).
+/// ([`SystemState::sees_release`]).
 pub(super) fn visible_releases<'a>(
     s: &'a SystemState,
     p: &crate::system::PackageRecord,
     who: &'a str,
-    frontend: bool,
 ) -> Option<Vec<&'a crate::system::PackageVersion>> {
-    let mut versions: Vec<_> = s.releases_used(&p.name, who, frontend).collect();
+    let mut versions: Vec<_> = s.releases_used(&p.name, who).collect();
     versions.sort_by(|a, b| crate::system::compare_versions(&a.version, &b.version));
     (!versions.is_empty()).then_some(versions)
 }
@@ -142,7 +140,7 @@ fn release_view(
 ) -> PackageVersionView {
     PackageVersionView {
         visibility: v.visibility_shown(),
-        orgs: if v.visibility_shown() == Some(crate::system::Visibility::Private) {
+        orgs: if v.visibility_shown() == crate::system::Visibility::Private {
             s.release_orgs_of(v, who)
                 .map(|o| ReleaseOrg {
                     org_id: o.org_id.clone(),
@@ -170,9 +168,8 @@ pub(super) fn package_summary(
     s: &SystemState,
     p: &crate::system::PackageRecord,
     who: &str,
-    frontend: bool,
 ) -> Option<PackageSummary> {
-    let versions = visible_releases(s, p, who, frontend)?;
+    let versions = visible_releases(s, p, who)?;
     let latest = versions.last()?;
     Some(PackageSummary {
         package: p.name.clone(),
@@ -189,11 +186,10 @@ pub(super) fn package_versions(
     s: &SystemState,
     p: &crate::system::PackageRecord,
     who: &str,
-    frontend: bool,
     after: Option<&str>,
     limit: usize,
 ) -> Option<PackageVersions> {
-    let versions = visible_releases(s, p, who, frontend)?;
+    let versions = visible_releases(s, p, who)?;
     let latest = versions.last()?.version.clone();
     let mut page: Vec<_> = versions
         .into_iter()
@@ -259,9 +255,7 @@ pub(super) struct PackageVersionView {
     outbound: Vec<String>,
     installed_by: String,
     installed_at: u64,
-    /// Left out for a release recorded before the node kept it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    visibility: Option<crate::system::Visibility>,
+    visibility: crate::system::Visibility,
     /// Of a private release's organizations, only those the caller is a member of.
     #[serde(default)]
     orgs: Vec<ReleaseOrg>,
@@ -290,14 +284,7 @@ async fn package_list(
         s.packages
             .records
             .values()
-            .filter_map(|p| {
-                package_summary(
-                    s,
-                    p,
-                    &account,
-                    principal.bound_app() == Some(p.name.as_str()),
-                )
-            })
+            .filter_map(|p| package_summary(s, p, &account))
             .collect()
     });
     let (items, next) = report::page_of(packages, after.as_deref(), limit, |p| p.package.clone());
@@ -313,14 +300,12 @@ async fn package_get(
     let (limit, after) = (q.limit()?, q.after()?);
     let principal = signed_in(&node, &headers).await?;
     let account = principal.account()?;
-    let frontend = principal.bound_app() == Some(package.as_str());
     node.sys_fresh_from(principal.sys_index).await;
     node.sys(|s| {
         package_versions(
             s,
-            s.package_used(&package, &account, frontend)?,
+            s.package_used(&package, &account)?,
             &account,
-            frontend,
             after.as_deref(),
             limit,
         )
@@ -337,11 +322,10 @@ async fn package_recipes(
 ) -> ApiResult {
     let principal = signed_in(&node, &headers).await?;
     let account = principal.account()?;
-    let frontend = principal.bound_app() == Some(package.as_str());
     node.sys_fresh_from(principal.sys_index).await;
     let release = node
         .sys(|s| {
-            s.releases_used(&package, &account, frontend)
+            s.releases_used(&package, &account)
                 .find(|v| v.version == version)
                 .cloned()
         })
@@ -438,11 +422,10 @@ async fn package_capabilities(
         ));
     }
     let account = principal.account()?;
-    let frontend = principal.bound_app() == Some(package.as_str());
     node.sys_fresh_from(principal.sys_index).await;
     let release = node
         .sys(|s| {
-            s.releases_used(&package, &account, frontend)
+            s.releases_used(&package, &account)
                 .find(|v| v.version == version)
                 .cloned()
         })
@@ -487,7 +470,7 @@ async fn refuse_unusable(
     let account = p.account()?;
     node.sys_fresh_from(p.sys_index).await;
     let refusal = node.sys(|s| {
-        if s.package_used(package, &account, false).is_none() {
+        if s.package_used(package, &account).is_none() {
             return Some("no such package");
         }
         version
@@ -577,7 +560,7 @@ async fn ops_package_list(
         s.packages
             .records
             .values()
-            .filter_map(|p| package_summary(s, p, crate::system::OPERATOR, false))
+            .filter_map(|p| package_summary(s, p, crate::system::OPERATOR))
             .collect()
     });
     let (items, next) = report::page_of(packages, after.as_deref(), limit, |p| p.package.clone());
@@ -717,14 +700,9 @@ pub(super) struct PackageHandover {
     generation: u64,
 }
 
-fn handover_state(
-    node: &Node,
-    package: &str,
-    account: &str,
-    frontend: bool,
-) -> Option<PackageHandover> {
+fn handover_state(node: &Node, package: &str, account: &str) -> Option<PackageHandover> {
     node.sys(|s| {
-        let record = s.package_used(package, account, frontend)?;
+        let record = s.package_used(package, account)?;
         Some(PackageHandover {
             package: package.to_owned(),
             cluster: node.config.cluster.clone(),
@@ -744,14 +722,9 @@ async fn package_handover_state(
     let p = signed_in(&node, &headers).await?;
     let account = p.account()?;
     node.sys_fresh_from(p.sys_index).await;
-    handover_state(
-        &node,
-        &package,
-        &account,
-        p.bound_app() == Some(package.as_str()),
-    )
-    .map(Json)
-    .ok_or_else(|| ApiError::not_found("no such package"))
+    handover_state(&node, &package, &account)
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("no such package"))
 }
 
 /// Hand a package to a new signing key: the current key's Ed25519 signature over
@@ -769,7 +742,7 @@ async fn package_handover(
     let p = installer(&node, &headers).await?;
     let account = p.account()?;
     node.sys_fresh_from(p.sys_index).await;
-    let state = handover_state(&node, &package, &account, false)
+    let state = handover_state(&node, &package, &account)
         .ok_or_else(|| ApiError::not_found("no such package"))?;
     let cluster = state.cluster.clone();
     let proof = crate::system::PublisherProof {
@@ -804,7 +777,7 @@ async fn package_handover(
         })
         .await?;
     node.sys_fresh().await;
-    handover_state(&node, &package, &account, false)
+    handover_state(&node, &package, &account)
         .map(Json)
         .ok_or_else(|| ApiError::not_found("no such package"))
 }
