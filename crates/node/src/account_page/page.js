@@ -61,19 +61,10 @@
   }
   // The new passkey signs the account it creates (the node's 412).
   function confirm(c) {
-    var d = c.details;
-    return passkeyPrompt(function () {
-      return navigator.credentials.get({ publicKey: {
-        challenge: b64urlToBytes(d.challenge),
-        rpId: d.rpId,
-        allowCredentials: (d.allowCredentials || []).map(function (x) { return { type: "public-key", id: b64urlToBytes(x) }; }),
-        userVerification: "preferred",
-        timeout: 120000,
-      } });
-    }).then(function (cred) {
+    var body = { status: 412, body: { details: c.details } };
+    return stepUp(body, "preferred").then(function (confirmation) {
       confirming = null;
-      var body = Object.assign({}, c.finish, { confirm: { challengeId: d.challengeId, assertion: assertionOf(cred) } });
-      return post("/finish", body);
+      return post("/finish", Object.assign({}, c.finish, { confirm: confirmation }));
     });
   }
   function create(b) {
@@ -102,14 +93,7 @@
   }
   function signIn(b) {
     var o = b.options;
-    return passkeyPrompt(function () {
-      return navigator.credentials.get({ publicKey: {
-        challenge: b64urlToBytes(o.challenge),
-        rpId: o.rpId,
-        userVerification: o.userVerification,
-        timeout: o.timeout,
-      } });
-    }).then(function (cred) {
+    return getAssertion(o).then(function (cred) {
       return post("/finish", { challengeId: b.challengeId, assertion: assertionOf(cred) });
     });
   }

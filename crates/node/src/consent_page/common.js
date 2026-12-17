@@ -48,18 +48,25 @@ function refused(r) {
   e.reason = r.body && ((r.body.details && r.body.details.reason) || r.body.error);
   return e;
 }
-// A step-up the node asked for (412): the account's passkey over its challenge.
-function stepUp(r) {
-  if (r.status !== 412) throw refused(r);
-  var d = r.body.details;
+// The passkey's signature over a challenge `o` from the node (base64url challenge, `rpId`, ...).
+function getAssertion(o) {
   return passkeyPrompt(function () {
     return navigator.credentials.get({ publicKey: {
-      challenge: b64urlToBytes(d.challenge),
-      rpId: d.rpId,
-      allowCredentials: (d.allowCredentials || []).map(function (x) { return { type: "public-key", id: b64urlToBytes(x) }; }),
-      userVerification: "required",
-      timeout: 120000,
+      challenge: b64urlToBytes(o.challenge),
+      rpId: o.rpId,
+      allowCredentials: (o.allowCredentials || []).map(function (x) { return { type: "public-key", id: b64urlToBytes(x) }; }),
+      userVerification: o.userVerification,
+      timeout: o.timeout,
     } });
+  });
+}
+// A step-up the node asked for (412): the account's passkey over its challenge.
+function stepUp(r, userVerification) {
+  if (r.status !== 412) throw refused(r);
+  var d = r.body.details;
+  return getAssertion({
+    challenge: d.challenge, rpId: d.rpId, allowCredentials: d.allowCredentials,
+    userVerification: userVerification || "required", timeout: 120000,
   }).then(function (cred) { return { challengeId: d.challengeId, assertion: assertionOf(cred) }; });
 }
 // A new passkey for the account, made from the node's add-passkey options `o`.

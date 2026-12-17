@@ -1896,13 +1896,13 @@ async fn check_assertion_for(
     if !site_admits(site.as_deref(), app.as_ref()) {
         // On the cluster's own pages (the consent page, the account page): an account made
         // inside an app holds only that app's passkey, and needs an account passkey here.
-        return Err(if app.is_none() {
-            ApiError::unauthenticated(SITE_PASSKEY_ON_THE_CLUSTER)
-                .with_details(json!({ "reason": SITE_PASSKEY_REASON }))
+        let message = if app.is_none() {
+            SITE_PASSKEY_ON_THE_CLUSTER
         } else {
-            ApiError::unauthenticated("this passkey was registered for another site")
-                .with_details(json!({ "reason": SITE_PASSKEY_REASON }))
-        });
+            "this passkey was registered for another site"
+        };
+        return Err(ApiError::unauthenticated(message)
+            .with_details(json!({ "reason": SITE_PASSKEY_REASON })));
     }
     let rp = rp_with(base, app.as_ref());
     let count = verify_assertion(&rp, challenge, &cred, assertion).map_err(|e| match e {

@@ -76,11 +76,7 @@
     post("begin").then(function (r) {
       if (r.status !== 200) throw refused(r);
       var o = r.body.options, challengeId = r.body.challengeId;
-      return passkeyPrompt(function () {
-        return navigator.credentials.get({ publicKey: {
-          challenge: b64urlToBytes(o.challenge), rpId: o.rpId, userVerification: o.userVerification, timeout: o.timeout,
-        } });
-      }).then(function (cred) { return post("finish", { challengeId: challengeId, assertion: assertionOf(cred) }); });
+      return getAssertion(o).then(function (cred) { return post("finish", { challengeId: challengeId, assertion: assertionOf(cred) }); });
     }).then(function (r) {
       if (r.status !== 200) throw refused(r);
       key = r.body.key;
