@@ -853,3 +853,29 @@ async fn a_removed_passkey_cannot_sign_in_on_the_account_page() {
     assert!(code >= 400, "{code} {refused}");
     assert!(refused.get("redirect").is_none(), "{refused}");
 }
+
+/// A client that is no browser may claim the node's own origin; without the account's passkey
+/// it still signs no one in, and the account's own passkey still works after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_forged_origin_with_another_key_signs_no_one_in() {
+    let (c, _alice, alice_pk, _app_origin, back) = served().await;
+    let keys = HandoffKeys::new();
+
+    let made = request(&c, &keys, &back, "signIn", json!({}))
+        .await
+        .unwrap();
+    let url = made["url"].as_str().unwrap().to_owned();
+    let mut forged = SoftAuthenticator::new("localhost", &origin(&url));
+    forged.set_credential_id(calimero_identity::from_b64url(&alice_pk.credential_id()).unwrap());
+    let (code, refused) = sign_in_on_page(&Page::new(&url), &mut forged).await;
+    assert!(code >= 400, "{code} {refused}");
+    assert!(refused.get("redirect").is_none(), "{refused}");
+
+    let made = request(&c, &keys, &back, "signIn", json!({}))
+        .await
+        .unwrap();
+    let url = made["url"].as_str().unwrap().to_owned();
+    let mut real = SoftAuthenticator::with_key(&alice_pk, "localhost", &origin(&url));
+    let (code, ok) = sign_in_on_page(&Page::new(&url), &mut real).await;
+    assert_eq!(code, 200, "{ok}");
+}
