@@ -191,8 +191,8 @@ that, or for a declared length past 1 GiB or a client waiting on
 ## Quotas
 
 Per account or per organization (the payer), set by the operator
-(`POST /ops/quotas`, with `org` for one payer's compute and file overrides),
-checked at apply ([The system group](/protocol/system-group/#quotas)); a
+(`POST /ops/quotas`, with `org` for one payer's overrides), checked at apply
+([The system group](/protocol/system-group/#quotas)); a
 refusal is `429 QUOTA_EXCEEDED`.
 
 Stored file bytes, concurrent compute runs and reserved compute fuel count against the payer of each app.
@@ -219,7 +219,7 @@ A customer's `GET /auth/usage` file bytes no longer include its deployment insta
 | Apps owned | 100 |
 | Bundle and package bytes uploaded | 1 GiB |
 | API keys | 50 |
-| Organizations owned | 20 |
+| Organizations owned (`maxOrgsPerAccount`; an account's `maxOrgs` payer override goes first; an organization made for a standalone instance counts) | 20 |
 | Accounts on the cluster | 100 000 |
 | Stored file bytes per payer (`maxFileBytesPerOrg`; a deployment's instances count against its owner) | 50 GB |
 | Concurrent compute runs per payer (`maxConcurrentRunsPerOrg`; a deployment's instances count against its owner) | 4 |
@@ -233,6 +233,21 @@ A customer's `GET /auth/usage` file bytes no longer include its deployment insta
 | Exports a node streams at once, whole-app ones included (`maxExportStreamsPerNode`; 1 to 1024), and of them the single-file ones (`maxRefExportStreamsPerNode`; 1 to the first) | 32 and 24 |
 | Starts of bytes egress one caller makes on one app per minute (`maxEgressStartsPerMinute`; 1 to 6000) | 120 |
 | Fuel per developer per UTC day (`maxFuelPerDeveloperPerDay`; the developer usage is billed to: a deployment's owner for its instances, else the app's org or owner) | 0 (no limit); checked before a client's call or an xcall to any of its apps runs, not at apply: `init`, timer ticks and event handlers still run and count |
+
+The quotas are data in the replicated system state, not constants: a cluster that never set
+them reads the defaults, and apply judges every entry by the quotas in the state at its own
+position, so a default changed in code would change what an existing cluster enforces and what
+its old log replays to. The bound on the organizations one account owns therefore stays 20 by
+default; an operator who opens sign-up to anyone lowers it (`POST /ops/quotas
+{ maxOrgsPerAccount: 5 }`, say). An organization made for a standalone instance
+([Organizations](/protocol/organizations/)) counts toward it, so the bound also caps how many
+standalone instances one account makes. Lowering the bound removes nothing: an account that owns
+more keeps every organization and makes none until it is under the bound again (a deleted one
+counts for its hold, as below). The operator raises (or lowers) one account's bound alone with
+`POST /ops/quotas { org: "account:{id}", maxOrgs }` (the payer override of that account, signed
+over `cluster / __set_org_quotas / { payer, quotas }`; `null` clears it, back to the cluster's),
+for a developer who makes an organization per customer, say; `GET /ops/quotas` lists it under
+`orgs`.
 
 Every node holds the system state's small fields (organizations among them) in memory, and
 each snapshot carries all of the state, so what one organization or account keeps there is

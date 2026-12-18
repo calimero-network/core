@@ -113,6 +113,8 @@ pub struct Quotas {
     pub max_apps_per_account: u32,
     pub max_bundle_bytes_per_account: u64,
     pub max_api_keys_per_account: u32,
+    /// Organizations one account owns, its own override aside ([`OrgQuotas::max_orgs`]). An
+    /// organization made for a standalone instance counts.
     pub max_orgs_per_account: u32,
     /// Accounts the cluster takes in all: where sign-up is open
     /// ([`Governance::sign_up`]), this is what keeps it from growing without
@@ -234,8 +236,8 @@ mod decimal_u64_option {
     }
 }
 
-/// One payer's compute and file limits in place of the cluster's; a field left out keeps the
-/// cluster's.
+/// One payer's limits in place of the cluster's; a field left out keeps the cluster's.
+/// `max_orgs`, read for an `account:{id}` payer, replaces `maxOrgsPerAccount`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OrgQuotas {
@@ -245,6 +247,8 @@ pub struct OrgQuotas {
     pub compute_fuel: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_file_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_orgs: Option<u32>,
 }
 
 /// The runs, fuel and file bytes `payer` may hold: its override, else the cluster's.
@@ -2623,6 +2627,11 @@ impl SystemState {
                 max_concurrent_runs: Some(runs),
                 compute_fuel: Some(fuel),
                 max_file_bytes: Some(bytes),
+                max_orgs: self
+                    .fleet
+                    .org_quotas
+                    .get(&developer)
+                    .and_then(|q| q.max_orgs),
             };
             let _prev = self.fleet.org_quotas.insert(developer, seeded);
         }
@@ -2646,6 +2655,16 @@ impl SystemState {
             let _had = self.set_slot_payers(id);
         }
         self.grant_runs();
+    }
+
+    /// The organizations `account` may own: its payer override, else `maxOrgsPerAccount`.
+    #[must_use]
+    pub fn max_orgs_of(&self, account: &str) -> u32 {
+        self.fleet
+            .org_quotas
+            .get(&format!("account:{account}"))
+            .and_then(|q| q.max_orgs)
+            .unwrap_or(self.fleet.quotas.max_orgs_per_account)
     }
 
     /// The `(runs, fuel, file bytes)` `payer` ([`Self::quota_payer`]) may hold.

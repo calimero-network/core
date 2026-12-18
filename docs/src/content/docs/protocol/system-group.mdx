@@ -350,7 +350,7 @@ the long HTTP timeout instead of the short bounded forward app calls use.
 
 `Quotas` live in the system state and are set by the operator
 (`POST /ops/quotas`, operator-signed); `POST /ops/quotas` with `org` sets one
-payer's compute and file overrides (`SetOrgQuotas`, `org_quotas`). They are checked inside `apply`, so every node refuses the
+payer's overrides (`SetOrgQuotas`, `org_quotas`: compute, file bytes and, for an `account:{id}` payer, `maxOrgs`). They are checked inside `apply`, so every node refuses the
 same command for the same reason:
 
 | Quota | Default | Checked by |
@@ -358,7 +358,7 @@ same command for the same reason:
 | `maxAppsPerAccount` | 100 | `CreateApp` |
 | `maxBundleBytesPerAccount` | 1 GiB | `PutBundle`, `InstallPackage` (operator installs count against no account) |
 | `maxApiKeysPerAccount` | 50 | `CreateApiKey` |
-| `maxOrgsPerAccount` | 20 (organizations owned; one deleted in the last 60 seconds still counts, while every node drops its tenant group) | `CreateOrg` |
+| `maxOrgsPerAccount` | 20 (organizations owned, one made for a standalone instance included; one deleted in the last 60 seconds still counts, while every node drops its tenant group; an `account:{id}` payer's `maxOrgs` override goes first) | `CreateOrg` |
 | `maxAccounts` | 100 000 | `CreateAccount` (where sign-up is `open`, this bounds the cluster) |
 | `maxFileBytesPerOrg` | 50 000 000 000 | `ChargeFileBytes` (plaintext bytes of the files of an organization's apps) |
 | `maxConcurrentRunsPerOrg` | 4 | `AcquireRun`, `ReleaseRun` (compute runs of an organization's apps granted to job nodes at once; the rest wait, the payer served longest ago first) |

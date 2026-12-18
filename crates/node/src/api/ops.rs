@@ -927,7 +927,14 @@ async fn ops_org_quotas_set(
         .as_object_mut()
         .ok_or_else(|| ApiError::internal("quotas are not an object"))?;
     for (k, v) in changes {
-        if !["maxConcurrentRuns", "computeFuel", "maxFileBytes"].contains(&k.as_str()) {
+        if ![
+            "maxConcurrentRuns",
+            "computeFuel",
+            "maxFileBytes",
+            "maxOrgs",
+        ]
+        .contains(&k.as_str())
+        {
             return Err(ApiError::bad_request(
                 "UNKNOWN_QUOTA",
                 &format!("no org quota named {k}"),

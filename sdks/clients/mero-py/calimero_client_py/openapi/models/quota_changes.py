@@ -21,8 +21,8 @@ T = TypeVar("T", bound="QuotaChanges")
 class QuotaChanges:
     """The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers,
     `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with
-    `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one). `orgs`
-    is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+    `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears
+    one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 
         Attributes:
             org (Union[Unset, str]):
@@ -55,6 +55,7 @@ class QuotaChanges:
             max_concurrent_runs (Union[None, Unset, int]):
             compute_fuel (Union[None, Unset, str]): an unsigned 64-bit integer as a decimal string, exact past 2^53
             max_file_bytes (Union[None, Unset, int]):
+            max_orgs (Union[None, Unset, int]):
     """
 
     org: Union[Unset, str] = UNSET
@@ -84,6 +85,7 @@ class QuotaChanges:
     max_concurrent_runs: Union[None, Unset, int] = UNSET
     compute_fuel: Union[None, Unset, str] = UNSET
     max_file_bytes: Union[None, Unset, int] = UNSET
+    max_orgs: Union[None, Unset, int] = UNSET
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.operator_proof import OperatorProof
@@ -156,6 +158,12 @@ class QuotaChanges:
         else:
             max_file_bytes = self.max_file_bytes
 
+        max_orgs: Union[None, Unset, int]
+        if isinstance(self.max_orgs, Unset):
+            max_orgs = UNSET
+        else:
+            max_orgs = self.max_orgs
+
         field_dict: dict[str, Any] = {}
 
         field_dict.update({})
@@ -217,6 +225,8 @@ class QuotaChanges:
             field_dict["computeFuel"] = compute_fuel
         if max_file_bytes is not UNSET:
             field_dict["maxFileBytes"] = max_file_bytes
+        if max_orgs is not UNSET:
+            field_dict["maxOrgs"] = max_orgs
 
         return field_dict
 
@@ -311,6 +321,15 @@ class QuotaChanges:
 
         max_file_bytes = _parse_max_file_bytes(d.pop("maxFileBytes", UNSET))
 
+        def _parse_max_orgs(data: object) -> Union[None, Unset, int]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(Union[None, Unset, int], data)
+
+        max_orgs = _parse_max_orgs(d.pop("maxOrgs", UNSET))
+
         quota_changes = cls(
             org=org,
             operator_proof=operator_proof,
@@ -339,6 +358,7 @@ class QuotaChanges:
             max_concurrent_runs=max_concurrent_runs,
             compute_fuel=compute_fuel,
             max_file_bytes=max_file_bytes,
+            max_orgs=max_orgs,
         )
 
         return quota_changes
