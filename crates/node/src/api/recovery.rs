@@ -224,7 +224,7 @@ async fn account_recovery_start(
         &body.registration,
     )
     .map_err(|e| ApiError::bad_request("BAD_REGISTRATION", &e.to_string()))?;
-    let at = recovery_now(&node);
+    let at = command_time(&node);
     node.sys_write(&SystemCmd::StartAccountRecovery {
         signature: crate::proof::sign_recover(&code, &account, &cred, at),
         recovery_key,
@@ -308,7 +308,7 @@ async fn account_recovery_finish(
                 if !serves(&node, account) {
                     return Err(wrong_node());
                 }
-                if recovery_now(&node) < p.ready_at {
+                if command_time(&node) < p.ready_at {
                     return Err(recovery_not_ready(p.ready_at));
                 }
                 vec![p.credential.id]
@@ -366,7 +366,7 @@ async fn account_recovery_finish(
     if !serves(&node, &account) {
         return Err(wrong_node());
     }
-    let at = recovery_now(&node);
+    let at = command_time(&node);
     if at < pending.ready_at {
         return Err(recovery_not_ready(pending.ready_at));
     }
@@ -462,7 +462,7 @@ async fn recovery_set(
         .sys_write(&SystemCmd::SetRecoveryKey {
             org,
             public_key: body.public_key,
-            at: recovery_now(&node),
+            at: command_time(&node),
             actor,
             consent,
         })
@@ -512,7 +512,7 @@ async fn recovery_start(
             account,
             nonce: body.nonce,
             signature: body.signature,
-            at: recovery_now(&node),
+            at: command_time(&node),
         })
         .await?;
     Ok(Json(v))
@@ -578,7 +578,7 @@ async fn recovery_finish(
     let Some(pending) = pending else {
         return Err(ApiError::not_found(crate::system::NO_RECOVERY_PENDING));
     };
-    let at = recovery_now(&node);
+    let at = command_time(&node);
     if at < pending.ready_at {
         return Err(recovery_not_ready(pending.ready_at));
     }

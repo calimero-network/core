@@ -31,7 +31,7 @@ use crate::api::{
 use crate::error::ApiError;
 use crate::node::Node;
 use crate::system::{SystemState, TeamRow};
-use crate::types::{caps, now_secs, Org, OrgRole, TeamRole};
+use crate::types::{caps, Org, OrgRole, TeamRole};
 
 /// The longest organization, account, team or invite id an organization
 /// request may name (ids are base64url of 16 bytes, invite keys 64 hex).
@@ -451,7 +451,9 @@ pub(super) async fn request(
     // a revocation is judged where they are.
     if let OrgAsk::RevokeInvite(sub) = ask {
         let org = sub.org.clone();
-        return node.sys_org(&org, |s| revoke(s, account, sub));
+        return node.sys_org(&org, |s| {
+            revoke(s, account, sub, crate::api::command_time(node))
+        });
     }
     // What a deletion takes (its invites, its apps) is counted where they are.
     if let OrgAsk::Delete(sub) = ask {
@@ -464,7 +466,7 @@ pub(super) async fn request(
         OrgAsk::SetMemberRole(sub) => set_role(s, account, sub),
         OrgAsk::SetMemberTeams(sub) => set_teams(s, account, sub),
         OrgAsk::RemoveMemberTeams(sub) => remove_teams(s, account, sub),
-        OrgAsk::RevokeInvite(sub) => revoke(s, account, sub),
+        OrgAsk::RevokeInvite(sub) => revoke(s, account, sub, crate::api::command_time(node)),
         OrgAsk::Rename(sub) => rename(s, account, sub),
         OrgAsk::Delete(sub) => delete(s, account, sub),
         OrgAsk::SetCapabilities(sub) => capabilities(s, account, sub),
@@ -886,6 +888,7 @@ fn revoke(
     s: &SystemState,
     actor: &str,
     sub: RevokeInviteSubject,
+    now: u64,
 ) -> Result<(OrgAction, Value), ApiError> {
     let RevokeInviteSubject { org, invite_key } = sub;
     id_fits("org", &org)?;
@@ -942,7 +945,7 @@ fn revoke(
             "teamNames": teams,
             "usesLeft": inv.uses_left,
             "expiresAt": inv.expires_at,
-            "expired": inv.expires_at <= now_secs(),
+            "expired": inv.expires_at <= now,
             "createdBy": by,
         },
     });

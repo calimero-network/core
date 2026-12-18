@@ -47,7 +47,7 @@ async fn bundle_put(
             hash: hash.clone(),
             size: body.len() as u64,
             actor: account,
-            at: now_secs(),
+            at: command_time(&node),
         })
         .await?;
     Ok(Json(BundleStored { hash }))
