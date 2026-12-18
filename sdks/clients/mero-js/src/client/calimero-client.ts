@@ -169,8 +169,8 @@ export function deployerKey(deployer: Deployer): string {
  */
 export interface FrontendManifest {
   package: string;
-  /** The cluster that served the page (merod's `--cluster`); absent from nodes older than the release that added it. */
-  cluster?: string;
+  /** The cluster that served the page (merod's `--cluster`). */
+  cluster: string;
   /** On a deployment's own host, that deployment's id; `null` on the package's host. */
   deployment?: string | null;
   versions: string[];

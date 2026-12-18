@@ -2423,8 +2423,7 @@ pub const MAX_EVENT_BATCH: usize = 256;
 /// `Config::read_wait`, the stream ends: the subscriber resumes from the last id it
 /// got, judged afresh. With `principal` (a stream opened here, not one a peer asks for:
 /// that peer judges its own), the same state judges the credential that opened it
-/// ([`still_admitted`]), so a revoked API key or an ended session ends it. An event of an
-/// app on wasmer has no audience and goes out as before. Regressions:
+/// ([`still_admitted`]), so a revoked API key or an ended session ends it. Regressions:
 /// `an_event_after_a_removal_never_reaches_the_removed_member_on_a_lagging_replica`,
 /// `a_revoked_key_or_session_stops_its_event_and_presence_streams`.
 fn local_events(

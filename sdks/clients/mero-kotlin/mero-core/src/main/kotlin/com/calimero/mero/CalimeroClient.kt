@@ -1478,11 +1478,9 @@ class CalimeroClient(
 
         /**
          * Throw [CalimeroError] `CONSENT_CODE_MISMATCH` when the node answered a consent request with
-         * a `code` that is not the one its page shows for that request ([confirmationCode]). A node
-         * that predates the code (`""`) passes.
+         * a `code` that is not the one its page shows for that request ([confirmationCode]).
          */
         fun checkConsentCode(started: ConsentStarted) {
-            if (started.code.isEmpty()) return
             val expected = confirmationCode(started.requestId)
             if (started.code != expected) {
                 throw CalimeroError(

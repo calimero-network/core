@@ -15,8 +15,8 @@ import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 
-// A component app's xcalls, deployments and deployers (core rc.7+;
-// mero-js `cloud-v2/client.ts`, #323).
+// A component app's xcalls, deployments and deployers
+// (mero-js `cloud-v2/client.ts`).
 
 /** One xcall that was never delivered (core's `DeadLetter`). */
 @Serializable

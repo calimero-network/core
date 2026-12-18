@@ -415,7 +415,6 @@ check stays as it is.
 
 The check has three limits.
 It is plain DNS: the answer is not DNSSEC-validated, so whoever can forge the node's resolver's answers can forge a proof.
-During a rollout a node on an earlier release registers an origin with no proof, and that entry replicates to every node.
 A package's record names a package, not a cluster, so whoever installs a public package first on their own cluster can register a domain that publishes `package:{name}` there.
 
 A custom domain's sessions are only as safe as its DNS: whoever controls the
@@ -510,7 +509,7 @@ An org run writes such an `UpgradeApp` without running anything on the app's gro
 - Create and upgrade carry the compute hash of the release they name (`resolve_release_parts`); apply checks the pair with `SystemState::ships_compute`.
 - By bundle hash alone, `SystemState::compute_of` resolves the compute part; `400 AMBIGUOUS_COMPUTE` when releases differ, `compute: false` when none ships one.
 - `ComponentCmd::Init` and `Upgrade` carry `compute_bundle` into `ComponentHead::compute_bundle`, so a run pins what the group runs, not the system record.
-- A release's parts are charged at their own sizes (`PackageVersion::part_sizes`); an older release counts the whole `.mpk` per part.
+- A release's parts are charged at their own sizes (`PackageVersion::part_sizes`).
 
 #### Who sees a release
 

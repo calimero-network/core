@@ -77,8 +77,8 @@ impl ReleaseRecipes {
 }
 
 impl Node {
-    /// The recipes `v` of `package` ships: as install kept them, else (a release installed
-    /// before they were kept, or a node that lost the blob) from its verified `.mpk`, kept again.
+    /// The recipes `v` of `package` ships: as install kept them, else (a node that lost
+    /// the blob) from its verified `.mpk`, kept again.
     pub async fn release_recipes(
         &self,
         package: &str,

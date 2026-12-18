@@ -261,8 +261,7 @@ pub const PEER_NODE_HEADER: &str = "x-calimero-node";
 
 /// The header a leader answers a forwarded system write (`internal/system`) with: the log index
 /// the command committed at in its shard's group. The forwarding node waits until its own replica
-/// applied it before it answers its client; an answer without it (from a leader of an earlier
-/// release) is answered at once, as before. The JSON body stays the command's output.
+/// applied it before it answers its client. The JSON body stays the command's output.
 /// Spec: <https://calimero-network.github.io/core/protocol/write-path/#forwarded-system-writes-are-read-where-they-were-asked>
 pub const APPLIED_INDEX_HEADER: &str = "x-calimero-applied-index";
 

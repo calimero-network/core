@@ -1119,8 +1119,7 @@ pub struct ComponentHead {
     /// The timestamp of the newest entry that wrote the app's data: a
     /// call that applied with a diff or files, or an uploaded blob or file
     /// the app took. The leader stamps it into the entry, so every replica
-    /// keeps the same one. Zero before the first write, and in a state
-    /// written before it was kept, which then reads and writes as it did.
+    /// keeps the same one. Zero before the first write.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub last_write_ms: u64,
     /// The highest `(id_term, id_seq)` any logged run carried, conflicted ones
@@ -4152,8 +4151,8 @@ mod tests {
         assert_eq!(again.last_write_ms(), Some(600), "read back from the head");
     }
 
-    /// A head written before the last write was kept reads with none and writes
-    /// back the same bytes; one that has it reads back as written.
+    /// A head that never wrote reads with none and writes back the same bytes;
+    /// one that has it reads back as written.
     #[test]
     fn a_head_that_never_wrote_reads_and_writes_as_it_did() {
         let before = serde_json::to_value(ComponentHead::default()).unwrap();
@@ -4894,7 +4893,7 @@ mod tests {
         assert_eq!(pair(&rig), (Some("b2".into()), None));
         let _ = rig.apply(3, &upgrade("b3", Some("c3"), 2));
         assert_eq!(pair(&rig), (Some("b3".into()), Some("c3".into())));
-        // An entry logged before the field existed names no compute component.
+        // An entry that names no compute component leaves the head with none.
         let old = json!({ "op": "componentUpgrade", "args": { "bundle": "b4", "base_index": 3 } });
         let _ = rig.apply(4, &raw_entry(&old));
         assert_eq!(pair(&rig), (Some("b4".into()), None));

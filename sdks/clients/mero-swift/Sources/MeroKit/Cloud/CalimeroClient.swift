@@ -615,7 +615,7 @@ public actor CalimeroClient {
 
     /// Create an account with a new passkey, and sign in. The node then asks
     /// the new passkey to sign the account it creates (`412
-    /// CONFIRM_REQUIRED`, core rc.9+), so a sign-up prompts twice: create,
+    /// CONFIRM_REQUIRED`), so a sign-up prompts twice: create,
     /// then sign.
     ///
     /// `invite` is an organization invite's token (the new account joins the
@@ -999,7 +999,7 @@ public actor CalimeroClient {
     // MARK: - Organizations
 
     /// Set or rotate (`publicKey`, ``RecoverySeed/publicKey``) or remove
-    /// (`nil`) the organization's recovery key (core rc.9+): its owner only,
+    /// (`nil`) the organization's recovery key: its owner only,
     /// approved with `passkey`. A recovery under way is cancelled, and the
     /// old seed's signatures are refused from then on.
     public func setRecoveryKey(_ org: String, publicKey: String?, passkey: any PasskeyProvider) async throws {
@@ -1009,7 +1009,7 @@ public actor CalimeroClient {
     }
 
     /// Start handing `org` to the signed-in account with the recovery
-    /// `seed`, which signs here and never leaves this process (core rc.9+).
+    /// `seed`, which signs here and never leaves this process.
     /// Finish with ``finishRecovery(_:passkey:)`` once `readyAt` has passed
     /// (72 hours); until then the owner may ``cancelRecovery(_:passkey:)``
     /// and every member sees it in ``OrgInfo/recovery``. A wrong seed, no

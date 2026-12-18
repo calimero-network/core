@@ -627,22 +627,7 @@ def mpk(package: str, version: str, wasm: bytes) -> bytes:
     return out.getvalue()
 
 
-@pytest.fixture(scope="module")
-def origins(cluster):
-    """Skip on a node without per-package origins (an older node): an
-    unknown route there is a bare `404`, an unknown package here
-    `NOT_FOUND`."""
-    probe, _ = person(cluster, 0, "origins-probe")
-    try:
-        probe.json.packages.origins_list(package="com.test.none")
-    except CloudError as e:
-        if code(e) != "NOT_FOUND":
-            pytest.skip("the node has no per-package origins")
-
-
-def test_a_packages_manager_registers_and_removes_its_web_origin(
-    cluster, wasm, origins
-):
+def test_a_packages_manager_registers_and_removes_its_web_origin(cluster, wasm):
     # The first installer manages a package: alice NOTES, bob OTHER.
     alice, alice_pk = person(cluster, 0, "alice-origins")
     bob, bob_pk = person(cluster, 1, "bob-origins")

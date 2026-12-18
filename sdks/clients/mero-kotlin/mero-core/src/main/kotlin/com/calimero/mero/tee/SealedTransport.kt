@@ -64,13 +64,13 @@ import java.util.concurrent.atomic.AtomicLong
  * stream back frame by frame, so server-sent events are sealed too; WebSockets cannot be.
  */
 
-/** Where a session is opened, relative to the node's base URL (nodes from 1.0.0-rc.25 on). */
+/** Where a session is opened, relative to the node's base URL. */
 const val HANDSHAKE_PATH: String = "/sealed/handshake"
 
 /** Where a session is renewed from inside itself: a sealed request carrying a handshake body. */
 internal const val RENEW_PATH: String = "/sealed/renew"
 
-/** Where sealed requests are posted, relative to the node's base URL (nodes from 1.0.0-rc.25 on). */
+/** Where sealed requests are posted, relative to the node's base URL. */
 const val SEALED_PATH: String = "/sealed"
 
 /** Content type of every sealed body. */

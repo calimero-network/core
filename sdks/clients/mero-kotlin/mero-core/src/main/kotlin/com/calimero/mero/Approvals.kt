@@ -601,9 +601,8 @@ data class ConsentStarted(
     /**
      * The request's confirmation code (`ABC-123`): the consent page shows the same one, so show it
      * to the person before they open the page, and they can check they approve what the app asked.
-     * `""` from a node that predates it.
      */
-    val code: String = "",
+    val code: String,
 )
 
 /** How [CalimeroClient.openConsentPage] sends the person to the page (mero-js `OpenConsentOptions`). */

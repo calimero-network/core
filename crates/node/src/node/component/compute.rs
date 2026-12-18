@@ -65,9 +65,11 @@ pub(crate) fn unready_error(why: Unready) -> ApiError {
             JOB_NOT_ENDED,
             "the job or one of its runs is still going; only an ended job has a receipt",
         ),
-        Unready::NoRecord => {
-            ApiError::new(409, NO_RECEIPT, "the job began before its receipt was kept")
-        }
+        Unready::NoRecord => ApiError::new(
+            409,
+            NO_RECEIPT,
+            "the job's rows lack its spec or a file it delivered",
+        ),
         Unready::TooLarge => ApiError::new(
             413,
             RECEIPT_TOO_LARGE,

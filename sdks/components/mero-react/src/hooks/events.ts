@@ -137,8 +137,7 @@ export async function followEvents(f: Follow): Promise<void> {
  * empty list) to subscribe to nothing. Without app ids it follows the
  * provider's `appId`.
  *
- * Was `useSubscription(contextIds, callback)`: same shape, app ids in place of
- * context ids. Group subscriptions are gone (teams emit no app events).
+ * Takes app ids. There are no group subscriptions (teams emit no app events).
  */
 export function useSubscription(
   appIds: string | string[] | null | undefined,

@@ -1319,7 +1319,7 @@ pub struct Org {
     pub upgrade_runs: std::collections::BTreeMap<String, UpgradeRun>,
     /// The organization's recovery key and any recovery under way
     /// ([Organization recovery](https://calimero-network.github.io/core/protocol/organizations/#recovery)); absent for an organization that never
-    /// set one, as every organization written before this field was.
+    /// set one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery: Option<OrgRecovery>,
     /// Members who get every app added to the organization from now on: each

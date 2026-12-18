@@ -16,9 +16,8 @@
 //! an app are kept whatever their age (an entry stamped by a leader whose clock jumped
 //! ahead would otherwise expire acknowledged calls, and their retries would run again).
 //!
-//! Each executor keeps its records in its own rows (`app::rows::IDEM` and
-//! `rows::expiry` for wasmer, `rows::CIDEM` and `rows::corder` for components);
-//! this module is the one rule over both.
+//! A component app keeps its records in its own rows (`rows::CIDEM` and
+//! `rows::corder`); this module is the one rule over them.
 
 use calimero_log::StateTx;
 use serde::{Deserialize, Serialize};

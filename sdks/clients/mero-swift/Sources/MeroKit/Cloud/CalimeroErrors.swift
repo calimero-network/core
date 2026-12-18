@@ -173,7 +173,7 @@ public final class ConsentStale: CalimeroError, @unchecked Sendable {
     }
 }
 
-/// `403 ORIGIN_NOT_REGISTERED` (core rc.9+): a sign-up or sign-in named a web
+/// `403 ORIGIN_NOT_REGISTERED`: a sign-up or sign-in named a web
 /// origin the cluster does not know, neither one of its own nor one a
 /// package's manager registered (``CalimeroClient/addPackageOrigin(_:origin:passkey:rpId:)``).
 /// ``origin`` is the origin the ceremony named and ``package`` the package it
@@ -307,7 +307,7 @@ public enum SignUpRefusal: String, Sendable, Equatable {
     case other
 }
 
-/// `403 SIGN_UP_REFUSED` (core rc.9+): the cluster's sign-up policy does not
+/// `403 SIGN_UP_REFUSED`: the cluster's sign-up policy does not
 /// take this sign-up (``CalimeroClient/signUpPolicy()``), answered by
 /// `register/begin` before a passkey is made and by `register/finish` before
 /// its challenge is spent. (== mero-js `SignUpRefused`.)
@@ -329,7 +329,7 @@ public final class SignUpRefused: CalimeroError, @unchecked Sendable {
     }
 }
 
-/// `409 RECOVERY_NOT_READY` (core rc.9+): an organization's recovery may
+/// `409 RECOVERY_NOT_READY`: an organization's recovery may
 /// finish only once its 72-hour delay has passed. ``readyAt`` is when it may
 /// (Unix seconds), when the node said. (== mero-js `RecoveryNotReady`.)
 public final class RecoveryNotReady: CalimeroError, @unchecked Sendable {

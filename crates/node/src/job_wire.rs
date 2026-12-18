@@ -318,8 +318,8 @@ pub enum FailReason {
     Integrity,
     Cancelled,
     /// The attempt ran until its wall cap. The leader charges the usage it signs and ends the
-    /// run with its own `timeout` outcome, never retried; the report itself is never in a final
-    /// entry. An earlier leader cannot decode it and reads the attempt as lost, as before.
+    /// run with its own `timeout` outcome, never retried; the report itself is never in a
+    /// final entry.
     Timeout,
 }
 

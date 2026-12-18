@@ -2,7 +2,7 @@ package com.calimero.mero
 
 import kotlinx.serialization.Serializable
 
-// Sign-up policy, invites at sign-up and registered web origins (core 1.0.0-rc.9+; mero-js #326, #329).
+// Sign-up policy, invites at sign-up and registered web origins.
 
 /**
  * Where a sign-in says it runs. [origin] (`scheme://host[:port]`) names a web origin a package's

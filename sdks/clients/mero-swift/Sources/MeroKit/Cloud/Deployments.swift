@@ -4,7 +4,7 @@ import Foundation
 import FoundationNetworking
 #endif
 
-// Xcalls, deployments and deployers (core rc.7+). Port of the
+// Xcalls, deployments and deployers. Port of the
 // types mero-js `cloud-v2/client.ts` added for them.
 
 /// One xcall that was never delivered (core's `DeadLetter`). (== mero-js `DeadLetter`.)

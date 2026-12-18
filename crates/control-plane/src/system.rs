@@ -1029,19 +1029,16 @@ pub struct SystemState {
     /// An org's tenant group is allocated from `next_group` when the org is
     /// created and dropped when it is deleted, so a tenant's control plane lives
     /// in its own Raft group rather than the single system group. Empty until the
-    /// first org is created under sharding; left out of a snapshot while empty, so
-    /// state written before sharding reads and writes as it did
-    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    /// first org is created; left out of a snapshot while empty.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub tenant_groups: TrackedMap<OrgId, u64>,
     /// Root-owned: the next tenant group id to hand out, monotonic across org
     /// deletions so a tenant group id is never reused. Starts from
-    /// `shard::TENANT_GROUP_BASE`; left out of a snapshot while unset, so state
-    /// written before sharding reads and writes as it did.
+    /// `shard::TENANT_GROUP_BASE`; left out of a snapshot while unset.
     #[serde(default, skip_serializing_if = "rows::skip::zero")]
     pub next_tenant_group: Tracked<u64>,
     /// Tenant-owned: the root index this tenant's replica of root's registries
-    /// reflects (`SyncTenantRoot`, `tenant_sync`); 0 on root and before sharding.
+    /// reflects (`SyncTenantRoot`, `tenant_sync`); 0 on root.
     #[serde(default, skip_serializing_if = "rows::skip::zero")]
     pub root_through: Tracked<u64>,
     /// Root-owned: for each organization, the index of its tenant group that

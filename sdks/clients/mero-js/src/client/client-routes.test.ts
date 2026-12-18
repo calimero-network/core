@@ -948,7 +948,7 @@ describe('the rest of the node API', () => {
   });
 });
 
-describe('core 1.0.0-rc.7+ routes', () => {
+describe('component app and deployment routes', () => {
   const header = (i: number, name: string) =>
     node.requests[i].head.headers.find(([k]) => k.toLowerCase() === name)?.[1];
 
