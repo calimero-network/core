@@ -927,7 +927,14 @@ async fn ops_org_quotas_set(
         .as_object_mut()
         .ok_or_else(|| ApiError::internal("quotas are not an object"))?;
     for (k, v) in changes {
-        if !["maxConcurrentRuns", "computeFuel", "maxFileBytes"].contains(&k.as_str()) {
+        if ![
+            "maxConcurrentRuns",
+            "computeFuel",
+            "maxFileBytes",
+            "maxOrgs",
+        ]
+        .contains(&k.as_str())
+        {
             return Err(ApiError::bad_request(
                 "UNKNOWN_QUOTA",
                 &format!("no org quota named {k}"),
@@ -1024,6 +1031,93 @@ async fn ops_quotas_set(
         .sys_write(&SystemCmd::SetQuotas { quotas, proof })
         .await?;
     Ok(Json(json!({})))
+}
+
+/// `PUT /ops/deployments/{id}/instance-cap`: the cap, whole; a bound left out is none.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct InstanceCapBody {
+    #[serde(default)]
+    total: Option<u32>,
+    #[serde(default)]
+    per_minute: Option<u32>,
+    #[serde(default)]
+    operator_proof: Option<OperatorProofBody>,
+}
+
+/// A deployment's instance cap (`{}`: none), the instances counted against it (those made
+/// from it, with the places installs underway hold), and those made in the current minute.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct InstanceCapView {
+    deployment: String,
+    cap: crate::system::InstanceCap,
+    instances: u64,
+    made_this_minute: u64,
+}
+
+fn instance_cap_view(node: &Node, deployment: &str) -> Result<InstanceCapView, ApiError> {
+    let at = now_secs();
+    node.sys(|s| {
+        s.deployments
+            .records
+            .contains_key(deployment)
+            .then(|| InstanceCapView {
+                deployment: deployment.to_owned(),
+                cap: s
+                    .deployments
+                    .instance_caps
+                    .get(deployment)
+                    .cloned()
+                    .unwrap_or_default(),
+                instances: s.instances_from(deployment, at),
+                made_this_minute: u64::from(s.admitted_in_minute(deployment, at)),
+            })
+    })
+    .ok_or_else(|| ApiError::not_found("no such deployment"))
+}
+
+/// `GET /ops/deployments/{id}/instance-cap`: on fresh state.
+async fn ops_instance_cap_get(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult {
+    operator(&node, &headers)?;
+    let _caught_up = node.sys_fresh().await;
+    Ok(Json(json!(instance_cap_view(&node, &id)?)))
+}
+
+/// `PUT /ops/deployments/{id}/instance-cap`: set the cap, signed over `cluster / __set_instance_cap /
+/// { deployment, cap }`, judged against the cluster version before the operator signs.
+async fn ops_instance_cap_set(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(b): Json<InstanceCapBody>,
+) -> ApiResult {
+    operator(&node, &headers)?;
+    let cap = crate::system::InstanceCap {
+        total: b.total,
+        per_minute: b.per_minute,
+    };
+    let cmd = |proof| SystemCmd::SetInstanceCap {
+        deployment: id.clone(),
+        cap: cap.clone(),
+        proof,
+    };
+    node.require_features(&cmd(Value::Null).features()).await?;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    let _exists = instance_cap_view(&node, &id)?;
+    let proof = operator_proof(
+        &node,
+        "cluster",
+        "__set_instance_cap",
+        &crate::system::instance_cap_args(&id, &cap),
+        b.operator_proof,
+    )?;
+    let _ok = node.sys_write(&cmd(proof)).await?;
+    Ok(Json(json!(instance_cap_view(&node, &id)?)))
 }
 
 #[derive(Deserialize)]
@@ -1141,7 +1235,7 @@ async fn ops_secret_set(
     crate::node::require_caught_up(node.sys_fresh().await)?;
     node.sys(|s| s.operator_secret_room(&name))
         .map_err(crate::node::rejected)?;
-    let at = now_secs();
+    let at = command_time(&node);
     let signed = OperatorSecretChange {
         operator_proof: body.operator_proof,
         version: body.version,
@@ -1365,6 +1459,10 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/ops/backup", post(ops_backup))
         .route("/ops/quotas", get(ops_quotas_get).post(ops_quotas_set))
         .route("/ops/pools", get(ops_pools_get).post(ops_pools_set))
+        .route(
+            "/ops/deployments/{id}/instance-cap",
+            get(ops_instance_cap_get).put(ops_instance_cap_set),
+        )
         .route("/ops/prices", get(ops_prices_get).post(ops_prices_set))
         .route("/ops/secrets", get(ops_secrets))
         .route(

@@ -39,6 +39,7 @@ import com.calimero.mero.api.models.DeployerGranted
 import com.calimero.mero.api.models.DeployerRevoked
 import com.calimero.mero.api.models.Error
 import com.calimero.mero.api.models.GovernanceSet
+import com.calimero.mero.api.models.InstanceCapView
 import com.calimero.mero.api.models.InviteKey
 import com.calimero.mero.api.models.ManagedPackageList
 import com.calimero.mero.api.models.ManagedPackages
@@ -53,6 +54,7 @@ import com.calimero.mero.api.models.OpsApps
 import com.calimero.mero.api.models.OpsClusterOwnerRequest
 import com.calimero.mero.api.models.OpsDeployment
 import com.calimero.mero.api.models.OpsGroups
+import com.calimero.mero.api.models.OpsInstanceCapSetRequest
 import com.calimero.mero.api.models.OpsManagedPackageSetRequest
 import com.calimero.mero.api.models.OpsOrgs
 import com.calimero.mero.api.models.OpsOutboundRequest
@@ -74,6 +76,7 @@ import com.calimero.mero.api.models.OpsStatus
 import com.calimero.mero.api.models.OpsUpgradeRequest
 import com.calimero.mero.api.models.OrgUpgradeBody
 import com.calimero.mero.api.models.OutboundApproved
+import com.calimero.mero.api.models.Package
 import com.calimero.mero.api.models.PackageInstalled
 import com.calimero.mero.api.models.PackageList
 import com.calimero.mero.api.models.Placement
@@ -957,6 +960,156 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     }
 
     /**
+     * GET /ops/deployments/{id}/instance-cap
+     * A deployment&#39;s instance cap
+     * On fresh state: its cap, the instances counted against it (those made from it, with the places installs underway hold) and the installs admitted this minute; &#x60;404&#x60; for no such deployment.  **Who:** the ops token.
+     * @param id 
+     * @return InstanceCapView
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun opsInstanceCapGet(id: kotlin.String) : InstanceCapView = withContext(Dispatchers.IO) {
+        val localVarResponse = opsInstanceCapGetWithHttpInfo(id = id)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as InstanceCapView
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /ops/deployments/{id}/instance-cap
+     * A deployment&#39;s instance cap
+     * On fresh state: its cap, the instances counted against it (those made from it, with the places installs underway hold) and the installs admitted this minute; &#x60;404&#x60; for no such deployment.  **Who:** the ops token.
+     * @param id 
+     * @return ApiResponse<InstanceCapView?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun opsInstanceCapGetWithHttpInfo(id: kotlin.String) : ApiResponse<InstanceCapView?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsInstanceCapGetRequestConfig(id = id)
+
+        return@withContext request<Unit, InstanceCapView>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation opsInstanceCapGet
+     *
+     * @param id 
+     * @return RequestConfig
+     */
+    fun opsInstanceCapGetRequestConfig(id: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/ops/deployments/{id}/instance-cap".replace("{"+"id"+"}", encodeURIComponent(id.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * PUT /ops/deployments/{id}/instance-cap
+     * Cap the instances made from a deployment
+     * Sets the whole cap: &#x60;total&#x60;, the instances made from it that exist at once (the apps a unit creates with one not counted), and &#x60;perMinute&#x60;, the installs the whole cluster admits in one minute of the commands&#39; own times; a bound left out is none, and neither removes the cap. Past either, an install from it is refused &#x60;429 QUOTA_EXCEEDED&#x60; before anything is made, judged where root logs the place it holds, so two installs racing for the last place make one instance; instances that exist are kept. Signed over &#x60;cluster / __set_instance_cap / { deployment, cap }&#x60;; &#x60;404&#x60; for no such deployment, &#x60;409 FEATURE_NOT_ACTIVE&#x60; below the cluster version that brings it.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * @param id 
+     * @param opsInstanceCapSetRequest 
+     * @return InstanceCapView
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun opsInstanceCapSet(id: kotlin.String, opsInstanceCapSetRequest: OpsInstanceCapSetRequest) : InstanceCapView = withContext(Dispatchers.IO) {
+        val localVarResponse = opsInstanceCapSetWithHttpInfo(id = id, opsInstanceCapSetRequest = opsInstanceCapSetRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as InstanceCapView
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * PUT /ops/deployments/{id}/instance-cap
+     * Cap the instances made from a deployment
+     * Sets the whole cap: &#x60;total&#x60;, the instances made from it that exist at once (the apps a unit creates with one not counted), and &#x60;perMinute&#x60;, the installs the whole cluster admits in one minute of the commands&#39; own times; a bound left out is none, and neither removes the cap. Past either, an install from it is refused &#x60;429 QUOTA_EXCEEDED&#x60; before anything is made, judged where root logs the place it holds, so two installs racing for the last place make one instance; instances that exist are kept. Signed over &#x60;cluster / __set_instance_cap / { deployment, cap }&#x60;; &#x60;404&#x60; for no such deployment, &#x60;409 FEATURE_NOT_ACTIVE&#x60; below the cluster version that brings it.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * @param id 
+     * @param opsInstanceCapSetRequest 
+     * @return ApiResponse<InstanceCapView?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun opsInstanceCapSetWithHttpInfo(id: kotlin.String, opsInstanceCapSetRequest: OpsInstanceCapSetRequest) : ApiResponse<InstanceCapView?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsInstanceCapSetRequestConfig(id = id, opsInstanceCapSetRequest = opsInstanceCapSetRequest)
+
+        return@withContext request<OpsInstanceCapSetRequest, InstanceCapView>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation opsInstanceCapSet
+     *
+     * @param id 
+     * @param opsInstanceCapSetRequest 
+     * @return RequestConfig
+     */
+    fun opsInstanceCapSetRequestConfig(id: kotlin.String, opsInstanceCapSetRequest: OpsInstanceCapSetRequest) : RequestConfig<OpsInstanceCapSetRequest> {
+        val localVariableBody = opsInstanceCapSetRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.PUT,
+            path = "/ops/deployments/{id}/instance-cap".replace("{"+"id"+"}", encodeURIComponent(id.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
      * GET /ops/job-nodes/{id}/attestation
      * Whether the cluster accepts a job node
      * Runs the check the leader makes before it sends a job node work: a quote that passes the release policy, this cluster and node, this cluster&#39;s identity, a release not retired (not the per-app release approval). &#x60;admitted&#x60; carries the attested &#x60;release&#x60;; &#x60;refused&#x60; (final), with the reason: a 400 or 404 from the node, a 2xx that is oversized or does not decode, a failed verification, or a 400 or 404 from the collateral source on the PCK certificate or TCB info request; &#x60;unreachable&#x60; (transient), with the reason: anything else, including no answer, any other status from the node and any other collateral failure. &#x60;503&#x60; when this node&#39;s directory is stale. A verified answer is reused for up to a minute.  **Who:** the ops token.
@@ -1575,6 +1728,93 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
         return RequestConfig(
             method = RequestMethod.POST,
             path = "/ops/outbound",
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /ops/packages/{package}
+     * One package the operator installed
+     * The releases the operator installed, oldest first and &#x60;limit&#x60; at a time, each with its &#x60;.mpk&#x60; digest, service bundles, outbound prefixes and installer, in the shape &#x60;GET /packages/{package}&#x60; answers an account; &#x60;404&#x60; when the operator installed none of it.  **Who:** the ops token.
+     * @param `package` 
+     * @param cursor  (optional)
+     * @param limit  (optional)
+     * @return Package
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun opsPackageGet(`package`: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : Package = withContext(Dispatchers.IO) {
+        val localVarResponse = opsPackageGetWithHttpInfo(`package` = `package`, cursor = cursor, limit = limit)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as Package
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /ops/packages/{package}
+     * One package the operator installed
+     * The releases the operator installed, oldest first and &#x60;limit&#x60; at a time, each with its &#x60;.mpk&#x60; digest, service bundles, outbound prefixes and installer, in the shape &#x60;GET /packages/{package}&#x60; answers an account; &#x60;404&#x60; when the operator installed none of it.  **Who:** the ops token.
+     * @param `package` 
+     * @param cursor  (optional)
+     * @param limit  (optional)
+     * @return ApiResponse<Package?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun opsPackageGetWithHttpInfo(`package`: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<Package?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsPackageGetRequestConfig(`package` = `package`, cursor = cursor, limit = limit)
+
+        return@withContext request<Unit, Package>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation opsPackageGet
+     *
+     * @param `package` 
+     * @param cursor  (optional)
+     * @param limit  (optional)
+     * @return RequestConfig
+     */
+    fun opsPackageGetRequestConfig(`package`: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/ops/packages/{package}".replace("{"+"package"+"}", encodeURIComponent(`package`.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,
@@ -2394,7 +2634,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * POST /ops/quotas
      * Change quotas
-     * Changes the limits the body names, the others keep their value; signed over &#x60;cluster / __set_quotas / { quotas }&#x60; with every limit after the change. Without &#x60;org&#x60;, the cluster&#39;s limits (&#x60;GET /ops/quotas&#x60; names them); &#x60;orgs&#x60;, which that answer carries, is ignored, so its answer may be sent back changed. With &#x60;org&#x60;: one payer&#39;s &#x60;maxConcurrentRuns&#x60;, &#x60;computeFuel&#x60; (decimal string) and &#x60;maxFileBytes&#x60; (&#x60;null&#x60; clears one, back to the cluster&#39;s), and no other limit. A deployment owner&#39;s payer id holds one pool for its instances, and each customer organization&#39;s own limits cap its share of it. A property that is no limit (of the cluster&#39;s, or with &#x60;org&#x60; of a payer&#39;s) is refused &#x60;400 UNKNOWN_QUOTA&#x60;.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * Changes the limits the body names, the others keep their value; signed over &#x60;cluster / __set_quotas / { quotas }&#x60; with every limit after the change. Without &#x60;org&#x60;, the cluster&#39;s limits (&#x60;GET /ops/quotas&#x60; names them); &#x60;orgs&#x60;, which that answer carries, is ignored, so its answer may be sent back changed. With &#x60;org&#x60;: one payer&#39;s &#x60;maxConcurrentRuns&#x60;, &#x60;computeFuel&#x60; (decimal string), &#x60;maxFileBytes&#x60; and &#x60;maxOrgs&#x60; (the organizations an &#x60;account:{id}&#x60; payer owns, in place of &#x60;maxOrgsPerAccount&#x60;) (&#x60;null&#x60; clears one, back to the cluster&#39;s), and no other limit. A deployment owner&#39;s payer id holds one pool for its instances, and each customer organization&#39;s own limits cap its share of it. A property that is no limit (of the cluster&#39;s, or with &#x60;org&#x60; of a payer&#39;s) is refused &#x60;400 UNKNOWN_QUOTA&#x60;.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param quotaChanges 
      * @return kotlinx.serialization.json.JsonObject
      * @throws IllegalStateException If the request is not correctly configured
@@ -2426,7 +2666,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * POST /ops/quotas
      * Change quotas
-     * Changes the limits the body names, the others keep their value; signed over &#x60;cluster / __set_quotas / { quotas }&#x60; with every limit after the change. Without &#x60;org&#x60;, the cluster&#39;s limits (&#x60;GET /ops/quotas&#x60; names them); &#x60;orgs&#x60;, which that answer carries, is ignored, so its answer may be sent back changed. With &#x60;org&#x60;: one payer&#39;s &#x60;maxConcurrentRuns&#x60;, &#x60;computeFuel&#x60; (decimal string) and &#x60;maxFileBytes&#x60; (&#x60;null&#x60; clears one, back to the cluster&#39;s), and no other limit. A deployment owner&#39;s payer id holds one pool for its instances, and each customer organization&#39;s own limits cap its share of it. A property that is no limit (of the cluster&#39;s, or with &#x60;org&#x60; of a payer&#39;s) is refused &#x60;400 UNKNOWN_QUOTA&#x60;.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * Changes the limits the body names, the others keep their value; signed over &#x60;cluster / __set_quotas / { quotas }&#x60; with every limit after the change. Without &#x60;org&#x60;, the cluster&#39;s limits (&#x60;GET /ops/quotas&#x60; names them); &#x60;orgs&#x60;, which that answer carries, is ignored, so its answer may be sent back changed. With &#x60;org&#x60;: one payer&#39;s &#x60;maxConcurrentRuns&#x60;, &#x60;computeFuel&#x60; (decimal string), &#x60;maxFileBytes&#x60; and &#x60;maxOrgs&#x60; (the organizations an &#x60;account:{id}&#x60; payer owns, in place of &#x60;maxOrgsPerAccount&#x60;) (&#x60;null&#x60; clears one, back to the cluster&#39;s), and no other limit. A deployment owner&#39;s payer id holds one pool for its instances, and each customer organization&#39;s own limits cap its share of it. A property that is no limit (of the cluster&#39;s, or with &#x60;org&#x60; of a payer&#39;s) is refused &#x60;400 UNKNOWN_QUOTA&#x60;.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param quotaChanges 
      * @return ApiResponse<kotlinx.serialization.json.JsonObject?>
      * @throws IllegalStateException If the request is not correctly configured

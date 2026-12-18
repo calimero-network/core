@@ -38,6 +38,7 @@ import kotlinx.serialization.Contextual
  * @param inviteRequired 
  * @param cluster 
  * @param passkeyTag 
+ * @param deploymentRequired 
  */
 @Serializable
 
@@ -59,7 +60,10 @@ data class SignUpPublic (
     val cluster: kotlin.String,
 
     @SerialName(value = "passkeyTag")
-    val passkeyTag: kotlin.String
+    val passkeyTag: kotlin.String,
+
+    @SerialName(value = "deploymentRequired")
+    val deploymentRequired: kotlin.Boolean? = null
 
 ) {
 

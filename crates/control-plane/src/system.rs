@@ -14,9 +14,9 @@ use serde_json::{json, Value};
 use tracing::error;
 
 use crate::types::{
-    Access, Account, AccountId, ApiKeyRecord, AppId, AppLineage, AppRecord, Audience, Components,
-    Grant, Invite, NodeRecord, NodeRole, Org, OrgId, OrgRole, RefreshRecord, Team, TeamId,
-    TeamJoin, TeamRole,
+    Access, Account, AccountChange, AccountId, ApiKeyRecord, AppId, AppLineage, AppRecord,
+    Audience, Components, Grant, Invite, NodeRecord, NodeRole, Org, OrgId, OrgRole, RefreshRecord,
+    Team, TeamId, TeamJoin, TeamRole,
 };
 
 pub mod account_log;
@@ -56,11 +56,15 @@ pub use byte_caps::ByteCaps;
 pub use compute::Compute;
 pub use deployments::DeploymentTables;
 pub use deployments::{
-    check_operator_secret, operator_secret_statement, AppOffered, AppWithdrawn, ClusterOwnerNamed,
-    DeployerGranted, DeployerRevoked, DeploymentAccepted, DeploymentDeleted, DeploymentMade,
-    DeploymentOffered, DeploymentSecretCleared, DeploymentSecretSet, DeploymentTransferCancelled,
+    check_deployment_sign_up, check_operator_secret, deployment_sign_up_args,
+    operator_secret_statement, AppOffered, AppWithdrawn, ClusterOwnerNamed, DeployerGranted,
+    DeployerRevoked, DeploymentAccepted, DeploymentDeleted, DeploymentMade, DeploymentOffered,
+    DeploymentSecretCleared, DeploymentSecretSet, DeploymentSignUpSet, DeploymentTransferCancelled,
     GovernanceSet, OperatorSecretCleared, OperatorSecretView, SecretCap, SecretLimits, SecretUse,
     SecretUseNote, BAD_GRANTEE, SECRET_TOTAL,
+};
+pub use deployments::{
+    instance_cap_args, InstanceCap, InstanceCapSet, InstanceReservation, INSTANCE_RESERVATION_SECS,
 };
 pub use deployments::{
     unit_matches, utc_month, MAX_SECRET_LIMIT_PATTERN_BYTES, MAX_SECRET_LIMIT_UNITS,
@@ -103,7 +107,7 @@ pub struct ScopedTeam {
     pub dropped: usize,
 }
 pub use rejection::{Rejection, RejectionKind};
-pub use sign_up::{InviteKeyAnswer, SignUps};
+pub use sign_up::{InviteKeyAnswer, SignUps, DEPLOYMENT_NOT_OFFERED};
 pub use updates::PolicyView;
 
 /// Per-account limits, replicated so every node enforces the same ones at apply.
@@ -113,6 +117,8 @@ pub struct Quotas {
     pub max_apps_per_account: u32,
     pub max_bundle_bytes_per_account: u64,
     pub max_api_keys_per_account: u32,
+    /// Organizations one account owns, its own override aside ([`OrgQuotas::max_orgs`]). An
+    /// organization made for a standalone instance counts.
     pub max_orgs_per_account: u32,
     /// Accounts the cluster takes in all: where sign-up is open
     /// ([`Governance::sign_up`]), this is what keeps it from growing without
@@ -234,8 +240,8 @@ mod decimal_u64_option {
     }
 }
 
-/// One payer's compute and file limits in place of the cluster's; a field left out keeps the
-/// cluster's.
+/// One payer's limits in place of the cluster's; a field left out keeps the cluster's.
+/// `max_orgs`, read for an `account:{id}` payer, replaces `maxOrgsPerAccount`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OrgQuotas {
@@ -245,6 +251,8 @@ pub struct OrgQuotas {
     pub compute_fuel: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_file_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_orgs: Option<u32>,
 }
 
 /// The runs, fuel and file bytes `payer` may hold: its override, else the cluster's.
@@ -1854,6 +1862,64 @@ pub struct Deployment {
     /// Its last hand-over: its customers' next update sheet names the new owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transferred: Option<Transferred>,
+    /// Who may sign up through it, and how many (`SetDeploymentSignUp`). Absent until its
+    /// managers set one, and the record reads and writes as before: under the `deployments`
+    /// policy it then takes no sign-ups (a deployment opts in), under any other the
+    /// cluster's policy alone judges a sign-up through it ([`SystemState::admits_through`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_up: Option<DeploymentSignUp>,
+}
+
+/// Who may create an account through a deployment ([`DeploymentSignUp::policy`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeploymentSignUpPolicy {
+    /// Anyone, within its allowance and its total.
+    #[default]
+    Open,
+    /// No one: only accounts that exist already use it.
+    None,
+}
+
+/// A deployment's sign-up setting: who may sign up through it, how many a minute in the cluster and
+/// how many in all, judged where `CreateAccount` applies. Spec: [Sign-up through a deployment](https://calimero-network.github.io/core/protocol/governance/#sign-up-through-a-deployment)
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeploymentSignUp {
+    pub policy: DeploymentSignUpPolicy,
+    /// Accounts a minute through it, for the whole cluster whatever its node count.
+    pub per_minute: u32,
+    /// Accounts ever made through it.
+    pub total: u64,
+}
+
+/// What a manager's setting takes for the allowance and total it leaves out (`PUT
+/// /deployments/{id}/sign-up`). A deployment that never set one has no setting, not these.
+impl Default for DeploymentSignUp {
+    fn default() -> Self {
+        Self {
+            policy: DeploymentSignUpPolicy::Open,
+            per_minute: DEFAULT_DEPLOYMENT_SIGN_UPS_PER_MINUTE,
+            total: DEFAULT_DEPLOYMENT_SIGN_UP_TOTAL,
+        }
+    }
+}
+
+/// The [`DeploymentSignUp::per_minute`] a manager's setting takes when it names none.
+pub const DEFAULT_DEPLOYMENT_SIGN_UPS_PER_MINUTE: u32 = 10;
+/// The most [`DeploymentSignUp::per_minute`] a deployment sets.
+pub const MAX_DEPLOYMENT_SIGN_UPS_PER_MINUTE: u32 = 600;
+/// The [`DeploymentSignUp::total`] a manager's setting takes when it names none.
+pub const DEFAULT_DEPLOYMENT_SIGN_UP_TOTAL: u64 = 10_000;
+
+/// The accounts made through one deployment ([`sign_up::SignUps::deployments`]): in all, and in the
+/// minute (Unix seconds / 60) its allowance is counted in now.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeploymentSignUps {
+    pub total: u64,
+    pub minute: u64,
+    pub in_minute: u32,
 }
 
 /// A deployment offered to `to` ([`SystemCmd::OfferDeployment`]), accepted before
@@ -2623,6 +2689,11 @@ impl SystemState {
                 max_concurrent_runs: Some(runs),
                 compute_fuel: Some(fuel),
                 max_file_bytes: Some(bytes),
+                max_orgs: self
+                    .fleet
+                    .org_quotas
+                    .get(&developer)
+                    .and_then(|q| q.max_orgs),
             };
             let _prev = self.fleet.org_quotas.insert(developer, seeded);
         }
@@ -2646,6 +2717,16 @@ impl SystemState {
             let _had = self.set_slot_payers(id);
         }
         self.grant_runs();
+    }
+
+    /// The organizations `account` may own: its payer override, else `maxOrgsPerAccount`.
+    #[must_use]
+    pub fn max_orgs_of(&self, account: &str) -> u32 {
+        self.fleet
+            .org_quotas
+            .get(&format!("account:{account}"))
+            .and_then(|q| q.max_orgs)
+            .unwrap_or(self.fleet.quotas.max_orgs_per_account)
     }
 
     /// The `(runs, fuel, file bytes)` `payer` ([`Self::quota_payer`]) may hold.
@@ -4187,11 +4268,16 @@ impl SystemState {
         Some(shown)
     }
 
-    /// [`Self::admits`] for an invite key presented at `now`.
+    /// [`Self::admits`] for an invite key presented at `now`, by a sign-up through
+    /// `deployment` (`None`: through none).
     ///
     /// # Errors
     /// The refusal ([`RejectionKind::SignUpRefused`]).
-    pub fn admits_key(&self, invite: Option<(&str, u64)>) -> Result<Admission, Rejection> {
+    pub fn admits_key(
+        &self,
+        invite: Option<(&str, u64)>,
+        deployment: Option<&str>,
+    ) -> Result<Admission, Rejection> {
         let admission = match invite {
             None => Admission::Open,
             Some((key, now)) => {
@@ -4227,8 +4313,16 @@ impl SystemState {
         };
         match (self.governance().sign_up, admission) {
             (SignUp::Open, _)
-            | (SignUp::Invite, Admission::OrgInvite | Admission::SignUpInvite)
+            | (
+                SignUp::Invite | SignUp::Deployments,
+                Admission::OrgInvite | Admission::SignUpInvite,
+            )
             | (SignUp::Closed, Admission::SignUpInvite) => Ok(admission),
+            // The deployment's own setting judges it ([`Self::admits_through`]).
+            (SignUp::Deployments, Admission::Open) if deployment.is_some() => Ok(admission),
+            (SignUp::Deployments, Admission::Open) => Err(Rejection::sign_up(
+                "this cluster takes new accounts through a deployment that allows sign-up, or by invite",
+            )),
             (SignUp::Invite, Admission::Open) => {
                 Err(Rejection::sign_up("this cluster takes new accounts by invite only"))
             }
@@ -6364,6 +6458,7 @@ impl SystemCmd {
             Self::StartAccountRecovery { .. } => Area::Recovery,
             Self::CancelAccountRecovery { .. } => Area::Recovery,
             Self::FinishAccountRecovery { .. } => Area::Recovery,
+            Self::CancelAccountChange { .. } | Self::FinishAccountChange { .. } => Area::Accounts,
             Self::SetBackupKey { .. } => Area::Recovery,
             Self::ImportHolder { .. } => Area::Recovery,
             Self::CreateRefresh { .. } => Area::Sessions,
@@ -6400,6 +6495,10 @@ impl SystemCmd {
             | Self::CancelDeploymentTransfer { .. } => Area::Deployments,
             Self::SetDeploymentSecret { .. } => Area::Deployments,
             Self::ClearDeploymentSecret { .. } => Area::Deployments,
+            Self::SetDeploymentSignUp { .. } => Area::Deployments,
+            Self::SetInstanceCap { .. }
+            | Self::ReserveInstance { .. }
+            | Self::ReleaseInstance { .. } => Area::Deployments,
             Self::SetOperatorSecret { .. }
             | Self::ClearOperatorSecret { .. }
             | Self::GrantOperatorSecret { .. }
@@ -7506,6 +7605,10 @@ pub enum SystemCmd {
         /// The account's passkey consent over `{ recoveryKey }`
         /// (`account:<a> / __set_recovery`).
         consent: Value,
+        /// When it was asked (Unix seconds), where a replacement waits from; outside what the
+        /// passkey signs, 0 unknown.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        at: u64,
     },
     /// Remove the account's recovery code.
     RemoveAccountRecoveryKey {
@@ -7513,6 +7616,9 @@ pub enum SystemCmd {
         /// The account's passkey consent (`account:<a> / __remove_recovery
         /// {}`).
         consent: Value,
+        /// When it was asked, as `SetAccountRecoveryKey`'s.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        at: u64,
     },
     /// Start recovering an account that lost its passkeys: spend the code
     /// `recovery_key` stands for and log `credential` as the passkey it may
@@ -7534,6 +7640,25 @@ pub enum SystemCmd {
         account: AccountId,
         credential_id: String,
         consent: Value,
+        /// When it was asked (Unix seconds), where the cancelling passkey's age is judged;
+        /// outside what the passkey signs, 0 unknown.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        at: u64,
+    },
+    /// Cancel `account`'s change under way with a passkey's consent (`account:<a> /
+    /// __cancel_change / { change }`), judged at `at` ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
+    CancelAccountChange {
+        account: AccountId,
+        change: AccountChange,
+        consent: Value,
+        at: u64,
+    },
+    /// Finish `account`'s change under way once ready, judged at `at`; no passkey, one approved
+    /// it when it started.
+    FinishAccountChange {
+        account: AccountId,
+        change: AccountChange,
+        at: u64,
     },
     /// Finish a recovery once its delay passed, judged at `at`: add the
     /// passkey the start logged, end every session the account had, revoke
@@ -7623,6 +7748,31 @@ pub enum SystemCmd {
         /// The operator's signature over it ([`crate::proof`]).
         #[serde(default)]
         proof: Value,
+    },
+    /// The operator caps the instances made from `deployment` (`cluster / __set_instance_cap
+    /// / { deployment, cap }`, [`instance_cap_args`]); a cap that bounds nothing removes it.
+    SetInstanceCap {
+        deployment: String,
+        cap: InstanceCap,
+        /// The operator's signature over it ([`crate::proof`]).
+        #[serde(default)]
+        proof: Value,
+    },
+    /// Node-written, before an install from `deployment` makes anything: holds a place under its cap for
+    /// `app`, refused `429 QUOTA_EXCEEDED` past it; root judges every install in order.
+    ReserveInstance {
+        deployment: String,
+        /// The id the instance is created with.
+        app: AppId,
+        /// The install's time (Unix seconds), the instance's `createdAt`.
+        at: u64,
+    },
+    /// Node-written: an install that held a place under `deployment`'s cap failed before its instance
+    /// was made, so the place goes now, not when it expires.
+    ReleaseInstance {
+        deployment: String,
+        /// The id the instance would have been created with.
+        app: AppId,
     },
     /// The operator sets the compute pools (`cluster / __set_pools / { pools }`).
     SetPools {
@@ -8127,6 +8277,22 @@ pub enum SystemCmd {
         /// group, whose copy of an organization holds only what `CreateOrg`
         /// wrote, so it judges the actor against these (keyed by their own
         /// `org_id`). Empty: read from this state's own copy
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        standings: Vec<crate::types::Org>,
+    },
+    /// A manager of `deployment` sets who may sign up through it, how many a minute and how
+    /// many in all (`deployment:{id} / __set_sign_up / { signUp }`, the manager's passkey
+    /// `consent`).
+    SetDeploymentSignUp {
+        deployment: String,
+        sign_up: DeploymentSignUp,
+        actor: AccountId,
+        #[serde(default)]
+        consent: Value,
+        /// The actor's standing (`Org::standing_of`) in each organization the
+        /// deployment rules read, read at propose from each organization's own shard, as
+        /// [`SystemCmd::SetDeploymentSecret`]'s
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         standings: Vec<crate::types::Org>,
@@ -9294,6 +9460,26 @@ pub const RESTORE_BUNDLE_GONE: &str =
 /// A refusal: no recovery under way for that account.
 pub const NO_RECOVERY_PENDING: &str =
     "no recovery of this organization is under way for that account";
+/// A refusal: a change of that kind is under way already
+/// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
+pub const CHANGE_PENDING: Rejection = Rejection::new(
+    RejectionKind::ChangePending,
+    "a change of this kind is under way: cancel it or wait for it to finish",
+);
+/// A refusal: the change's wait has not passed.
+pub const CHANGE_NOT_READY: Rejection = Rejection::new(
+    RejectionKind::ChangeNotReady,
+    "the change may finish only once its wait has passed",
+);
+/// A refusal: no such change is under way.
+pub const NO_CHANGE_PENDING: Rejection =
+    Rejection::new(RejectionKind::NotFound, "no such change is under way");
+/// A refusal: the passkey is newer than what it would cancel
+/// ([Older passkeys outrank newer ones](https://calimero-network.github.io/core/protocol/identities/#older-passkeys-outrank-newer-ones)).
+pub const PASSKEY_TOO_NEW: Rejection = Rejection::new(
+    RejectionKind::PasskeyTooNew,
+    "a passkey added recently, or after this started, cannot cancel it: use an older passkey",
+);
 /// A refusal: the recovery's delay has not passed.
 pub const RECOVERY_NOT_READY: Rejection = Rejection::new(
     RejectionKind::RecoveryNotReady,

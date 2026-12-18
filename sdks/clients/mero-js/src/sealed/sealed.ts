@@ -42,6 +42,7 @@
  */
 
 import { concat, hex } from '../crypto/internal.js';
+import { refusalFields } from '../runtime/refusal.js';
 import { initiate } from './noise.js';
 import type { DcapCollateral } from './verify.js';
 
@@ -597,9 +598,9 @@ async function envelopeRefusal(response: Response): Promise<Error> {
   let code: string | undefined;
   let message = `Sealed request refused: HTTP ${response.status}`;
   try {
-    const body = (await response.json()) as { error?: string; message?: string };
-    code = typeof body?.error === 'string' ? body.error : undefined;
-    if (body?.message) message = `Sealed request refused: ${body.message}`;
+    const refusal = refusalFields(await response.json());
+    code = refusal.code;
+    if (refusal.message) message = `Sealed request refused: ${refusal.message}`;
   } catch {
     // Not the node's JSON refusal — a proxy's page, most likely. The status is
     // all that can honestly be reported.

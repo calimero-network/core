@@ -7,6 +7,7 @@
 use std::time::Duration;
 
 use calimero_identity::testing::SoftAuthenticator;
+use calimero_node::system::cluster_version::Feature;
 use serde_json::{json, Value};
 
 use crate::harness;
@@ -24,6 +25,14 @@ fn entries(list: &Value) -> Vec<Value> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn sign_ins_and_approvals_are_listed_with_their_passkey() {
     let c = Cluster::start(3).await;
+    // A change is recorded only from the cluster version that brings `ChangeWaits`.
+    c.nodes[0]
+        .as_ref()
+        .unwrap()
+        .node
+        .require_features(&[Feature::ChangeWaits])
+        .await
+        .unwrap();
     let (laptop, mut pk) = signed_up(&c, 0, "alice").await;
     let me = laptop.auth().me().await.map(wire).unwrap();
     let cred = me["passkeyId"].clone();
@@ -42,6 +51,7 @@ async fn sign_ins_and_approvals_are_listed_with_their_passkey() {
         vec![json!({
             "at": added, "passkey": cred, "kind": "signIn", "app": null, "origin": null,
             "method": null, "subject": null,
+            "credentialId": null, "change": null, "readyAt": null,
         })],
         "{list}"
     );
@@ -88,6 +98,7 @@ async fn sign_ins_and_approvals_are_listed_with_their_passkey() {
         let want = vec![
             (json!("signIn"), json!(phone_cred), Value::Null),
             (json!("approval"), cred.clone(), json!("__add_passkey")),
+            (json!("passkeyAdded"), cred.clone(), Value::Null),
             (json!("approval"), cred.clone(), json!("__create_api_key")),
             (json!("signIn"), cred.clone(), Value::Null),
         ];

@@ -1,5 +1,9 @@
 """Contains all the data models used in inputs/outputs"""
 
+from .account_change_type_0 import AccountChangeType0
+from .account_change_type_0_kind import AccountChangeType0Kind
+from .account_change_type_1 import AccountChangeType1
+from .account_change_type_1_kind import AccountChangeType1Kind
 from .account_org import AccountOrg
 from .account_passkey import AccountPasskey
 from .account_proof import AccountProof
@@ -133,6 +137,11 @@ from .bytes_egress_switch_type_0 import BytesEgressSwitchType0
 from .capabilities_body import CapabilitiesBody
 from .capability_card import CapabilityCard
 from .capability_card_members_type_0 import CapabilityCardMembersType0
+from .change_cancel_body import ChangeCancelBody
+from .change_cancel_response_200 import ChangeCancelResponse200
+from .change_finish_body import ChangeFinishBody
+from .change_finish_response_200 import ChangeFinishResponse200
+from .change_started import ChangeStarted
 from .cluster_identity import ClusterIdentity
 from .cluster_owner_named import ClusterOwnerNamed
 from .cluster_release import ClusterRelease
@@ -306,6 +315,10 @@ from .deployment_shown_owner_kind import DeploymentShownOwnerKind
 from .deployment_shown_transferred import DeploymentShownTransferred
 from .deployment_shown_transferred_from import DeploymentShownTransferredFrom
 from .deployment_shown_transferred_from_kind import DeploymentShownTransferredFromKind
+from .deployment_sign_up import DeploymentSignUp
+from .deployment_sign_up_body import DeploymentSignUpBody
+from .deployment_sign_up_policy import DeploymentSignUpPolicy
+from .deployment_sign_up_set import DeploymentSignUpSet
 from .deployment_transfer_accept_body import DeploymentTransferAcceptBody
 from .deployment_transfer_cancelled import DeploymentTransferCancelled
 from .deployment_transfer_offer_body import DeploymentTransferOfferBody
@@ -348,6 +361,8 @@ from .handover_body import HandoverBody
 from .health import Health
 from .holder_recovered import HolderRecovered
 from .init_failed import InitFailed
+from .instance_cap_view import InstanceCapView
+from .instance_cap_view_cap import InstanceCapViewCap
 from .intent_result import IntentResult
 from .intents_body import IntentsBody
 from .intents_body_max_usage import IntentsBodyMaxUsage
@@ -414,6 +429,7 @@ from .ops_deployment_owner import OpsDeploymentOwner
 from .ops_deployment_owner_kind import OpsDeploymentOwnerKind
 from .ops_groups import OpsGroups
 from .ops_groups_items_item import OpsGroupsItemsItem
+from .ops_instance_cap_set_body import OpsInstanceCapSetBody
 from .ops_managed_package_set_body import OpsManagedPackageSetBody
 from .ops_orgs import OpsOrgs
 from .ops_orgs_items_item import OpsOrgsItemsItem
@@ -532,13 +548,13 @@ from .passkey_added import PasskeyAdded
 from .passkey_challenge import PasskeyChallenge
 from .passkey_label_body import PasskeyLabelBody
 from .passkey_label_response_200 import PasskeyLabelResponse200
-from .passkey_remove_response_200 import PasskeyRemoveResponse200
 from .pending_approval import PendingApproval
 from .pending_approval_class import PendingApprovalClass
 from .pending_approval_targets import PendingApprovalTargets
 from .pending_approval_targets_additional_property import (
     PendingApprovalTargetsAdditionalProperty,
 )
+from .pending_change import PendingChange
 from .placed_app import PlacedApp
 from .placed_node import PlacedNode
 from .placement import Placement
@@ -579,7 +595,6 @@ from .recovery_files_holder_type_2_kind import RecoveryFilesHolderType2Kind
 from .recovery_finished import RecoveryFinished
 from .recovery_key_body import RecoveryKeyBody
 from .recovery_not_ready import RecoveryNotReady
-from .recovery_remove_response_200 import RecoveryRemoveResponse200
 from .recovery_set_response_200 import RecoverySetResponse200
 from .recovery_start_body import RecoveryStartBody
 from .recovery_started import RecoveryStarted
@@ -777,6 +792,10 @@ from .watch_remove_response_200 import WatchRemoveResponse200
 from .xcalls_report import XcallsReport
 
 __all__ = (
+    "AccountChangeType0",
+    "AccountChangeType0Kind",
+    "AccountChangeType1",
+    "AccountChangeType1Kind",
     "AccountOrg",
     "AccountPasskey",
     "AccountProof",
@@ -908,6 +927,11 @@ __all__ = (
     "CapabilitiesBody",
     "CapabilityCard",
     "CapabilityCardMembersType0",
+    "ChangeCancelBody",
+    "ChangeCancelResponse200",
+    "ChangeFinishBody",
+    "ChangeFinishResponse200",
+    "ChangeStarted",
     "ClusterIdentity",
     "ClusterOwnerNamed",
     "ClusterRelease",
@@ -1057,6 +1081,10 @@ __all__ = (
     "DeploymentShownTransferred",
     "DeploymentShownTransferredFrom",
     "DeploymentShownTransferredFromKind",
+    "DeploymentSignUp",
+    "DeploymentSignUpBody",
+    "DeploymentSignUpPolicy",
+    "DeploymentSignUpSet",
     "DeploymentTransferAcceptBody",
     "DeploymentTransferCancelled",
     "DeploymentTransferOfferBody",
@@ -1099,6 +1127,8 @@ __all__ = (
     "Health",
     "HolderRecovered",
     "InitFailed",
+    "InstanceCapView",
+    "InstanceCapViewCap",
     "IntentResult",
     "IntentsBody",
     "IntentsBodyMaxUsage",
@@ -1163,6 +1193,7 @@ __all__ = (
     "OpsDeploymentOwnerKind",
     "OpsGroups",
     "OpsGroupsItemsItem",
+    "OpsInstanceCapSetBody",
     "OpsManagedPackageSetBody",
     "OpsOrgs",
     "OpsOrgsItemsItem",
@@ -1269,11 +1300,11 @@ __all__ = (
     "PasskeyChallenge",
     "PasskeyLabelBody",
     "PasskeyLabelResponse200",
-    "PasskeyRemoveResponse200",
     "PendingApproval",
     "PendingApprovalClass",
     "PendingApprovalTargets",
     "PendingApprovalTargetsAdditionalProperty",
+    "PendingChange",
     "PlacedApp",
     "PlacedNode",
     "Placement",
@@ -1314,7 +1345,6 @@ __all__ = (
     "RecoveryFinished",
     "RecoveryKeyBody",
     "RecoveryNotReady",
-    "RecoveryRemoveResponse200",
     "RecoverySetResponse200",
     "RecoveryStartBody",
     "RecoveryStarted",

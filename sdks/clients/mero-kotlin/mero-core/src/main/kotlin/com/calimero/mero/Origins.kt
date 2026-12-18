@@ -30,7 +30,10 @@ data class SignUpOptions(
  */
 @Serializable
 data class SignUpPolicy(
-    /** `open` (anyone), `invite` (an organization or sign-up invite), `closed` (a sign-up invite only). */
+    /**
+     * `open` (anyone), `deployments` (through a deployment whose sign-up setting admits it, or an
+     * invite), `invite` (an organization or sign-up invite), `closed` (a sign-up invite only).
+     */
     val policy: String = "open",
     /** Whether an organization invite lets a new person sign up (and join it). */
     val orgInvites: Boolean = true,
@@ -38,6 +41,11 @@ data class SignUpPolicy(
     val signUpInvites: Boolean = true,
     /** Whether a sign-up without an invite is refused. */
     val inviteRequired: Boolean = false,
+    /**
+     * Under `deployments`: a sign-up names a deployment whose sign-up setting admits it, or carries
+     * an invite. False on other policies and on older nodes.
+     */
+    val deploymentRequired: Boolean = false,
 )
 
 /** One web origin registered for a package (`GET /package-origins/{package}`). */

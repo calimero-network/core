@@ -47,7 +47,7 @@ async fn bundle_put(
             hash: hash.clone(),
             size: body.len() as u64,
             actor: account,
-            at: now_secs(),
+            at: command_time(&node),
         })
         .await?;
     Ok(Json(BundleStored { hash }))
@@ -315,13 +315,25 @@ async fn package_get(
     let account = principal.account()?;
     let frontend = principal.bound_app() == Some(package.as_str());
     node.sys_fresh_from(principal.sys_index).await;
+    package_page(&node, &package, &account, frontend, after.as_deref(), limit)
+}
+
+/// One page of `package`'s releases `who` may see, `404` when none.
+fn package_page(
+    node: &Node,
+    package: &str,
+    who: &str,
+    frontend: bool,
+    after: Option<&str>,
+    limit: usize,
+) -> ApiResult<Json<PackageVersions>> {
     node.sys(|s| {
         package_versions(
             s,
-            s.package_used(&package, &account, frontend)?,
-            &account,
+            s.package_used(package, who, frontend)?,
+            who,
             frontend,
-            after.as_deref(),
+            after,
             limit,
         )
     })
@@ -582,6 +594,27 @@ async fn ops_package_list(
     });
     let (items, next) = report::page_of(packages, after.as_deref(), limit, |p| p.package.clone());
     Ok(Json(PackageList { items, next }))
+}
+
+/// A page of one package's releases the operator installed, as [`package_get`] answers an
+/// account: an older release the operator pins is listed with what it declares.
+async fn ops_package_get(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(package): Path<String>,
+    Query(q): Query<PageQuery>,
+) -> ApiResult<Json<PackageVersions>> {
+    let (limit, after) = (q.limit()?, q.after()?);
+    operator(&node, &headers)?;
+    node.sys_fresh().await;
+    package_page(
+        &node,
+        &package,
+        crate::system::OPERATOR,
+        false,
+        after.as_deref(),
+        limit,
+    )
 }
 
 /// The operator uninstalls a package it installed.
@@ -874,7 +907,10 @@ pub(super) fn routes() -> Router<Arc<Node>> {
             post(ops_package_upload).get(ops_package_list),
         )
         .route("/ops/packages/install", post(ops_package_install))
-        .route("/ops/packages/{package}", delete(ops_package_uninstall))
+        .route(
+            "/ops/packages/{package}",
+            get(ops_package_get).delete(ops_package_uninstall),
+        )
         .route(
             "/ops/packages/{package}/{version}",
             delete(ops_package_version_uninstall),

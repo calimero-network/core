@@ -98,7 +98,7 @@ const NODE_NAMED_TWICE: Rejection =
 /// The command names a bundle the directory does not hold.
 const UNKNOWN_BUNDLE: Rejection = Rejection::new(RejectionKind::Rejected, "unknown bundle");
 /// An app of that id exists already.
-const APP_EXISTS: Rejection = Rejection::new(RejectionKind::Rejected, "app exists");
+pub(super) const APP_EXISTS: Rejection = Rejection::new(RejectionKind::Rejected, "app exists");
 /// An app from a deployment would run a release the deployment does not offer.
 const NOT_OFFERED: Rejection = Rejection::new(
     RejectionKind::Rejected,
@@ -271,6 +271,11 @@ const ATTACH_SAME_ORG: Rejection = Rejection::new(
 /// A new attachment past [`MAX_ATTACHED`].
 const TOO_MANY_ATTACHED: Rejection =
     Rejection::new(RejectionKind::Rejected, "too many attached apps");
+/// An instance's metadata would gain or change `unit`, which only the node sets.
+const UNIT_IS_THE_NODES: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "`unit` in metadata is the node's: it marks the apps a release creates",
+);
 /// A metadata change by someone neither the app's owner nor an admin of its organization.
 const ONLY_OWNER_OR_ADMIN_SETS_METADATA: Rejection = Rejection::new(
     RejectionKind::Rejected,
@@ -933,6 +938,9 @@ fn create_app(
     app.restore = None;
     app.lineage = state.lineage_of(app.release.as_ref(), &app.bundle, app.created_at);
     let out = json!({ "appId": app.app_id, "group": app.group, "replicas": app.replicas });
+    // Made where root applies it: the instance counts itself against its deployment's cap
+    // from here on, so the place its install held goes (`ReserveInstance`).
+    let _held = state.deployments.instance_reservations.remove(&app.app_id);
     let _prev = state.apps.records.insert(app.app_id.clone(), app);
     Ok(out)
 }
@@ -2068,6 +2076,15 @@ fn check_app_metadata(
     }
     if !manages {
         return Err(ONLY_OWNER_OR_ADMIN_SETS_METADATA);
+    }
+    // `unit` marks the apps a release creates, which a deployment's cap does not count: only the
+    // node sets it, so no one adds or changes it on an instance from a deployment.
+    if app.deployment.is_some()
+        && metadata.get("unit").is_some()
+        && metadata.get("unit") != app.metadata.get("unit")
+        && state.cluster_brings(super::cluster_version::Feature::InstanceCaps)
+    {
+        return Err(UNIT_IS_THE_NODES);
     }
     Ok(())
 }

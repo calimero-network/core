@@ -6,29 +6,52 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
-T = TypeVar("T", bound="RecoveryRemoveResponse200")
+from typing import Union
+
+T = TypeVar("T", bound="InstanceCapViewCap")
 
 
 @_attrs_define
-class RecoveryRemoveResponse200:
-    """ """
+class InstanceCapViewCap:
+    """
+    Attributes:
+        total (Union[Unset, int]):
+        per_minute (Union[Unset, int]):
+    """
 
+    total: Union[Unset, int] = UNSET
+    per_minute: Union[Unset, int] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        total = self.total
+
+        per_minute = self.per_minute
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
+        field_dict.update({})
+        if total is not UNSET:
+            field_dict["total"] = total
+        if per_minute is not UNSET:
+            field_dict["perMinute"] = per_minute
 
         return field_dict
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
         d = dict(src_dict)
-        recovery_remove_response_200 = cls()
+        total = d.pop("total", UNSET)
 
-        recovery_remove_response_200.additional_properties = d
-        return recovery_remove_response_200
+        per_minute = d.pop("perMinute", UNSET)
+
+        instance_cap_view_cap = cls(
+            total=total,
+            per_minute=per_minute,
+        )
+
+        instance_cap_view_cap.additional_properties = d
+        return instance_cap_view_cap
 
     @property
     def additional_keys(self) -> list[str]:

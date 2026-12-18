@@ -36,6 +36,7 @@ import kotlinx.serialization.Contextual
  * @param challengeId 
  * @param registration 
  * @param invite 
+ * @param deployment 
  * @param confirm 
  * @param holderKey 
  */
@@ -51,6 +52,9 @@ data class RegisterFinishRequest (
 
     @SerialName(value = "invite")
     val invite: kotlin.String? = null,
+
+    @SerialName(value = "deployment")
+    val deployment: kotlin.String? = null,
 
     @SerialName(value = "confirm")
     val confirm: Confirm? = null,
