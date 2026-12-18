@@ -397,7 +397,7 @@ async fn finish_registration(
     let account = Account {
         account_id: typed_id::<32>(),
         name,
-        created_at: command_time(&node),
+        created_at: command_time(node),
         passkeys: vec![cred.clone()],
         passkey_labels: std::collections::BTreeMap::new(),
         aliases: std::collections::BTreeMap::new(),
@@ -1089,7 +1089,7 @@ async fn add_passkey_finish(
             account,
             credential: cred,
             consent: c.consent,
-            at: command_time(&node),
+            at: command_time(node),
         })
         .await?;
     Ok(PasskeyAdded { credential_id: id })

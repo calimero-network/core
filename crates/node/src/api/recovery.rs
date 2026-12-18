@@ -62,7 +62,7 @@ pub(crate) async fn set_recovery_code(
             account,
             recovery_key,
             consent: c.consent,
-            at: command_time(&node),
+            at: command_time(node),
         })
         .await?;
     // A replacement that waits: the code works once the change finishes.
