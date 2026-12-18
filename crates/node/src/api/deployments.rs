@@ -1336,7 +1336,7 @@ async fn deployment_gate_set(
             deployment: id,
             gate: body.gate,
             actor: account,
-            at: now_secs(),
+            at: command_time(&node),
             consent,
             standings,
         })
