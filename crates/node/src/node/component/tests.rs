@@ -887,18 +887,23 @@ fn an_outbox_row_records_the_declaration_only_of_the_release_that_ran() {
 }
 
 /// A manifest the node cannot read for a release whose record kept no methods refuses the
-/// call, whatever the failure: an unreadable listing is never taken as "nothing listed".
+/// call, whatever the failure: an unreadable listing is never taken as "nothing listed". The
+/// refusal is one to try again (`5xx`): the release was installed, so a registry that answers
+/// it has no such release, or a peer that does not hold the upload yet, is passing, and a
+/// queued message (`Node::deliver_one`) waits for it rather than being dead-lettered.
 #[test]
-fn an_unreadable_manifest_refuses_the_call() {
+fn an_unreadable_manifest_refuses_the_call_for_now() {
     let listed = || Ok(vec!["send".to_owned()]);
     assert!(listed_by_manifest(listed(), "send").unwrap());
     assert!(!listed_by_manifest(listed(), "read").unwrap());
     for e in [
-        ApiError::not_found("no such release"),
+        ApiError::not_found("the registry has no com.example@1.0.0"),
         ApiError::unavailable("no peer holds the blob"),
         ApiError::internal("the release's uses are not readable"),
     ] {
-        assert!(listed_by_manifest(Err(e), "send").is_err());
+        let code = e.code.clone();
+        let refused = listed_by_manifest(Err(e), "send").unwrap_err();
+        assert!(refused.status >= 500, "{code} is tried again: {refused:?}");
     }
 }
 
