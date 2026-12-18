@@ -3611,8 +3611,8 @@ impl Node {
     ) {
         use crate::component::action::{attempt_end, retry_after_ms};
         let app_id = g.read_local(|m, _| m.app_id.clone());
-        let (failed, retry, used) = match (refused, wall_secs) {
-            (Some(why), _) => (Some(why), false, None),
+        let (failed, retry, used, kind) = match (refused, wall_secs) {
+            (Some(why), _) => (Some(why), false, None, "REFUSED".to_owned()),
             (None, Some(wall_secs)) => {
                 let out = self
                     .attempt_action(&app_id, prepared, &record, wall_secs)
@@ -3621,9 +3621,17 @@ impl Node {
                 // is retried like a timeout, but neither charged nor counted.
                 let used = (!out.is_retryable() || out.timed_out()).then_some(out.usage);
                 let (failed, retry) = attempt_end(&out, record.attempts, wall_secs);
-                (failed, retry, used)
+                let kind = (out.error["code"].as_str().or(out.error["kind"].as_str()))
+                    .unwrap_or("unknown")
+                    .to_owned();
+                (failed, retry, used, kind)
             }
-            (None, None) => (Some("method removed".to_owned()), false, None),
+            (None, None) => (
+                Some("method removed".to_owned()),
+                false,
+                None,
+                "METHOD_REMOVED".to_owned(),
+            ),
         };
         // The end names its attempt and carries its usage.
         let id = record.id.clone();
@@ -3676,6 +3684,9 @@ impl Node {
         // Only an end that took tells the app: one of an attempt another leader ended first
         // (now refused at apply) left the action pending.
         if let (true, Some(why)) = (stood, failed) {
+            // The method and code are the app's: quoted and escaped (`?`), never raw.
+            tracing::warn!(app = %app_id, action = %record.id, method = ?record.method,
+                attempt = record.attempts, code = ?kind, "action failed");
             self.on_action_failed(&app_id, prepared, &record, &why)
                 .await;
         }
@@ -3869,12 +3880,19 @@ impl Node {
             }
             let dead = match self.deliver_one(g, source, &msg).await {
                 Ok(dead) => dead,
-                Err(why) if now >= msg.sent_ms.saturating_add(XCALL_WINDOW_MS) => {
-                    Some(format!("not delivered within an hour: {why}"))
+                Err(failed) if now >= msg.sent_ms.saturating_add(XCALL_WINDOW_MS) => {
+                    Some(Undelivered {
+                        code: "EXPIRED".to_owned(),
+                        reason: format!("not delivered within an hour: {}", failed.reason),
+                    })
                 }
-                Err(why) => {
+                Err(failed) => {
                     let attempts = waiting.map_or(0, |(a, _)| a) + 1;
-                    debug!(app = %source, seq = msg.seq, error = %why, "xcall retried later");
+                    // Said once: a message that waits holds back every one after it.
+                    if attempts == 1 {
+                        warn_undelivered(source, &msg, "retrying", &failed.code);
+                    }
+                    debug!(app = %source, seq = msg.seq, error = %failed.reason, "xcall retried later");
                     if let Ok(mut r) = self.xcall_retry.lock() {
                         let _prev = r.insert(key, (attempts, now + backoff_ms(attempts)));
                     }
@@ -3882,7 +3900,7 @@ impl Node {
                 }
             };
             let seq = msg.seq;
-            let reason = dead.clone();
+            let reason = dead.as_ref().map(|d| d.reason.clone());
             let done = g
                 .propose_led(
                     |m, _, _| {
@@ -3901,8 +3919,10 @@ impl Node {
             if done.is_err() {
                 return;
             }
-            if let Some(reason) = dead {
-                self.on_xcall_failed(source, prepared, &msg, &reason).await;
+            if let Some(dead) = dead {
+                warn_undelivered(source, &msg, "dead_letter", &dead.code);
+                self.on_xcall_failed(source, prepared, &msg, &dead.reason)
+                    .await;
             }
         }
     }
@@ -4007,25 +4027,34 @@ impl Node {
     }
 
     /// One delivery attempt: `Ok(None)` the target answered (whatever it answered),
-    /// `Ok(Some(reason))` it never can (dead letter), `Err` try again later.
+    /// `Ok(Some(_))` it never can (dead letter), `Err` try again later.
     async fn deliver_one(
         &self,
         g: &Group<AppMachine>,
         source: &str,
         msg: &Outgoing,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Option<Undelivered>, Undelivered> {
         let target = self.sys(|s| s.apps.records.get(&msg.app).cloned());
         let Some(target) = target else {
-            return Ok(Some("the target app does not exist".into()));
+            return Ok(Some(Undelivered::new(
+                "NO_TARGET",
+                "the target app does not exist",
+            )));
         };
         if !self.sys(|s| same_boundary(s, source, &target.app_id)) {
-            return Ok(Some("the apps are not in the same organization".into()));
+            return Ok(Some(Undelivered::new(
+                "OTHER_ORG",
+                "the apps are not in the same organization",
+            )));
         }
         if let Some(why) = self.sys(|s| egress_refusal(s, source, &target.app_id)) {
-            return Ok(Some(why.into()));
+            return Ok(Some(Undelivered::new("EGRESS_OFF", why)));
         }
         if target.executor != Executor::Component {
-            return Ok(Some("the target app is not a component".into()));
+            return Ok(Some(Undelivered::new(
+                "NOT_A_COMPONENT",
+                "the target app is not a component",
+            )));
         }
         // As the person the sending run served, where they granted the source this method
         // of the target, judged now (a grant taken back since stops it); else as the app.
@@ -4042,14 +4071,14 @@ impl Node {
             .await
         {
             Ok(caller) => caller,
-            Err(e) if e.status >= 500 => return Err(e.message),
-            Err(e) => return Ok(Some(format!("{}: {}", e.code, e.message))),
+            Err(e) if e.status >= 500 => return Err(Undelivered::of(&e)),
+            Err(e) => return Ok(Some(Undelivered::refused(&e))),
         };
         let resolved =
             g.read_local(|m, _| delivery_refs(&msg.refs, &m.state.component.blobs, source));
         let refs = match resolved {
             Ok(refs) => refs,
-            Err(why) => return Ok(Some(why.to_owned())),
+            Err(why) => return Ok(Some(Undelivered::new("BAD_REF", why))),
         };
         let marks: Vec<FileMark> = refs.iter().map(|r| r.mark.clone()).collect();
         let refs: Vec<CallBody> = (refs.iter())
@@ -4064,10 +4093,10 @@ impl Node {
             // The system may have changed since the send: a release or link that no longer
             // lets the bytes through stops them; the target's replicas hold them before it runs.
             if let Some(why) = self.sys(|s| xcall_bytes_refusal(s, source, &target.app_id)) {
-                return Ok(Some(why.to_owned()));
+                return Ok(Some(Undelivered::new("BYTES_REFUSED", why)));
             }
             if let Err(e) = self.push_marks_to(source, &target.app_id, &marks).await {
-                return Err(e.message);
+                return Err(Undelivered::of(&e));
             }
         }
         let req = CallRequest {
@@ -4091,14 +4120,23 @@ impl Node {
             )
         };
         match self.call_component(&req).await {
-            Ok(a) if a.timeout => Err("the target timed out".into()),
-            Ok(_) => Ok(None),
-            Err(e) if e.status >= 500 => Err(e.message),
+            Ok(a) if a.timeout => Err(Undelivered::new("TIMEOUT", "the target timed out")),
+            Ok(a) => {
+                if a.status != Status::Ok {
+                    let code = a.error["code"].as_str().or(a.error["kind"].as_str());
+                    warn_undelivered(source, msg, "answered_error", code.unwrap_or("unknown"));
+                }
+                Ok(None)
+            }
+            Err(e) if e.status >= 500 => Err(Undelivered::of(&e)),
             // Bytes the target refused were never received: the sender is told.
-            Err(e) if !msg.refs.is_empty() => Ok(Some(format!("{}: {}", e.code, e.message))),
+            Err(e) if !msg.refs.is_empty() => Ok(Some(Undelivered::refused(&e))),
             // A refusal (an unknown method, a method that does not allow the source) is
             // the target's final answer, like an app error.
-            Err(_) => Ok(None),
+            Err(e) => {
+                warn_undelivered(source, msg, "refused", refusal_code(&e));
+                Ok(None)
+            }
         }
     }
 
@@ -5148,6 +5186,54 @@ fn egress_refusal(
     let (a, b) = (s.apps.records.get(source)?, s.apps.records.get(target)?);
     (s.egress_off(a).is_some() && s.sends_out(b))
         .then_some("the sending app's egress is off and the target app may send data out")
+}
+
+/// Why a delivery attempt did not hand its message over: a code for the operator's log,
+/// and the reason the dead letter and the source's `onXcallFailed` carry.
+struct Undelivered {
+    code: String,
+    reason: String,
+}
+
+impl Undelivered {
+    fn new(code: &str, reason: &str) -> Self {
+        Self {
+            code: code.to_owned(),
+            reason: reason.to_owned(),
+        }
+    }
+
+    /// A failure worth retrying.
+    fn of(e: &ApiError) -> Self {
+        Self::new(&e.code, &e.message)
+    }
+
+    /// A refusal, its reason naming the code as dead letters always have.
+    fn refused(e: &ApiError) -> Self {
+        Self {
+            code: refusal_code(e).to_owned(),
+            reason: format!("{}: {}", e.code, e.message),
+        }
+    }
+}
+
+/// A refusal's most specific code: the app's (`Forbidden`, `UnknownMethod`) over `APP_ERROR`.
+fn refusal_code(e: &ApiError) -> &str {
+    e.details["code"].as_str().unwrap_or(&e.code)
+}
+
+/// The operator's line for a message that was not delivered as sent: which, where to, and
+/// what became of it, by code. Never its arguments; what the app chose is quoted and escaped.
+fn warn_undelivered(source: &str, msg: &Outgoing, outcome: &str, code: &str) {
+    tracing::warn!(
+        app = %source,
+        target_app = ?msg.app,
+        method = ?msg.method,
+        seq = msg.seq,
+        outcome,
+        code,
+        "xcall not delivered as sent"
+    );
 }
 
 /// Whether an xcall from `source` may reach `target`: both in one organization.
