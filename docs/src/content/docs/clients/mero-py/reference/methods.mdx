@@ -132,7 +132,7 @@ Generated from core's `docs/public/openapi.json`.
 
 | Method | Route | What it does |
 | --- | --- | --- |
-| `page_create(body)` | `POST /consent/requests` | Ask the account's owner to approve. *Refusals:* `400 UNKNOWN_CAPABILITIES`, `403 CANNOT_GRANT_UNHELD`, `409 FEATURE_NOT_ACTIVE` |
+| `page_create(body)` | `POST /consent/requests` | Ask the account's owner to approve. *Refusals:* `400 UNKNOWN_CAPABILITIES`, `403 CANNOT_GRANT_UNHELD`, `409 FEATURE_NOT_ACTIVE`, `429 QUOTA_EXCEEDED` |
 | `page_result(request)` | `GET /consent/{request}/result` | What became of a consent request |
 
 ## `client.deployments`
@@ -179,6 +179,8 @@ Generated from core's `docs/public/openapi.json`.
 | `deployment(id)` | `GET /ops/deployments/{id}` | Whose deployment it is |
 | `deployments_granted(operator_proof=None)` | `POST /ops/deployments/granted` | Require deployer grants. **operator**. *Refusals:* `409 CONFLICT` |
 | `groups(cursor=…, limit=…)` | `GET /ops/groups` | The control-plane groups on this node. *Refusals:* `400 BAD_CURSOR` |
+| `instance_cap_get(id)` | `GET /ops/deployments/{id}/instance-cap` | A deployment's instance cap |
+| `instance_cap_set(id, total=…, per_minute=…, operator_proof=None)` | `PUT /ops/deployments/{id}/instance-cap` | Cap the instances made from a deployment. **operator**. *Refusals:* `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `job_node_attestation(id)` | `GET /ops/job-nodes/{id}/attestation` | Whether the cluster accepts a job node |
 | `managed_package_set(package, signer, managed=…, operator_proof=None)` | `POST /ops/managed-packages` | Manage a package. **operator**. *Refusals:* `400 REJECTED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `managed_packages(cursor=…, limit=…)` | `GET /ops/managed-packages` | The packages the operator manages. *Refusals:* `400 BAD_CURSOR` |

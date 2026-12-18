@@ -555,6 +555,8 @@ async fn create_instance(
     // Release visibility, publisher and membership are read below: not from a lagging replica.
     node.require_fresh(None).await?;
     let now = command_time(node);
+    let app_id = typed_id::<16>();
+    let mut held = None;
     let (bundle, compute_bundle, release) = match (&body.deployment, &body.unit_release) {
         // A unit's member: the release `unit_members` chose, nothing else.
         (_, Some(chosen)) => {
@@ -581,6 +583,31 @@ async fn create_instance(
                 body.service.as_deref(),
             )
             .await?;
+            // A unit's member is marked by this node alone (`metadata.unit`), and is not
+            // counted against the deployment's cap: no caller marks an instance so.
+            if body.metadata.get("unit").is_some() {
+                return Err(ApiError::bad_request(
+                    "BAD_REQUEST",
+                    "`unit` in metadata is the node's: it marks the apps a release creates",
+                ));
+            }
+            // Before anything is made: its place under the deployment's cap, held on root, even with no
+            // cap yet ([Instance cap](https://calimero-network.github.io/core/protocol/governance/#instance-cap)).
+            if node.feature_logged(crate::system::cluster_version::Feature::InstanceCaps) {
+                let _held = node
+                    .sys_write(&SystemCmd::ReserveInstance {
+                        deployment: d.clone(),
+                        app: app_id.clone(),
+                        at: now,
+                    })
+                    .await?;
+                held = Some(HeldPlace {
+                    node: Arc::clone(node),
+                    deployment: d.clone(),
+                    app: app_id.clone(),
+                    fate: PlaceFate::default(),
+                });
+            }
             (bundle, compute, Some(release))
         }
         // An app from a release or a bundle.
@@ -749,7 +776,6 @@ async fn create_instance(
         None => BTreeMap::new(),
     };
     let links_answer = links.clone();
-    let app_id = typed_id::<16>();
     // Order the replica set so the first — the one that initialises the group
     // and so becomes its first leader — is round-robin across the nodes by how
     // many apps already exist, rather than always the lowest id. The first app
@@ -767,6 +793,11 @@ async fn create_instance(
     // against the organization this read sees
     // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     let baked_org = node.org_of(&org).map(Box::new);
+    // Once the instance is proposed its place stays held, through a dropped request too: the log
+    // may yet take the entry.
+    if let Some(held) = &mut held {
+        held.fate.proposed();
+    }
     let out = node
         .sys_write(&SystemCmd::CreateApp {
             app: Box::new(crate::types::AppRecord {
@@ -800,7 +831,13 @@ async fn create_instance(
             org: baked_org,
             unit_offer: body.unit_offer,
         })
-        .await?;
+        .await;
+    // Given back only for an install refused outright; one whose entry may yet be logged
+    // (unavailable, timed out) keeps its place until root holds the instance or it expires.
+    if let Some(held) = &mut held {
+        held.fate.answered(&out);
+    }
+    let out = out?;
     // Wait for the app's first entry (init) to commit somewhere; a compute-only app's is empty,
     // but its group takes no run before it.
     let deadline = tokio::time::Instant::now() + node.app_start_wait();
@@ -826,6 +863,67 @@ async fn create_instance(
         compute: has_compute,
         links: links_answer,
     }))
+}
+
+/// Whether a write answered `e` was judged and refused, so nothing of it is logged: a
+/// client's error, never one that leaves its outcome open (a server's, a timeout).
+fn refused_outright(e: &ApiError) -> bool {
+    (400..500).contains(&e.status) && e.status != 408
+}
+
+/// The place an install holds under its deployment's cap, given back (`ReleaseInstance`) when
+/// it fails or is dropped before its instance is logged.
+struct HeldPlace {
+    node: Arc<Node>,
+    deployment: String,
+    app: String,
+    fate: PlaceFate,
+}
+
+/// Whether a [`HeldPlace`] is given back when it is dropped: until its instance is proposed,
+/// yes; from then on only when the proposal is refused outright ([`refused_outright`]).
+#[derive(Debug, Default)]
+struct PlaceFate {
+    kept: bool,
+}
+
+impl PlaceFate {
+    /// The instance is proposed: an entry the log may yet take, even if the request is
+    /// dropped before it answers.
+    fn proposed(&mut self) {
+        self.kept = true;
+    }
+
+    /// The proposal answered `out`.
+    fn answered<T>(&mut self, out: &Result<T, ApiError>) {
+        if let Err(e) = out {
+            self.kept = !refused_outright(e);
+        }
+    }
+
+    const fn given_back(&self) -> bool {
+        !self.kept
+    }
+}
+
+impl Drop for HeldPlace {
+    fn drop(&mut self) {
+        if !self.fate.given_back() {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let node = Arc::clone(&self.node);
+        let cmd = SystemCmd::ReleaseInstance {
+            deployment: std::mem::take(&mut self.deployment),
+            app: std::mem::take(&mut self.app),
+        };
+        // It expires anyway: a release that fails to log changes nothing else.
+        drop(runtime.spawn(async move {
+            let _released = node.sys_write(&cmd).await;
+        }));
+    }
 }
 
 /// What a release creates with an instance of it: by name, the package and the release of
@@ -3042,4 +3140,58 @@ pub(super) struct LinkRow {
     app: Option<String>,
     version: Option<String>,
     in_range: Option<bool>,
+}
+
+#[cfg(test)]
+mod held_place_tests {
+    use super::*;
+
+    /// A place is given back while nothing is proposed, and once proposed only for a refusal:
+    /// a request dropped mid-proposal, or answered with an outcome still open, keeps it.
+    #[test]
+    fn a_proposed_instance_keeps_its_place_unless_refused() {
+        let fate = |steps: &dyn Fn(&mut PlaceFate)| {
+            let mut f = PlaceFate::default();
+            steps(&mut f);
+            f.given_back()
+        };
+        let answered = |e: Option<ApiError>| {
+            move |f: &mut PlaceFate| {
+                f.proposed();
+                f.answered(&e.clone().map_or(Ok(()), Err));
+            }
+        };
+        assert!(fate(&|_| {}));
+        assert!(!fate(&PlaceFate::proposed));
+        assert!(!fate(&answered(None)));
+        assert!(fate(&answered(Some(ApiError::conflict("app exists")))));
+        assert!(!fate(&answered(Some(ApiError::unavailable("no leader")))));
+        assert!(!fate(&answered(Some(ApiError::new(
+            408,
+            "TIMEOUT",
+            "timed out"
+        )))));
+    }
+
+    /// A refused install gives its place back; one whose entry may yet be logged keeps it.
+    #[test]
+    fn only_an_install_refused_outright_gives_its_place_back() {
+        assert!(refused_outright(&ApiError::conflict("app exists")));
+        assert!(refused_outright(&ApiError::bad_request(
+            "BAD_REQUEST",
+            "no"
+        )));
+        assert!(!refused_outright(&ApiError::unavailable("no leader")));
+        assert!(!refused_outright(&ApiError::internal("lost")));
+        assert!(!refused_outright(&ApiError::new(
+            504,
+            "TIMEOUT",
+            "timed out"
+        )));
+        assert!(!refused_outright(&ApiError::new(
+            408,
+            "TIMEOUT",
+            "timed out"
+        )));
+    }
 }

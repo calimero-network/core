@@ -228,6 +228,68 @@ class DeploymentQuotaPayer(DeepCase):
         developer_pays()
 
 
+def _cap(w, d, cap):
+    """The operator sets deployment `d`'s instance cap; answers what it reads back."""
+    return signed_ops(w, "PUT", f"ops/deployments/{d}/instance-cap", cap)
+
+
+def _orgs(p):
+    return sorted(o.get("orgId") for o in p.get("auth/me").get("orgs", []))
+
+
+@case
+class DeploymentInstanceCap(DeepCase):
+    name = "deployment-instance-cap"
+    area = "Deployments"
+    since = "1.0.0-rc.47"
+    seeds = ("a deployment offering a release, a customer's instance from it, and the operator's cap on the "
+             "deployment's instances (`PUT /ops/deployments/{id}/instance-cap`: a total of that one instance and "
+             "a rate per minute); each install under a cap holds its place on root first (`ReserveInstance`)")
+    verifies = ("the cap and the instances counted as the operator reads them, an instance and the place its install "
+                "held counted once; an install past the total is refused `429 QUOTA_EXCEEDED` and makes no "
+                "organization, into a named one or a new one; raised by one on the new release, the next install is "
+                "made, and the cap is taken off")
+
+    def populate(self, w):
+        dev, cus = people(w, "cap-dev", "cap-cust")
+        install(dev, w, "kv-o-1.0.0.mpk")
+        d = dev.raw("post", "deployments", {"name": "cap-labs", "owner": {"account": dev.id}})["id"]
+        dev.raw("post", f"deployments/{d}/apps", {"app": "kv", "package": OFFERED, "version": "1.0.0"})
+        org = new_org(cus, "Capped Customer Org")
+        cus.raw("post", "apps", {"name": "capped-1", "deployment": d, "package": OFFERED, "org": org})
+        # Once the logged cluster version brings it (`409 FEATURE_NOT_ACTIVE` before).
+        until("the cluster version brings instance caps",
+              lambda: _cap(w, d, {"total": 1, "perMinute": 60}), timeout=120)
+        return {"deployment": d, "org": org, "total": 1}
+
+    def check(self, w, s):
+        cus = person(w, "cap-cust")
+        d = s["deployment"]
+        read = ops(w, "GET", f"ops/deployments/{d}/instance-cap")
+        eq(read.get("cap"), {"total": s["total"], "perMinute": 60}, "the deployment's cap")
+        eq(read.get("instances"), s["total"], "the instances made from it")
+        orgs = _orgs(cus)
+        refused("QUOTA_EXCEEDED", lambda: cus.raw("post", "apps", {"name": "past-cap", "deployment": d,
+                                                                   "package": OFFERED, "org": s["org"]}),
+                "an install past the deployment's total")
+        refused("QUOTA_EXCEEDED", lambda: cus.raw("post", "apps", {"name": "past-cap", "deployment": d,
+                                                                   "package": OFFERED,
+                                                                   "newOrg": {"name": "Past Cap"}}),
+                "an install past the deployment's total into a new organization")
+        eq(_orgs(cus), orgs, "the customer's organizations after the refused installs")
+
+    def exercise(self, w, s):
+        cus = person(w, "cap-cust")
+        d = s["deployment"]
+        s["total"] += 1
+        _cap(w, d, {"total": s["total"], "perMinute": 60})
+        cus.raw("post", "apps", {"name": f"capped-{s['total']}", "deployment": d, "package": OFFERED,
+                                 "org": s["org"]})
+        self.check(w, s)
+        eq(_cap(w, d, {}).get("cap"), {}, "the cap taken off")
+        _cap(w, d, {"total": s["total"], "perMinute": 60})
+
+
 @case
 class DeploymentNamedToCustomers(DeepCase):
     name = "deployment-named-to-customers"
