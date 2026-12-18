@@ -18,13 +18,43 @@ export type TeamJoin = 'everyone' | 'invite';
 /** An organization: members, teams, metadata, release approvers. Was `useNamespace`. */
 export function useOrg(orgId?: string | null) {
   const client = useSignedInClient();
-  // The document marks `releaseApprovers`, `publishes` and `newWorkStopped`
-  // optional (absent from older nodes); `OrgInfo` declares them present.
   return useResource<OrgInfo | null>(
-    client && orgId ? async () => (await client.orgs.get({ org: orgId })) as OrgInfo : null,
+    client && orgId ? () => wholeOrg((page) => client.orgs.get({ org: orgId, ...page })) : null,
     null,
     [client, orgId],
   );
+}
+
+/**
+ * Every page of `GET /orgs/{org}` as one: the node answers the members, their
+ * capabilities and metadata, and their apps a page at a time (the caller on
+ * each), and the teams and settings whole on every page. A cursor the node
+ * repeats is an error, as `allPages`'s is.
+ */
+async function wholeOrg(get: (page: { cursor?: string }) => Promise<unknown>): Promise<OrgInfo> {
+  // The document marks `releaseApprovers`, `publishes` and `newWorkStopped`
+  // optional (absent from older nodes); `OrgInfo` declares them present.
+  const first = (await get({})) as OrgInfo;
+  const org: OrgInfo = {
+    ...first,
+    members: { ...first.members },
+    capabilities: { ...first.capabilities },
+    memberMetadata: { ...first.memberMetadata },
+    ...(first.allApps && { allApps: [...first.allApps] }),
+  };
+  const seen = new Set<string>();
+  for (let next = first.next; next != null; ) {
+    if (seen.has(next)) throw new Error(`the node repeated cursor ${next} (a node of an older release ignores cursor)`);
+    seen.add(next);
+    const page = (await get({ cursor: next })) as OrgInfo;
+    Object.assign(org.members, page.members);
+    Object.assign(org.capabilities, page.capabilities);
+    Object.assign(org.memberMetadata, page.memberMetadata);
+    if (page.allApps) org.allApps = [...new Set([...(org.allApps ?? []), ...page.allApps])];
+    next = page.next;
+  }
+  org.next = null;
+  return org;
 }
 
 /** Create an organization; resolves its id. Was `useCreateNamespace`. */
