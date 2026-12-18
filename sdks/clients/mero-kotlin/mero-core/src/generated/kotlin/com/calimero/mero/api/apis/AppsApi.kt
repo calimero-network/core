@@ -754,7 +754,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * DELETE /apps/{app}
      * Delete an app
-     * The owner or an organization admin. An instance whose release created apps with it (&#x60;uses&#x60; with &#x60;mode: create&#x60;, its &#x60;links&#x60;) is deleted with every one of them, theirs included, listed in &#x60;members&#x60;; a member is not deleted alone while its instance stands (&#x60;409 UNIT_MEMBER&#x60;).  **Who:** a passkey session (an API key is refused).
+     * The owner or an organization admin. An instance whose release created apps with it (&#x60;uses&#x60; with &#x60;mode: create&#x60;, its &#x60;links&#x60;) is deleted with every one of them, theirs included, listed in &#x60;members&#x60;; a member is not deleted alone while its instance stands (&#x60;409 UNIT_MEMBER&#x60;), unless the release the instance runs does not use it (an upgrade made it and then failed, or a newer release dropped it): then it goes alone, its link with it, from cluster version 1.0.2, for one who may delete the instance too.  **Who:** a passkey session (an API key is refused).
      * @param app 
      * @return AppDeleted
      * @throws IllegalStateException If the request is not correctly configured
@@ -786,7 +786,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * DELETE /apps/{app}
      * Delete an app
-     * The owner or an organization admin. An instance whose release created apps with it (&#x60;uses&#x60; with &#x60;mode: create&#x60;, its &#x60;links&#x60;) is deleted with every one of them, theirs included, listed in &#x60;members&#x60;; a member is not deleted alone while its instance stands (&#x60;409 UNIT_MEMBER&#x60;).  **Who:** a passkey session (an API key is refused).
+     * The owner or an organization admin. An instance whose release created apps with it (&#x60;uses&#x60; with &#x60;mode: create&#x60;, its &#x60;links&#x60;) is deleted with every one of them, theirs included, listed in &#x60;members&#x60;; a member is not deleted alone while its instance stands (&#x60;409 UNIT_MEMBER&#x60;), unless the release the instance runs does not use it (an upgrade made it and then failed, or a newer release dropped it): then it goes alone, its link with it, from cluster version 1.0.2, for one who may delete the instance too.  **Who:** a passkey session (an API key is refused).
      * @param app 
      * @return ApiResponse<AppDeleted?>
      * @throws IllegalStateException If the request is not correctly configured
