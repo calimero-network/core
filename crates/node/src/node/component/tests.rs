@@ -751,8 +751,8 @@ fn declaration_of(s: &crate::system::SystemState, method: &str) -> Declaration {
     s.declaration(src, dst, method)
 }
 
-/// A release lists a method for the target's package only when its record says so; a record
-/// that kept no methods, or none at all, is the manifest's to say, never "nothing listed".
+/// A release lists a method for the target's package only when its record says so; a release
+/// with no record lists nothing.
 #[test]
 fn a_release_lists_a_method_only_as_its_record_says() {
     let uses = |methods: Value| {
@@ -764,12 +764,8 @@ fn a_release_lists_a_method_only_as_its_record_says() {
     assert_eq!(declaration_of(&s, "write"), Declaration::Unlisted);
     let none_listed = calling_state(uses(json!([])));
     assert_eq!(declaration_of(&none_listed, "send"), Declaration::Unlisted);
-    let unrecorded = calling_state(json!({
-        "cal": { "package": "dst", "range": "^1" },
-    }));
-    assert_eq!(declaration_of(&unrecorded, "send"), Declaration::Unrecorded);
     let no_record = calling_state(Value::Null);
-    assert_eq!(declaration_of(&no_record, "send"), Declaration::Unrecorded);
+    assert_eq!(declaration_of(&no_record, "send"), Declaration::Unlisted);
 }
 
 /// An app that runs no release, or whose target runs none, lists nothing: only a release's
@@ -816,22 +812,6 @@ fn an_outbox_row_records_the_declaration_only_of_the_release_that_ran() {
     );
     assert_eq!(declared_in(&s, "src", "dst", "read", "bundle-older"), None);
     assert_eq!(declared_in(&s, "src", "dst", "send", "bundle-older"), None);
-}
-
-/// A manifest the node cannot read for a release whose record kept no methods refuses the
-/// call, whatever the failure: an unreadable listing is never taken as "nothing listed".
-#[test]
-fn an_unreadable_manifest_refuses_the_call() {
-    let listed = || Ok(vec!["send".to_owned()]);
-    assert!(listed_by_manifest(listed(), "send").unwrap());
-    assert!(!listed_by_manifest(listed(), "read").unwrap());
-    for e in [
-        ApiError::not_found("no such release"),
-        ApiError::unavailable("no peer holds the blob"),
-        ApiError::internal("the release's uses are not readable"),
-    ] {
-        assert!(listed_by_manifest(Err(e), "send").is_err());
-    }
 }
 
 /// A state that cannot catch up judges nothing: no grant, no listed method and no unlisted one

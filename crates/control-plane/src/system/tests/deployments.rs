@@ -1334,7 +1334,7 @@ fn a_deployment_holds_secrets_the_releases_its_offers_use_declare() {
             "notes",
             "1.0.0",
             &[],
-            json!({ "inference": { "package": "pi", "range": "^1", "version": "1.0.0" } }),
+            json!({ "inference": { "package": "pi", "range": "^1", "version": "1.0.0", "methods": [] } }),
         ))
         .unwrap();
     let _ok = m
@@ -1441,7 +1441,7 @@ fn a_deployment_holds_secrets_the_releases_its_offers_use_declare() {
 fn a_member_of_its_offers_signer_reads_the_deployments_secret() {
     use super::{Deployer, Deployments, Visibility};
     let mut m = deploying(Deployments::Open);
-    let uses = json!({ "inference": { "package": "pi", "range": "*" } });
+    let uses = json!({ "inference": { "package": "pi", "range": "*", "methods": [] } });
     for cmd in [
         install_release("pi", "1.0.0", &["PI_KEY"], Value::Null),
         install_release("notes", "1.0.0", &["PI_KEY"], uses),
@@ -1493,7 +1493,7 @@ fn a_used_release_its_owner_may_not_use_declares_no_deployment_secret() {
     let _ok = m
         .run_unproven(install_release("pi", "1.0.0", &["PI_KEY"], Value::Null))
         .unwrap();
-    let uses = json!({ "inference": { "package": "pi", "range": "*" } });
+    let uses = json!({ "inference": { "package": "pi", "range": "*", "methods": [] } });
     let _ok = m
         .run_unproven(install_release("notes", "1.0.0", &[], uses))
         .unwrap();

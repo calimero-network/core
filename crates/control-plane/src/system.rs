@@ -634,9 +634,8 @@ pub struct ReleaseUse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     /// The methods of the package this release calls as the person its run serves
-    /// (`BundleUse::methods`); `None` in a record that did not keep them, whose manifest says.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub methods: Option<Vec<String>>,
+    /// (`BundleUse::methods`).
+    pub methods: Vec<String>,
 }
 
 impl From<&calimero_bundle::BundleUse> for ReleaseUse {
@@ -645,7 +644,7 @@ impl From<&calimero_bundle::BundleUse> for ReleaseUse {
             package: u.package.clone(),
             range: u.range.clone(),
             version: u.version.clone(),
-            methods: Some(u.methods.clone()),
+            methods: u.methods.clone(),
         }
     }
 }
@@ -656,8 +655,6 @@ impl From<&calimero_bundle::BundleUse> for ReleaseUse {
 pub enum Declaration {
     Listed,
     Unlisted,
-    /// The release's record did not keep its methods: only its manifest says.
-    Unrecorded,
 }
 
 /// One release of a package, as its signed manifest describes it.
@@ -5787,22 +5784,14 @@ impl SystemState {
         else {
             return Declaration::Unlisted;
         };
-        let Some(release) =
-            (self.packages.records.get(&from.package)).and_then(|p| p.versions.get(&from.version))
-        else {
-            return Declaration::Unrecorded;
-        };
-        let mut uses = release.uses.values().filter(|u| u.package == to.package);
-        let mut unrecorded = false;
-        for u in uses.by_ref() {
-            match &u.methods {
-                Some(m) if m.iter().any(|x| x == method) => return Declaration::Listed,
-                Some(_) => {}
-                None => unrecorded = true,
-            }
-        }
-        if unrecorded {
-            Declaration::Unrecorded
+        let listed = (self.packages.records.get(&from.package))
+            .and_then(|p| p.versions.get(&from.version))
+            .is_some_and(|release| {
+                (release.uses.values())
+                    .any(|u| u.package == to.package && u.methods.iter().any(|m| m == method))
+            });
+        if listed {
+            Declaration::Listed
         } else {
             Declaration::Unlisted
         }

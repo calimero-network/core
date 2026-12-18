@@ -433,11 +433,6 @@ impl Plugin {
             .await
             .map(|a| a.app_id)
             .unwrap();
-        let kept = c.nodes[0].as_ref().unwrap().node.sys(|s| {
-            let release = s.packages.records["com.test.d-plugin"].versions["1.0.0"].clone();
-            release.uses["cal"].methods.clone()
-        });
-        assert!(kept.is_some(), "{kept:?}");
         Self {
             c,
             alice,

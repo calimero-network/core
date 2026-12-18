@@ -4435,7 +4435,7 @@ impl Node {
         let (delegated, reaches) = grant();
         let declared = match declared {
             Some(declared) => declared,
-            None => self.declares(source, target, method).await?,
+            None => self.declares(source, target, method),
         };
         match verdict(delegated && reaches, declared, fresh) {
             Verdict::Person => Ok((person.clone(), Some(source.to_owned()))),
@@ -4448,33 +4448,22 @@ impl Node {
     }
 
     /// What the state alone says of whether the release that ran `source`, on the bundle `ran`,
-    /// lists `method` of `target` (an outbox row records it); `None` where only the manifest
-    /// could, or where the state's release is not the one that ran.
+    /// lists `method` of `target` (an outbox row records it); `None` where the state's release
+    /// is not the one that ran.
     fn declared_by(&self, source: &str, target: &str, method: &str, ran: &str) -> Option<bool> {
         self.sys(|s| declared_in(s, source, target, method, ran))
     }
 
     /// Whether the release that runs `source` lists `method` of `target` to call as the
-    /// person: from its record in the system state, else from its manifest. A manifest that
-    /// cannot be read is an error, never "nothing listed".
-    async fn declares(&self, source: &str, target: &str, method: &str) -> Result<bool, ApiError> {
-        let records = self.sys(|s| {
-            let (from, to) = (
-                s.apps.records.get(source)?.clone(),
-                s.apps.records.get(target)?.clone(),
-            );
-            let declaration = s.declaration(&from, &to, method);
-            Some((from, to, declaration))
-        });
-        match records {
-            None => Ok(false),
-            Some((_, _, Declaration::Listed)) => Ok(true),
-            Some((_, _, Declaration::Unlisted)) => Ok(false),
-            Some((from, to, Declaration::Unrecorded)) => {
-                let listed = crate::api::apps::delegable_methods(self, &from, &to).await;
-                listed_by_manifest(listed, method)
-            }
-        }
+    /// person, from its record in the system state.
+    fn declares(&self, source: &str, target: &str, method: &str) -> bool {
+        self.sys(|s| {
+            let (Some(from), Some(to)) = (s.apps.records.get(source), s.apps.records.get(target))
+            else {
+                return false;
+            };
+            s.declaration(from, to, method) == Declaration::Listed
+        })
     }
 }
 
@@ -4514,12 +4503,6 @@ fn verdict(granted: bool, declared: bool, fresh: bool) -> Verdict {
     }
 }
 
-/// Whether a manifest read lists `method`; a manifest that cannot be read is an error, never
-/// "nothing listed", so a release the state kept no methods of is not run as the app unjudged.
-fn listed_by_manifest(read: Result<Vec<String>, ApiError>, method: &str) -> Result<bool, ApiError> {
-    read.map(|listed| listed.iter().any(|m| m == method))
-}
-
 /// [`Node::declared_by`] on a state: only a release whose bundle is the one that ran judges.
 fn declared_in(
     s: &crate::system::SystemState,
@@ -4542,7 +4525,6 @@ fn declared_in(
     match s.declaration(from, to, method) {
         Declaration::Listed => Some(true),
         Declaration::Unlisted => Some(false),
-        Declaration::Unrecorded => None,
     }
 }
 

@@ -75,8 +75,8 @@ pub struct XcallOut {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_behalf_of: Option<crate::types::Caller>,
     /// Whether the sending release lists this method of the target to call as the person, as
-    /// its leader judged it when it logged the run. `None`: it could not say (the release's
-    /// record kept no methods), and the delivery reads the release then.
+    /// its leader judged it when it logged the run. `None`: it could not say (the state's
+    /// release was not the one that ran), and the delivery reads the release then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declared: Option<bool>,
     /// Deliveries this message and every xcall it leads to may take ([`share_budget`]),
