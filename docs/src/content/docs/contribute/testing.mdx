@@ -323,12 +323,12 @@ Step types (fields as in merobox; each acting step names an `account`, or an
 
 | Area | Steps |
 | --- | --- |
-| Apps | `deploy` (`wasm` or `package` + `version`/`service`; `org`, `access`, `init_args`, `confirm_methods` (ignored: a component declares its own), `app_name`) answers `appId`, its context id (for scenario files written for v1), `bundle`, `memberPublicKey`; `upload_bundle` (`hash`); `create_app`; `upgrade_app` (`version`/`package`/`bundle`/`migrate`, approved with the account's passkey when the node asks); `delete_app`; `migration_status` (`apps`) |
+| Apps | `deploy` (`wasm` or `package` + `version`/`service`; `org`, `access`, `init_args`, `app_name`) answers `appId`, its context id (for scenario files written for v1), `bundle`, `memberPublicKey`; `upload_bundle` (`hash`); `create_app`; `upgrade_app` (`version`/`package`/`bundle`/`migrate`, approved with the account's passkey when the node asks); `delete_app`; `migration_status` (`apps`) |
 | Packages | `install_package` (`mpk`: published to the cluster's registry, then `POST /packages/install`; answers `package`, `version`), `packages`, `uninstall_package` |
 | Calls | `call` (`args`, `confirm`, `idempotency_key`), `view` (`stale`, `min_index`), `wait_for` (`equals`/`contains`, `timeout`, `interval`), `events` (`from`, `count`, `timeout`) |
 | Accounts | `whoami` (adds `publicKey`), `add_device` (another passkey on the account; `device` then acts as it), `create_api_key` |
 | Orgs | `create_org`, `invite` (`role`, `teams`), `redeem_invite`, `remove_member`, `set_role`, `capabilities`, `member_capabilities` |
-| Teams | `create_team` (`team_name`, `join`, `parent`), `team_add` (`members`, `role`, `lead`, `capabilities`), `team_remove`, `team_update` (`join`, `metadata`, `team_name`, `parent`), `team_get`, `team_list`, `team_join`, `team_delete` |
+| Teams | `create_team` (`team_name`, `join`, `parent`), `team_add` (`members`, `role`, `capabilities`), `team_remove`, `team_update` (`join`, `metadata`, `team_name`, `parent`), `team_get`, `team_list`, `team_join`, `team_delete` |
 | Presence | `publish_presence` (`seq`, `state`), `presence` |
 | Approvals | `transfer_app`, `approve_release`, `approve_outbound`, `upgrade_org`, `upgrade_run`, `retry_upgrade_run` |
 | Raw | `http` (`method`, `path`, `body`; a `412 CONFIRM_REQUIRED` answered with the passkey) |
@@ -546,8 +546,7 @@ existing cluster. It merges only with one of:
   the cutover instead of running until the next release puts a version back.
 
 Never silently: #4884 (sealed files to segments) shipped "one-way" and forced a
-wipe of every cluster holding sealed files; run from 1.0.0-rc.14, this test
-fails on exactly that (`no such file in this app` for the old sealed files on
+wipe of every cluster holding sealed files; this test fails on exactly that (`no such file in this app` for the old sealed files on
 the new nodes).
 
 **Keeping the pin current.** `.github/upgrade-from` names the latest published
@@ -573,7 +572,7 @@ command naming one) goes first to a node that holds no copy of that organization
 when one is up (`upgrade_relay.py`'s `Holders`, which reads each node's
 `GET /ops/groups`; while nodes of the release rolled from run, a request naming
 two organizations, an app moved to another, goes to a node holding both, since
-1.0.0-rc.42 judges the second without a copy where it is relayed), so every case's data is written and read back through a relay
+the release judges the second without a copy where it is relayed), so every case's data is written and read back through a relay
 on the old release, in the mixed cluster (a relay across releases), after the roll
 and after the restart. A case that passes `node=` keeps it. After each phase the
 runner reads every node's `calimero_relayed_requests_total` and
@@ -583,7 +582,7 @@ this tree's nodes that judged an organization on root's mirror instead of
 relaying it (the release rolled from is published, so what its nodes did is
 reported, not failed). A request a node refuses because it could not catch up
 with the cluster (`503`, before it acts) is sent again, as `calimero-client` does. Three
-defects of 1.0.0-rc.42 that this tree fixed are ridden out on that release's nodes only, and
+defects of the release rolled from that this tree fixed are ridden out on that release's nodes only, and
 fail the case on this tree's: a call that ends `503 TIMEOUT` is sent again under the same
 idempotency key, as the node asks (`upgrade_deep.OLD_RUN_TRIES`); a backup that answers
 `500 raft stopped` for a tenant group dropped while it ran is taken again; and a request naming
@@ -715,14 +714,13 @@ the PR that moves `.github/upgrade-from` to a release adds its fixture too
 when it opens that PR). A
 hard cutover drops the fixtures of the releases before it, since the tree no
 longer reads their data, and the test passes with none until the first release
-after the cutover records one (`fixtures/upgrade/README.md`); 1.0.0-rc.20's
-cutover dropped 1.0.0-rc.15's, and 1.0.0-rc.33's dropped every one before it. The
+after the cutover records one (`fixtures/upgrade/README.md`); 1.0.0 dropped every one before it. The
 fixtures held now are the release directories beside that README.
 
 ```bash
-scripts/fetch-release.sh 1.0.0-rc.35 target/upgrade-from
+scripts/fetch-release.sh <release> target/upgrade-from
 python3 -I crates/node/tests/fault/upgrade_fixture.py --from-dir target/upgrade-from \
-  --out crates/node/tests/fixtures/upgrade/1.0.0-rc.35
+  --out crates/node/tests/fixtures/upgrade/<release>
 cargo test -p calimero-node --test it upgrade_replay::
 ```
 

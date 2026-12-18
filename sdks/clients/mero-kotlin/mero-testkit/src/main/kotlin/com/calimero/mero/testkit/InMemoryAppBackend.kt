@@ -11,8 +11,6 @@ import com.calimero.mero.app.InstanceContract
 import com.calimero.mero.app.MeroInstanceBackend
 import com.calimero.mero.app.OrgInvitation
 import com.calimero.mero.app.Organization
-import com.calimero.mero.app.SignedOutException
-import com.calimero.mero.app.SignedOutInstanceContract
 import com.calimero.mero.app.Team
 import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.channels.awaitClose
@@ -96,8 +94,6 @@ class InMemoryAppBackend(
     private val instanceInitArgs = mutableMapOf<String, JsonElement>()
     private val groupData = mutableMapOf<String, Map<String, String>>()
 
-    @Volatile override var hasRelay: Boolean = true
-
     @Volatile override var canSubscribe: Boolean = true
 
     /** The application a founded or joined organization runs. */
@@ -106,11 +102,8 @@ class InMemoryAppBackend(
     /** Thrown by every call but [events] and the contract while set. */
     @Volatile var failure: Throwable? = null
 
-    /** What [foundOrganization] reports about hosting. */
-    @Volatile var haEnabled: Boolean = true
-
     /** The node [joinOrganization] reports. */
-    @Volatile var joinRelayUrl: String = "https://relay.test"
+    @Volatile var joinNodeUrl: String = "https://node.test"
 
     /** The organizations the account is in. */
     var organizations: List<Organization> = emptyList()
@@ -154,8 +147,7 @@ class InMemoryAppBackend(
     /** How many [events] streams are being collected. */
     val subscriberCount: Int get() = synchronized(lock) { streams.size }
 
-    /** [recording], or [SignedOutInstanceContract] while [hasRelay] is false. */
-    override val contract: InstanceContract get() = if (hasRelay) recording else SignedOutInstanceContract
+    override val contract: InstanceContract get() = recording
 
     // ---- MeroInstanceBackend ------------------------------------------------------------------
 
@@ -171,11 +163,10 @@ class InMemoryAppBackend(
 
     override suspend fun foundOrganization(name: String): AppFoundedOrganization =
         step("foundOrganization $name") {
-            if (!hasRelay) throw SignedOutException("foundOrganization")
             val id = mint("aa")
             organizations = organizations + Organization(id, name, applicationId, memberCount = 1)
             groupMembers = groupMembers + (id to listOf(AppMember(account, GovernanceMemberRole.Admin.name)))
-            AppFoundedOrganization(id, haEnabled, if (haEnabled) null else "not hosted (fake)")
+            AppFoundedOrganization(id)
         }
 
     override suspend fun createTeam(
@@ -222,8 +213,7 @@ class InMemoryAppBackend(
             if (groupMembers[orgId].orEmpty().none { it.identity == account }) {
                 groupMembers = groupMembers + (orgId to groupMembers[orgId].orEmpty() + AppMember(account, GovernanceMemberRole.Member.name))
             }
-            hasRelay = true
-            AppJoinedOrganization(orgId, published = true, relayUrl = joinRelayUrl)
+            AppJoinedOrganization(orgId, nodeUrl = joinNodeUrl)
         }
 
     // ---- names ---------------------------------------------------------------------------

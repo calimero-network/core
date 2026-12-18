@@ -17,9 +17,7 @@ The node runs components on `calimero-app-engine-wasmtime` through the host core
 `calimero-app-host` (`crates/node/src/node/component.rs`,
 `crates/node/src/component.rs`), preparing each bundle once and caching the
 compiled artifact by its hash. A WASM core module (an SDK 0.12 app, which ran on
-wasmer) is refused at upload (`400 UNSUPPORTED_BUNDLE`); an app of that kind
-that a data directory still holds is listed and can be deleted, and anything
-else on it answers `410 UNSUPPORTED_ENGINE`.
+wasmer) is refused at upload (`400 UNSUPPORTED_BUNDLE`).
 
 ## What an app looks like
 
@@ -123,7 +121,6 @@ The `calimero:app` world (`crates/app-wit/wit/calimero-app.wit`):
 | `context` | The caller, the app's id and owner, its organization, the caller's role and teams there (`org-role-strict` answers as `org-role`, from the node's replica of the system state), the applied index, unique ids, and starting an [action](#actions-component-apps) |
 | `events` | Emit an event to an audience (`all`, the caller, listed accounts, a team, the org's members or admins); a removed member stops receiving at once |
 | `files` | The app's [files](/protocol/blobs/) |
-| `search` | Kept so a component built against it links; every query answers that full-text search moved to Confidential Docs |
 | `crypto` | `sign` and `verify` an HMAC-SHA256 tag under a key derived from the cluster key and the app (0.5.10): every node of the cluster checks a tag, no other cluster or app does, and the key never reaches the app; data over 64 KiB is refused; allowed in every run but a migration and a compute run |
 | `xcall` | Send a call into another app (outbox), or call or view one synchronously |
 | `runs` | Start or cancel a [compute run](/protocol/compute-actions/) on a job node (logged writes only) |
@@ -140,8 +137,8 @@ A package may also ship a **compute component** (world `compute`: `files`,
 nodes run outside the log ([Compute actions](/protocol/compute-actions/)).
 
 A component imports this world and nothing else. Its WASI interfaces are
-pinned to 0.2.12 and `calimero:app` is 1.1.0; an import at an older patch of
-the same minor (`wasi:*@0.2.z`, `calimero:app/*@1.1.z`) or of `calimero:app/*@1.0.z` but `rebuild` links as well, so an
+pinned to 0.2.12 and `calimero:app` is 1.2.0; an import at an older patch of
+the same minor (`wasi:*@0.2.z`, `calimero:app/*@1.2.z`), of `calimero:app/*@1.1.0`, or of `calimero:app/*@1.0.z` but `rebuild` links as well, so an
 app built before a patch keeps installing and running. Sixteen WASI interfaces
 a toolchain's libc imports are accepted and served by stubs that refuse:
 `wasi:cli/{stdin, exit, terminal-input, terminal-output, terminal-stdin,
@@ -444,7 +441,7 @@ Code: `component::ComponentState`.
 
 Code: `Node::abi_gate`, `abi_check`.
 
-- It reads the ABI of the bundle the group runs; `/intents` takes `view` and `confirm` from it, and `AppRecord::confirm_methods` is always empty.
+- It reads the ABI of the bundle the group runs; `/intents` takes `view` and `confirm` from it.
 - A `compute` or `computeResult` method is `WrongKind` on `/intents` and `/views` for every caller, System included.
 
 ### Unique ids

@@ -30,7 +30,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * An organization invite as its list shows it, never its token: `createdBy`/`createdAt` `null` for one made before they were kept.
+ * An organization invite as its list shows it, never its token.
  *
  * @param inviteKey 
  * @param role 
@@ -65,10 +65,10 @@ data class InviteView (
     val expired: kotlin.Boolean,
 
     @SerialName(value = "createdBy")
-    val createdBy: kotlin.String?,
+    val createdBy: kotlin.String,
 
     @SerialName(value = "createdAt")
-    val createdAt: kotlin.Long?,
+    val createdAt: kotlin.Long,
 
     @SerialName(value = "allApps")
     val allApps: kotlin.Boolean

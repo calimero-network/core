@@ -101,11 +101,9 @@ impl Drive<'_> {
     ) -> bool {
         watch.leader_wait = false;
         let started = Instant::now();
-        // A report that names a log does not hold up: the leader asks for none. One that does
-        // not hold up is the job node's failure, not the payer's cost: its usage is not charged,
+        // A report that does not hold up is the job node's failure, not the payer's cost: its usage is not charged,
         // and the attempt counts as unaccounted once an entry this node builds leaves it behind.
         let acceptable = self.report_is_signed(attempt, &report, &signature)
-            && report.log.is_none()
             && AppMachine::check_usage(&self.rec.caps, &report.usage).is_ok()
             && (report.reason != Some(FailReason::Cancelled) || self.rec.cancel_requested);
         if !acceptable {

@@ -1,5 +1,5 @@
 """
-The Ops API through CloudClient: what mdma (and any operator) runs against a
+The Ops API through Client: what mdma (and any operator) runs against a
 merod 1.0 cluster with the node's ops token.
 
 Same requirements as test_cloud_v2.py; its own cluster, started with an ops

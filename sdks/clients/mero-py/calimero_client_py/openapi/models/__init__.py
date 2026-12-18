@@ -49,7 +49,6 @@ from .app_deleted import AppDeleted
 from .app_entry import AppEntry
 from .app_error import AppError
 from .app_event import AppEvent
-from .app_executor import AppExecutor
 from .app_invite_create_body import AppInviteCreateBody
 from .app_invite_list import AppInviteList
 from .app_invite_made import AppInviteMade
@@ -599,9 +598,6 @@ from .replicas_set import ReplicasSet
 from .report_app import ReportApp
 from .report_app_latest_blocked import ReportAppLatestBlocked
 from .report_app_latest_blocked_nodes_item import ReportAppLatestBlockedNodesItem
-from .report_app_latest_blocked_nodes_item_runtime_type_1 import (
-    ReportAppLatestBlockedNodesItemRuntimeType1,
-)
 from .report_app_latest_blocked_reason import ReportAppLatestBlockedReason
 from .report_app_package_type_0 import ReportAppPackageType0
 from .report_app_publisher_type_0 import ReportAppPublisherType0
@@ -641,9 +637,6 @@ from .run_queue_state import RunQueueState
 from .run_state import RunState
 from .runtime_too_old import RuntimeTooOld
 from .runtime_too_old_nodes_item import RuntimeTooOldNodesItem
-from .runtime_too_old_nodes_item_runtime_type_1 import (
-    RuntimeTooOldNodesItemRuntimeType1,
-)
 from .scope_apps_body import ScopeAppsBody
 from .scope_apps_body_apps_item import ScopeAppsBodyAppsItem
 from .scoped_team import ScopedTeam
@@ -745,8 +738,6 @@ from .upgrade import Upgrade
 from .upgrade_applied import UpgradeApplied
 from .upgrade_applied_status import UpgradeAppliedStatus
 from .upgrade_class import UpgradeClass
-from .upgrade_pending import UpgradePending
-from .upgrade_pending_nodes_item import UpgradePendingNodesItem
 from .upgrade_policy import UpgradePolicy
 from .upgrade_policy_auto_apply import UpgradePolicyAutoApply
 from .upgrade_policy_body import UpgradePolicyBody
@@ -826,7 +817,6 @@ __all__ = (
     "AppEntry",
     "AppError",
     "AppEvent",
-    "AppExecutor",
     "AppInviteCreateBody",
     "AppInviteList",
     "AppInviteMade",
@@ -1334,7 +1324,6 @@ __all__ = (
     "ReportApp",
     "ReportAppLatestBlocked",
     "ReportAppLatestBlockedNodesItem",
-    "ReportAppLatestBlockedNodesItemRuntimeType1",
     "ReportAppLatestBlockedReason",
     "ReportAppPackageType0",
     "ReportAppPublisherType0",
@@ -1374,7 +1363,6 @@ __all__ = (
     "RunState",
     "RuntimeTooOld",
     "RuntimeTooOldNodesItem",
-    "RuntimeTooOldNodesItemRuntimeType1",
     "ScopeAppsBody",
     "ScopeAppsBodyAppsItem",
     "ScopedTeam",
@@ -1474,8 +1462,6 @@ __all__ = (
     "UpgradeApplied",
     "UpgradeAppliedStatus",
     "UpgradeClass",
-    "UpgradePending",
-    "UpgradePendingNodesItem",
     "UpgradePolicy",
     "UpgradePolicyAutoApply",
     "UpgradePolicyBody",

@@ -29,8 +29,7 @@ and runs no WASM. The replica answers once it has applied that far. Every write
 acknowledged before the view arrived is at or below that index, and Raft gives
 every replica the same entries up to it, so the write is visible whichever
 replica answers. The leader answers its own strong views directly. A replica
-that cannot apply the index within 2 seconds (`Config::read_wait`), or whose
-leader runs an earlier release without the route, sends the view to the leader
+that cannot apply the index within 2 seconds (`Config::read_wait`) sends the view to the leader
 instead. `calimero_replica_strong_views_total` counts the views a replica
 answered itself.
 
@@ -86,8 +85,7 @@ leaders of their own.
 ## Search
 
 Full-text search moved to Confidential Docs (its `$text` / `$search` queries).
-The WIT `search` interface stays, so a component built against it still links; every query
-answers `"full-text search moved to Confidential Docs"`.
+The WIT has no `search` interface.
 
 ## Live views
 
@@ -344,8 +342,6 @@ round's request is queued for the leader's address. While no request to that lea
 the queue goes at once as one `internal/read-index` naming every group in it, at most
 `MAX_READ_INDEXES`. Requests that arrive while one is in flight go together as the next.
 A queue of one still goes by the group's own route.
-A peer without `internal/read-index` (a release before it, through a rollout) answers `404`. The
-queue is then asked group by group, and so is that peer for `NO_BATCH_FOR`.
 The leader answers each group from a round of that group begun after the request arrived, so each
 index is as fresh as a request of its own would have named.
 A group's leader also shares its rounds with the peers asking it (`led_read_index`, behind the
@@ -490,7 +486,7 @@ the restored state), is listed in `relay::OPS_ANSWERED_HERE` with why. A request
 organization in the body is relayed from its handler (`relay::for_subject`): a consent request
 about an organization or one of its apps is held by a node that holds it (the request's id names
 that node, and its page is that node's), and `POST /apps` goes to one at once when the body names
-the organization, or once the node chose it (the account's only or personal organization, or a
+the organization, or once the node chose it (the account's only organization, or a
 new one), with the organization it chose (`x-calimero-relay-org`, taken only from an identified
 peer). A sign-up with an organization invite keeps its passkey ceremony where it began and asks
 the organization's leader for the invite (`internal/org-read` with `invite`), as does unbinding a

@@ -176,8 +176,6 @@ pub(crate) struct Probes {
     pub hand_over_lost: std::sync::atomic::AtomicBool,
     /// While set, this node's system reads fail.
     pub system_outage: std::sync::atomic::AtomicBool,
-    /// While set, this node answers `internal/read-index` `404`, as a release before the route.
-    pub read_index_route_gone: std::sync::atomic::AtomicBool,
     /// While set, this node's read-index requests to other groups' leaders wait in their
     /// queues unsent (`Node::hold_leader_indexes`).
     pub leader_indexes_held: std::sync::atomic::AtomicBool,
@@ -268,7 +266,6 @@ impl Default for Probes {
             replica_behind: std::sync::atomic::AtomicBool::new(false),
             hand_over_lost: std::sync::atomic::AtomicBool::new(false),
             system_outage: std::sync::atomic::AtomicBool::new(false),
-            read_index_route_gone: std::sync::atomic::AtomicBool::new(false),
             leader_indexes_held: std::sync::atomic::AtomicBool::new(false),
             leader_indexes_go: tokio::sync::Notify::new(),
             deliveries_held: std::sync::atomic::AtomicBool::new(false),
@@ -491,14 +488,14 @@ impl NodeFiles {
         Some((run, permit))
     }
 
-    /// The record of `id` and its seal, if it is one of the app's sealed files; a run's log and a
-    /// file held inside a run are not ones the app's code sees. A compute run reads its
+    /// The record of `id` and its seal, if it is one of the app's sealed files; a file
+    /// held inside a run is not one the app's code sees. A compute run reads its
     /// files through the job node's provider, never this one.
     fn sealed(&self, id: &str) -> Option<(&BlobRecord, &FileSeal)> {
         let raw = parse_blob_id(id)?;
         let pending = (self.body.iter().chain(&self.received)).find(|(b, _)| *b == raw);
         let record = self.blobs.get(&raw).or(pending.map(|(_, r)| r))?;
-        Some((record, Some(&record.file).filter(|f| !f.log && f.leaves())?))
+        Some((record, Some(&record.file).filter(|f| f.leaves())?))
     }
 
     /// Records that the run opens file `id`; a run past [`MAX_OPENED_FILES`] distinct ones opens no more.

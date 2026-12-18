@@ -64,5 +64,5 @@ export function pack({ pkg, version, tag, extra = [], patch }) {
 
 /** Install a release on the cluster as `account`. */
 export function install(account, spec) {
-  ctl(account, ['app', 'install', '--path', pack(spec)]);
+  ctl(account, ['package', 'install', '--path', pack(spec)]);
 }

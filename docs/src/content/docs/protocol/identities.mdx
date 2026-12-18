@@ -135,9 +135,7 @@ the token mints at most a session token, which the next exchange does not
 extend. The same holds for a bound token presented again after it was
 exchanged: it ends its session only with the key's proof for it (`RefreshReused`
 carries the proof, judged again at apply), so a copy of an old token taken off
-the device cannot sign its owner out either. Binding a session to a holder key is the `sessionHolders` feature
-(1.0.0-rc.39): below that cluster version a sign-in naming one is refused `409
-FEATURE_NOT_ACTIVE`, and the clients sign in unbound.
+the device cannot sign its owner out either. A sign-in may name a holder key to bind the session to.
 
 A node verifies a token issued elsewhere without asking the issuer: it checks
 the signature against the issuer's signing key as it attested it at the
@@ -438,8 +436,7 @@ registers it with their passkey.
 | Register | `POST /apps/{app}/origins { origin, rpId? }` | `{app} / __add_origin / { origin, rpId }` |
 | Remove | `DELETE /apps/{app}/origins { origin }` | `{app} / __remove_origin / { origin }` |
 
-The commands are `AddAppOrigin` and `RemoveAppOrigin` (cluster version
-1.0.0-rc.39, `409 FEATURE_NOT_ACTIVE` below it), judged where they apply. The
+The commands are `AddAppOrigin` and `RemoveAppOrigin`, judged where they apply. The
 registration is a package origin in every other way (its own rp-id, the
 ceremonies, CORS, a session bound to the instance's package and naming the
 origin, removal ending it), and one more rule: such a session reaches that

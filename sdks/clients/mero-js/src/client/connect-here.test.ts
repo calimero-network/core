@@ -86,14 +86,14 @@ describe('CalimeroClient.connectHere', () => {
     expect(asked).toEqual([`${origin}/.well-known/calimero.json`]);
   });
 
-  it("takes the deployment from a deployment host's manifest, and leaves the cluster unknown on an older node", async () => {
+  it("takes the deployment from a deployment host's manifest", async () => {
     const origin = 'https://dlabel.apps.relay.staging.cloud.calimero.network';
     const { fetch } = fake({
-      [`${origin}/.well-known/calimero.json`]: { package: 'p', deployment: 'd-9', versions: ['1.0.0'], api: ['https://n1.example'] },
+      [`${origin}/.well-known/calimero.json`]: { package: 'p', cluster: 'eu-shared-1', deployment: 'd-9', versions: ['1.0.0'], api: ['https://n1.example'] },
     });
     const client = await CalimeroClient.connectHere({ policy, origin, href: `${origin}/1.0.0/`, fetch });
     expect(client.deployment).toBe('d-9');
-    expect(client.cluster).toBeUndefined();
+    expect(client.cluster).toBe('eu-shared-1');
   });
 
   it("falls back to the cluster by name, through its environment's directory, on a page no cluster serves", async () => {

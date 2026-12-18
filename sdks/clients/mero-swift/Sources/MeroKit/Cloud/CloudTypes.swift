@@ -284,8 +284,8 @@ public struct OrgInfo: Sendable, Equatable {
     public var publishes: [String]
     /// `nil` unless a deadline stopped new work: approve `release` (or newer) to lift it.
     public var newWorkStopped: ReleaseDeadlineStop?
-    /// The recovery key and any recovery under way (core rc.9+); `nil` while
-    /// the organization has none.
+    /// The recovery key and any recovery under way; `nil` while the
+    /// organization has none.
     public var recovery: OrgRecovery?
     /// The whole answer.
     public var raw: JSONValue
@@ -395,7 +395,7 @@ public struct AccountInfo: Sendable, Equatable {
     public var passkeyId: String?
     /// How the credential signed in: `session` or `apiKey`.
     public var via: String?
-    /// The package the session is bound to (core rc.9+): opened on an app's
+    /// The package the session is bound to: opened on an app's
     /// frontend or on an origin its manager registered
     /// (``CalimeroClient/addPackageOrigin(_:origin:passkey:rpId:)``). `nil`
     /// for an unbound session.
@@ -421,7 +421,7 @@ public struct AccountInfo: Sendable, Equatable {
     }
 }
 
-/// `GET /sign-up` (core rc.9+): who may create an account on the cluster,
+/// `GET /sign-up`: who may create an account on the cluster,
 /// read without a session, so an app can say "invite only" before any
 /// passkey prompt. (== mero-js `SignUpPolicy`.)
 public struct SignUpPolicy: Codable, Sendable, Equatable {
@@ -448,7 +448,7 @@ public struct SignUpPolicy: Codable, Sendable, Equatable {
     }
 }
 
-/// An upgrade key's scope (core rc.10+): the one app it upgrades, and the
+/// An upgrade key's scope: the one app it upgrades, and the
 /// package whose signed releases it may move the app to (default: the
 /// package the app runs). (== mero-js `createApiKey`'s `upgrades`.)
 public struct UpgradeKeyScope: Sendable, Equatable {
@@ -461,7 +461,7 @@ public struct UpgradeKeyScope: Sendable, Equatable {
     }
 }
 
-/// One web origin registered for a package (core rc.9+), so a frontend its
+/// One web origin registered for a package, so a frontend its
 /// managers host themselves signs people in with passkeys.
 /// (== mero-js `PackageOrigin` / `PackageOriginAdded`.)
 public struct PackageOrigin: Codable, Sendable, Equatable {
@@ -485,7 +485,7 @@ public struct PackageOrigin: Codable, Sendable, Equatable {
     }
 }
 
-/// An organization's recovery key (core rc.9+, core `Org::recovery`).
+/// An organization's recovery key (core `Org::recovery`).
 /// (== mero-js `OrgRecovery`.)
 public struct OrgRecovery: Sendable, Equatable {
     /// The key's Ed25519 public half, base64url.

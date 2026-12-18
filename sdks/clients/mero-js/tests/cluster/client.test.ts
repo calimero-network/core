@@ -340,16 +340,6 @@ describe('Calimero 1.0 cluster', () => {
     // Releases: approve one for the org.
     await tab.orgs.releaseApproval({ org, version: '2.3.200', approved: true }, { confirm: passkeyConfirm(pk) });
 
-    // The account's own apps were its personal organization's, made at sign-up
-    // (1.0.0-rc.20, until 1.0.0-rc.32, whose sign-up makes none); a merod
-    // without one skips this, and its account routes are no longer in the client.
-    const mine = (await tab.auth.me()).orgs.find((o) => o.personal)?.orgId;
-    if (mine) {
-      await tab.orgs.outboundApproval({ org: mine, package: 'com.mero-js.console' }, { confirm: passkeyConfirm(pk) });
-      await tab.orgs.releaseApproval({ org: mine, version: '2.3.200', approved: true }, { confirm: passkeyConfirm(pk) });
-      await tab.orgs.releaseApproval({ org: mine, version: '2.3.200', approved: false }, { confirm: passkeyConfirm(pk) });
-    }
-
     const { key: apiKey, keyId } = await tab.auth.apikeyCreate({ label: 'console', apps: [app], readOnly: true }, { confirm: passkeyConfirm(pk) });
     expect(apiKey).toBeTruthy();
     await tab.auth.apikeyRevoke({ key: keyId }, { confirm: passkeyConfirm(pk) });

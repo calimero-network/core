@@ -1,5 +1,5 @@
 """
-How CloudClient reports a refusal the node sends in the clear, before any
+How Client reports a refusal the node sends in the clear, before any
 envelope is opened. A stand-in node (no merod needed) attests with a mock
 quote and refuses the sealed handshake the way merod refuses a request past
 its 64 MiB sealed cap.
@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from calimero_client_py import CloudClient, CloudError
+from calimero_client_py import Client, CloudError
 
 MOCK_QUOTE_HEADER = b"MOCK_TDX_QUOTE_V1"
 TRANSPORT_BINDING_DOMAIN = b"calimero.tee-attest.transport-key.v1"
@@ -79,7 +79,7 @@ def node():
 
 
 def test_a_request_past_the_sealed_cap_is_413_too_large(node):
-    client = CloudClient(node, allow_mock=True)
+    client = Client(node, allow_mock=True)
     with pytest.raises(CloudError) as e:
         client.json.packages.bundle_put(body=b"x" * 16)
     message, status, code, _details = e.value.args

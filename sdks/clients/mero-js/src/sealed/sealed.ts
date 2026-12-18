@@ -45,11 +45,11 @@ import { concat, hex } from '../crypto/internal.js';
 import { initiate } from './noise.js';
 import type { DcapCollateral } from './verify.js';
 
-/** Where a session is opened, relative to the node's base URL (nodes from 1.0.0-rc.25 on). */
+/** Where a session is opened, relative to the node's base URL. */
 export const HANDSHAKE_PATH = '/sealed/handshake';
 /** Where a session renews itself, sealed inside the session (the handshake body, a handshake reply). */
 export const RENEW_PATH = '/sealed/renew';
-/** Where sealed requests are posted, relative to the node's base URL (nodes from 1.0.0-rc.25 on). */
+/** Where sealed requests are posted, relative to the node's base URL. */
 export const SEALED_PATH = '/sealed';
 /** Carries the cookie a loaded node hands out with its busy refusal, and back with the resend. */
 export const HANDSHAKE_COOKIE_HEADER = 'x-calimero-handshake-cookie';

@@ -57,7 +57,6 @@ sequenceDiagram
 | `core/xcall_ops.rs` | `xcall.send` (outbox) and `xcall.call`/`view`/`batch` (synchronous) |
 | `core/action_ops.rs` | `start_action`, `action.*` (`action_usage` included), `http_send` |
 | `core/blob_ops.rs` | the `BlobRef` check on `storage_put` |
-| `core/search_ops.rs` | `search.query` and `query-any`, which answer `SEARCH_MOVED` |
 | `core/crypto_ops.rs` | `crypto.sign`, `crypto.verify`, `MAX_CRYPTO_DATA_BYTES` |
 | `core/file_ops.rs` | `files.*`, `writer.*`, `reader.*` |
 | `core/compute_ops.rs` | the `job` interface inside a compute run, `runs.start`/`cancel`, the result cap |
@@ -213,10 +212,6 @@ The core adds to what the run owes; the engine takes it with `take_host_fuel()` 
 
 - `HostCore::with_mac_key(key)` gives a run the app's key (the node derives it from the cluster key and the app id); `crypto_sign` and `crypto_verify` are HMAC-SHA256 (`ring`, verified in constant time) in every kind but a migration, `HostDenied` in a compute run and without a key.
 - Data over `MAX_CRYPTO_DATA_BYTES` (64 KiB) is the soft `CRYPTO_DATA_TOO_LARGE`, and both pay fuel for the bytes they were handed first.
-
-### Search
-
-Full-text search moved to Confidential Docs. `search.query` and `search.query-any` stay so a component built against them links: `search_query` pays for the bytes it was handed and answers `SEARCH_MOVED` in every kind of run. Regression (engine): `a_component_importing_search_links_and_every_query_answers_it_moved`.
 
 ### Files
 

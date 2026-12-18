@@ -15,7 +15,6 @@
 //! | `xcall_ops`     | `xcall.send`, `xcall.call`, `xcall.view`, `xcall.batch`  |
 //! | `action_ops`    | `start-action`, `action.*`, `wasi:http`                  |
 //! | `blob_ops`      | the check that a stored value refers only to held files  |
-//! | `search_ops`    | `search.query`, which answers that search moved          |
 //! | `crypto_ops`    | `crypto.sign`, `crypto.verify`                           |
 //! | `file_ops`      | `files.*`, `writer.*`, `reader.*`                        |
 //! | `compute_ops`   | `job.*`, `runs.start`, `runs.cancel`                     |
@@ -57,7 +56,6 @@ pub(crate) mod events;
 pub(crate) mod file_ops;
 pub(crate) mod job_ops;
 pub(crate) mod run_limit;
-pub(crate) mod search_ops;
 pub(crate) mod storage;
 pub(crate) mod xcall_ops;
 

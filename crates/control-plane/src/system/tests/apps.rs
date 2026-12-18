@@ -51,8 +51,8 @@ fn org_with_package_apps() -> (SystemMachine, Soft) {
         .iter()
         .map(|v| {
             let release = json!({
-                "version": v, "mpk": v, "mpkSize": 1, "source": "upload",
-                "services": { "": format!("b-{v}") }, "installedBy": "alice", "installedAt": 0
+                "version": v, "mpk": v, "mpkSize": 1, "visibility": "public", "source": "upload",
+                "services": { "": format!("b-{v}") }, "partSizes": { format!("b-{v}"): 1 }, "installedBy": "alice", "installedAt": 0
             });
             ((*v).to_owned(), release)
         })
@@ -211,7 +211,7 @@ fn a_run_moves_an_app_only_to_a_release_its_owner_may_use() {
         .get_mut("p")
         .and_then(|p| p.versions.get_mut("2.0.0"))
         .unwrap();
-    release.visibility = Some(super::Visibility::Private);
+    release.visibility = super::Visibility::Private;
     release.orgs = ["elsewhere".to_owned()].into();
     let upgrade = || {
         let mut cmd = upgrade_to("p1", "alice", "b-2.0.0", Some(("p", "2.0.0")));
@@ -238,8 +238,8 @@ fn a_publishers_run_covers_the_instances_that_run_its_package() {
         "x".into(),
         serde_json::from_value(json!({
             "name": "x", "signerId": "did:key:zx", "owner": "alice", "versions": { "1.0.0": {
-                "version": "1.0.0", "mpk": "x1", "mpkSize": 1, "source": "upload",
-                "services": { "": "b-2.0.0" }, "installedBy": "alice", "installedAt": 0
+                "version": "1.0.0", "mpk": "x1", "mpkSize": 1, "visibility": "public", "source": "upload",
+                "services": { "": "b-2.0.0" }, "partSizes": { "b-2.0.0": 1 }, "installedBy": "alice", "installedAt": 0
             } }
         }))
         .unwrap(),
@@ -314,8 +314,8 @@ fn a_guest_reaches_one_instance_while_its_release_and_its_organization_allow() {
     let _ok = m.run_unproven(account("erin")).unwrap();
     for (package, guests) in [("g", json!("allowed")), ("f", Value::Null)] {
         let mut release = json!({
-            "version": "1.0.0", "mpk": format!("{package}-mpk"), "mpkSize": 1, "source": "upload",
-            "services": { "": format!("b-{package}") }, "installedBy": "alice", "installedAt": 5,
+            "version": "1.0.0", "mpk": format!("{package}-mpk"), "mpkSize": 1, "visibility": "public", "source": "upload",
+            "services": { "": format!("b-{package}") }, "partSizes": { format!("b-{package}"): 1 }, "installedBy": "alice", "installedAt": 5,
         });
         if !guests.is_null() {
             release["guests"] = guests;
@@ -712,8 +712,8 @@ fn an_instances_access_is_a_list_of_grants() {
         let _ok = m.run_unproven(account(who)).unwrap();
     }
     let release = json!({
-        "version": "1.0.0", "mpk": "g-mpk", "mpkSize": 1, "source": "upload",
-        "services": { "": "b-g" }, "installedBy": "alice", "installedAt": 5, "guests": "allowed",
+        "version": "1.0.0", "mpk": "g-mpk", "mpkSize": 1, "visibility": "public", "source": "upload",
+        "services": { "": "b-g" }, "partSizes": { "b-g": 1 }, "installedBy": "alice", "installedAt": 5, "guests": "allowed",
     });
     let _ok = m
         .run_unproven(SystemCmd::InstallPackage {
@@ -1396,7 +1396,7 @@ fn a_moved_app_follows_the_targets_mode() {
 /// target is closed is reached there only by those in that team: a move
 /// with its people gives each one who reaches it now (bob, a member, and
 /// carol, a guest) a plain row on that team, and they reach it after. A
-/// move an earlier release logged gives none; an open team needs none.
+/// move that logs none gives none; an open team needs none.
 #[test]
 fn a_moved_dm_brings_its_people_into_the_targets_closed_app_team() {
     let dm: AppRecord = serde_json::from_value(json!({
@@ -1584,8 +1584,7 @@ fn an_org_apps_owner_manages_it_only_while_a_member() {
 /// are in that team: an owner removed from it, who left it, or who lost
 /// it when it closed, reaches it, changes it, deletes it and upgrades it
 /// no more, and the organization's admins transfer it. Back in the team,
-/// they own it again. An entry an earlier release logged (no
-/// `owner_in_team`) replays judging the owner without the team.
+/// they own it again.
 #[test]
 fn an_apps_owner_reaches_and_manages_an_app_on_a_team_only_while_in_it() {
     let (mut m, mut alice, mut bob) = org_app_of_bob();
@@ -1862,8 +1861,8 @@ fn an_instance_is_upgraded_as_the_release_it_runs_says() {
             package: "p".into(),
             signer_id: signer.clone(),
             release: serde_json::from_value(json!({
-                "version": "2.0.0", "mpk": "20", "mpkSize": 1, "source": "upload",
-                "services": { "": "b1" }, "installedBy": "pam", "installedAt": 0,
+                "version": "2.0.0", "mpk": "20", "mpkSize": 1, "visibility": "public", "source": "upload",
+                "services": { "": "b1" }, "partSizes": { "b1": 1 }, "installedBy": "pam", "installedAt": 0,
                 "upgrades": "owner"
             }))
             .unwrap(),
@@ -1996,7 +1995,6 @@ fn only_an_organizations_owner_and_admins_approve_its_upgrades() {
         label: "ci".into(),
         apps: None,
         methods: None,
-        legacy_pipelines: None,
         read_only: false,
         allow_confirm: false,
         expires_at: 100,
@@ -2072,8 +2070,8 @@ fn a_pinned_instance_moves_only_forward_on_its_package_and_signer() {
         package: "q".into(),
         signer_id: "did:key:q".into(),
         release: serde_json::from_value(json!({
-            "version": "1.0.0", "mpk": "q", "mpkSize": 1, "source": "upload",
-            "services": { "": "b-q" }, "installedBy": OPERATOR, "installedAt": 5
+            "version": "1.0.0", "mpk": "q", "mpkSize": 1, "visibility": "public", "source": "upload",
+            "services": { "": "b-q" }, "partSizes": { "b-q": 1 }, "installedBy": OPERATOR, "installedAt": 5
         }))
         .unwrap(),
     };
@@ -2164,48 +2162,6 @@ fn a_pinned_instance_moves_only_forward_on_its_package_and_signer() {
     );
 }
 
-/// An empty floor (a record written before floors) is no floor beyond the release the instance
-/// runs: forward from it goes, back from it does not, and the next upgrade sets the floor.
-#[test]
-fn an_empty_floor_is_judged_by_the_release_alone() {
-    use super::LINEAGE_OLDER_RELEASE;
-    let mut m = deploying(super::Deployments::Open);
-    for version in ["1.0.0", "1.1.0", "1.2.0"] {
-        let _ok = m.run_unproven(install_pinned("alice", version)).unwrap();
-    }
-    let mut create = instance("kv", "alice", "b-1.1.0", None);
-    if let SystemCmd::CreateApp { app, .. } = &mut create {
-        app.release = Some(PackageRef {
-            package: "p".into(),
-            version: "1.1.0".into(),
-            service: None,
-            compute: false,
-        });
-    }
-    let _ok = m.run_unproven(create).unwrap();
-    m.state
-        .apps
-        .records
-        .get_mut("kv")
-        .unwrap()
-        .lineage
-        .as_mut()
-        .unwrap()
-        .floor = String::new();
-    assert_eq!(
-        m.run_unproven(upgrade_to("kv", "alice", "b-1.0.0", Some(("p", "1.0.0"))))
-            .unwrap_err(),
-        LINEAGE_OLDER_RELEASE
-    );
-    let _ok = m
-        .run_unproven(upgrade_to("kv", "alice", "b-1.2.0", Some(("p", "1.2.0"))))
-        .unwrap();
-    assert_eq!(
-        m.state.apps.records["kv"].lineage.as_ref().unwrap().floor,
-        "1.2.0"
-    );
-}
-
 /// A floor is only ever set to a version that parses.
 #[test]
 fn a_floor_is_never_set_unparseable() {
@@ -2235,6 +2191,7 @@ fn a_compute_only_pinned_instance_moves_forward() {
             let _prev = release
                 .compute
                 .insert(String::new(), format!("c-{version}"));
+            let _prev = release.part_sizes.insert(format!("c-{version}"), 1);
         }
         let _ok = m.run_unproven(cmd).unwrap();
     }
@@ -2357,6 +2314,7 @@ fn uninstalling_a_release_lowers_no_floor() {
         let mut cmd = install_pinned("alice", version);
         if let SystemCmd::InstallPackage { release, .. } = &mut cmd {
             let _prev = release.services.insert(String::new(), bundle.into());
+            let _prev = release.part_sizes.insert(bundle.into(), 1);
         }
         let _ok = m.run_unproven(cmd).unwrap();
     }
@@ -2396,6 +2354,7 @@ fn a_compute_only_pinned_instance_is_restored_forward() {
             let _prev = release
                 .compute
                 .insert(String::new(), format!("c-{version}"));
+            let _prev = release.part_sizes.insert(format!("c-{version}"), 1);
         }
         let _ok = m.run_unproven(cmd).unwrap();
     }
@@ -2440,17 +2399,17 @@ fn pinned_proven() -> SystemMachine {
         "p".into(),
         serde_json::from_value(json!({ "name": "p", "signerId": signer, "owner": "alice",
             "versions": {
-                "1.0.0": { "version": "1.0.0", "mpk": "a", "mpkSize": 1, "source": "upload",
-                    "services": { "": "b0" }, "installedBy": "alice", "installedAt": 0,
+                "1.0.0": { "version": "1.0.0", "mpk": "a", "mpkSize": 1, "visibility": "public", "source": "upload",
+                    "services": { "": "b0" }, "partSizes": { "b0": 1 }, "installedBy": "alice", "installedAt": 0,
                     "lineage": "pinned" },
-                "1.0.5": { "version": "1.0.5", "mpk": "c", "mpkSize": 1, "source": "upload",
-                    "services": { "": "b1" }, "compute": { "": "c0" }, "installedBy": "alice",
+                "1.0.5": { "version": "1.0.5", "mpk": "c", "mpkSize": 1, "visibility": "public", "source": "upload",
+                    "services": { "": "b1" }, "compute": { "": "c0" }, "partSizes": { "b1": 1, "c0": 1 }, "installedBy": "alice",
                     "installedAt": 0, "lineage": "pinned" },
-                "1.0.6": { "version": "1.0.6", "mpk": "d", "mpkSize": 1, "source": "upload",
-                    "services": { "": "b1" }, "installedBy": "alice", "installedAt": 0,
+                "1.0.6": { "version": "1.0.6", "mpk": "d", "mpkSize": 1, "visibility": "public", "source": "upload",
+                    "services": { "": "b1" }, "partSizes": { "b1": 1 }, "installedBy": "alice", "installedAt": 0,
                     "lineage": "pinned" },
-                "1.1.0": { "version": "1.1.0", "mpk": "b", "mpkSize": 1, "source": "upload",
-                    "services": { "": "b1" }, "compute": { "": "c1" }, "installedBy": "alice",
+                "1.1.0": { "version": "1.1.0", "mpk": "b", "mpkSize": 1, "visibility": "public", "source": "upload",
+                    "services": { "": "b1" }, "compute": { "": "c1" }, "partSizes": { "b1": 1, "c1": 1 }, "installedBy": "alice",
                     "installedAt": 0, "lineage": "pinned" } } }))
         .unwrap(),
     );
@@ -3122,7 +3081,7 @@ fn an_offer_that_no_longer_serves_moves_no_instance() {
         .get_mut("p")
         .and_then(|p| p.versions.get_mut("2.0.0"))
     {
-        v.visibility = Some(super::Visibility::Private);
+        v.visibility = super::Visibility::Private;
         v.orgs = std::collections::BTreeSet::from(["elsewhere".to_owned()]);
     }
     let up = upgrade_to("i1", "bob", "b-2.0.0", Some(("p", "2.0.0")));
@@ -3375,8 +3334,8 @@ fn install_q(version: &str) -> SystemCmd {
         package: "q".into(),
         signer_id: "did:key:q".into(),
         release: serde_json::from_value(json!({
-            "version": version, "mpk": format!("q{version}"), "mpkSize": 1, "source": "upload",
-            "services": { "": format!("b-q-{version}") }, "installedBy": "alice", "installedAt": 5
+            "version": version, "mpk": format!("q{version}"), "mpkSize": 1, "visibility": "public", "source": "upload",
+            "services": { "": format!("b-q-{version}") }, "partSizes": { format!("b-q-{version}"): 1 }, "installedBy": "alice", "installedAt": 5
         }))
         .unwrap(),
     }
@@ -3390,7 +3349,6 @@ fn moving_lineage_fixture() -> (SystemMachine, Soft) {
     for version in ["1.2.0", "1.3.0"] {
         let _ok = m.run_unproven(install_q(version)).unwrap();
     }
-    *m.state.cluster_version = Some("1.0.2".into());
     (m, alice)
 }
 
@@ -3479,7 +3437,7 @@ fn a_move_to_another_package_starts_its_own_version_line() {
 
 /// A move off a lineage is refused without the owner's confirmation, for anyone but an
 /// organization's owner or admin, for the operator, a run, an update on its own or an API key,
-/// to a raw bundle, before the cluster version brings it, and where the
+/// to a raw bundle, and where the
 /// class does not say it; the instance stays where it was each time.
 #[test]
 fn a_move_off_a_lineage_is_refused_unless_its_owner_makes_it_with_the_class_that_says_so() {
@@ -3565,15 +3523,6 @@ fn a_move_off_a_lineage_is_refused_unless_its_owner_makes_it_with_the_class_that
     });
     refuse(&mut m, "the operator", by_operator, OUTSIDE_LINEAGE);
     *m.state.governance = owners;
-
-    *m.state.cluster_version = Some("1.0.0".into());
-    refuse(
-        &mut m,
-        "before the cluster version brings it",
-        move_kv_to_q("alice", "1.2.0"),
-        OUTSIDE_LINEAGE,
-    );
-    *m.state.cluster_version = Some("1.0.2".into());
 
     // The same package under a key its instances were never handed to is no new lineage.
     m.state.packages.records.get_mut("p").unwrap().signer_id = "did:key:other".into();
@@ -3769,14 +3718,6 @@ fn a_move_under_a_second_approver_policy_is_approved_then_applied() {
             .unwrap_err(),
         ONE_APPROVAL
     );
-    *m.state.cluster_version = Some("1.0.0".into());
-    assert_eq!(
-        m.run_unproven(approve("alice", "q", "1.2.0", moves_class()))
-            .unwrap_err(),
-        crate::system::OUTSIDE_LINEAGE,
-        "below the cluster version"
-    );
-    *m.state.cluster_version = Some("1.0.2".into());
     assert_eq!(
         m.run_unproven(approve("alice", "plain-other", "1.0.0", moves_class()))
             .unwrap_err(),
@@ -4003,7 +3944,7 @@ fn install_private_q(version: &str, by: &str) -> SystemCmd {
         signer_id: "did:key:q".into(),
         release: serde_json::from_value(json!({
             "version": version, "mpk": format!("q{version}"), "mpkSize": 1, "source": "registry",
-            "services": { "": format!("b-q-{version}") }, "installedBy": by, "installedAt": 5,
+            "services": { "": format!("b-q-{version}") }, "partSizes": { format!("b-q-{version}"): 1 }, "installedBy": by, "installedAt": 5,
             "visibility": "private", "orgs": [p(by)]
         }))
         .unwrap(),
@@ -4011,8 +3952,8 @@ fn install_private_q(version: &str, by: &str) -> SystemCmd {
 }
 
 /// `oa`, an instance of deployment `d` owned by org `dev`, holding 100 file bytes and a granted
-/// run (payer `stale`, for a move to set), on cluster version `version`; `new` allows 10 bytes.
-fn moving_instance(version: &str) -> SystemMachine {
+/// run (payer `stale`, for a move to set); `new` allows 10 bytes.
+fn moving_instance() -> SystemMachine {
     let (mut m, _alice, _bob) = moving();
     let _prev = m
         .state
@@ -4031,7 +3972,6 @@ fn moving_instance(version: &str) -> SystemMachine {
         }))
         .unwrap(),
     );
-    *m.state.cluster_version = Some(version.into());
     let ten = crate::system::OrgQuotas {
         max_file_bytes: Some(10),
         ..crate::system::OrgQuotas::default()
@@ -4058,7 +3998,7 @@ fn allow_new(m: &mut SystemMachine, bytes: u64) {
 /// developer, within the target's own limit for its share of the pool.
 #[test]
 fn moving_an_instance_leaves_its_bytes_and_runs_with_the_developer() {
-    let mut m = moving_instance("1.0.2");
+    let mut m = moving_instance();
     allow_new(&mut m, 100);
     let _ok = m
         .run_unproven(move_app("oa", "new", "alice", false, Value::Null))
@@ -4072,19 +4012,7 @@ fn moving_an_instance_leaves_its_bytes_and_runs_with_the_developer() {
 /// The target customer's cap judges the instance's bytes though its payer stays the developer.
 #[test]
 fn an_instance_over_the_target_customers_cap_does_not_move() {
-    let mut m = moving_instance("1.0.2");
-    let e = m
-        .run_unproven(move_app("oa", "new", "alice", false, Value::Null))
-        .unwrap_err();
-    assert!(e.is_quota(), "{e}");
-    assert_eq!(m.state.apps.records["oa"].org.as_str(), "org");
-}
-
-/// Before the feature (or on a tenant that has not seen it yet) the target judges the move
-/// by its own quota: the stricter answer, never a looser one.
-#[test]
-fn without_the_feature_the_target_judges_an_instances_move() {
-    let mut m = moving_instance("1.0.1");
+    let mut m = moving_instance();
     let e = m
         .run_unproven(move_app("oa", "new", "alice", false, Value::Null))
         .unwrap_err();
@@ -4096,7 +4024,7 @@ fn without_the_feature_the_target_judges_an_instances_move() {
 /// target, which judges them.
 #[test]
 fn moving_a_direct_app_takes_its_bytes_and_runs_to_the_target() {
-    let mut m = moving_instance("1.0.2");
+    let mut m = moving_instance();
     m.state.set_app_file_bytes("oa", 0);
     m.state.apps.records.get_mut("oa").unwrap().deployment = None;
     m.state.set_app_file_bytes("oa", 5);
@@ -4117,49 +4045,44 @@ fn moving_a_direct_app_takes_its_bytes_and_runs_to_the_target() {
 /// instance the developer pays for passes the target's own cap, and the tenant keeps none of it.
 #[test]
 fn a_moved_instance_is_judged_by_roots_accounting_and_the_tenant_keeps_none() {
-    for (version, moves) in [("1.0.2", true), ("1.0.1", false)] {
-        let mut m = moving_instance(version);
-        if moves {
-            allow_new(&mut m, 100);
-        }
-        m.state.set_app_file_bytes("oa", 0);
-        let _gone = m.state.compute.runs.remove("oa");
-        let payer = if moves { "dev" } else { "org" };
-        let baked = crate::system::MovePayer {
-            app_file_bytes: [("oa".to_owned(), 100)].into(),
-            payer_file_bytes: [(payer.to_owned(), 100)].into(),
-            compute: [("oa".to_owned(), granted_run(payer))].into(),
-        };
-        let SystemCmd::MoveApp {
-            app_id,
-            to_org,
-            actor,
-            consent,
-            bring_members,
-            nonce,
-            app,
-            source,
-            accounts,
-            ..
-        } = move_app("oa", "new", "alice", false, Value::Null)
-        else {
-            unreachable!("move_app makes a MoveApp");
-        };
-        let cmd = SystemCmd::MoveApp {
-            app_id,
-            to_org,
-            actor,
-            consent,
-            bring_members,
-            nonce,
-            app,
-            source,
-            accounts,
-            payer: Some(Box::new(baked)),
-        };
-        let moved = m.run_unproven(cmd);
-        assert_eq!(moved.is_ok(), moves, "{version}: {moved:?}");
-        assert!(m.state.apps.app_file_bytes.is_empty(), "{version}");
-        assert!(m.state.compute.runs.is_empty(), "{version}");
-    }
+    let mut m = moving_instance();
+    allow_new(&mut m, 100);
+    m.state.set_app_file_bytes("oa", 0);
+    let _gone = m.state.compute.runs.remove("oa");
+    let payer = "dev";
+    let baked = crate::system::MovePayer {
+        app_file_bytes: [("oa".to_owned(), 100)].into(),
+        payer_file_bytes: [(payer.to_owned(), 100)].into(),
+        compute: [("oa".to_owned(), granted_run(payer))].into(),
+    };
+    let SystemCmd::MoveApp {
+        app_id,
+        to_org,
+        actor,
+        consent,
+        bring_members,
+        nonce,
+        app,
+        source,
+        accounts,
+        ..
+    } = move_app("oa", "new", "alice", false, Value::Null)
+    else {
+        unreachable!("move_app makes a MoveApp");
+    };
+    let cmd = SystemCmd::MoveApp {
+        app_id,
+        to_org,
+        actor,
+        consent,
+        bring_members,
+        nonce,
+        app,
+        source,
+        accounts,
+        payer: Some(Box::new(baked)),
+    };
+    let _ok = m.run_unproven(cmd).unwrap();
+    assert!(m.state.apps.app_file_bytes.is_empty());
+    assert!(m.state.compute.runs.is_empty());
 }

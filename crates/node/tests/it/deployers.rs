@@ -323,7 +323,7 @@ async fn only_granted_accounts_install_on_a_granted_cluster() {
         package: "com.test.kv".into(),
         signer_id: "did:key:z".into(),
         release: serde_json::from_value(json!({
-            "version": "1.0.0", "mpk": "00", "mpkSize": 1, "source": "registry",
+            "version": "1.0.0", "mpk": "00", "mpkSize": 1, "visibility": "public", "source": "registry",
             "services": { "": "00" }, "installedBy": alice_id, "installedAt": 1,
         }))
         .unwrap(),

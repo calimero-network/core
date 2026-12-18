@@ -87,7 +87,7 @@ breaks:
   - since: "1.0.0-rc.47"
     kind: client-visible
     ref: "core#6091"
-    why: "Once the cluster version brings declaredXcalls (1.0.2), an app that lists a method of another app under uses.<ref>.methods and calls it without the person's grant, as a visitor or an action as much as a member, is refused DELEGATION_REQUIRED instead of running as itself."
+    why: "An app that lists a method of another app under uses.<ref>.methods and calls it without the person's grant, as a visitor or an action as much as a member, is refused DELEGATION_REQUIRED instead of running as itself."
   - since: "1.0.0-rc.47"
     kind: deprecation
     ref: "core#6092"
@@ -96,3 +96,7 @@ breaks:
     kind: hard-cutover
     ref: "core#6078"
     why: "A job node reports its slots in its attestation, which its quote now binds, and the leader records them in its node record; an earlier job node is not admitted."
+  - since: "1.0.0-rc.47"
+    kind: hard-cutover
+    ref: "core#6133"
+    why: "calimero:app 1.2.0 drops the search interface; the node API drops personal, pipelines, executor, confirmMethods and the team member lead flag (role only), UNSUPPORTED_ENGINE and ACCESS_REMOVED; the SDKs drop the 0.x names, MANAGE_APPLICATION and the 0.x invite keys."

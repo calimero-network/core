@@ -83,7 +83,7 @@ fn open_name(s: &crate::system::SystemState, package: &str) -> Option<String> {
         .get(package)?
         .latest_where(|v| {
             v.installed_by_any(crate::system::OPERATOR)
-                || v.visibility != Some(crate::system::Visibility::Private)
+                || v.visibility != crate::system::Visibility::Private
         })?
         .metadata
         .get("name")?
@@ -145,15 +145,11 @@ mod tests {
     }
 
     #[test]
-    fn a_sign_up_names_a_release_from_before_visibility_but_never_a_private_one() {
-        let release = |v: &str, visibility: Option<&str>, name: &str| {
-            let mut r = json!({ "version": v, "mpk": v, "mpkSize": 1, "source": "upload",
-                "services": { "": "b" }, "installedBy": "alice", "installedAt": 1,
-                "metadata": { "name": name } });
-            if let Some(vis) = visibility {
-                r["visibility"] = json!(vis);
-            }
-            r
+    fn a_sign_up_names_a_public_release_but_never_a_private_one() {
+        let release = |v: &str, visibility: &str, name: &str| {
+            json!({ "version": v, "mpk": v, "mpkSize": 1, "visibility": visibility,
+                "source": "upload", "services": { "": "b" }, "installedBy": "alice",
+                "installedAt": 1, "metadata": { "name": name } })
         };
         let state = |versions: serde_json::Value| {
             let mut s = crate::system::SystemState::default();
@@ -164,13 +160,13 @@ mod tests {
             let _prev = s.packages.records.insert("p".into(), record);
             s
         };
-        let old = state(json!({ "1.0.0": release("1.0.0", None, "Notes") }));
+        let old = state(json!({ "1.0.0": release("1.0.0", "public", "Notes") }));
         assert_eq!(open_name(&old, "p").as_deref(), Some("Notes"));
-        let private = state(json!({ "1.0.0": release("1.0.0", Some("private"), "Secret") }));
+        let private = state(json!({ "1.0.0": release("1.0.0", "private", "Secret") }));
         assert_eq!(open_name(&private, "p"), None);
         let mixed = state(json!({
-            "1.0.0": release("1.0.0", None, "Notes"),
-            "2.0.0": release("2.0.0", Some("private"), "Secret"),
+            "1.0.0": release("1.0.0", "public", "Notes"),
+            "2.0.0": release("2.0.0", "private", "Secret"),
         }));
         assert_eq!(open_name(&mixed, "p").as_deref(), Some("Notes"));
     }

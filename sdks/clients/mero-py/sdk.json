@@ -5,9 +5,7 @@
   "published": [{"registry": "pypi", "name": "mero-py"}],
   "version_files": [
     {"path": "Cargo.toml", "format": "toml", "key": "package.version"},
-    {"path": "Cargo.lock", "format": "regex", "pattern": "^name = \"mero-py\"\\nversion = \"([^\"]+)\""},
-    {"path": "abi-codegen/pyproject.toml", "format": "toml", "key": "project.version"},
-    {"path": "abi-codegen/src/calimero_abi_codegen/__init__.py", "format": "regex", "pattern": "^__version__ = \"([^\"]+)\""}
+    {"path": "Cargo.lock", "format": "regex", "pattern": "^name = \"mero-py\"\\nversion = \"([^\"]+)\""}
   ],
   "depends_on": [],
   "inputs": [
@@ -37,8 +35,7 @@
     "calimero_client_py/facade.py",
     "calimero_client_py/products/kv/client.py",
     "tests/fixtures/stream-vectors.json",
-    "../../../docs/src/content/docs/clients/mero-py/reference/methods.mdx",
-    "abi-codegen/examples/generated_client"
+    "../../../docs/src/content/docs/clients/mero-py/reference/methods.mdx"
   ],
   "workflow": ".github/workflows/sdk-mero-py.yml"
 }

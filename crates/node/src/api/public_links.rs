@@ -239,7 +239,6 @@ pub(super) async fn public_link_create(
     Path(app_id): Path<String>,
     Json(body): Json<PublicLinkBody>,
 ) -> ApiResult<Json<PublicLinkMade>> {
-    let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     create_public_link(&node, &p, app_id, body).await
 }
@@ -390,7 +389,6 @@ pub(super) async fn public_link_list(
     Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<PublicLinks>> {
     let (limit, after) = (q.limit()?, q.after()?);
-    let app_id = node.canonical_app_id(&app_id);
     let p = signed_in(&node, &headers).await?;
     let actor = p.account()?;
     node.sys_fresh_from(p.sys_index).await;
@@ -432,7 +430,6 @@ pub(super) async fn public_link_revoke(
     Path((app_id, link)): Path<(String, String)>,
     body: Option<Json<ConfirmOnlyBody>>,
 ) -> ApiResult<Json<Done>> {
-    let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     revoke_public_link(&node, &p, app_id, link, body.and_then(|Json(b)| b.confirm)).await
 }

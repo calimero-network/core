@@ -334,8 +334,7 @@ fn scenario(root: &Path, url: &str) {
         .run(&["package", "list"])
         .to_string()
         .contains("com.test.kv"));
-    // `app install`, from before `package`, still installs.
-    let _ = alice.run(&["app", "install", "--path", path(&kv_1_1)]);
+    let _ = alice.run(&["package", "install", "--path", path(&kv_1_1)]);
     let versions = alice.run(&["package", "versions", "com.test.kv"]);
     assert_eq!(versions["versions"].as_array().unwrap().len(), 2);
     // Each release says its kind: an upload is private, here to its installer alone.

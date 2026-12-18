@@ -449,15 +449,17 @@ class CalimeroClientTest {
             assertEquals(code, shown)
             assertNull(opened)
 
-            // A code that is not the page's for the request: refused, and the page is not opened.
-            val lying = Cluster({ _, _ -> json(200, """{"requestId":"r1","url":"https://node0.example/consent/r1","code":"AAA-AAA"}""") })
-            try {
-                lying.client().openConsentPage(ConsentRequest.Release(ConsentScope("org-1"), "2.3.110", "mero-chat://consent")) { opened = it }
-                fail("expected CONSENT_CODE_MISMATCH")
-            } catch (e: com.calimero.mero.CalimeroError) {
-                assertEquals("CONSENT_CODE_MISMATCH", e.code)
+            // A code that is not the page's for the request, or none: refused, and the page is not opened.
+            for (lie in listOf("AAA-AAA", "")) {
+                val lying = Cluster({ _, _ -> json(200, """{"requestId":"r1","url":"https://node0.example/consent/r1","code":"$lie"}""") })
+                try {
+                    lying.client().openConsentPage(ConsentRequest.Release(ConsentScope("org-1"), "2.3.110", "mero-chat://consent")) { opened = it }
+                    fail("expected CONSENT_CODE_MISMATCH for \"$lie\"")
+                } catch (e: com.calimero.mero.CalimeroError) {
+                    assertEquals("CONSENT_CODE_MISMATCH", e.code)
+                }
+                assertNull(opened)
             }
-            assertNull(opened)
         }
 
     @Test
@@ -1108,6 +1110,14 @@ class CalimeroClientTest {
     }
 
     @Test
+    fun `an app error nested under details error is not read`() {
+        val error =
+            errorFrom(422, Json.parseToJsonElement("""{"error":"APP_ERROR","message":"taken","details":{"error":{"code":"Taken","fields":{"name":"ada"}}}}"""))
+        assertEquals("", (error as AppError).appCode)
+        assertTrue(error.fields.isEmpty())
+    }
+
+    @Test
     fun `a soft passkey signs assertions its registered key verifies`() =
         runBlocking {
             val passkey = SoftPasskey("localhost", "http://localhost:3000")
@@ -1128,7 +1138,7 @@ class CalimeroClientTest {
             assertEquals(passkey.id, assertion.credentialId)
         }
 
-    // ---------------------------------------------------------------- core rc.7+ (mero-js #318–#323)
+    // ---------------------------------------------------------------- xcalls, deployments and deployers
 
     private fun sent(
         cluster: Cluster,
@@ -1341,7 +1351,7 @@ class CalimeroClientTest {
             assertNull(pageDeployment("https://chat.example/1.0.0/"))
         }
 
-    // ---------------------------------------------------------------- core rc.8–rc.10 (mero-js #326–#331)
+    // ---------------------------------------------------------------- sign-up policy, origins and recovery
 
     @Test
     fun `signs up with an invite and answers the sign-up's own passkey proof`() =

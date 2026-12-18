@@ -239,12 +239,11 @@ async fn exporter(
     headers: &HeaderMap,
     app_id: &str,
 ) -> Result<(AppRecord, String), ApiError> {
-    let app = node.app(&node.canonical_app_id(app_id)).await?;
+    let app = node.app(app_id).await?;
     let p = gate(node, headers, &app, "__blob", false).await?;
     let Some(account) = p.caller.account().map(str::to_owned) else {
         return Err(ApiError::unauthenticated("sign in to export"));
     };
-    crate::types::require_files_app(&app)?;
     require_caught_up(node.org_fresh(&app.org).await)?;
     if p.bound_app().is_some() || !may_handle_files(node, &app, Some(&account)) {
         return Err(ApiError::not_found("no such app"));
@@ -515,9 +514,9 @@ pub(crate) enum Row {
     File(ExportRef),
 }
 
-/// Whether a file's bytes may leave in an export: a run's log and a file a run holds do not.
+/// Whether a file's bytes may leave in an export: a file a run holds does not.
 pub(super) fn exportable(f: &FileSeal) -> bool {
-    !f.log && f.leaves()
+    f.leaves()
 }
 
 /// Secrets and what a job's runner wrote never leave; a file that may not leave,

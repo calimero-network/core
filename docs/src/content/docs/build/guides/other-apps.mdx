@@ -266,11 +266,6 @@ grant back with `DELETE /apps/{app}/delegations/{target}`, and
 `GET /apps/{app}/delegations` lists what they allowed. The protocol is in
 [As the person](/protocol/xcall/#as-the-person).
 
-<Aside type="note">
-  Creating members, unit upgrades, attaching and grants need every node on
-  1.0.0-rc.31 or later. Before that the node refuses them (`409 FEATURE_NOT_ACTIVE`).
-</Aside>
-
 ## Without a generated client
 
 A target your app only learns at run time (an id a caller passes, not a reference) has

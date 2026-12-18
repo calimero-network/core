@@ -346,6 +346,7 @@ async fn an_instances_origin_signs_people_in_to_that_instance_only() {
         "app_id": store,
         "origin": "https://evil.example",
         "rp_id": "evil.example",
+        "registration": "forged",
         "actor": wire(bob.auth().me().await.unwrap())["accountId"],
         "at": 1,
         "consent": calimero_node::proof::Consent {

@@ -25,7 +25,7 @@ test('an app asks to act as the person in another app, for exactly the methods i
   const recorded = (key) =>
     JSON.stringify(ctl(owner, ['call', '-i', target, '--view', 'get', '--args', JSON.stringify({ key })]));
 
-  // Once the logged cluster version brings declaredXcalls, an ungranted listed method is refused.
+  // An ungranted listed method is refused.
   let b = 0;
   await expect.poll(() => JSON.stringify(relay(`before${b++}`))).toContain('DELEGATION_REQUIRED');
   const refused = recorded(`before${b - 1}`);

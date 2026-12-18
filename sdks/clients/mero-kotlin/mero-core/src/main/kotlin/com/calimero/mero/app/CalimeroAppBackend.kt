@@ -71,7 +71,6 @@ class CalimeroAppBackend(
     ) : this(client, packageName, account, passkey, null)
 
     override val contract: InstanceContract = CloudInstanceContract(client)
-    override val hasRelay: Boolean = true
     override val canSubscribe: Boolean = true
 
     override suspend fun listOrganizations(): List<Organization> =
@@ -205,7 +204,7 @@ class CalimeroAppBackend(
                 client.orgs.inviteRedeem(token = invitation.token).org
             }
         val org = joined.ifEmpty { invitation.orgId }
-        return AppJoinedOrganization(org, published = true, relayUrl = client.nodeUrl)
+        return AppJoinedOrganization(org, nodeUrl = client.nodeUrl)
     }
 
     override fun events(instanceId: String): Flow<AppInstanceEvent> = client.events(instanceId).map { AppInstanceEvent(instanceId, it.kind, it.data, it.id) }

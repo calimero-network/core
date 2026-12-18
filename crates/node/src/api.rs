@@ -39,7 +39,6 @@ use crate::app::{AppMachine, Status};
 use crate::attest::{kms_report_data, report_data, AttestationDoc};
 use crate::error::ApiError;
 use crate::node::{CallRequest, Issuer, JobAttestError, Node, ViewRequest};
-use crate::packages::Via;
 use crate::report::{self, Reader, MAX_REPORT_PAGE};
 use crate::system::{
     deployment_id, deployment_name_fits, deployment_segment_fits, Deployer, Deployers, Deployment,
@@ -1148,22 +1147,11 @@ async fn holder(node: &Node, headers: &HeaderMap) -> Result<Principal, ApiError>
 }
 
 /// Who is calling, refusing a key made for one thing: an upgrade key upgrades one app
-/// (`POST /apps/{app}/upgrade`, [`credential`]) and a pipeline-scoped key
-/// ([`ApiKeyRecord::pipeline_scoped`]) calls its methods ([`gate`]); both are refused
-/// everywhere else, reads included.
+/// (`POST /apps/{app}/upgrade`, [`credential`]); it is refused everywhere else, reads included.
 async fn principal(node: &Node, headers: &HeaderMap) -> Result<Option<Principal>, ApiError> {
     let p = credential(node, headers).await?;
     if p.as_ref().is_some_and(Principal::upgrade_key) {
         return Err(upgrade_key_only());
-    }
-    // A key stored with a pipeline scope calls its methods through `gate` and does nothing else.
-    if p.as_ref()
-        .and_then(|p| p.api_key.as_ref())
-        .is_some_and(ApiKeyRecord::pipeline_scoped)
-    {
-        return Err(ApiError::forbidden(
-            "this API key has a pipeline scope: it calls only the methods it names",
-        ));
     }
     // A visitor's credential opens its instance's public methods (`gate`) and nothing else.
     if p.as_ref()
@@ -1503,14 +1491,13 @@ pub struct NewSession {
     session: String,
     expires_at: u64,
     /// The holder key the client asked to bind the session to
-    /// ([`RefreshRecord::holder`]). Absent from a pending ceremony an earlier release made.
+    /// ([`RefreshRecord::holder`]). Absent when the client asked for none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     holder: Option<String>,
 }
 
-/// A new refresh token for session `session`: once sessions shard, it names
-/// the session's group (`shard::refresh_prefix`), so its exchange routes from
-/// the token alone; opaque to clients either way.
+/// A new refresh token for session `session`: it names the session's group
+/// (`shard::refresh_prefix`), so its exchange routes from the token alone; opaque to clients.
 pub(crate) fn refresh_token_for(session: &str) -> String {
     let random = b64url(&random::<32>());
     let k = crate::system::shard::session_shard(session);
@@ -2003,7 +1990,6 @@ async fn bundle_named(
     version: Option<&str>,
     service: Option<&str>,
     (actor, org): (&str, Option<&str>),
-    via: Via,
 ) -> Result<(String, Option<String>, Option<PackageRef>), ApiError> {
     match (bundle, package) {
         // A hash names a release's WASM only for who may see that release;
@@ -2017,7 +2003,7 @@ async fn bundle_named(
         (Some(_), None) => Err(crate::node::rejected("unknown bundle")),
         (None, Some(p)) => {
             let (bundle, compute, release) = node
-                .resolve_release_parts(p, version, service, (actor, org), via)
+                .resolve_release_parts(p, version, service, (actor, org))
                 .await?;
             Ok((bundle, compute, Some(release)))
         }
@@ -2436,8 +2422,7 @@ pub const MAX_EVENT_BATCH: usize = 256;
 /// `Config::read_wait`, the stream ends: the subscriber resumes from the last id it
 /// got, judged afresh. With `principal` (a stream opened here, not one a peer asks for:
 /// that peer judges its own), the same state judges the credential that opened it
-/// ([`still_admitted`]), so a revoked API key or an ended session ends it. An event of an
-/// app on wasmer has no audience and goes out as before. Regressions:
+/// ([`still_admitted`]), so a revoked API key or an ended session ends it. Regressions:
 /// `an_event_after_a_removal_never_reaches_the_removed_member_on_a_lagging_replica`,
 /// `a_revoked_key_or_session_stops_its_event_and_presence_streams`.
 fn local_events(
@@ -2579,26 +2564,6 @@ pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 /// quote, which in TDX mode fetches a release); past it, `429`.
 pub const MAX_CONCURRENT_KEY_RELEASES: usize = 4;
 
-/// How often, at most, `internal_raft` warns that it accepted a Raft message
-/// without an addressee: a peer on an earlier release sends one per heartbeat.
-pub const NO_TARGET_WARN_EVERY: Duration = Duration::from_secs(60);
-
-/// Whether a warning about an accepted message without an addressee is due:
-/// true for the first one, then at most once per `NO_TARGET_WARN_EVERY` (one
-/// slot per process, taken with a compare-and-swap, so concurrent messages
-/// warn once between them). The count in between is in
-/// `calimero_raft_misaddressed_total{reason="no_target"}`.
-fn no_target_warning_due() -> bool {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static LAST: AtomicU64 = AtomicU64::new(0);
-    let now = now_secs().max(1);
-    let last = LAST.load(Ordering::Relaxed);
-    (last == 0 || now.saturating_sub(last) >= NO_TARGET_WARN_EVERY.as_secs())
-        && LAST
-            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
-            .is_ok()
-}
-
 /// A blob id as a client gives it: base58 (what apps print, `BlobId`) or hex.
 fn parse_blob_id(id: &str) -> Result<[u8; 32], ApiError> {
     if let Ok(raw) = hex::decode(id) {
@@ -2679,8 +2644,7 @@ fn grants_admit(
     let account_reaches = match (account, org.as_ref()) {
         (Some(a), Some(o)) if o.role(a).is_none() && !app.access.anyone() => {
             let holder = guest_holder_of(node, &app);
-            (o.personal && app.access.names(a))
-                || (holder.access.names(a) && node.sys(|s| s.guests_allowed(&holder, Some(o))))
+            holder.access.names(a) && node.sys(|s| s.guests_allowed(&holder, Some(o)))
         }
         _ => node.sys(|s| s.may_reach(&app, account, org.as_ref())),
     };
@@ -3113,10 +3077,7 @@ async fn scope_report(
             },
         };
         let scope = match org {
-            Some(o) => AppScope::Org {
-                org: o.to_owned(),
-                personal: None,
-            },
+            Some(o) => AppScope::Org { org: o.to_owned() },
             None => AppScope::Account,
         };
         AppsReport {
@@ -3145,32 +3106,28 @@ pub(crate) struct AppsReport {
     next: Option<String>,
 }
 
-/// The scope whose approvals cover an app: an organization (`personal: true` for its owner's
-/// personal one), or the account's own apps.
+/// The scope whose approvals cover an app: an organization, or the account's own apps.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum AppScope {
     /// An organization's apps.
-    Org {
-        org: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        personal: Option<bool>,
-    },
+    Org { org: String },
     /// The account's own apps, wherever they are.
     Account,
 }
-
-/// `409`: a write that only this release, or a newer one, understands, refused while
-/// a registered node runs an older release or could not be attested
-/// (`Node::nodes_behind_release`). Today: a non-zero `maxFuelPerDeveloperPerDay`. One
-/// code for every such gate, so the version gate on new entry shapes can share it.
-pub const UPGRADE_PENDING: &str = "UPGRADE_PENDING";
 
 /// `409`: a command (or a field of one) that a node of the cluster does not
 /// support yet, refused before it is proposed, so no node skips an entry the
 /// others apply (`system::cluster_version`). The message names the feature and
 /// the version it needs; `details` is `{ feature, needs, active }`.
 pub const FEATURE_NOT_ACTIVE: &str = "FEATURE_NOT_ACTIVE";
+
+/// The `409 FEATURE_NOT_ACTIVE` answer to a refusal of the cluster version gate.
+pub(crate) fn feature_not_active(refused: &crate::system::cluster_version::NotActive) -> ApiError {
+    ApiError::new(409, FEATURE_NOT_ACTIVE, &refused.message()).with_details(
+        json!({ "feature": refused.feature.name(), "needs": refused.needs, "active": refused.active }),
+    )
+}
 
 /// Refused unless the deployment gave the operator this decision
 /// (`--release-approvals`, `--app-upgrades`, `--outbound-approvals`).
@@ -3944,24 +3901,5 @@ mod tests {
             assert_eq!(id.len(), crate::system::TYPED_ID_CHARS);
             assert!(crate::system::Grantee::Org(id).is_well_formed());
         }
-    }
-
-    /// The warning for a Raft message without an addressee is given once, then
-    /// not again within `NO_TARGET_WARN_EVERY`, however many arrive at once.
-    #[test]
-    fn the_no_target_warning_is_given_at_most_once_a_minute() {
-        let due: usize = std::thread::scope(|s| {
-            let threads: Vec<_> = (0..16)
-                .map(|_| {
-                    s.spawn(|| {
-                        (0..1_000)
-                            .filter(|_| super::no_target_warning_due())
-                            .count()
-                    })
-                })
-                .collect();
-            threads.into_iter().map(|t| t.join().unwrap_or(0)).sum()
-        });
-        assert_eq!(due, 1);
     }
 }

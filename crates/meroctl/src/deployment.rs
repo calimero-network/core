@@ -521,15 +521,9 @@ pub async fn run(cmd: DeploymentCmd, env: &Env) -> eyre::Result<Value> {
             let orgs = customer_orgs(env, &id_of(env, &deployment).await?).await?;
             if csv {
                 print!("{}", usage_csv(&orgs));
-                if orgs.outside_orgs > 0 {
-                    eprintln!(
-                        "note: {} more instances are in personal organizations, counted only",
-                        orgs.outside_orgs
-                    );
-                }
                 return Ok(Value::Null);
             }
-            json!({ "deployment": orgs.deployment, "by": "org", "items": orgs.items, "outsideOrgs": orgs.outside_orgs })
+            json!({ "deployment": orgs.deployment, "by": "org", "items": orgs.items })
         }
     })
 }
@@ -633,7 +627,6 @@ mod tests {
                     ..Default::default()
                 },
             ],
-            outside_orgs: 3,
             ..Default::default()
         };
         let csv = usage_csv(&orgs);

@@ -4,8 +4,8 @@
 use super::*;
 
 /// A developer at its daily fuel quota gets `429 QUOTA_EXCEEDED` on a call to
-/// any of its apps, before the call runs (here the owner's personal organization,
-/// where her instances go); its apps' timers still tick and `init` still runs,
+/// any of its apps, before the call runs (here the organization made for
+/// her instance); its apps' timers still tick and `init` still runs,
 /// and both still count.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_account_over_its_daily_fuel_gets_429_and_its_timers_still_tick() {
@@ -204,8 +204,8 @@ async fn a_fuel_limit_of_zero_never_refuses() {
 }
 
 /// The daily fuel cap holds per developer. An org app made from a release has
-/// the org as its developer: over the cap it gets 429, while its owner's apps in her
-/// personal organization, another developer under the cap, still run.
+/// the org as its developer: over the cap it gets 429, while its owner's apps in an
+/// organization of their own, another developer under the cap, still run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_org_over_its_fuel_cap_gets_429_while_its_owners_personal_apps_run() {
     let c = Cluster::start(3).await;
@@ -557,107 +557,40 @@ async fn the_fuel_cap_is_a_decimal_string() {
     }
 }
 
-/// A fuel cap is written only once every node runs this release or newer, as an app's
-/// `base_seq` waits on its replicas' releases; an older node would drop it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_fuel_cap_waits_until_every_node_runs_this_release() {
-    let mut c = Cluster::start_with(3, |cfg| {
-        cfg.release = if cfg.node_id == 3 { "0.9.0" } else { "1.0.0" }.into();
-    })
-    .await;
+async fn a_fuel_cap_is_written_and_reaches_every_node() {
+    let c = Cluster::start(3).await;
     let ops = c.client(0);
     ops.use_api_key("ops-secret").await;
-    let err = ops
-        .ops()
-        .quotas_set(typed(json!({ "maxFuelPerDeveloperPerDay": "1000" })), None)
-        .await
-        .unwrap_err();
-    assert_eq!(err.code(), Some("UPGRADE_PENDING"), "{err}");
-    assert!(
-        matches!(err, calimero_client::Error::Api { status: 409, .. }),
-        "{err}"
-    );
-    let behind = &err.details().unwrap()["nodes"];
-    assert_eq!(
-        behind,
-        &json!([{ "node": 3, "release": "0.9.0" }]),
-        "{err:?}"
-    );
-    // Other quotas, and a cap of 0, are written as before.
     let _ok = ops
         .ops()
         .quotas_set(
-            typed(json!({ "maxAppsPerAccount": 7 })),
+            typed(json!({ "maxFuelPerDeveloperPerDay": "1000" })),
             Some(&common::operator_sign),
         )
         .await
         .map(wire)
         .unwrap();
-    let quotas = ops.ops().quotas_get().await.map(wire).unwrap();
-    assert_eq!(quotas["maxFuelPerDeveloperPerDay"], json!("0"));
-
-    // Node 3 runs the release now: the cap is written.
-    c.restart(2, |cfg| cfg.release = "1.0.0".into()).await;
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    loop {
-        match ops
-            .ops()
-            .quotas_set(
-                typed(json!({ "maxFuelPerDeveloperPerDay": "1000" })),
-                Some(&common::operator_sign),
-            )
-            .await
-            .map(wire)
-        {
-            Ok(_) => break,
-            Err(e) => {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "still refused after the upgrade: {e}"
-                );
-                tokio::time::sleep(Duration::from_millis(500)).await;
-            }
-        }
-    }
     fuel_limit_everywhere(&c, 1000).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn org_quotas_wait_for_the_release_then_merge_and_clear() {
-    let mut c = Cluster::start_with(3, |cfg| {
-        cfg.release = if cfg.node_id == 3 { "0.9.0" } else { "1.0.0" }.into();
-    })
-    .await;
+async fn org_quotas_merge_and_clear() {
+    let c = Cluster::start(3).await;
     let ops = c.client(0);
     ops.use_api_key("ops-secret").await;
-    let err = ops
-        .ops()
-        .quotas_set(typed(json!({ "org": "x", "maxConcurrentRuns": 1 })), None)
-        .await
-        .unwrap_err();
-    assert_eq!(err.code(), Some("UPGRADE_PENDING"), "{err}");
-    c.restart(2, |cfg| cfg.release = "1.0.0".into()).await;
     let set = |body: serde_json::Value| {
         let ops = &ops;
         async move {
-            let deadline = std::time::Instant::now() + Duration::from_secs(30);
-            loop {
-                match ops
-                    .transport()
-                    .approved(
-                        Request::new(Method::POST, "ops/quotas").json(body.clone()),
-                        None,
-                        Some(&common::operator_sign),
-                    )
-                    .await
-                {
-                    Ok(_) => return,
-                    Err(e) => {
-                        assert!(std::time::Instant::now() < deadline, "still refused: {e}");
-                        tokio::time::sleep(Duration::from_millis(500)).await;
-                    }
-                }
-            }
+            let _ok = ops
+                .transport()
+                .approved(
+                    Request::new(Method::POST, "ops/quotas").json(body),
+                    None,
+                    Some(&common::operator_sign),
+                )
+                .await
+                .unwrap();
         }
     };
     set(json!({ "org": "x", "maxConcurrentRuns": 1 })).await;
@@ -675,15 +608,11 @@ async fn org_quotas_wait_for_the_release_then_merge_and_clear() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn pools_wait_until_every_node_runs_this_release() {
-    let mut c = Cluster::start_with(3, |cfg| {
-        cfg.release = if cfg.node_id == 3 { "0.9.0" } else { "1.0.0" }.into();
-    })
-    .await;
+async fn pools_are_set_and_listed() {
+    let c = Cluster::start(3).await;
     let ops = c.client(0);
     ops.use_api_key("ops-secret").await;
-    // A pool names the job nodes it is for: a replica given one is refused before anything
-    // is signed, so no older node is asked to read a field it drops.
+    // A pool names the job nodes it is for: a replica given one is refused before anything is signed.
     let err = ops
         .ops()
         .register_node(9, "http://127.0.0.1:1", None, Some("standard"), None, None)
@@ -691,42 +620,19 @@ async fn pools_wait_until_every_node_runs_this_release() {
         .unwrap_err();
     assert_eq!(err.code(), Some("POOL_FOR_JOB_NODES"), "{err}");
     let pools = json!({ "pools": { "standard": { "runsPerNode": 2, "maxMemoryMib": 4096 } } });
-    let err = ops
+    let _ok = ops
         .ops()
-        .pools_set(typed(pools["pools"].clone()), None)
+        .pools_set(typed(pools["pools"].clone()), Some(&common::operator_sign))
         .await
-        .unwrap_err();
-    assert_eq!(err.code(), Some("UPGRADE_PENDING"), "{err}");
-    assert!(
-        matches!(err, calimero_client::Error::Api { status: 409, .. }),
-        "{err}"
-    );
-    c.restart(2, |cfg| cfg.release = "1.0.0".into()).await;
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    loop {
-        match ops
-            .ops()
-            .pools_set(typed(pools["pools"].clone()), Some(&common::operator_sign))
-            .await
-        {
-            Ok(_) => break,
-            Err(e) => {
-                assert!(std::time::Instant::now() < deadline, "still refused: {e}");
-                tokio::time::sleep(Duration::from_millis(500)).await;
-            }
-        }
-    }
+        .unwrap();
     let shown = ops.ops().pools_get().await.map(wire).unwrap();
     assert_eq!(shown["pools"], pools["pools"]);
     assert_eq!(shown["capacity"], json!({ "standard": 0 }));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn prices_wait_until_every_node_runs_this_release() {
-    let mut c = Cluster::start_with(3, |cfg| {
-        cfg.release = if cfg.node_id == 3 { "0.9.0" } else { "1.0.0" }.into();
-    })
-    .await;
+async fn prices_are_set_and_versioned() {
+    let c = Cluster::start(3).await;
     let ops = c.client(0);
     ops.use_api_key("ops-secret").await;
     assert_eq!(ops.ops().prices_get().await.map(wire).unwrap(), json!({}));
@@ -736,34 +642,14 @@ async fn prices_wait_until_every_node_runs_this_release() {
             "connectorGib": 1, "storageGibMonth": 2, "egressGib": 3,
         } })
     };
-    let err = ops
+    let _ok = ops
         .ops()
-        .prices_set(typed(table(1, 1_000_000_000)["table"].clone()), None)
+        .prices_set(
+            typed(table(1, 1_000_000_000)["table"].clone()),
+            Some(&common::operator_sign),
+        )
         .await
-        .unwrap_err();
-    assert_eq!(err.code(), Some("UPGRADE_PENDING"), "{err}");
-    assert!(
-        matches!(err, calimero_client::Error::Api { status: 409, .. }),
-        "{err}"
-    );
-    c.restart(2, |cfg| cfg.release = "1.0.0".into()).await;
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    loop {
-        match ops
-            .ops()
-            .prices_set(
-                typed(table(1, 1_000_000_000)["table"].clone()),
-                Some(&common::operator_sign),
-            )
-            .await
-        {
-            Ok(_) => break,
-            Err(e) => {
-                assert!(std::time::Instant::now() < deadline, "still refused: {e}");
-                tokio::time::sleep(Duration::from_millis(500)).await;
-            }
-        }
-    }
+        .unwrap();
     assert_eq!(
         ops.ops().prices_get().await.map(wire).unwrap(),
         table(1, 1_000_000_000)["table"]

@@ -12,7 +12,7 @@ async fn presence_reaches_every_node_and_expires() {
     let (alice, _apk) = signed_up(&c, 0, "alice").await;
     let (bob, _bpk) = signed_up(&c, 1, "bob").await;
     let (carol, _cpk) = signed_up(&c, 2, "carol").await;
-    let (app, _) = deploy(
+    let app = deploy(
         &alice,
         "doc",
         kv_wasm(),

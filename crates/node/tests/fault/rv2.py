@@ -43,90 +43,24 @@ CLI = os.environ.get("RV2_MEROCTL") or str(BIN / "meroctl")
 ORIGIN = "http://localhost:3000"
 
 
-# meroctl calls an app instance `instance` (`--instance`) from 1.0.0-rc.26; before,
-# `context` (`--context`). The tests write the new spelling, and the upgrade path
-# drives an older release's meroctl too, so `spelled_for` turns it back into the
-# old one for a meroctl that does not know `instance` (asked once per binary).
-_KNOWS_INSTANCE: dict[str, bool] = {}
-
-
-def knows_instance(meroctl: str) -> bool:
-    if meroctl not in _KNOWS_INSTANCE:
-        probe = subprocess.run([meroctl, "instance", "--help"], capture_output=True, timeout=30)
-        _KNOWS_INSTANCE[meroctl] = probe.returncode == 0
-    return _KNOWS_INSTANCE[meroctl]
-
-
-# `org`/`team` (`--org`/`--team`, `teams`, `create-team`, `subteams`,
-# `ops upgrade-org`) from 1.0.0-rc.29; before, `namespace`/`group` and theirs.
-_KNOWS_ORG: dict[str, bool] = {}
-_OLD_TOP = {"org": "namespace", "team": "group"}
-_OLD_SUB = {"teams": "groups", "create-team": "create-group", "subteams": "subgroups",
-            "upgrade-org": "upgrade-namespace"}
-_OLD_FLAG = {"--org": "--namespace", "--team": "--group"}
-
-
-def knows_org(meroctl: str) -> bool:
-    if meroctl not in _KNOWS_ORG:
-        probe = subprocess.run([meroctl, "org", "--help"], capture_output=True, timeout=30)
-        _KNOWS_ORG[meroctl] = probe.returncode == 0
-    return _KNOWS_ORG[meroctl]
-
-
-# `cloud compute pipeline` from 1.0.0-rc.24; before, the top-level `pipeline`
-# (which 1.0.0-rc.31 removes).
-_KNOWS_CLOUD_COMPUTE: dict[str, bool] = {}
-
-
-def knows_cloud_compute(meroctl: str) -> bool:
-    if meroctl not in _KNOWS_CLOUD_COMPUTE:
-        probe = subprocess.run([meroctl, "cloud", "compute", "--help"], capture_output=True, timeout=30)
-        _KNOWS_CLOUD_COMPUTE[meroctl] = probe.returncode == 0
-    return _KNOWS_CLOUD_COMPUTE[meroctl]
-
-
-def spelled_for(meroctl: str, args) -> list[str]:
-    args = [str(a) for a in args]
-    if args[:2] == ["cloud", "compute"] and not knows_cloud_compute(meroctl):
-        args = args[2:]
-    if not knows_org(meroctl):
-        args = [_OLD_TOP.get(a, a) if i == 0 else _OLD_SUB.get(a, a) if i == 1 else a
-                for i, a in enumerate(args)]
-        args = [_OLD_FLAG.get(a, a) for a in args]
-    if knows_instance(meroctl):
-        return args
-    old = ["context" if (i == 0 and a == "instance") else a for i, a in enumerate(args)]
-    return ["--context" if a == "--instance" else a for a in old]
-
-
 def b64url(b: bytes) -> str:
     return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
 
 
-def items(resp, old_key):
-    """A list route's rows: `items` on this tree, `old_key` on a released node."""
-    return resp["items"] if "items" in resp else resp[old_key]
-
-
 def run_apps(run, state):
-    """The apps of an upgrade run that are `done`, `failed` or `pending`: its `items` here, its lists on a released node."""
-    if "items" in run:
-        return [i["app"] for i in run["items"] if i["status"] == state]
-    done, failed = run.get("done") or [], list(run.get("failed") or {})
-    return {"done": done, "failed": failed}.get(state) or [a for a in run["apps"] if a not in done + failed]
+    """The apps of an upgrade run that are `done`, `failed` or `pending`."""
+    return [i["app"] for i in run["items"] if i["status"] == state]
 
 
 def run_targets(run):
-    """An upgrade run's unit targets by app: its items' `target` here, its `targets` map on a released node."""
-    if "items" in run:
-        return {i["app"]: i["target"] for i in run["items"] if "target" in i}
-    return run.get("targets") or {}
+    """An upgrade run's unit targets by app."""
+    return {i["app"]: i["target"] for i in run["items"] if "target" in i}
 
 
-def next_page(page, old_param):
-    """The query part that fetches the page after `page` (`cursor=` here, `old_param=` on a released node), or None."""
+def next_page(page):
+    """The query part that fetches the page after `page`, or None."""
     nxt = page.get("next")
-    return None if nxt is None else f"{'cursor' if 'items' in page else old_param}={nxt}"
+    return None if nxt is None else f"cursor={nxt}"
 
 
 def dev_storage_key(cluster: str) -> bytes:
@@ -370,7 +304,7 @@ class Cluster:
                 s = self.ops_status(i, cursor=cursor)
             except Exception:
                 return None
-            for g in items(s, "groups"):
+            for g in s["items"]:
                 if g["app"] == app:
                     return g["status"]
             cursor = s.get("next")
@@ -403,7 +337,7 @@ class Cluster:
         home = Path(home) if home else self.workdir / "cfg"
         home.mkdir(parents=True, exist_ok=True)
         out = subprocess.run([CLI, "--home", str(home), "--api", self.url(i),
-                              "--allow-mock", *spelled_for(CLI, args)], env=env,
+                              "--allow-mock", *map(str, args)], env=env,
                              capture_output=True, text=True, timeout=120)
         if out.returncode != 0:
             raise CliError(args, out.stderr)

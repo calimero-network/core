@@ -35,7 +35,6 @@ import kotlinx.serialization.Contextual
  * @param deployment 
  * @param items 
  * @param next 
- * @param outsideOrgs 
  */
 @Serializable
 
@@ -48,10 +47,7 @@ data class DeploymentOrgs (
     val items: kotlin.collections.List<DeploymentCustomer>,
 
     @SerialName(value = "next")
-    val next: kotlin.String?,
-
-    @SerialName(value = "outsideOrgs")
-    val outsideOrgs: kotlin.Long
+    val next: kotlin.String?
 
 ) {
 

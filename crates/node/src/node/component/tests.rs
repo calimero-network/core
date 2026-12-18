@@ -24,8 +24,6 @@ fn egressing_call(args: Value) -> ComponentCmd {
             bytes: 5,
         }),
         opened: None,
-        page_key: false,
-        judged: false,
         via: None,
         max_usage: None,
     }))
@@ -89,7 +87,7 @@ fn sending_state(declares: &[&str]) -> crate::system::SystemState {
         .unwrap();
         let _prev = s.apps.records.insert(id.into(), app);
         let version = serde_json::from_value(json!({
-            "version": "1.0.0", "mpk": "", "mpkSize": 0, "source": "upload",
+            "version": "1.0.0", "mpk": "", "mpkSize": 0, "visibility": "public", "source": "upload",
             "services": {}, "installedBy": "alice", "installedAt": 0,
             "bytesEgress": declares.contains(&id),
         }))
@@ -241,7 +239,6 @@ fn a_final_is_charged_for_its_result_methods_files_only() {
         report: None,
         signature: None,
         outputs: vec![file(10), file(20)],
-        log: None,
         usage: ReportUsage::default(),
         result: Outcome {
             files: vec![file(4)],
@@ -288,7 +285,6 @@ fn a_joined_file_is_charged_as_the_parts_it_consumes_were() {
             report: None,
             signature: None,
             outputs: Vec::new(),
-            log: None,
             usage: ReportUsage::default(),
             result: result(joins),
             base_index: 0,
@@ -330,7 +326,6 @@ fn big_final(result_bytes: usize, outputs: usize) -> ComponentCmd {
         report: None,
         signature: None,
         outputs: (0..outputs).map(file).collect(),
-        log: None,
         usage: ReportUsage::default(),
         result: Outcome {
             diff: vec![crate::app::Write {
@@ -620,76 +615,15 @@ fn an_internal_answer_without_row_logged_reads_as_not_logged() {
     let logged = Opened {
         from: from.clone(),
         logged: true,
-        judged: true,
-        files: None,
     };
     let sent = applied_json(&applied, &logged).unwrap();
     let (_, read) = applied_with_opened(sent.clone()).unwrap();
-    assert!(
-        read.logged && read.judged && read.from == from,
-        "{:?}",
-        read.from
-    );
+    assert!(read.logged && read.from == from, "{:?}", read.from);
     let mut bare = sent;
     let _row = bare.as_object_mut().unwrap().remove("rowLogged");
     let (_, read) = applied_with_opened(bare).unwrap();
     assert!(!read.logged);
     assert_eq!(read.from, from);
-}
-
-/// What the previous release's API node reads from an answer: `opened` as `[[hex, size], ...]`
-/// under that name, and the applied call from the rest, which ignores the fields it does not know.
-#[test]
-fn the_leaders_answer_reads_as_the_previous_releases() {
-    let applied = Applied::unlogged(7, Outcome::default());
-    let id = "ab".repeat(32);
-    let opened = Opened {
-        files: Some(vec![(id.clone(), 5)]),
-        from: Some(vec!["app-a".to_owned()]),
-        logged: true,
-        judged: true,
-    };
-    let sent = applied_json(&applied, &opened).unwrap();
-    assert_eq!(sent["opened"], json!([[id, 5]]), "{sent}");
-    assert_eq!(sent["openedFrom"], json!(["app-a"]));
-    assert_eq!(sent["egressJudged"], json!(true));
-    let mut previous = sent.clone();
-    let files: Vec<(String, u64)> =
-        serde_json::from_value(previous.as_object_mut().unwrap().remove("opened").unwrap())
-            .unwrap();
-    assert_eq!(files, [(id, 5)]);
-    let read: Applied = serde_json::from_value(previous).unwrap();
-    assert_eq!(read.index, 7);
-    let none = applied_json(&applied, &Opened::fresh()).unwrap();
-    assert!(none.get("opened").is_none(), "empty is omitted: {none}");
-    assert_eq!(
-        none["egressJudged"],
-        json!(true),
-        "the marker is always set"
-    );
-}
-
-/// An answer of the previous release (no marker) reads as not judged, with its `opened` kept.
-#[test]
-fn an_answer_of_the_previous_release_reads_as_not_judged() {
-    let applied = Applied::unlogged(1, Outcome::default());
-    let mut v = serde_json::to_value(&applied).unwrap();
-    let _prev = v
-        .as_object_mut()
-        .unwrap()
-        .insert("opened".into(), json!([["ab".repeat(32), 5]]));
-    let (_, read) = applied_with_opened(v).unwrap();
-    assert!(!read.judged && read.from.is_none());
-    assert_eq!(read.files.map(|f| f.len()), Some(1));
-}
-
-/// An entry that carries an egress row is refused unless the logged version brings rows, whether
-/// or not the gate that decides the row ran.
-#[test]
-fn an_egress_row_needs_the_logged_version() {
-    assert!(require_row_logged(true, false).is_err_and(|e| e.code == "FEATURE_NOT_ACTIVE"));
-    assert!(require_row_logged(true, true).is_ok());
-    assert!(require_row_logged(false, false).is_ok());
 }
 
 #[test]
@@ -728,8 +662,6 @@ fn a_resume_charges_nothing_as_its_files_move_with_their_charge() {
         delivery: None,
         egressed: None,
         opened: None,
-        page_key: false,
-        judged: false,
     }));
     assert_eq!(new_file_bytes(&cmd), Some(0));
 }
@@ -794,7 +726,7 @@ fn calling_state(uses: Value) -> crate::system::SystemState {
             continue;
         }
         let version = serde_json::from_value(json!({
-            "version": "1.0.0", "mpk": "", "mpkSize": 0, "source": "upload",
+            "version": "1.0.0", "mpk": "", "mpkSize": 0, "visibility": "public", "source": "upload",
             "services": { "": format!("bundle-{id}") }, "installedBy": "alice", "installedAt": 0,
             "uses": if id == "src" { uses.clone() } else { json!({}) },
         }))
@@ -819,8 +751,8 @@ fn declaration_of(s: &crate::system::SystemState, method: &str) -> Declaration {
     s.declaration(src, dst, method)
 }
 
-/// A release lists a method for the target's package only when its record says so; a record
-/// that kept no methods, or none at all, is the manifest's to say, never "nothing listed".
+/// A release lists a method for the target's package only when its record says so; a release
+/// with no record lists nothing.
 #[test]
 fn a_release_lists_a_method_only_as_its_record_says() {
     let uses = |methods: Value| {
@@ -832,12 +764,8 @@ fn a_release_lists_a_method_only_as_its_record_says() {
     assert_eq!(declaration_of(&s, "write"), Declaration::Unlisted);
     let none_listed = calling_state(uses(json!([])));
     assert_eq!(declaration_of(&none_listed, "send"), Declaration::Unlisted);
-    let unrecorded = calling_state(json!({
-        "cal": { "package": "dst", "range": "^1" },
-    }));
-    assert_eq!(declaration_of(&unrecorded, "send"), Declaration::Unrecorded);
     let no_record = calling_state(Value::Null);
-    assert_eq!(declaration_of(&no_record, "send"), Declaration::Unrecorded);
+    assert_eq!(declaration_of(&no_record, "send"), Declaration::Unlisted);
 }
 
 /// An app that runs no release, or whose target runs none, lists nothing: only a release's
@@ -884,22 +812,6 @@ fn an_outbox_row_records_the_declaration_only_of_the_release_that_ran() {
     );
     assert_eq!(declared_in(&s, "src", "dst", "read", "bundle-older"), None);
     assert_eq!(declared_in(&s, "src", "dst", "send", "bundle-older"), None);
-}
-
-/// A manifest the node cannot read for a release whose record kept no methods refuses the
-/// call, whatever the failure: an unreadable listing is never taken as "nothing listed".
-#[test]
-fn an_unreadable_manifest_refuses_the_call() {
-    let listed = || Ok(vec!["send".to_owned()]);
-    assert!(listed_by_manifest(listed(), "send").unwrap());
-    assert!(!listed_by_manifest(listed(), "read").unwrap());
-    for e in [
-        ApiError::not_found("no such release"),
-        ApiError::unavailable("no peer holds the blob"),
-        ApiError::internal("the release's uses are not readable"),
-    ] {
-        assert!(listed_by_manifest(Err(e), "send").is_err());
-    }
 }
 
 /// A state that cannot catch up judges nothing: no grant, no listed method and no unlisted one

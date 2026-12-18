@@ -184,8 +184,8 @@ export class ReleaseDeadlineError extends CalimeroError {
 export class RuntimeTooOld extends CalimeroError {
   /** The runtime the release needs. */
   readonly minRuntimeVersion: string;
-  /** Each node that falls short, and what it runs (`{ before }`: older than that). */
-  readonly nodes: { node: number; runtime: string | { before: string } | null }[];
+  /** Each node that falls short, and the version it runs. */
+  readonly nodes: { node: number; runtime: string }[];
 
   constructor(message: string, details: Record<string, unknown> = {}) {
     super(409, 'RUNTIME_TOO_OLD', message, details);
@@ -451,13 +451,11 @@ function record(value: unknown): Record<string, unknown> {
 
 /**
  * The app's code and named fields. The node puts them in `details` as
- * `{ code, fields }`; an older node nests the app's error under `details.error`.
- * Positional payloads (`"0"`, `"1"`) are never read as fields.
+ * `{ code, fields }`. Positional payloads (`"0"`, `"1"`) are never read as fields.
  */
 function appErrorOf(details: Record<string, unknown>): { appCode: string; fields: Record<string, unknown> } {
-  const source = typeof details.code === 'string' ? details : record(details.error);
-  const appCode = typeof source.code === 'string' ? source.code : '';
-  return { appCode, fields: { ...record(source.fields) } };
+  const appCode = typeof details.code === 'string' ? details.code : '';
+  return { appCode, fields: { ...record(details.fields) } };
 }
 
 /** A sentence for the refusals every app shares: a KV's `NotGranted` and a `uses` link's `NotLinked`. */

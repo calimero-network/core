@@ -143,7 +143,6 @@ public final class CalimeroAppBackend: MeroInstanceBackend, Sendable {
         return passkey
     }
 
-    public var hasRelay: Bool { true }
     public var canSubscribe: Bool { true }
 
     // MARK: Groups
@@ -336,7 +335,7 @@ public final class CalimeroAppBackend: MeroInstanceBackend, Sendable {
             org = try await client.orgs.inviteRedeem(token: token).org
         }
         return AppJoinedOrganization(
-            orgId: org.isEmpty ? orgId : org, published: true, nodeURL: await client.nodeUrl)
+            orgId: org.isEmpty ? orgId : org, nodeURL: await client.nodeUrl)
     }
 
     public func events(instanceId: String) -> AsyncThrowingStream<AppInstanceEvent, Error> {

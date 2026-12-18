@@ -588,7 +588,6 @@ async fn ops_set_replicas(
     Path(app_id): Path<String>,
     Json(b): Json<ReplicaBody>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     operator(&node, &headers)?;
     let target: std::collections::BTreeSet<u64> = b.replicas.iter().copied().collect();
     if target.len() != b.replicas.len() {
@@ -826,7 +825,6 @@ async fn ops_pools_set(
     Json(b): Json<PoolsBody>,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    node.require_current_release("node pools").await?;
     let proof = operator_proof(
         &node,
         "cluster",
@@ -857,7 +855,6 @@ async fn ops_prices_set(
     Json(b): Json<PricesBody>,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    node.require_current_release("a price table").await?;
     let proof = operator_proof(
         &node,
         "cluster",
@@ -916,7 +913,6 @@ async fn ops_org_quotas_set(
     changes: serde_json::Map<String, Value>,
     given: Option<OperatorProofBody>,
 ) -> ApiResult {
-    node.require_current_release("org quotas").await?;
     crate::node::require_caught_up(node.sys_fresh().await)?;
     let mut merged = serde_json::to_value(
         node.sys(|s| s.fleet.org_quotas.get(payer).cloned())
@@ -1000,16 +996,6 @@ async fn ops_quotas_set(
     quotas
         .check_byte_caps()
         .map_err(|why| ApiError::bad_request("BAD_REQUEST", &why))?;
-    // A fuel cap is written only once every node runs a release that knows it: an
-    // older node drops the field, and its snapshots would bring the cap back to 0.
-    // Judged before the operator is asked to sign, so a refused write is never signed.
-    if quotas.max_fuel_per_developer_per_day != 0 {
-        node.require_current_release("a fuel cap").await?;
-    }
-    // An earlier release drops the byte caps, and would enforce today's.
-    if !quotas.byte_caps_are_default() {
-        node.require_current_release("byte caps").await?;
-    }
     // Signed over the whole merged limits (`cluster / __set_quotas /
     // { quotas }`, 428 first), so a change made in between is not signed
     // over by mistake: the retry merges again and must match.
@@ -1406,7 +1392,7 @@ pub(super) enum JobNodeVerdict {
 
 /// `GET /ops/status`: this node's view of the cluster: its system group, governance, the app
 /// groups it hosts (a page, by app id), the registered nodes, counts, its rollback counter (`null`: unprotected)
-/// and its outbound service (absent on a node of an earlier release).
+/// and its outbound service (absent when it has none).
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct OpsStatus {
     node: u64,
@@ -1634,7 +1620,7 @@ pub(super) struct OpsPools {
 #[serde(rename_all = "camelCase")]
 pub(super) struct BackupWritten {
     written: u64,
-    /// The three below are left out when empty, as a node before 1.0.0-rc.43 leaves them.
+    /// The three below are left out when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     backed_up: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -6,10 +6,9 @@ import XCTest
 
 @testable import MeroKit
 
-/// core rc.8–rc.10 parity (mero-js #326–#331): sign-up proofs and policy,
-/// confirmed key revocation, upgrade keys, package origins, organization
-/// recovery and sealed files.
-final class CoreRc10ParityTests: XCTestCase {
+/// Sign-up proofs and policy, confirmed key revocation, upgrade keys, package
+/// origins, organization recovery and sealed files.
+final class SignUpOriginsRecoveryTests: XCTestCase {
     override func tearDown() {
         MockURLProtocol.reset()
         super.tearDown()

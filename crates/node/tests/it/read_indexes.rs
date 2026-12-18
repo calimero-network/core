@@ -1,6 +1,5 @@
 //! A follower asks a leader for the read indexes of several system-family groups in one
-//! request (`internal/read-index`, `Node::leader_index`), and still asks a peer without that
-//! route group by group
+//! request (`internal/read-index`, `Node::leader_index`)
 //! ([Access is judged fresh](https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh)).
 
 use std::sync::Arc;
@@ -124,38 +123,5 @@ async fn a_follower_asks_one_leader_about_several_groups_in_one_request() {
     assert!(
         refused.is_err(),
         "a session ended on another node still read: {refused:?}"
-    );
-}
-
-/// A peer with no `internal/read-index` (a release before it, through a rollout) answers `404`:
-/// its groups are asked one by one instead, and every access check still gets its index. Without
-/// the fallback every grouped request would come back with none, and each check would go ahead
-/// on a state it could not show fresh. Held as the test above holds them, the requests queued
-/// together are sure to try the route.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_peer_without_the_route_is_asked_group_by_group() {
-    let c = Cluster::start(3).await;
-    for r in c.nodes.iter().flatten() {
-        r.node.set_read_index_route_gone(true);
-    }
-    let follower = (root_leader(&c) + 1) % 3;
-    let clients = sessions_on(&c, follower).await;
-    let node = &c.nodes[follower].as_ref().unwrap().node;
-    let before = node.leader_index_counts();
-    read_together_queued(node, &clients).await;
-    let after = node.leader_index_counts();
-    assert_eq!(
-        after.unanswered, before.unanswered,
-        "groups asked of a peer without the route got no index"
-    );
-    let (requests, groups) = (
-        after.requests - before.requests,
-        after.groups - before.groups,
-    );
-    // A grouped request refused `404` costs one request more than the groups it named, which
-    // then go one each: more requests than groups shows the route was tried and refused.
-    assert!(
-        requests > groups,
-        "{groups} groups took {requests} requests: no grouped request was refused"
     );
 }

@@ -114,7 +114,7 @@ async fn placement_across_zones_keeps_to_approved_releases() {
 async fn answers_carry_receipts_from_attested_replicas() {
     let c = Cluster::start(3).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
-    let (app, _ctx) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
+    let app = deploy(&alice, "kv", kv_wasm(), json!({})).await;
     let cluster = alice.verify_app_cluster(&app).await.unwrap();
     let keys = &cluster.keys;
     assert_eq!(keys.len(), 3, "every replica attests");

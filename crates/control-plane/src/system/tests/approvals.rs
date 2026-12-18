@@ -19,7 +19,7 @@ fn an_outbound_approval_takes_the_newest_release_its_approver_reads() {
     let release = |version: &str, visibility: &str, prefix: &str| {
         json!({
             "version": version, "mpk": version, "mpkSize": 1, "source": "upload",
-            "services": { "": format!("b-{version}") }, "installedBy": "bob",
+            "services": { "": format!("b-{version}") }, "partSizes": { format!("b-{version}"): 1 }, "installedBy": "bob",
             "installedAt": 1, "visibility": visibility, "orgs": ["elsewhere"],
             "outbound": [prefix]
         })
@@ -59,7 +59,7 @@ fn an_outbound_approval_takes_the_newest_release_its_approver_reads() {
         .versions
         .get_mut("1.0.0")
         .unwrap();
-    v1.visibility = Some(super::Visibility::Private);
+    v1.visibility = super::Visibility::Private;
     assert_eq!(m.run_unproven(outbound), Err("no such package".into()));
 }
 
@@ -181,14 +181,16 @@ fn a_release_deadline_stops_new_work_until_the_release_is_approved() {
         auto: false,
         restore_point: None,
     };
-    let install = |by: &str, version: &str, at: u64| SystemCmd::InstallPackage {
+    let install = |by: &str, version: &str, at: u64| {
+        SystemCmd::InstallPackage {
         package: "p".into(),
         signer_id: "did:key:z".into(),
         release: serde_json::from_value::<PackageVersion>(json!({
-            "version": version, "mpk": version, "mpkSize": 1, "source": "upload",
-            "services": { "": "b1" }, "installedBy": by, "installedAt": at
+            "version": version, "mpk": version, "mpkSize": 1, "visibility": "public", "source": "upload",
+            "services": { "": "b1" }, "partSizes": { "b1": 1 }, "installedBy": by, "installedAt": at
         }))
         .unwrap(),
+    }
     };
     let _ok = m.run_unproven(app("old", "a", "alice", 1)).unwrap();
 
@@ -288,8 +290,8 @@ fn only_the_operator_approves_a_package_it_manages_for_every_organization() {
         "p".into(),
         serde_json::from_value(json!({
             "name": "p", "signerId": "did:key:z", "owner": "alice", "versions": { "1.0.0": {
-                "version": "1.0.0", "mpk": "00", "mpkSize": 1, "source": "upload",
-                "services": { "": "b1" }, "outbound": ["https://api.example.com/v1/"],
+                "version": "1.0.0", "mpk": "00", "mpkSize": 1, "visibility": "public", "source": "upload",
+                "services": { "": "b1" }, "partSizes": { "b1": 1 }, "outbound": ["https://api.example.com/v1/"],
                 "installedBy": "alice", "installedAt": 0
             } }
         }))

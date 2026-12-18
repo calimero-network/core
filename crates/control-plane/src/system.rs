@@ -118,10 +118,9 @@ pub struct Quotas {
     /// ([`Governance::sign_up`]), this is what keeps it from growing without
     /// bound.
     pub max_accounts: u32,
-    /// Plaintext bytes of the files an organization's apps hold (a personal
-    /// organization's too).
+    /// Plaintext bytes of the files an organization's apps hold.
     pub max_file_bytes_per_org: u64,
-    /// Compute runs an organization (a personal one included) may have granted to job
+    /// Compute runs an organization may have granted to job
     /// nodes at once; the rest wait their turn.
     pub max_concurrent_runs_per_org: u32,
     /// The declared fuel of an organization's granted runs, summed.
@@ -134,8 +133,7 @@ pub struct Quotas {
     /// runs (`429 QUOTA_EXCEEDED`); `init` and timer ticks still run, and still
     /// count. Checked where the call runs, against the apps' usage books, not at
     /// apply: those live in the app groups. A decimal string in JSON, so a JavaScript
-    /// client never rounds it; a number is refused. Written only once every node runs a release that knows it
-    /// (`UPGRADE_PENDING`, `Node::nodes_behind_release`).
+    /// client never rounds it; a number is refused.
     #[serde(with = "decimal_u64")]
     pub max_fuel_per_developer_per_day: u64,
     /// Teams one organization holds, app teams included
@@ -635,9 +633,8 @@ pub struct ReleaseUse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     /// The methods of the package this release calls as the person its run serves
-    /// (`BundleUse::methods`); `None` in a record that did not keep them, whose manifest says.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub methods: Option<Vec<String>>,
+    /// (`BundleUse::methods`).
+    pub methods: Vec<String>,
 }
 
 impl From<&calimero_bundle::BundleUse> for ReleaseUse {
@@ -646,7 +643,7 @@ impl From<&calimero_bundle::BundleUse> for ReleaseUse {
             package: u.package.clone(),
             range: u.range.clone(),
             version: u.version.clone(),
-            methods: Some(u.methods.clone()),
+            methods: u.methods.clone(),
         }
     }
 }
@@ -657,8 +654,6 @@ impl From<&calimero_bundle::BundleUse> for ReleaseUse {
 pub enum Declaration {
     Listed,
     Unlisted,
-    /// The release's record did not keep its methods: only its manifest says.
-    Unrecorded,
 }
 
 /// One release of a package, as its signed manifest describes it.
@@ -684,7 +679,6 @@ pub struct PackageVersion {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub compute_methods: BTreeMap<String, MethodCaps>,
     /// Each part's WASM size by bundle hash, which is what it counts against the bundle quota.
-    /// Absent in releases from before: every part then counts the whole `.mpk`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub part_sizes: BTreeMap<String, u64>,
     /// The manifest's display metadata (name, description, icon, ...).
@@ -695,9 +689,7 @@ pub struct PackageVersion {
     pub outbound: Vec<String>,
     /// The credentials the release binds (`BundleManifest::secrets`): the node attaches
     /// each to its host's requests, in its header or body field, and no other. Empty for a
-    /// release that binds none, whose requests carry no secret. Its shape changed in
-    /// 1.0.0-rc.36 (one host and one place, from a list of hosts), a hard cutover: an
-    /// `InstallPackage` an earlier release recorded is not read.
+    /// release that binds none, whose requests carry no secret.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secrets: BTreeMap<String, calimero_bundle::BundleSecret>,
     /// The apps the release references (`BundleManifest::uses`), by reference name: a
@@ -709,8 +701,8 @@ pub struct PackageVersion {
     pub installed_at: u64,
     /// Who installed this same release again after `installed_by` (an
     /// account, or [`OPERATOR`]): it is theirs to see and use too
-    /// ([`SystemState::sees_release`]). Absent in records from before, and
-    /// left out when empty, so such a record reads and writes as it did.
+    /// ([`SystemState::sees_release`]). Empty when no one did, and
+    /// left out then, so it adds nothing to the encoding.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub installers: BTreeSet<AccountId>,
     /// Who upgrades the instances running this release, from its signed
@@ -731,27 +723,21 @@ pub struct PackageVersion {
     pub bytes_egress: bool,
     /// The oldest runtime its signed manifest says it runs on
     /// (`minRuntimeVersion`), kept so placement and the reports judge it
-    /// without the `.mpk` (`calimero_node::runtime`). Absent in releases recorded
-    /// before, and dropped by a node on an earlier release: then it is read
-    /// from the `.mpk` where it decides something (`Node::min_runtime_of`).
+    /// without the `.mpk` (`calimero_node::runtime`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_runtime_version: Option<String>,
     /// Which organization an instance of it is created in, from its signed manifest
-    /// (`instanceOrg`, [`calimero_bundle::InstanceOrg`]). Absent where the manifest names
-    /// none, whose mode the API then reads from its `.mpk` (`api::apps::instance_org_of`).
+    /// (`instanceOrg`, [`calimero_bundle::InstanceOrg`]). Absent reads as `either`.
     /// Left out when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_org: Option<calimero_bundle::InstanceOrg>,
     /// Whether an instance of it takes guests, from its signed manifest (`guests`,
-    /// [`calimero_bundle::GuestPolicy`]). Absent where the manifest names none, whose
-    /// switch the API reads from its `.mpk` (`Node::release_guests`) and apply takes as
-    /// `forbidden`. Left out when absent.
+    /// [`calimero_bundle::GuestPolicy`]). Absent reads as `forbidden`. Left out when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guests: Option<calimero_bundle::GuestPolicy>,
-    /// Public or private, as the registry served it (an upload is private); absent where
-    /// it was not said ([`SystemState::sees_release`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub visibility: Option<Visibility>,
+    /// Public or private, as the registry served it (an upload is private)
+    /// ([`SystemState::sees_release`]).
+    pub visibility: Visibility,
     /// The organizations it was installed for, one more with each install for another.
     /// Left out when empty.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -797,7 +783,10 @@ impl PackageVersion {
 
     /// What the part `hash` counts against the bundle quota.
     fn part_size(&self, hash: &str) -> u64 {
-        self.part_sizes.get(hash).copied().unwrap_or(self.mpk_size)
+        *self
+            .part_sizes
+            .get(hash)
+            .unwrap_or_else(|| unreachable!("every part of a release has a recorded size"))
     }
 
     /// Whether `who` installed this release, first or again.
@@ -807,20 +796,13 @@ impl PackageVersion {
     }
 
     /// Its kind as a reader is told: a release the operator installed (the catalog) is
-    /// everyone's, so public; else as recorded (`None`: recorded before it was kept).
+    /// everyone's, so public; else as recorded.
     #[must_use]
-    pub fn visibility_shown(&self) -> Option<Visibility> {
+    pub fn visibility_shown(&self) -> Visibility {
         if self.installed_by_any(OPERATOR) {
-            return Some(Visibility::Public);
+            return Visibility::Public;
         }
         self.visibility
-    }
-
-    /// The accounts that installed it (the operator left out).
-    fn installing_accounts(&self) -> impl Iterator<Item = &AccountId> {
-        std::iter::once(&self.installed_by)
-            .chain(&self.installers)
-            .filter(|a| *a != OPERATOR)
     }
 }
 
@@ -1046,19 +1028,16 @@ pub struct SystemState {
     /// An org's tenant group is allocated from `next_group` when the org is
     /// created and dropped when it is deleted, so a tenant's control plane lives
     /// in its own Raft group rather than the single system group. Empty until the
-    /// first org is created under sharding; left out of a snapshot while empty, so
-    /// state written before sharding reads and writes as it did
-    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    /// first org is created; left out of a snapshot while empty.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub tenant_groups: TrackedMap<OrgId, u64>,
     /// Root-owned: the next tenant group id to hand out, monotonic across org
     /// deletions so a tenant group id is never reused. Starts from
-    /// `shard::TENANT_GROUP_BASE`; left out of a snapshot while unset, so state
-    /// written before sharding reads and writes as it did.
+    /// `shard::TENANT_GROUP_BASE`; left out of a snapshot while unset.
     #[serde(default, skip_serializing_if = "rows::skip::zero")]
     pub next_tenant_group: Tracked<u64>,
     /// Tenant-owned: the root index this tenant's replica of root's registries
-    /// reflects (`SyncTenantRoot`, `tenant_sync`); 0 on root and before sharding.
+    /// reflects (`SyncTenantRoot`, `tenant_sync`); 0 on root.
     #[serde(default, skip_serializing_if = "rows::skip::zero")]
     pub root_through: Tracked<u64>,
     /// Root-owned: for each organization, the index of its tenant group that
@@ -1077,7 +1056,7 @@ pub struct SystemState {
     /// with exactly these, so a founder that is down is replaced without ever founding two
     /// groups of different memberships under one id. Kept once the group is formed, until its
     /// leader records its voters (`group_voters`, `NoteGroupVoters`), so placement counts it
-    /// meanwhile (`Feature::FoundingUntilVoters`; below it, dropped once the group is formed).
+    /// meanwhile.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub founding: TrackedMap<u64, Vec<u64>>,
     /// Root-owned: the voters each formed system-family group (a tenant or session group) has
@@ -1088,8 +1067,8 @@ pub struct SystemState {
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub group_voters: TrackedMap<u64, Vec<u64>>,
     /// The rules the cluster was deployed with, written once at genesis
-    /// (`SystemCmd::Genesis`) and attested with every receipt key. `None` is
-    /// state from before governance, which reads as [`Governance::default`].
+    /// (`SystemCmd::Genesis`) and attested with every receipt key. `None` before
+    /// genesis, which reads as [`Governance::default`].
     #[serde(default)]
     pub governance: Tracked<Option<Governance>>,
     /// The approvals area's tables ([`Approvals`]): the operator's outbound approvals, release deadlines and approved releases. Flattened: the state reads and writes
@@ -1116,7 +1095,7 @@ pub struct SystemState {
     /// release every node supports, logged at genesis
     /// ([`cluster_version::GENESIS_CLUSTER_VERSION`]) and raised by the system
     /// leader (`SetClusterVersion`), only ever raised. `None` before genesis.
-    /// Left out when `None`, so state from before reads and writes as it did.
+    /// Left out when `None`, so the default adds nothing to the encoding.
     #[serde(default, skip_serializing_if = "rows::skip::none")]
     pub cluster_version: Tracked<Option<String>>,
     /// The deployments area's tables ([`DeploymentTables`]): deployers, the cluster owner, deployments, their secrets and the operator's secrets. Flattened: the state reads and writes
@@ -1492,10 +1471,8 @@ pub struct SliceAccount {
     pub name: String,
     pub created_at: u64,
     pub passkeys: Vec<Credential>,
-    /// The account's [`Account::passkey_sites`]. Absent: a slice
-    /// written before they were kept.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub passkey_sites: Option<BTreeMap<String, String>>,
+    /// The account's [`Account::passkey_sites`].
+    pub passkey_sites: BTreeMap<String, String>,
 }
 
 /// One app an `ImportHolder` brings back: the replicas its new group gets
@@ -2332,7 +2309,7 @@ pub const MAX_MANAGED_PACKAGES: usize = 64;
 /// The longest release version a deadline names.
 pub const MAX_RELEASE_VERSION_BYTES: usize = 64;
 
-/// Why a scope (an organization, or an account's own apps) may start no new
+/// Why a scope (an organization) may start no new
 /// work: the newest release whose deadline has passed and that the scope has
 /// not approved (nor anything newer), and that deadline.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -2509,17 +2486,14 @@ impl SystemState {
             .filter(|n| n.role == NodeRole::Job)
     }
 
-    /// The owner of the deployment `app` was created from, once the feature is logged: who
-    /// pays its per-payer quotas.
+    /// The owner of the deployment `app` was created from: who pays its per-payer quotas.
     fn paying_owner(&self, app: &AppRecord) -> Option<&Deployer> {
         let d = app.deployment.as_ref()?;
-        self.cluster_brings(cluster_version::Feature::DeploymentQuotaPayer)
-            .then(|| self.deployments.records.get(d).map(|d| &d.owner))
-            .flatten()
+        self.deployments.records.get(d).map(|d| &d.owner)
     }
 
-    /// Who `app` counts against for the per-payer quotas: its deployment's owner when
-    /// the feature is logged, else its organization ([`crate::usage::app_org`]).
+    /// Who `app` counts against for the per-payer quotas: its deployment's owner, else
+    /// its organization ([`crate::usage::app_org`]).
     #[must_use]
     pub fn quota_payer(&self, app: &AppRecord) -> String {
         self.paying_owner(app)
@@ -2582,54 +2556,8 @@ impl SystemState {
         true
     }
 
-    /// Gives each developer the sum of its customers' current limits, so that counting their
-    /// instances against it takes nothing from its total; see `limits.mdx`, "Quotas".
-    fn seed_developer_limits(&mut self) {
-        let mut pools: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for app in self.apps.records.values() {
-            let owner = app
-                .deployment
-                .as_ref()
-                .and_then(|d| self.deployments.records.get(d))
-                .map(|d| crate::usage::deployer_payer(&d.owner));
-            if let Some(developer) = owner {
-                let _new = pools
-                    .entry(developer)
-                    .or_default()
-                    .insert(crate::usage::app_org(app));
-            }
-        }
-        for (developer, pool) in &mut pools {
-            let keeps_own_apps = self
-                .apps
-                .records
-                .values()
-                .any(|a| a.deployment.is_none() && crate::usage::app_org(a) == *developer);
-            if keeps_own_apps {
-                let _new = pool.insert(developer.clone());
-            }
-        }
-        for (developer, pool) in pools {
-            let (mut runs, mut fuel, mut bytes) = (0_u32, 0_u64, 0_u64);
-            for payer in &pool {
-                let (r, f, b) = limits_of(&self.fleet.quotas, &self.fleet.org_quotas, payer);
-                (runs, fuel, bytes) = (
-                    runs.saturating_add(r),
-                    fuel.saturating_add(f),
-                    bytes.saturating_add(b),
-                );
-            }
-            let seeded = OrgQuotas {
-                max_concurrent_runs: Some(runs),
-                compute_fuel: Some(fuel),
-                max_file_bytes: Some(bytes),
-            };
-            let _prev = self.fleet.org_quotas.insert(developer, seeded);
-        }
-    }
-
     /// Counts every app's file bytes and compute runs against `quota_payer` again, after
-    /// something that moves it (the feature turning on, a deployment changing hands).
+    /// something that moves it (a deployment changing hands).
     fn requota(&mut self) {
         let mut sums = BTreeMap::new();
         for (id, bytes) in self.apps.app_file_bytes.iter() {
@@ -2660,7 +2588,7 @@ impl SystemState {
         pool_for(&self.fleet.pools, memory_mib)
     }
 
-    /// The pool `slot` counts against (a slot from before pools belongs to the default one).
+    /// The pool `slot` counts against (a slot with no pool belongs to the default one).
     fn slot_pool<'a>(&self, slot: &'a RunSlot) -> &'a str {
         match (self.fleet.pools.is_empty(), slot.pool.as_str()) {
             (true, _) => "",
@@ -3165,7 +3093,7 @@ impl SystemState {
     /// The release whose rules govern `bundle`, named as release `release`
     /// and taken at `since`: `release` itself, never merely the first one
     /// recorded as shipping the same WASM. Without one (a raw upload, a
-    /// bundle named by hash, a record from before releases were kept), the
+    /// bundle named by hash), the
     /// release the bundle is recorded from, if it was installed by `since`:
     /// a release installed later does not take over an app running a raw
     /// upload of the same WASM.
@@ -3214,10 +3142,8 @@ impl SystemState {
     /// install, create, upgrade to or offer it. Everyone, for a release the operator
     /// installed (the cluster's own catalog); the operator, only those. A public release:
     /// everyone. A private one: a member of an organization it was installed for; installed
-    /// for none (its installers were in none), its installing accounts. A release
-    /// recorded before either (`visibility` absent): whoever installed it, an account
-    /// sharing an organization with an installing account, and an account that reaches an
-    /// app running one of its services. Anyone else is answered as if it were not installed.
+    /// for none (its installers were in none), its installing accounts. Anyone else is
+    /// answered as if it were not installed.
     #[must_use]
     pub fn sees_release(&self, v: &PackageVersion, who: &str) -> bool {
         if v.installed_by_any(OPERATOR) {
@@ -3227,19 +3153,9 @@ impl SystemState {
             return false;
         }
         match v.visibility {
-            Some(Visibility::Public) => true,
-            Some(Visibility::Private) if v.orgs.is_empty() => v.installed_by_any(who),
-            Some(Visibility::Private) => v.orgs.iter().any(|o| self.member_of(o, who)),
-            None => {
-                v.installed_by_any(who)
-                    || v.installing_accounts().any(|installer| {
-                        self.orgs
-                            .records
-                            .values()
-                            .any(|o| o.role(installer).is_some() && o.role(who).is_some())
-                    })
-                    || self.reaches_release(v, who)
-            }
+            Visibility::Public => true,
+            Visibility::Private if v.orgs.is_empty() => v.installed_by_any(who),
+            Visibility::Private => v.orgs.iter().any(|o| self.member_of(o, who)),
         }
     }
 
@@ -3272,12 +3188,12 @@ impl SystemState {
         &self,
         package: &str,
         who: &str,
-        frontend: bool,
         extra: &BTreeMap<OrgId, Org>,
     ) -> Option<&PackageVersion> {
-        self.packages.records.get(package)?.latest_where(|v| {
-            (frontend && v.visibility.is_none()) || self.reads_release_with(package, v, who, extra)
-        })
+        self.packages
+            .records
+            .get(package)?
+            .latest_where(|v| self.reads_release_with(package, v, who, extra))
     }
 
     /// The instance half of [`Self::reads_release`]: `who` reaches an app that
@@ -3289,28 +3205,12 @@ impl SystemState {
                 // one naming none is never told a private sibling.
                 a.release
                     .as_ref()
-                    .map_or(v.visibility != Some(Visibility::Private), |r| {
+                    .map_or(v.visibility != Visibility::Private, |r| {
                         r.package == package && r.version == v.version
                     })
                     && v.app_parts().values().any(|h| *h == a.bundle)
                     && self.may_reach(a, Some(who), self.orgs.records.get(&a.org))
             })
-    }
-
-    /// Whether `who` reaches an app running one of `v`'s services.
-    fn reaches_release(&self, v: &PackageVersion, who: &str) -> bool {
-        self.apps.records.values().any(|a| {
-            v.app_parts().values().any(|h| *h == a.bundle)
-                && self.may_reach(a, Some(who), self.orgs.records.get(&a.org))
-        })
-    }
-
-    /// [`Self::sees_release`] for a session bound to the package's frontend (`frontend`):
-    /// a release recorded before `visibility` keeps the rule from before, every release of
-    /// it; any other, what the account sees.
-    #[must_use]
-    pub fn sees_release_from(&self, v: &PackageVersion, who: &str, frontend: bool) -> bool {
-        (frontend && v.visibility.is_none()) || self.sees_release(v, who)
     }
 
     // Cross-shard organization reads come in three shapes, by convention, because
@@ -3362,9 +3262,7 @@ impl SystemState {
     }
 
     /// [`Self::sees_release`] reading the organizations a private release serves
-    /// from `extra` (their tenant groups), for the access gate. The legacy
-    /// (`visibility` absent) branch still reads root; genesis-sharded clusters
-    /// record visibility on every release.
+    /// from `extra` (their tenant groups), for the access gate.
     #[must_use]
     pub fn sees_release_with(
         &self,
@@ -3379,23 +3277,10 @@ impl SystemState {
             return false;
         }
         match v.visibility {
-            Some(Visibility::Public) => true,
-            Some(Visibility::Private) if v.orgs.is_empty() => v.installed_by_any(who),
-            Some(Visibility::Private) => v.orgs.iter().any(|o| self.member_of_with(o, who, extra)),
-            None => self.sees_release(v, who),
+            Visibility::Public => true,
+            Visibility::Private if v.orgs.is_empty() => v.installed_by_any(who),
+            Visibility::Private => v.orgs.iter().any(|o| self.member_of_with(o, who, extra)),
         }
-    }
-
-    /// [`Self::sees_release_from`] with the organizations resolved from `extra`.
-    #[must_use]
-    pub fn sees_release_from_with(
-        &self,
-        v: &PackageVersion,
-        who: &str,
-        frontend: bool,
-        extra: &BTreeMap<OrgId, Org>,
-    ) -> bool {
-        (frontend && v.visibility.is_none()) || self.sees_release_with(v, who, extra)
     }
 
     /// Whether `who` may use one of `package`'s releases ([`Self::package_used`]),
@@ -3405,13 +3290,12 @@ impl SystemState {
         &self,
         package: &str,
         who: &str,
-        frontend: bool,
         extra: &BTreeMap<OrgId, Org>,
     ) -> bool {
         self.packages.records.get(package).is_some_and(|p| {
             p.versions
                 .values()
-                .any(|v| self.sees_release_from_with(v, who, frontend, extra))
+                .any(|v| self.sees_release_with(v, who, extra))
         })
     }
 
@@ -3446,29 +3330,27 @@ impl SystemState {
     // The lookups below are how a route reads a release a client names; anything else
     // answers as if it were not installed (`tests/it/release_lookups.rs`).
 
-    /// The releases of `package` that `who` may use ([`Self::sees_release`]); `frontend`: a
-    /// session bound to the package's frontend ([`Self::sees_release_from`]).
+    /// The releases of `package` that `who` may use ([`Self::sees_release`]).
     pub fn releases_used<'a>(
         &'a self,
         package: &str,
         who: &'a str,
-        frontend: bool,
     ) -> impl Iterator<Item = &'a PackageVersion> + 'a {
         self.packages
             .records
             .get(package)
             .into_iter()
             .flat_map(|p| p.versions.values())
-            .filter(move |v| self.sees_release_from(v, who, frontend))
+            .filter(move |v| self.sees_release(v, who))
     }
 
     /// `package` if `who` may use one of its releases ([`Self::releases_used`]).
     #[must_use]
-    pub fn package_used(&self, package: &str, who: &str, frontend: bool) -> Option<&PackageRecord> {
+    pub fn package_used(&self, package: &str, who: &str) -> Option<&PackageRecord> {
         let p = self.packages.records.get(package)?;
         p.versions
             .values()
-            .any(|v| self.sees_release_from(v, who, frontend))
+            .any(|v| self.sees_release(v, who))
             .then_some(p)
     }
 
@@ -3492,14 +3374,13 @@ impl SystemState {
             .latest_where(|v| self.sees_release(v, who))
     }
 
-    /// The newest release of `package` whose facts `who` reads ([`Self::reads_release`]); a
-    /// session bound to its frontend (`frontend`) also every release recorded before
-    /// `visibility`.
+    /// The newest release of `package` whose facts `who` reads ([`Self::reads_release`]).
     #[must_use]
-    pub fn newest_read(&self, package: &str, who: &str, frontend: bool) -> Option<&PackageVersion> {
-        self.packages.records.get(package)?.latest_where(|v| {
-            (frontend && v.visibility.is_none()) || self.reads_release(package, v, who)
-        })
+    pub fn newest_read(&self, package: &str, who: &str) -> Option<&PackageVersion> {
+        self.packages
+            .records
+            .get(package)?
+            .latest_where(|v| self.reads_release(package, v, who))
     }
 
     /// `to`, for an instance `app` from a deployment, when the move stays on that deployment
@@ -3526,7 +3407,6 @@ impl SystemState {
     /// `actor` may use that is not recorded private, the operator's, its own signer's, or a
     /// private one installed for every organization the installing release is private to, which
     /// must name at least one: the actor's own memberships never widen a release private to none.
-    /// One recorded before `visibility` pins only for the operator's install or its own signer.
     #[must_use]
     pub fn may_pin(
         &self,
@@ -3539,12 +3419,11 @@ impl SystemState {
         let own = m.installed_by_any(OPERATOR) || module.signer_id == signer;
         self.sees_release(m, actor)
             && match m.visibility {
-                Some(Visibility::Public) => true,
-                Some(Visibility::Private) => {
+                Visibility::Public => true,
+                Visibility::Private => {
                     own || private_for
                         .is_some_and(|orgs| !orgs.is_empty() && orgs.is_subset(&m.orgs))
                 }
-                None => own,
             }
     }
 
@@ -3558,7 +3437,7 @@ impl SystemState {
         extra: &BTreeMap<OrgId, Org>,
     ) -> bool {
         who != OPERATOR
-            && m.visibility == Some(Visibility::Private)
+            && m.visibility == Visibility::Private
             && m.orgs.iter().any(|o| self.member_of_with(o, who, extra))
     }
 
@@ -3660,9 +3539,8 @@ impl SystemState {
     /// Whether `who` may name the bundle `hash` for an app: it must be
     /// recorded, and if a package release ships it, one such release must be
     /// visible to `who`; the uploader of a raw bundle always names it, while a release's
-    /// first installer, recorded as `uploaded_by` too, counts only beside a release recorded
-    /// before `visibility`. An uploader is told from an installer by not being one of the
-    /// installers of the release the row names.
+    /// first installer, recorded as `uploaded_by` too, does not. An uploader is told from an
+    /// installer by not being one of the installers of the release the row names.
     #[must_use]
     pub fn sees_bundle(&self, hash: &str, who: &str) -> bool {
         let Some(b) = self.packages.bundles.get(hash) else {
@@ -3686,11 +3564,7 @@ impl SystemState {
                     .and_then(|p| p.versions.get(&r.version))
                     .is_some_and(|v| v.installed_by_any(who))
             });
-        uploaded_raw
-            || shipped.peek().is_none()
-            || shipped.any(|v| {
-                self.sees_release(v, who) || (v.visibility.is_none() && b.uploaded_by == who)
-            })
+        uploaded_raw || shipped.peek().is_none() || shipped.any(|v| self.sees_release(v, who))
     }
 
     /// [`Self::approved_releases`] for an app of `org`, before it exists.
@@ -4374,8 +4248,7 @@ impl SystemState {
 
     /// Whether `d`'s offer of `v` still serves: someone who acts for its owner may use `v`.
     /// A release every member of the owning organization may use is answered by whether one
-    /// of them acts for it; only a release recorded before `visibility` is judged member by
-    /// member.
+    /// of them acts for it; any other is judged member by member.
     #[must_use]
     pub fn offer_serves(&self, d: &Deployment, v: &PackageVersion) -> bool {
         let candidates: Vec<&str> = match &d.owner {
@@ -4388,8 +4261,8 @@ impl SystemState {
                     .into_iter()
                     .flat_map(|o| o.members.keys());
                 let for_all = v.installed_by_any(OPERATOR)
-                    || v.visibility == Some(Visibility::Public)
-                    || (v.visibility == Some(Visibility::Private) && v.orgs.contains(o));
+                    || v.visibility == Visibility::Public
+                    || (v.visibility == Visibility::Private && v.orgs.contains(o));
                 if for_all {
                     return members.any(|m| self.acts_for(&d.owner, m));
                 }
@@ -4420,8 +4293,8 @@ impl SystemState {
             Deployer::Account(a) => vec![a],
             Deployer::Org(o) => {
                 let for_all = v.installed_by_any(OPERATOR)
-                    || v.visibility == Some(Visibility::Public)
-                    || (v.visibility == Some(Visibility::Private) && v.orgs.contains(o));
+                    || v.visibility == Visibility::Public
+                    || (v.visibility == Visibility::Private && v.orgs.contains(o));
                 if for_all {
                     return owner_org
                         .into_iter()
@@ -4692,7 +4565,7 @@ impl SystemState {
         let signer = self.packages.records.get(&to.package).map(|p| &p.signer_id);
         let (Some(signer), true) = (
             signer.filter(|_| to.package != lineage.package),
-            by_person && says_move && self.cluster_brings(cluster_version::Feature::LineageMove),
+            by_person && says_move,
         ) else {
             return Err(OUTSIDE_LINEAGE);
         };
@@ -4939,15 +4812,6 @@ impl SystemState {
         }
     }
 
-    /// Whether the logged cluster version brings `feature` to every node: a
-    /// rule judged from state at this log position, so replicas agree.
-    #[must_use]
-    pub fn cluster_brings(&self, feature: cluster_version::Feature) -> bool {
-        self.cluster_version
-            .as_deref()
-            .is_some_and(|v| compare_versions(v, feature.since()) != std::cmp::Ordering::Less)
-    }
-
     /// Whether `app` takes guests: the release it runs allows them (`guests: allowed` in
     /// its signed manifest, recorded on the release; a release recorded without it, a raw
     /// bundle, or none, does not) and its organization does not turn them off
@@ -5066,8 +4930,7 @@ impl SystemState {
 
     /// Who holds the key that opens `app`'s recovery-disk backups: whoever
     /// upgrades it. The operator where governance gives it app upgrades;
-    /// else the app's owner: its organization (every app has one, its owner's
-    /// personal organization at the least). A package that declares `upgrades: publisher` still
+    /// else the app's owner: its organization (every app has one). A package that declares `upgrades: publisher` still
     /// gives the key to the owner: a publisher ships code into attested
     /// nodes and never sees an instance's data, which the key would open.
     #[must_use]
@@ -5123,7 +4986,7 @@ impl SystemState {
                 name: a.name.clone(),
                 created_at: a.created_at,
                 passkeys: a.passkeys.clone(),
-                passkey_sites: Some(a.passkey_sites.clone()),
+                passkey_sites: a.passkey_sites.clone(),
             })
             .collect();
         let hashes: BTreeSet<&String> = apps
@@ -5396,7 +5259,7 @@ impl SystemState {
     /// from the app's team, keeps the name on the record but none of its
     /// powers (its access, metadata, transfer, deletion, upgrades, upgrade
     /// keys, files and blobs), as [`Self::may_reach`] no longer lets them
-    /// reach it. A personal app is its owner's alone.
+    /// reach it.
     #[must_use]
     pub fn owner_acts(&self, app: &AppRecord, account: &str, org: Option<&Org>) -> bool {
         if app.owner != account {
@@ -5696,7 +5559,7 @@ impl SystemState {
     /// work at `now`: some release's deadline has passed and the newest
     /// release it approved is older than that release. The newest such
     /// release is named, since approving it lifts every one. `None` approved
-    /// (state from before approvals) is unrestricted, and so never stalled.
+    /// (the scope approved nothing) is unrestricted, and so never stalled.
     #[must_use]
     pub fn stalled(&self, approved: Option<&BTreeSet<String>>, now: u64) -> Option<Stall> {
         let newest = approved?.iter().max_by(|a, b| compare_versions(a, b))?;
@@ -5731,7 +5594,7 @@ impl SystemState {
     }
 
     /// Whether `actor` may install no release at `now`. An installed release
-    /// belongs to its installer, who may use it in their own apps or in any
+    /// belongs to its installer, who may use it in any
     /// organization they are a member of, so the install is refused only when
     /// every one of those scopes is stalled; the app it would become is
     /// judged on its own (`CreateApp`). The operator's installs never are.
@@ -5752,8 +5615,8 @@ impl SystemState {
             }
         }
         // Refused only when every organization they may use it in is stalled;
-        // an account in none yet gets a personal organization, made on the
-        // release it is created through, with its first app.
+        // an account in none yet gets an organization made with its first app, on
+        // the release it is created through.
         let mut stalls = self
             .orgs
             .records
@@ -5813,8 +5676,7 @@ impl SystemState {
 
     /// Whether a node on `release` may vouch for `account` (sign its
     /// sessions): a release the operator approved where it holds release
-    /// approvals; else one an organization it belongs to approved (its
-    /// personal one, made at sign-up, included). An account none of whose
+    /// approvals; else one an organization it belongs to approved. An account none of whose
     /// organizations recorded an approval is unrestricted, as its apps are.
     #[must_use]
     pub fn release_may_serve_account(&self, account: &str, release: &str) -> bool {
@@ -5918,22 +5780,14 @@ impl SystemState {
         else {
             return Declaration::Unlisted;
         };
-        let Some(release) =
-            (self.packages.records.get(&from.package)).and_then(|p| p.versions.get(&from.version))
-        else {
-            return Declaration::Unrecorded;
-        };
-        let mut uses = release.uses.values().filter(|u| u.package == to.package);
-        let mut unrecorded = false;
-        for u in uses.by_ref() {
-            match &u.methods {
-                Some(m) if m.iter().any(|x| x == method) => return Declaration::Listed,
-                Some(_) => {}
-                None => unrecorded = true,
-            }
-        }
-        if unrecorded {
-            Declaration::Unrecorded
+        let listed = (self.packages.records.get(&from.package))
+            .and_then(|p| p.versions.get(&from.version))
+            .is_some_and(|release| {
+                (release.uses.values())
+                    .any(|u| u.package == to.package && u.methods.iter().any(|m| m == method))
+            });
+        if listed {
+            Declaration::Listed
         } else {
             Declaration::Unlisted
         }
@@ -5953,8 +5807,7 @@ impl SystemState {
     /// [`Self::may_reach`] for a signed-in `a`: [`Grant::Anyone`] admits every account.
     /// Someone outside the organization reaches it as a guest
     /// ([`Self::guest_reaches`]: named here, or on the instance whose unit made it, while both
-    /// switches allow), or, named in an organization flagged personal, as a personal app's list
-    /// did. A member reaches it as its owner (while in a team it admits, when it admits teams
+    /// switches allow), or not at all. A member reaches it as its owner (while in a team it admits, when it admits teams
     /// only) or through a grant: the organization (an `app_only` guest of it never), a team
     /// they are in, or their name; a name, and the owner of an instance only names admit, only
     /// while they are in the package's app team where it has one.
@@ -5971,7 +5824,7 @@ impl SystemState {
             return false;
         };
         if o.role(a).is_none() {
-            return (o.personal && app.access.names(a)) || self.guest_reaches(app, a, org);
+            return self.guest_reaches(app, a, org);
         }
         let in_app_team = || {
             self.app_team_of(app, org)
@@ -6679,10 +6532,6 @@ pub fn api_key_args(
     if let (Some(scope), Some(obj)) = (&record.upgrades, args.as_object_mut()) {
         let _prev = obj.insert("upgrades".to_owned(), json!(scope));
     }
-    // Likewise a pipeline scope, which only a key made on 1.0.0-rc.45 or earlier carries.
-    if let (Some(pipelines), Some(obj)) = (&record.legacy_pipelines, args.as_object_mut()) {
-        let _prev = obj.insert("pipelines".to_owned(), json!(pipelines));
-    }
     // Likewise `then`, stated only by a key made with follow-up calls.
     if let Some(obj) = args.as_object_mut().filter(|_| !then.is_empty()) {
         let _prev = obj.insert("then".to_owned(), json!(then));
@@ -7034,8 +6883,7 @@ pub enum SystemCmd {
         size: u64,
         actor: AccountId,
         /// When it was uploaded (Unix seconds): a deployer grant is judged
-        /// at this time. Absent (0) in entries from before.
-        #[serde(default)]
+        /// at this time.
         at: u64,
     },
     /// Record a verified package release. The node that verified the `.mpk`
@@ -7222,9 +7070,8 @@ pub enum SystemCmd {
         org: Option<Box<crate::types::Org>>,
     },
     /// Move an app instance to another organization, its data where it is:
-    /// whoever manages it where it is now ([`SystemState::manages_app`]; a
-    /// personal app's owner) and is an admin or the owner of `to_org`, with
-    /// their passkey consent (`<app> / __move` / [`move_app_args`]). Its
+    /// whoever manages it where it is now ([`SystemState::manages_app`]) and is an admin or the owner of `to_org`,
+    /// with their passkey consent (`<app> / __move` / [`move_app_args`]). Its
     /// files, compute runs and quotas go to the target's payer; its access to
     /// the target's app team of its package (organization access in a legacy
     /// target); `bring_members` adds the people of its organization who
@@ -7382,8 +7229,7 @@ pub enum SystemCmd {
         /// When the sign-up was taken (Unix seconds): the passkey's added
         /// and last sign-in time and the session's opening
         /// ([`crate::types::PasskeyTimes`]). Outside what the passkey signs,
-        /// so a release that does not know it checks the same consent. 0 (a
-        /// sign-up an earlier release logged): unknown.
+        /// so a release that does not know it checks the same consent.
         #[serde(default, skip_serializing_if = "is_zero")]
         at: u64,
     },
@@ -7394,9 +7240,7 @@ pub enum SystemCmd {
         /// The actor's passkey consent over it ([`crate::proof`]).
         #[serde(default)]
         consent: Value,
-        /// When it was added (Unix seconds); 0 (an earlier release's
-        /// entry): unknown.
-        #[serde(default, skip_serializing_if = "is_zero")]
+        /// When it was added (Unix seconds).
         at: u64,
     },
     /// Remove a passkey and revoke every session opened with it.
@@ -7418,7 +7262,7 @@ pub enum SystemCmd {
     /// holder key, `holder_proof` is that key's proof for it, made within
     /// [`crate::proof::HOLDER_PROOF_SKEW_SECS`] of `now` and checked at apply: a copy of an
     /// old token taken off the device cannot end the session it belonged to. Absent for an
-    /// unbound token, and in every entry logged before holder keys.
+    /// unbound token.
     RefreshReused {
         hash: String,
         now: u64,
@@ -7970,8 +7814,7 @@ pub enum SystemCmd {
         rp_id: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         served: bool,
-        /// [`crate::origins::PackageOrigin::registration`]; empty from a release before.
-        #[serde(default, skip_serializing_if = "String::is_empty")]
+        /// [`crate::origins::PackageOrigin::registration`].
         registration: String,
         actor: AccountId,
         at: u64,
@@ -7994,7 +7837,6 @@ pub enum SystemCmd {
         app_id: AppId,
         origin: String,
         rp_id: String,
-        #[serde(default, skip_serializing_if = "String::is_empty")]
         registration: String,
         actor: AccountId,
         at: u64,
@@ -8239,8 +8081,8 @@ pub enum SystemCmd {
     /// [`crate::types::AppRecord::egress_off`]): the organization's owner or an admin, with
     /// passkey consent (`org:<org> / __set_egress / { app, egress }`). Off, no outbound
     /// request leaves the cluster for the apps it covers, over every approval, and the
-    /// organization approves no new outbound host. Not gated: a node of an earlier release
-    /// cannot decode it (a hard cutover).
+    /// organization approves no new outbound host. Not gated: a node that predates the
+    /// command cannot decode it.
     SetEgress {
         org: OrgId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -8544,8 +8386,7 @@ pub enum SystemCmd {
         org: OrgId,
         team: TeamId,
         account: AccountId,
-        lead: bool,
-        /// The row's role; `lead` alone answers for rows written before roles.
+        /// The row's role; a member when left out.
         #[serde(default)]
         role: Option<TeamRole>,
         /// The row's capabilities; a new row takes the organization's default.
@@ -8631,7 +8472,7 @@ pub enum SystemCmd {
     /// (`team: None`), or everyone in `team` on top of their own.
     SetDefaultCapabilities {
         org: OrgId,
-        /// Absent in entries from before, which set the organization's.
+        /// Absent: the organization's.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         team: Option<TeamId>,
         capabilities: u32,
@@ -8851,8 +8692,7 @@ fn metadata_fits(metadata: &Value) -> Result<(), &'static str> {
 /// [`authorize`] verified and marked `used`: the account whose passkey gave
 /// it, the method and subject it states, at the time it carries. None for an
 /// operator's or an API key's proof, and for a consent with no time (a
-/// sign-in's, whose entry comes from its session, or one an earlier release
-/// logged), so replaying an earlier release's log adds nothing. A key's
+/// sign-in's, whose entry comes from its session), so replaying one adds nothing. A key's
 /// follow-ups add one entry each, the call it approved.
 fn approval_of(
     s: &SystemState,
@@ -8893,7 +8733,7 @@ fn approval_of(
 }
 
 /// The activity entry of a sign-in that opened `record`'s session, at its
-/// opening (0, an earlier release's: none).
+/// opening (0, a rotated token's record: none).
 fn sign_in_of(record: &RefreshRecord) -> Option<crate::types::ActivityEntry> {
     Some(crate::types::ActivityEntry {
         at: record.opened_at,

@@ -7,7 +7,6 @@ import hashlib
 import time
 
 import ed25519_sign
-from rv2 import items
 from upgrade_deep import (VOLATILE, _http, DeepCase, Failed, anyone, check, decision, decisions, eq, events, host,
                           hosts, install, join, kv_wasm, new_org, people, person, same_decisions, same_read, scrub, snap, subset,
                           team_id, until)
@@ -323,7 +322,7 @@ class PublicLinks(DeepCase):
         self._sign(w, s, v, "hello")
         s["refused"] = decision(lambda: v.call(w, app, "set", {"key": "k", "value": "v"}, w.members()[0]))
         check(s["refused"] != "ok", "a visitor called a method that is not public")
-        s["listed"] = items(scrub(pella.get(f"apps/{app}/public-links")), "links")
+        s["listed"] = scrub(pella.get(f"apps/{app}/public-links"))["items"]
         check(made["token"] not in str(s["listed"]), "a listing carries the token")
         eq([x.get("label") for x in s["listed"]], ["Survey"], "the links listed")
         return s
@@ -335,7 +334,7 @@ class PublicLinks(DeepCase):
 
     def check(self, w, s):
         pella = person(w, "pella")
-        subset(items(scrub(pella.get(f"apps/{s['app']}/public-links")), "links"), s["listed"], "the instance's links")
+        subset(scrub(pella.get(f"apps/{s['app']}/public-links"))["items"], s["listed"], "the instance's links")
         for token, seed in s["links"].items():
             v = Visitor(token, seed)
             for n in w.members():
@@ -355,7 +354,7 @@ class PublicLinks(DeepCase):
         made = pella.raw("post", f"apps/{s['app']}/public-links", {"label": "New"})
         s["links"][made["token"]] = 2
         self._sign(w, s, Visitor(made["token"], 2), "through the new link")
-        s["listed"] = items(scrub(pella.get(f"apps/{s['app']}/public-links")), "links")
+        s["listed"] = scrub(pella.get(f"apps/{s['app']}/public-links"))["items"]
 
 
 def _xcalls(w, s, node=None):
@@ -392,7 +391,7 @@ class Xcall(DeepCase):
         xan.call(s["a"], "relay", {"app": "no-such-app", "key": "lost", "value": "x"})
         s["failures"] = until("the dead letter is reported", lambda: _nonempty(xan.result(s["a"], "xcallFailures")))
         check(xan.result(s["b"], "get", {"key": "nope"}) is None, "a method that allows no app ran")
-        s["dead"] = items(_xcalls(w, s), "deadLetters")
+        s["dead"] = _xcalls(w, s)["items"]
         check(len(s["dead"]) == 1 and s["dead"][0]["app"] == "no-such-app", f"the dead letter: {s['dead']}")
         return s
 
@@ -411,7 +410,7 @@ class Xcall(DeepCase):
         # Every replica answers it from its own state: each keeps the dead letters the old
         # release recorded (a replica that caught up by replaying the log included).
         for n in hosts(w, s["a"]):
-            dead = items(_xcalls(w, s, n), "deadLetters")
+            dead = _xcalls(w, s, n)["items"]
             lost = [d for d in s["dead"] if d not in dead]
             check(not lost, f"replica {n} lost the dead letters {lost} (it lists {dead})")
 
@@ -623,7 +622,7 @@ class AppOrigins(DeepCase):
 
     def _read(self, w, s):
         s["read"] = snap(person(w, "yara"), self._path(s))
-        eq([o["origin"] for o in items(s["read"], "origins")], [s["origin"]], "the instance's origins")
+        eq([o["origin"] for o in s["read"]["items"]], [s["origin"]], "the instance's origins")
 
     def populate(self, w):
         yara = person(w, "yara")
@@ -734,8 +733,8 @@ not_covered("Apps", "A pinned instance (`lineage: pinned`, `AppRecord::lineage`)
             "forward order",
             "no case seeds a pinned instance yet; `tests/it/lineage.rs` covers the refusals end to end and `system/tests/apps.rs` the rule at apply")
 
-not_covered("Packages", "A package's signing key handed to a new key (`POST /packages/{package}/handover`, since 1.0.2) and a pinned instance moved to another package's release (`moveLineage` on `POST /apps/{app}/upgrade`, since 1.0.2)",
-            "both are gated by cluster version 1.0.2, which a cluster rolled from an older release reaches only after the roll, and the case's old build has no pinned instance to seed; `tests/it/lineage.rs` covers both end to end and `system/tests/packages.rs` and `system/tests/apps.rs` the rules at apply, replayed and restored from a snapshot")
+not_covered("Packages", "A package's signing key handed to a new key (`POST /packages/{package}/handover`) and a pinned instance moved to another package's release (`moveLineage` on `POST /apps/{app}/upgrade`)",
+            "the case's old build has no pinned instance to seed; `tests/it/lineage.rs` covers both end to end and `system/tests/packages.rs` and `system/tests/apps.rs` the rules at apply, replayed and restored from a snapshot")
 
 not_covered("Apps", "An action's declared wall clock (`#[app::action(wall_secs = N)]`, the ABI's `action.wallSecs`), "
             "its outbound requests' timeout and the runner's caps on running actions (`MAX_RUNNING_PER_OWNER`, `MAX_RUNNING_LONG`, `MAX_ACTION_SECS_PER_OWNER_HOUR`)",

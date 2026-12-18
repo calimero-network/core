@@ -404,9 +404,8 @@ fn ending(
         ReportStatus::Done => (outcome.result, produced),
         ReportStatus::Failed => (Vec::new(), Vec::new()),
     };
-    // No log: the module's lines (`outcome.logs`) may hold user data, which neither Calimero nor
-    // the operator may see, so they are dropped with the outcome and the report names none.
-    #[allow(unused_mut, reason = "a test may name a log")]
+    // The module's lines (`outcome.logs`) may hold user data, so they are dropped with the outcome.
+    #[allow(unused_mut, reason = "a test may alter the signed report")]
     let mut report = Report {
         app: a.app.clone(),
         run: a.run.clone(),
@@ -416,7 +415,6 @@ fn ending(
         message: failure_message(&outcome.status, reason),
         result,
         outputs: kept.iter().map(output_ref).collect(),
-        log: None,
         usage: ReportUsage::measured(
             measured.cpu,
             outcome.usage.peak_memory,
@@ -424,19 +422,13 @@ fn ending(
             outcome.usage.fuel,
         ),
     };
-    #[cfg(feature = "testing")]
-    if job.log_named.load(Ordering::Relaxed) {
-        let hash = "ab".repeat(crate::job_wire::SHA256_LEN);
-        report.log = Some(OutputRef {
-            id: hash.clone(),
-            size: 1,
-            sha256: hash.clone(),
-            segments: vec![hash],
-        });
-    }
     let signature = sign_report(&job.job_key, &run.digest(), &report)?;
     #[cfg(feature = "testing")]
     let _prev = locked(&job.signed_usage).insert((a.run.clone(), a.attempt), report.usage);
+    #[cfg(feature = "testing")]
+    if job.report_tampered.load(Ordering::Relaxed) {
+        report.usage.fuel += 1;
+    }
     let bytes = kept.iter().map(|p| p.size).sum();
     let outputs = kept
         .into_iter()
@@ -507,7 +499,6 @@ pub(super) fn fail_integrity(job: &JobNode, run: &Run) {
         message: String::new(),
         result: Vec::new(),
         outputs: Vec::new(),
-        log: None,
         usage: ReportUsage::default(),
     };
     let phase = match sign_report(&job.job_key, &run.digest(), &report) {

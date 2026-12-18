@@ -8,7 +8,7 @@ use serde_json::json;
 use super::jobs::{
     call_stating, call_with, charging, person, seal_of, submission, submit_of, world, RUNNER_CAPS,
 };
-use super::runs::{job_key, leader, report, reported_as, signed_timeout, World, INPUT};
+use super::runs::{job_key, leader, report, signed_timeout, World, INPUT};
 use super::*;
 use crate::api::app_export::{classify, Row};
 use crate::app::rows;
@@ -57,26 +57,23 @@ pub(super) fn tick_final(
     run: &str,
     result: &[u8],
     outputs: Vec<FileMark>,
-    log: Option<&FileMark>,
 ) -> FinalEntry {
     let (a, digest) = w.assign_as_leader(run, &job_key(1));
     assert!(a.status == Status::Ok, "{a:?}");
     let n = u32::try_from(w.record(run).attempts.len()).unwrap();
     let mut rep = report(run, n, ReportStatus::Done, None, &outputs);
     rep.result = result.to_vec();
-    rep.log = log.map(reported_as);
     FinalEntry {
         signature: Some(sign_report(&job_key(1), &digest, &rep).unwrap()),
         report: Some(rep),
         outputs,
-        log: log.cloned(),
         result: Outcome::default(),
         ..w.done(run, &job_key(1))
     }
 }
 
 pub(super) fn end_done(w: &mut World, run: &str, result: &[u8], outputs: Vec<FileMark>) -> Applied {
-    let entry = tick_final(w, run, result, outputs, None);
+    let entry = tick_final(w, run, result, outputs);
     let a = w.finish(entry);
     assert!(a.status == Status::Ok, "{a:?}");
     a
@@ -303,7 +300,7 @@ fn a_jobs_ticks_never_advance_the_ids_app_code_draws() {
     let mut w = submitted(None);
     let before = w.r.machine.state.component.head.last_id;
     let list = json!({ "v": 1, "commands": [] });
-    let mut entry = tick_final(&mut w, T0, list.to_string().as_bytes(), Vec::new(), None);
+    let mut entry = tick_final(&mut w, T0, list.to_string().as_bytes(), Vec::new());
     entry.id_seq = 100;
     let a = w.finish(entry);
     assert!(a.status == Status::Ok, "{a:?}");
@@ -361,28 +358,17 @@ fn a_ticks_outputs_are_the_jobs_own_files_and_never_the_apps() {
 }
 
 #[test]
-fn a_ticks_outputs_carry_its_origins_and_its_log_is_not_kept() {
+fn a_ticks_outputs_carry_its_origins() {
     let mut w = submitted(None);
-    let (f, log) = (file_mark(4), file_mark(9));
+    let f = file_mark(4);
     let list = json!({ "v": 1, "commands": [] });
-    let mut entry = tick_final(
-        &mut w,
-        T0,
-        list.to_string().as_bytes(),
-        vec![f.clone()],
-        Some(&log),
-    );
+    let mut entry = tick_final(&mut w, T0, list.to_string().as_bytes(), vec![f.clone()]);
     entry.origins.sources = vec!["a".to_owned()];
     let a = w.finish(entry);
     assert!(a.status == Status::Ok, "{a:?}");
     let blobs = &w.r.machine.state.component.blobs.records;
     let kept = &blobs[&parse_hex32(&job_file_id("j0-1-0", &f.id)).unwrap()];
     assert_eq!(kept.file.sources, ["a"]);
-    assert!(
-        !blobs.contains_key(&parse_hex32(&log.id).unwrap()),
-        "the runner's log"
-    );
-    assert!(w.record(T0).log.is_none());
 }
 
 #[test]
@@ -1233,7 +1219,7 @@ fn starting(method: &str) -> Value {
 fn end_pinned(w: &mut World, run: &str, list: &Value, pins: Vec<JobPin>) {
     let entry = FinalEntry {
         pins,
-        ..tick_final(w, run, list.to_string().as_bytes(), Vec::new(), None)
+        ..tick_final(w, run, list.to_string().as_bytes(), Vec::new())
     };
     let a = w.finish(entry);
     assert!(a.status == Status::Ok, "{a:?}");
@@ -1565,7 +1551,7 @@ fn a_runner_tick_that_follows_the_last_step_is_judged_before_it_starts() {
     submit_pinned(&mut w, runner, held.to_vec());
     end_pinned(&mut w, T0, &starting(runner), Vec::new());
     let step = "j0-1-0:s0.0";
-    let mut ended = tick_final(&mut w, step, b"\"ok\"", Vec::new(), None);
+    let mut ended = tick_final(&mut w, step, b"\"ok\"", Vec::new());
     ended.pins = vec![refused(other(0))];
     let a = w.finish(ended);
     assert!(a.status == Status::Ok, "{a:?}");
@@ -1724,7 +1710,7 @@ fn the_owners_org_membership_never_widens_what_an_app_may_pin() {
             .get_mut("1.0.0")
             .unwrap();
         if app_vis == "public" {
-            v.visibility = Some(crate::system::Visibility::Public);
+            v.visibility = crate::system::Visibility::Public;
         }
         v.orgs.clear();
         let pin = pin_for(&s, &app, None, &Default::default(), "other", "2.0.0").unwrap();
@@ -2405,7 +2391,7 @@ fn replicas_applying_the_same_ticks_and_steps_hold_identical_tables() {
         ] });
         let entry = FinalEntry {
             pins: vec![other(0xcc)],
-            ..tick_final(&mut w, T0, list.to_string().as_bytes(), vec![f], None)
+            ..tick_final(&mut w, T0, list.to_string().as_bytes(), vec![f])
         };
         let a = w.finish(entry);
         assert!(a.status == Status::Ok, "{a:?}");
@@ -2497,7 +2483,7 @@ fn a_jobs_steps_never_advance_the_ids_app_code_draws() {
         .iter()
         .enumerate()
     {
-        let mut entry = tick_final(&mut w, step, b"", Vec::new(), None);
+        let mut entry = tick_final(&mut w, step, b"", Vec::new());
         entry.id_seq = 100 + i as u64;
         let a = w.finish(entry);
         assert!(a.status == Status::Ok, "{a:?}");
@@ -3138,7 +3124,7 @@ fn an_output_two_steps_both_charged_for_is_kept_once_and_the_other_charge_given_
     end_tick(&mut w, T0, &list, vec![]);
     let out = file_mark(7);
     for run in ["j0-1-0:s0.0", "j0-1-0:s0.1"] {
-        let mut entry = tick_final(&mut w, run, b"", vec![out.clone()], None);
+        let mut entry = tick_final(&mut w, run, b"", vec![out.clone()]);
         entry.charged = out.size;
         assert!(w.finish(entry).status == Status::Ok);
     }
@@ -3146,10 +3132,10 @@ fn an_output_two_steps_both_charged_for_is_kept_once_and_the_other_charge_given_
 
     let mut w = submitted(None);
     end_tick(&mut w, T0, &list, vec![]);
-    let mut entry = tick_final(&mut w, "j0-1-0:s0.0", b"", vec![out.clone()], None);
+    let mut entry = tick_final(&mut w, "j0-1-0:s0.0", b"", vec![out.clone()]);
     entry.charged = out.size;
     assert!(w.finish(entry).status == Status::Ok);
-    let entry = tick_final(&mut w, "j0-1-0:s0.1", b"", vec![out.clone()], None);
+    let entry = tick_final(&mut w, "j0-1-0:s0.1", b"", vec![out.clone()]);
     assert!(w.finish(entry).status == Status::Ok);
     assert_eq!(
         dropped(&w),
@@ -3185,7 +3171,7 @@ fn a_jobs_output_charges_and_refunds_net_to_zero_and_never_below() {
         ("j0-1-0:s0.1", out.size),
         ("j0-1-0:s0.2", 0),
     ] {
-        let mut entry = tick_final(&mut w, run, b"", vec![out.clone()], None);
+        let mut entry = tick_final(&mut w, run, b"", vec![out.clone()]);
         entry.charged = c;
         charged += c;
         assert!(w.finish(entry).status == Status::Ok);
@@ -3585,7 +3571,7 @@ fn the_kept_count_equals_the_slimmed_rows_through_every_sweep_until_all_are_gone
 fn a_runner_that_read_a_closed_origin_fails_with_the_nodes_code_never_its_own_text() {
     let mut w = submitted(None);
     let list = json!({ "v": 1, "commands": [{ "fail": { "reason": "secret" } }] });
-    let mut entry = tick_final(&mut w, T0, list.to_string().as_bytes(), vec![], None);
+    let mut entry = tick_final(&mut w, T0, list.to_string().as_bytes(), vec![]);
     entry.origins.closed = true;
     let a = w.finish(entry);
     assert!(a.status == Status::Ok, "{a:?}");
@@ -4248,7 +4234,7 @@ fn a_resumed_job_owes_its_own_final_delivery_counting_only_its_own_deliveries() 
 fn a_job_ends_at_the_ending_entrys_time_whichever_entry_ends_it() {
     let mut w = submitted(None);
     let list = json!({ "v": 1, "commands": [{ "finish": {} }] });
-    let mut entry = tick_final(&mut w, T0, list.to_string().as_bytes(), vec![], None);
+    let mut entry = tick_final(&mut w, T0, list.to_string().as_bytes(), vec![]);
     entry.ts_ms = 5_000_000;
     let a = w.finish(entry);
     assert!(a.status == Status::Ok, "{a:?}");

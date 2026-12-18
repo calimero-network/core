@@ -156,13 +156,10 @@ organization. A release recorded before the node kept the mode is read from its
 
 #### Personal organizations
 
-Release candidates before 1.0.0-rc.32 made an account's **personal
-organization** with its sign-up. 1.0.0 founds every cluster afresh, so a 1.0
-cluster has none: an account's own apps are in an ordinary organization it
+A sign-up makes no organization: an account's own apps are in an ordinary organization it
 owns, which counts against `maxOrgsPerAccount` like any other.
 
-Apps outside any organization were removed in a hard cutover (1.0.0-rc.20):
-data holding one is not read.
+Every app is in an organization.
 
 Members have one role each, ordered `guest < member < admin < owner`:
 
@@ -253,9 +250,7 @@ member who writes a team (a row that is not read-only, or inheritance into an
 open team) and holds `CREATE_CHILD_TEAM` there also creates a **restricted**
 team below it, and leads that one: this is how any member of an app's team
 makes a private channel. An app team holds `CREATE_CHILD_TEAM` in its default
-capabilities, so it is on unless an admin turns it off; a `CreateTeam` entry an
-earlier release logged replays with only the parent's managers creating below
-it (`member_child_teams`).
+capabilities, so it is on unless an admin turns it off.
 
 - Removing someone from a team, or their leaving it, also removes their direct
   rows in every team below it, so a restricted child team (a private channel
@@ -263,8 +258,7 @@ it (`member_child_teams`).
   /orgs/{org}/teams/{team} { join: invite }`) does the same for whoever loses
   it then, being in it by inheritance alone: their rows below it go, and they
   are not barred, so opening it again lets them back into the team (not into
-  the channels). An `UpdateTeam` an earlier release logged replays keeping
-  those rows (`close_drops_below`).
+  the channels).
 - A member who leaves a team, or whom a manager removes, does not come back by
   inheritance (`Team::removed`), so
   leaving an open team sticks. They return only when a manager adds them again
@@ -296,8 +290,7 @@ it (`member_child_teams`).
   one with no grant left has an empty grant list, which only its owner reaches
   (a `team` instance included). The consent states it
   (`__delete_team { team, apps, keepApps: true }`), and the answer lists them in
-  `keptApps` (`apps`, the deleted ones, is empty). Without the flag, or absent
-  in an entry an earlier release logged, they are deleted as before.
+  `keptApps` (`apps`, the deleted ones, is empty). Without the flag, they are deleted.
 - Reads are filtered: a team someone neither reaches nor manages is left out of
   `GET /orgs/{org}` and answers `404` on its own route.
 - A team keeps metadata the app defines (a folder's name and colour), set by
@@ -395,9 +388,7 @@ redeems it, and later, `POST /orgs/{org}/all-apps { account, allApps }`
 (`__set_all_apps { account, allApps }`, `SystemCmd::SetAllApps`; `false`
 stops it, the rows already made stay). A member redeeming an `allApps`
 invite gets the grant, which spends a use. It ends with their membership:
-leaving, removal, or a recovery that removes them. `ScopeApps`, `MoveApp` and
-`UpdateTeam` carry `all_apps_rows`, which the API always sets; entries an
-earlier release logged replay making no such rows.
+leaving, removal, or a recovery that removes them.
 
 While an organization has app teams, creating the first instance of a package
 that has none there is an admin's. In a
@@ -454,8 +445,7 @@ app of one organization into another this way.
   keep reaching it (an open one needs no row). Someone already in the target
   keeps their role. An app team made in the
   target gives its members who hold [every app added later](#every-app-added-later)
-  a row too. A `MoveApp` an earlier release logged (without
-  `accounts_in_app_team`) replays giving its named people no such row.
+  a row too.
 - **Invites**: the source's invites naming the team the app leaves are revoked
   once no app of the source is on that team.
 
@@ -476,7 +466,7 @@ organization value). Admins and team leads hold them all where they manage.
 | `1 << 1` | `INVITE_MEMBERS` | Minting an invite (org-wide, or on each team it names, where a team's default capabilities count) |
 | `1 << 2` | `JOIN_OPEN_TEAMS` | Inheritance into open teams (granted by default) |
 | `1 << 3` | `MANAGE_MEMBERS` | Adding non-lead rows and setting capabilities in a team: below admin, only a team the holder sees, and only capabilities the holder has organization-wide |
-| `1 << 4` | `MANAGE_PACKAGE` (once `MANAGE_APPLICATION`, still accepted by the SDKs) | Approving the organization's outbound hosts (org-wide only). Upgrading its apps and its upgrade runs are its owner's and admins' alone ([App upgrades](/protocol/governance/#app-upgrades)) |
+| `1 << 4` | `MANAGE_PACKAGE` | Approving the organization's outbound hosts (org-wide only). Upgrading its apps and its upgrade runs are its owner's and admins' alone ([App upgrades](/protocol/governance/#app-upgrades)) |
 | `1 << 5` | `CREATE_TEAM` | Creating a top-level team (or moving one to the top) without being an admin |
 | `1 << 6` | `DELETE_TEAM` | Deleting a team one does not manage |
 | `1 << 7` | `MANAGE_VISIBILITY` | Switching a team between open and restricted |
@@ -554,13 +544,7 @@ creator and creation time; never a token): an admin all, a creator their own,
 a team's manager those naming only teams they manage. `DELETE
 /orgs/{org}/invites/{inviteKey}` revokes one, with the same rule and a passkey
 (`__revoke_invite { inviteKey }`); an invite the caller may not see is `404`.
-Invites made before record no creator. A redemption an earlier release logged
-replays as that release applied it (it spent a use whatever it changed): the
-API marks new ones (`RedeemInvite { free_when_unchanged: true }`). In the same
-way, a `CreateInvite`, `RemoveTeamMember` or `DeleteTeam` an earlier release
-logged replays without the rules above (the teams the inviter sees, the rows
-below, the passkey for apps); the API marks new ones (`teams_seen`, `subtree`,
-`apps_need_consent`).
+A redemption that changes nothing for the account spends no use.
 
 ## Guests
 
@@ -785,8 +769,7 @@ like any other app. No node ever holds a private half.
 `publicKey` is 64 lowercase hex characters (`400 BAD_BACKUP_KEY` otherwise).
 The answer is `{ holder, key: { publicKey, setAt, setBy } | null, apps }`,
 `apps` being how many apps' backups open with it. Setting a key is the
-`SetBackupKey` command, gated by the `backupKeys` feature (1.0.0-rc.20,
-[The cluster version](/protocol/upgrades/#the-cluster-version)); the owner-side
+`SetBackupKey` command; the owner-side
 routes answer `403` where the operator holds app upgrades. Until a key is set,
 nothing is written for that holder's apps.
 
@@ -822,7 +805,7 @@ Code: `types::Access` (a list of `types::Grant`, serialized as `grants`); `Syste
 
 - `may_reach` judges each grant through `grants_reach`; bounds are `MAX_TEAM_GRANTS`, `MAX_ACCOUNT_GRANTS` and `MAX_GRANT_SCOPE_BYTES`.
 - `SetAccess`, and `CreateApp` with any grant, apply only a list `check_grants` accepts.
-- A request naming the old `access` field is `400 ACCESS_REMOVED`, never read as no grants.
+- A request naming the old `access` field is `400 BAD_REQUEST`, never read as no grants.
 - No earlier access shape is read: a hard cutover (#5194, `hard-cutover:` in `.github/upgrade-from`).
 
 Every site that reads access goes through an `Access` helper:
@@ -831,7 +814,7 @@ Every site that reads access goes through an `Access` helper:
 | --- | --- |
 | `teams`, `the_team` | Team-scoped management, `may_set_access` and `may_upgrade` (through `manages_access`), `owner_in_team`, read-only rows, team runs, the report's `team` |
 | `org_wide` | `ScopeApps`, which swaps `org` for the app team's grant (`onto_team`) |
-| `named_only` | `MoveApp`'s `accounts_in_app_team` |
+| `named_only` | `MoveApp`, which gives an instance's named people a row in its package's app team |
 | `teams_to_org` | `MoveApp`, `TransferApp` |
 | `anyone` | Listings, `member_apps` |
 
@@ -895,7 +878,7 @@ Code: `types::Org`.
 - `caps::CREATE_APP` and `caps::INVITE_MEMBERS` are not in `caps::DEFAULT`; a team's leads hold both there.
 - `caps::MANAGE_PACKAGE` is judged by `SystemState::manages_apps`.
 - `Team::removed` keeps a removed or departed member from coming back by inheritance.
-- `Org::drop_rows_below` takes a lost team's rows below it: on removal or leaving (`RemoveTeamMember { subtree }`), a `ScopeApps` close, or a plain close with `close_drops_below`.
+- `Org::drop_rows_below` takes a lost team's rows below it: on removal or leaving (`RemoveTeamMember`), a `ScopeApps` close, or a plain close.
 - A team's `default_capabilities` stack on org-wide caps (`Org::team_caps`, used by `may` and open-team inheritance), set by `SetDefaultCapabilities { team }`.
 - `Org::app_only` (used by `in_team_at` and `may_reach`) keeps a guest out of open top-level teams and `org` grants once the org has app teams.
 
@@ -904,7 +887,7 @@ Code: `types::Org`.
 Code: `Team::app_package` (`metadata.app.package` on a top-level team); `Org::app_team`; `Org::mode` (legacy, standalone or shared, derived).
 
 - A second app team for a package is `APP_TEAM_EXISTS`; admin-only steps answer `ONLY_ADMINS_INSTALL`.
-- `ScopeApps` takes the team id from the entry's `nonce` (`app_team_id`) and an instance's package from its release (`SystemState::instance_package`), unless the entry predates `by_release`.
+- `ScopeApps` takes the team id from the entry's `nonce` (`app_team_id`) and an instance's package from its release (`SystemState::instance_package`).
 - A package's `childTeams` (`ScopeApp::child_teams`) is the only way an app team made before that default gets `CREATE_CHILD_TEAM`.
 - Bounds: `MAX_SCOPE_PACKAGES`, `MAX_SCOPE_INSTANCES`, `MAX_APP_TEAM_NAME_CHARS`.
 - `Org::sees_member` filters members, capabilities, member metadata and team rows in `GET /orgs/{org}`.

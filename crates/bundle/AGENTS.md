@@ -167,6 +167,6 @@ The full rules are the module docs in `src/update.rs`.
 - **The static check mirrors the serving contract.** Each app is served under `/{version}/` of its own origin, so root-absolute or climbing resource URLs and any `<base>` (`FRONTEND_ESCAPING_URL`), remote resources (`FRONTEND_REMOTE_RESOURCE`) and inline code including `srcdoc` (`FRONTEND_INLINE_SCRIPT`) are refused. SVG files are left to the CSP.
 - **The server sends this CSP with the frontend:** `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'`, with `connect-src` naming the page's own origin, the attestation mirror, the cluster's nodes and the release's `frontend.connect` origins. Loosening it without loosening `check_frontend_html` refuses bundles that would work; tightening it without the lint ships pages that break.
 - **`FrontendError::code()` is stable** (`FRONTEND_*`, also printed in the message); tooling matches the code, never the message.
-- **Secrets' current shape is a hard cutover.** The `{ hosts }` shape with `{{secret:NAME}}` placeholders was replaced in 1.0.0-rc.37; a manifest in it does not parse (`deny_unknown_fields`).
+- **Secrets parse strictly.** A manifest in the `{ hosts }` shape with `{{secret:NAME}}` placeholders does not parse (`deny_unknown_fields`).
 
 Part of [crates/](../AGENTS.md).

@@ -241,8 +241,7 @@ A bad `limit` or `cursor` is a 400 (`BAD_LIMIT`, `BAD_CURSOR`).
 The sizes and hashes follow the same rule as the single run.
 
 A run keeps no log.
-A module's stdout, stderr and `log` lines may hold user data, which neither Calimero nor the operator may see, so the job node seals none and the leader asks for none; a report that names one does not hold up, and the attempt runs again elsewhere.
-Up to 1.0.0-rc.35 a run kept its final attempt's log as a file of the app; a final that earlier release logged still applies as it did, its log held with the last 256 run records and then collected, but no route answers it: the files export does not know it.
+A module's stdout, stderr and `log` lines may hold user data, which neither Calimero nor the operator may see, so the job node seals none and the leader asks for none, and a report has no field to carry one.
 To read a compute method's log lines, run it on your own machine with `meroctl local compute run`, which prints them on stderr as `log: <line>`, a failed run's included. A job node never collects them: its host drops every line as the module writes it.
 
 ## Restarts, cancel and caps
@@ -262,7 +261,7 @@ To read a compute method's log lines, run it on your own machine with `meroctl l
   A granted run no job node takes ends `refused` after `QUEUED_RUN_TIMEOUT` of healthy time, and at most `QUEUED_RUN_TIMEOUT` plus as much again of app time.
   A held report also stands when the job node restarts or forgets the attempt, while the final waits on the leader's own writes.
   Before an attempt is declared lost or timed out, the leader looks for a committed final, a held report and one fresh poll, and ends the run from any of them.
-  A lost attempt is not charged, including one whose job node signed a report that did not hold up (it names a log, cancels unasked, passes the caps, or its outputs do not match or fit): that is its job node's failure, and the attempt counts as unaccounted like a silent one.
+  A lost attempt is not charged, including one whose job node signed a report that did not hold up (it cancels unasked, passes the caps, or its outputs do not match or fit): that is its job node's failure, and the attempt counts as unaccounted like a silent one.
 - **Same output on any node.** The noise seed is the same for every attempt of a run, the clock is the start entry's timestamp, and the engine is configured for determinism (see Decisions), so a restart produces byte-identical output and a run never yields two results.
   Node-local failures (instance pool, allocation, disk) end an attempt as lost, never as the app's failure.
 - **Deadline.** A run with no report by its attempt's timestamp plus its wall cap plus `DEADLINE_GRACE` (60 s), less the leader's outages (at most `QUEUED_RUN_TIMEOUT`), ends as failed with reason `timeout`.
@@ -450,7 +449,7 @@ The digest leaves out the run token and the wrapped noise seed, which stay with 
 
 The job node measures CPU seconds, peak memory times wall time (GiB-seconds) and fuel used, and signs them in its report.
 Every attempt that left a signed report that holds up is charged what it signed, however the run ended: done, an app failure, a cancel the payer asked for, an attempt that ran until its wall cap (its job node signs a `timeout` report and the run ends `timeout`), the leader's deadline or a cancel after the report came, outputs over the file quota, a final too large.
-A report that does not hold up (it names a log, cancels unasked, passes the run's caps, or its outputs do not match what it signed or do not fit) is not charged: its attempt is lost and retried, and counts as unaccounted like a silent one, so a job node's failure never costs the payer.
+A report that does not hold up (it cancels unasked, passes the run's caps, or its outputs do not match what it signed or do not fit) is not charged: its attempt is lost and retried, and counts as unaccounted like a silent one, so a job node's failure never costs the payer.
 The leader ends a wall-capped run itself, as `timeout`; from the cluster version that brings `signedTimeouts` its final carries the job node's signed `timeout` report and that report's usage (replicas verify it as they verify a job's outcome), so the run's record and its result method's `usage` state exactly what the counters charge, and a payer can check the job signed it. Below that version the final carries no report, and a leader of an earlier release, which cannot decode the reason, reads the attempt as lost as before.
 It is added to `calimero_app_compute_cpu_seconds_total`, `calimero_app_compute_gib_seconds_total` and `calimero_app_compute_fuel_total` (labels `app`, `org`, `developer`) by the node that built the entry leaving the attempt behind (the next attempt, by its assignment digest, or the run's final, by its `idTerm`, which only one leader mints), once the run's record shows that entry applied, so exactly one node counts it and an answer lost to a retry or a leader change does not lose it.
 A run whose last attempt left a report that holds up counts one call in `calimero_app_calls_total{kind="compute"}`; an attempt left behind with no such report counts in `calimero_app_compute_unaccounted_attempts_total`.
@@ -642,7 +641,6 @@ Each needs the run token in `x-run-token` (constant-time compare), and a wrong t
 | `GET .../{attempt}` | `{ state: awaiting \| running \| done \| lost, progress?, report?, signature? }` |
 | `GET .../outputs/{i}/{k}` | One segment of an output, its bytes as they are, read by range (`404 NO_SUCH_SEGMENT` past the last) |
 | `DELETE ...` | Sets the cancel flag, waits `CANCEL_WAIT`, answers the last status and drops the run with its scratch files |
-| `GET .../log/{k}`, `.../log/key` | Deprecated: `404 NO_LOG` for any run (`runs::no_log`) |
 
 - An input whose segment list does not hash to its id is `400 BAD_ASSIGNMENT`.
 - Each segment is written to slot `k` of the input's scratch file: at `k * SEGMENT_BYTES`, or, in sealed scratch, at `k * (SEGMENT_BYTES + 28)` with its nonce and tag (`scratch::Scratch`).
@@ -732,12 +730,6 @@ Applying a final, in order:
 
 A production node collects no app log lines: `HostCore::with_logs` is off unless `Config::app_logs`.
 A development node (`--dev`, `merod local`) prints each line through `node::component::print_app_logs` (target `app_log`) and stores none.
-A leader sends no `x-run-log` header, without which a job node of 1.0.0-rc.35 or earlier answers its report signed without a log.
-A report that names a log fails `report_is_valid`, so its attempt is lost.
-`Report::log` stays in the wire format and `report_message` so old finals replay identically.
-For such a final, `check_final` takes a log only when it is the report's, and `apply_compute_final` keeps it only within `MAX_RUN_LOG_BYTES` (`kept_log`).
-That log is a `FileSeal.log` file named by `RunRecord::log`, held until `finish_run` drops the record, counted toward the quota, and hidden from the app (`NodeFiles::sealed`).
-The export answers it `404`.
 
 #### The queue in the system group
 
@@ -773,7 +765,6 @@ A replica that is compromised can therefore set another job node's slots between
 A payer's limits (`SystemState::payer_quotas`) are its override in `Fleet::org_quotas`, else the cluster's.
 `POST /ops/quotas` with `org` sets an override (`cluster / __set_org_quotas / { payer, quotas }`); a field set to `null` clears it.
 Lowering an override never revokes a granted run.
-These three operator routes answer `409 UPGRADE_PENDING` while a node is behind (`Node::require_current_release`).
 
 ### Driving compute runs
 

@@ -19,7 +19,5 @@ def all_pages(fetch: Callable[..., Dict[str, Any]], **params: Any) -> List[Any]:
         if cursor is None:
             return items
         if cursor in seen:
-            raise RuntimeError(
-                f"the node repeated cursor {cursor} (a node of an older release ignores cursor)"
-            )
+            raise RuntimeError(f"the node repeated cursor {cursor}")
         seen.add(cursor)

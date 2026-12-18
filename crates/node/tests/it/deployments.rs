@@ -2062,7 +2062,6 @@ async fn an_instances_usage_is_billed_to_its_deployments_developer() {
 /// refuses a charge though the customer's organization is far under its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_instances_quotas_count_against_its_deployments_developer() {
-    use calimero_node::system::cluster_version::Feature;
     use calimero_node::system::SystemCmd;
 
     let c = Cluster::start(5).await;
@@ -2098,18 +2097,7 @@ async fn an_instances_quotas_count_against_its_deployments_developer() {
     let developer = format!("account:{alice_id}");
 
     let nodes: Vec<_> = c.nodes.iter().flatten().map(|r| &r.node).collect();
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    while !nodes
-        .iter()
-        .all(|n| n.sys(|s| s.cluster_brings(Feature::DeploymentQuotaPayer)))
-    {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the feature never came"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    // The operator lowers the developer's pool once the crossing has seeded it.
+    // The operator lowers the developer's pool once the instance exists.
     let ops = c.client(1);
     ops.use_api_key("ops-secret").await;
     let _ok = ops

@@ -86,7 +86,7 @@ fn an_updates_class_is_judged_against_the_log_and_recorded() {
 /// An organization's update policy, and an app's own over it, are set by an owner or
 /// admin with their passkey over exactly that policy; the hold is a day to a week; an app
 /// follows its own, else its organization's, else the defaults (nothing on its own, one
-/// approval). A state from before policies reads with none and writes as it did.
+/// approval). A state with no policy reads with none and writes as it did.
 #[test]
 fn an_update_policy_is_an_owners_or_admins_and_bounded() {
     use super::{BAD_UPGRADE_POLICY, NOT_AN_UPGRADE_APPROVER};
@@ -360,7 +360,7 @@ fn a_first_approval_of_a_release_its_approver_may_not_use_is_refused() {
         .get_mut("p")
         .and_then(|p| p.versions.get_mut("1.1.0"))
     {
-        v.visibility = Some(super::Visibility::Private);
+        v.visibility = super::Visibility::Private;
         v.orgs = std::collections::BTreeSet::from(["elsewhere".to_owned()]);
     }
     let approve = SystemCmd::ApproveUpgrade {
@@ -517,10 +517,10 @@ fn an_update_on_its_own_moves_only_to_a_release_its_owner_may_use() {
     let mut m = auto_fixture();
     automatic(&mut m, 24);
     let p = m.state.packages.records.get_mut("p").unwrap();
-    p.versions.get_mut("1.0.0").unwrap().visibility = Some(Visibility::Public);
+    p.versions.get_mut("1.0.0").unwrap().visibility = Visibility::Public;
     for v in ["1.0.1", "1.0.2"] {
         let v = p.versions.get_mut(v).unwrap();
-        v.visibility = Some(Visibility::Private);
+        v.visibility = Visibility::Private;
         v.orgs = BTreeSet::from(["pub".to_owned()]);
     }
     let cmd = auto_upgrade(
@@ -731,7 +731,7 @@ fn an_upgrade_is_undone_within_a_week_back_to_its_restore_point() {
     }
     let _ok = m.run_unproven(manual("1.0.2", None)).unwrap();
     assert!(m.state.apps.records["inst"].restore_point.is_none());
-    // A state from before restore points reads with none and writes as it did.
+    // A state with no restore point reads with none and writes as it did.
     let shown = serde_json::to_value(&m.state.apps.records["rawapp"]).unwrap();
     assert!(shown.get("restorePoint").is_none(), "{shown}");
 }
@@ -1268,11 +1268,11 @@ fn an_automatic_failure_that_lost_to_another_move_records_nothing() {
     assert!(!last.ok, "the release's own failure is noted: {last:?}");
 }
 
-/// An app whose record names no release (`release` absent: a record from before, or its
+/// An app whose record names no release (`release` absent: a raw upload, or its
 /// release inferred from its bundle) runs the release `running` derives. An automatic
 /// update names that one as where it began, and apply judges it against the same: its own
 /// failure is noted, one that another move overtook is not. An automatic failure logged
-/// without `from_release` is judged on its target alone, as before the field.
+/// without `from_release` (an app with no release to name) is judged on its target alone.
 #[test]
 fn an_automatic_failure_is_judged_on_the_derived_release_of_an_app_without_one() {
     let mut m = auto_fixture();
@@ -1329,8 +1329,8 @@ fn auto_unit_fixture() -> SystemMachine {
         let _prev = q.versions.insert(
             version.into(),
             serde_json::from_value(json!({
-                "version": version, "mpk": version, "mpkSize": 1, "source": "upload",
-                "services": { "": "bq" }, "installedBy": "pam", "installedAt": 0
+                "version": version, "mpk": version, "mpkSize": 1, "visibility": "public", "source": "upload",
+                "services": { "": "bq" }, "partSizes": { "bq": 1 }, "installedBy": "pam", "installedAt": 0
             }))
             .unwrap(),
         );
@@ -1358,7 +1358,7 @@ fn auto_unit_fixture() -> SystemMachine {
                 package: "q".into(),
                 range: "^0.1".into(),
                 version: Some(kv.into()),
-                methods: None,
+                methods: Vec::new(),
             },
         );
     }
@@ -1402,7 +1402,7 @@ fn an_update_on_its_own_that_would_move_the_units_members_is_refused() {
         .versions
         .values_mut()
     {
-        v.visibility = Some(super::Visibility::Public);
+        v.visibility = super::Visibility::Public;
     }
     assert_eq!(versions(&m), ["1.0.2"]);
     assert_eq!(m.run(moving()), Err(AUTO_UPDATE_REFUSED));
@@ -1435,11 +1435,11 @@ fn another_orgs_private_member_release_does_not_refuse_an_update_on_its_own() {
     let q = m.state.packages.records.get_mut("q").unwrap();
     q.signer_id = "did:key:other".into();
     for v in q.versions.values_mut() {
-        v.visibility = Some(super::Visibility::Public);
+        v.visibility = super::Visibility::Public;
     }
     let private: super::PackageVersion = serde_json::from_value(json!({
         "version": "0.1.2", "mpk": "0.1.2", "mpkSize": 1, "source": "registry",
-        "services": { "": "bq" }, "installedBy": "zed", "installedAt": 0,
+        "services": { "": "bq" }, "partSizes": { "bq": 1 }, "installedBy": "zed", "installedAt": 0,
         "visibility": "private", "orgs": [p("other")],
     }))
     .unwrap();
@@ -1453,7 +1453,7 @@ fn another_orgs_private_member_release_does_not_refuse_an_update_on_its_own() {
     });
     let p = m.state.packages.records.get_mut("p").unwrap();
     for v in p.versions.values_mut() {
-        v.visibility = Some(super::Visibility::Public);
+        v.visibility = super::Visibility::Public;
     }
     p.versions
         .get_mut("1.0.2")

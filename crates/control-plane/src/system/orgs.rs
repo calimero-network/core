@@ -38,8 +38,7 @@ pub struct Orgs {
     /// written by `CreateInvite`). Routing metadata only — never the authority
     /// for a redemption, which the tenant re-checks against its own invite record
     /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
-    /// Left out when empty, so a state from before sharding reads and writes as
-    /// it did.
+    /// Left out when empty, so the default adds nothing to the encoding.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub invite_org: TrackedMap<String, OrgId>,
     /// Root-owned: organizations deleted within the last
@@ -48,8 +47,8 @@ pub struct Orgs {
     /// has dropped its tenant group, so creating and deleting organizations in
     /// a loop keeps no more groups alive than the quota allows. Forgotten by
     /// the next `CreateOrg` or `DeleteOrg` past the hold. Stored as the state's
-    /// `held_deleted_orgs` field was, and left out when empty, so state from before
-    /// reads and writes as it did.
+    /// `held_deleted_orgs` field was, and left out when empty, so the default adds nothing to the
+    /// encoding.
     #[serde(
         rename = "heldDeletedOrgs",
         default,
@@ -416,7 +415,6 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             org,
             team,
             account,
-            lead,
             role,
             capabilities,
             actor,
@@ -428,7 +426,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             org,
             "__set_team_member",
             &json!({
-                "team": team, "account": account, "lead": lead,
+                "team": team, "account": account,
                 "role": role, "capabilities": capabilities,
             }),
         ),
@@ -769,18 +767,10 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             if *m.role != crate::system::shard::ShardId::Root {
                 return Err("formed groups are recorded only on root".into());
             }
-            // From `FoundingUntilVoters` on, a formed group keeps its founding voters until
-            // `NoteGroupVoters` records its voters (`note_group_voters`): in between they are
-            // root's only record of where it votes, which placement counts
+            // A formed group keeps its founding voters until `NoteGroupVoters` records its
+            // voters (`note_group_voters`): in between they are root's only record of where it
+            // votes, which placement counts
             // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md>).
-            if !m
-                .state
-                .cluster_brings(super::cluster_version::Feature::FoundingUntilVoters)
-            {
-                for g in &groups {
-                    let _done = m.state.founding.remove(g);
-                }
-            }
             m.state.formed_groups.extend(groups);
             return Ok(Value::Null);
         }
@@ -1115,7 +1105,7 @@ fn create_org(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejectio
 /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
 /// Record the voters formed tenant or session group `group` has now (`NoteGroupVoters`), on
 /// root only: sorted, each once, at most [`super::MAX_GROUP_VOTERS`]; its founding voters
-/// (`founding`, kept from `FoundingUntilVoters` on) go. A group root does not
+/// (`founding`, kept past forming) go. A group root does not
 /// know as formed, or a tenant group whose organization is gone, is refused, so a note
 /// computed before a deletion never puts the record back.
 fn note_group_voters(
@@ -1331,9 +1321,7 @@ fn delete_org(
                 .get(&p.signer_id)
                 .is_some_and(|b| b.org == org)
     };
-    if state.cluster_brings(super::cluster_version::Feature::PackageHandover)
-        && state.packages.records.values().any(governs)
-    {
+    if state.packages.records.values().any(governs) {
         return Err(GOVERNS_A_PACKAGE);
     }
     // Counted against its owner while its tenant group is being dropped, as
@@ -1355,11 +1343,8 @@ fn delete_org(
     // `NoteGroupVoters` for it is refused (`note_group_voters`).
     if let Some(group) = state.tenant_groups.remove(org) {
         let _gone = state.group_voters.remove(&group);
-        // Its founding voters too, kept past forming from `FoundingUntilVoters` on: no
-        // `NoteGroupVoters` ever drops them now.
-        if state.cluster_brings(super::cluster_version::Feature::FoundingUntilVoters) {
-            let _founded = state.founding.remove(&group);
-        }
+        // Its founding voters too, kept past forming: no `NoteGroupVoters` ever drops them now.
+        let _founded = state.founding.remove(&group);
     }
     // Root's mirror of it ends with it: a mirror computed before the deletion
     // is refused for the binding gone (`tenant_sync::apply_mirror`).
@@ -1641,7 +1626,6 @@ fn set_team_member(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rej
         org,
         team,
         account,
-        lead,
         role,
         capabilities,
         actor,
@@ -1652,11 +1636,7 @@ fn set_team_member(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rej
         unreachable!("set_team_member applies a SetTeamMember")
     };
     let organization = state.orgs.records.get_mut(&org).ok_or(NO_SUCH_ORG)?;
-    let role = role.unwrap_or(if lead {
-        TeamRole::Lead
-    } else {
-        TeamRole::Member
-    });
+    let role = role.unwrap_or(TeamRole::Member);
     set_team_row(organization, &team, &account, role, capabilities, &actor)?;
     Ok(Value::Null)
 }
@@ -2186,7 +2166,6 @@ pub(super) fn new_org(
         upgrade_runs: BTreeMap::new(),
         recovery: None,
         all_apps: BTreeSet::new(),
-        personal: false,
         allow_guests: true,
         allow_public_links: true,
         egress_off: false,

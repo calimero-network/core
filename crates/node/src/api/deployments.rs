@@ -632,7 +632,6 @@ pub(super) struct DeploymentOrgs {
     deployment: String,
     items: Vec<DeploymentCustomer>,
     next: Option<String>,
-    outside_orgs: u64,
 }
 
 /// One customer organization of [`DeploymentOrgs`].
@@ -1309,8 +1308,7 @@ struct Customer<'a> {
 /// instances it has from here, which of the deployment's apps they are and
 /// the releases they run, when its first was created, and how many members
 /// it has and how many of them were active in the last 30 days. Never who
-/// the members are, teams, instance names or app data. `outsideOrgs` stays in
-/// the answer for its readers and is always 0: every instance is in an organization.
+/// the members are, teams, instance names or app data.
 async fn deployment_orgs(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -1382,7 +1380,6 @@ async fn deployment_orgs(
             deployment: id.clone(),
             items,
             next,
-            outside_orgs: 0,
         }
     })))
 }
@@ -1686,7 +1683,6 @@ mod answer_tests {
                     first_created_at: crate::system::rfc3339(4),
                 }],
                 next: None,
-                outside_orgs: 1,
             },
             &json!({ "deployment": "d1", "items": [json!({
                 "orgId": "o2",
@@ -1696,7 +1692,7 @@ mod answer_tests {
                 "instances": instances,
                 "apps": [json!({ "app": "kv", "version": "1.0.0" })],
                 "firstCreatedAt": crate::system::rfc3339(4),
-            })], "next": null, "outsideOrgs": 1_u64 }),
+            })], "next": null }),
         );
     }
 }

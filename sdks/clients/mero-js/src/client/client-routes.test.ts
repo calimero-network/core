@@ -948,7 +948,7 @@ describe('the rest of the node API', () => {
   });
 });
 
-describe('core 1.0.0-rc.7+ routes', () => {
+describe('component app and deployment routes', () => {
   const header = (i: number, name: string) =>
     node.requests[i].head.headers.find(([k]) => k.toLowerCase() === name)?.[1];
 
@@ -1028,12 +1028,12 @@ describe('core 1.0.0-rc.7+ routes', () => {
     await c.deployments.delete({ id: 'd-1' }, { confirm: passkeyConfirm(passkey) });
     node.answer = (head) => {
       if (head.path === '/deployments') return { status: 200, json: { items: [{ id: 'd-1' }], next: null, offered: [] } };
-      if (head.path.endsWith('/orgs')) return { status: 200, json: { deployment: 'd-1', orgs: [], outsideOrgs: 1 } };
+      if (head.path.endsWith('/orgs')) return { status: 200, json: { deployment: 'd-1', orgs: [] } };
       return { status: 200, json: { id: 'd-1', name: 'Acme Labs', owner: { kind: 'org', name: 'Acme' }, apps: [] } };
     };
     expect((await c.deployments.list()).items).toEqual([{ id: 'd-1' }]);
     expect((await c.deployments.get({ id: 'd-1' })).owner).toEqual({ kind: 'org', name: 'Acme' });
-    expect((await c.deployments.orgs({ id: 'd-1' })).outsideOrgs).toBe(1);
+    await c.deployments.orgs({ id: 'd-1' });
     expect(sent()).toEqual([
       ['POST', '/deployments'],
       ['POST', '/deployments'],
@@ -1076,8 +1076,7 @@ const CORE_DEFINED_CAPABILITIES = ((1 << 9) - 1) | (1 << 10) | (1 << 11);
 
 describe('ORG_CAPABILITIES', () => {
   it('covers exactly the bits core defines, each once', () => {
-    const { MANAGE_APPLICATION: _alias, ...current } = ORG_CAPABILITIES;
-    const bits = Object.values(current);
+    const bits = Object.values(ORG_CAPABILITIES);
     expect(new Set(bits).size).toBe(bits.length);
     expect(bits.reduce((mask, bit) => mask | bit, 0)).toBe(CORE_DEFINED_CAPABILITIES);
   });
@@ -1089,7 +1088,6 @@ describe('ORG_CAPABILITIES', () => {
       JOIN_OPEN_TEAMS: 4,
       MANAGE_MEMBERS: 8,
       MANAGE_PACKAGE: 16,
-      MANAGE_APPLICATION: 16,
       CREATE_TEAM: 32,
       DELETE_TEAM: 64,
       MANAGE_VISIBILITY: 128,
@@ -1100,12 +1098,8 @@ describe('ORG_CAPABILITIES', () => {
     expect(orgCapabilities('CREATE_APP', 'MANAGE_PACKAGE')).toBe(17);
   });
 
-  it('keeps the old name MANAGE_APPLICATION as the same bit', () => {
-    expect(ORG_CAPABILITIES.MANAGE_APPLICATION).toBe(ORG_CAPABILITIES.MANAGE_PACKAGE);
-    expect(orgCapabilities('CREATE_APP', 'MANAGE_APPLICATION')).toBe(17);
-  });
-
   it('throws on a name that is not a capability instead of dropping the bit', () => {
     expect(() => orgCapabilities('MANAGE_APPLICATIONS' as OrgCapability)).toThrow('unknown capability');
+    expect(() => orgCapabilities('MANAGE_APPLICATION' as OrgCapability)).toThrow('unknown capability');
   });
 });

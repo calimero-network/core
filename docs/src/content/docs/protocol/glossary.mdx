@@ -77,7 +77,7 @@ FEATURE_NOT_ACTIVE`. See [The cluster version](/protocol/upgrades/#the-cluster-v
 
 **Hard cutover** — A release whose data or log entries an earlier release's
 cannot be read by it, or the other way round, so clusters are recreated rather
-than rolled (1.0.0-rc.20: every app in an organization).
+than rolled (1.0.0 is one).
 
 ## Trust
 
@@ -191,8 +191,7 @@ methods, read-only, and relaying confirmations.
 **Step-up** — A fresh passkey assertion with user verification over one exact
 action: a confirm method, an upgrade, an approval, deleting an organization.
 
-**Confirm method** — An app method (`#[app::confirm]`, listed in
-`confirmMethods`) that runs only with a step-up; the assertion is logged as
+**Confirm method** — An app method (`#[app::confirm]`, marked `confirm` in the ABI) that runs only with a step-up; the assertion is logged as
 **consent**.
 
 **Caller** — Who a run is for: an account, an API key's account, the public,
@@ -207,8 +206,7 @@ See [Upgrade keys](/protocol/identities/#upgrade-keys).
 roles `guest < member < admin < owner`, teams, approvals, metadata. Every app
 instance is in exactly one. [Namespace]
 
-**Personal organization** — The organization a release candidate before
-1.0.0-rc.32 made with every sign-up. A 1.0 cluster has none: a sign-up makes no
+**Personal organization** — Not a thing in 1.0: a sign-up makes no
 organization, and a person's own apps are in an ordinary one they own. See
 [Personal organizations](/protocol/organizations/#personal-organizations).
 
@@ -286,10 +284,6 @@ upgrades nothing. See [Release deadlines](/protocol/governance/#release-deadline
 
 **App instance** — One running copy of a bundle, with an id, an owner, an
 organization, its access grants and its own group. [Context]
-
-**Context id** — `hex(SHA-256(app_id))`, the id SDK 0.12 apps saw as their
-context; accepted wherever the API takes an app id. A component app reads its
-id with `env::app_id()`.
 
 **Bundle** — A `calimero:app` WebAssembly component, named by `hex(SHA-256)`.
 Stored in the blob store; the log records its hash. A core module (an SDK 0.12
@@ -390,7 +384,7 @@ the old names (a migration guide, an SDK's 0.x layer) may.
 
 | Retired | Say | Where the old word still stands |
 | --- | --- | --- |
-| context, `contextId` | app instance (`instance`), `appId` | **Context id**, the id SDK 0.12 apps saw, which every `/apps/{app}` route still accepts; WIT's `context` interface; the web's "secure context" |
+| context, `contextId` | app instance (`instance`), `appId` | WIT's `context` interface; the web's "secure context" |
 | namespace | organization (`org`) | |
 | group (of people), subgroup | team (`team`), subteam | a Raft **group** (system group, app group) and the API's `group` field, its number |
 | application | package (a signed `.mpk`, `package`); an app (the `calimero:app` component) | the media types `application/*` |

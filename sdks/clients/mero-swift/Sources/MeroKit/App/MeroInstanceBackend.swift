@@ -19,9 +19,6 @@ public protocol MeroInstanceBackend: Sendable {
     /// The contract in any app instance: views for reads, intents for writes.
     /// ``SignedOutInstanceContract`` while signed out.
     var contract: any InstanceContract { get }
-    /// Whether a node serves this account. Always true once signed in on 1.0
-    /// (there are no relays); kept so apps that check it still build.
-    var hasRelay: Bool { get }
     /// Whether ``events(instanceId:)`` streams (`GET /apps/{app}/events`). True on 1.0.
     var canSubscribe: Bool { get }
 
@@ -263,18 +260,11 @@ public struct Team: Hashable, Sendable {
 public struct AppFoundedOrganization: Hashable, Sendable {
     /// The organization's id.
     public let orgId: String
-    /// Always true on 1.0: every organization lives on the cluster. Kept so
-    /// apps that check it still build.
-    public let haEnabled: Bool
-    /// Always `nil` on 1.0.
-    public let haError: String?
     /// Always `nil`: this SDK throws when naming fails.
     public let nameError: String?
 
-    public init(orgId: String, haEnabled: Bool = true, haError: String? = nil, nameError: String? = nil) {
+    public init(orgId: String, nameError: String? = nil) {
         self.orgId = orgId
-        self.haEnabled = haEnabled
-        self.haError = haError
         self.nameError = nameError
     }
 }
@@ -283,19 +273,13 @@ public struct AppFoundedOrganization: Hashable, Sendable {
 public struct AppJoinedOrganization: Hashable, Sendable {
     /// The organization joined.
     public let orgId: String
-    /// True once the node committed the membership (1.0 commits it before answering).
-    public let published: Bool
     /// The node that admitted the account.
     public let nodeURL: String
 
-    public init(orgId: String, published: Bool = true, nodeURL: String) {
+    public init(orgId: String, nodeURL: String) {
         self.orgId = orgId
-        self.published = published
         self.nodeURL = nodeURL
     }
-
-    /// The node that admitted the account; the name predates 1.0, which has no relays.
-    public var relayURL: String { nodeURL }
 }
 
 /// A live event in an app instance. (== Kotlin `AppInstanceEvent`.)
@@ -325,15 +309,13 @@ public struct AppInstanceEvent: Hashable, Sendable {
 /// parameter:
 ///
 /// ```json
-/// {"invitation": "inv_…", "orgId": "<orgId>", "instanceId": "<appId, optional>", "name": "<org name, optional>",
-///  "namespaceId": "<orgId>", "contextId": "<appId, optional>"}
+/// {"invitation": "inv_…", "orgId": "<orgId>", "instanceId": "<appId, optional>", "name": "<org name, optional>"}
 /// ```
 ///
 /// `invitation` is the token string, which is all `POST /invites/{token}/redeem`
-/// needs. Decoding refuses a payload where it is an object. It writes and reads
-/// both `orgId`/`instanceId` and the 0.x keys `namespaceId`/`contextId`, so builds
-/// before and after the rename read each other's links. As `Codable` it is this
-/// same JSON, so an app that embeds one in a payload of its own keeps working.
+/// needs. Decoding refuses a payload where it is an object, or one that names
+/// the organization by anything but `orgId`. As `Codable` it is this same JSON,
+/// so an app that embeds one in a payload of its own keeps working.
 public struct OrgInvitation: Codable, Hashable, Sendable, CustomStringConvertible {
     /// The organization it opens.
     public let orgId: String
@@ -354,22 +336,18 @@ public struct OrgInvitation: Codable, Hashable, Sendable, CustomStringConvertibl
     enum CodingKeys: String, CodingKey {
         case token = "invitation"
         case orgId, instanceId, name
-        // The keys 0.x builds read and write, kept in both directions for the deprecation window.
-        case namespaceId, contextId
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let token = try c.decode(String.self, forKey: .token)
-        let org =
-            try c.decodeIfPresent(String.self, forKey: .orgId) ?? c.decode(String.self, forKey: .namespaceId)
+        let org = try c.decode(String.self, forKey: .orgId)
         guard !token.isEmpty, !org.isEmpty else {
             throw DecodingError.dataCorruptedError(forKey: .token, in: c, debugDescription: "empty invitation")
         }
         self.init(
             orgId: org, token: token,
-            instanceId: try c.decodeIfPresent(String.self, forKey: .instanceId)
-                ?? c.decodeIfPresent(String.self, forKey: .contextId),
+            instanceId: try c.decodeIfPresent(String.self, forKey: .instanceId),
             name: try c.decodeIfPresent(String.self, forKey: .name))
     }
 
@@ -377,9 +355,7 @@ public struct OrgInvitation: Codable, Hashable, Sendable, CustomStringConvertibl
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(token, forKey: .token)
         try c.encode(orgId, forKey: .orgId)
-        try c.encode(orgId, forKey: .namespaceId)
         try c.encodeIfPresent(instanceId, forKey: .instanceId)
-        try c.encodeIfPresent(instanceId, forKey: .contextId)
         try c.encodeIfPresent(name, forKey: .name)
     }
 

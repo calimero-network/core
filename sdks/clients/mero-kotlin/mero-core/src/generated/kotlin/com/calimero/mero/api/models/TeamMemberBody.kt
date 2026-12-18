@@ -34,7 +34,6 @@ import kotlinx.serialization.Contextual
  * The request body of `POST /orgs/{org}/teams/{team}/members`.
  *
  * @param account 
- * @param lead 
  * @param role 
  * @param capabilities 
  * @param confirm 
@@ -45,9 +44,6 @@ data class TeamMemberBody (
 
     @SerialName(value = "account")
     val account: kotlin.String,
-
-    @SerialName(value = "lead")
-    val lead: kotlin.Boolean? = null,
 
     @Contextual @SerialName(value = "role")
     val role: TeamRole? = null,

@@ -410,11 +410,11 @@ fn an_account_recovery_revokes_the_accounts_api_keys() {
     );
 }
 
-/// State written before account recovery reads with no codes and no
+/// State with no account recovery reads with no codes and no
 /// recovery under way, and writes back the same bytes; state holding
 /// both reads back as written.
 #[test]
-fn state_from_before_account_recovery_reads_and_writes_as_before() {
+fn state_without_account_recovery_reads_and_writes_as_before() {
     let (mut m, mut alice, _bob, _carol) = proven_cluster();
     let before = serde_json::to_value(&m.state).unwrap();
     assert!(before.get("recoveryKeys").is_none());
@@ -463,6 +463,7 @@ fn an_import_refuses_a_release_that_does_not_ship_its_bundle_here() {
     theirs.signer_id = "did:key:other".into();
     let v = theirs.versions.get_mut("1.0.0").unwrap();
     let _prev = v.services.insert(String::new(), "b-other".into());
+    let _prev = v.part_sizes.insert("b-other".into(), 1);
     let _prev = m.state.packages.records.insert("q".into(), theirs);
     let import = SystemCmd::ImportHolder {
         holder: holder.clone(),
@@ -796,10 +797,10 @@ fn rotating_the_recovery_key_retires_the_old_seed() {
 }
 
 /// An organization written before recovery keys reads with none and
-/// writes back the same bytes, so a snapshot from before restores
+/// writes back the same bytes, so a snapshot restores
 /// unchanged; its owner can set a key afterwards.
 #[test]
-fn state_from_before_recovery_reads_with_none_and_writes_as_before() {
+fn state_without_recovery_keys_reads_with_none_and_writes_as_before() {
     let written = json!({
         "orgId": "org", "name": "Docs", "members": { "alice": "owner" }, "teams": {},
         "defaultCapabilities": crate::types::caps::DEFAULT, "capabilities": {},
@@ -1316,13 +1317,6 @@ fn an_import_with_handover_state_needs_the_feature_and_keeps_the_retired_count()
     let mut m = SystemMachine::default();
     let _ok = m.run_unproven(genesis(Governance::default())).unwrap();
     register(&mut m, 1, "replica");
-    let before = serde_json::to_value(&m.state).unwrap();
-    assert_eq!(
-        m.run_unproven(import.clone()).unwrap_err(),
-        crate::system::packages::HANDOVER_NOT_ACTIVE
-    );
-    assert_eq!(serde_json::to_value(&m.state).unwrap(), before);
-    *m.state.cluster_version = Some("1.0.2".into());
     let _prev = m.state.packages.retired_handovers.insert("p".into(), 7);
     let _ok = m.run_unproven(import).unwrap();
     assert_eq!(m.state.packages.records["p"].generation(), 7);
@@ -1330,8 +1324,7 @@ fn an_import_with_handover_state_needs_the_feature_and_keeps_the_retired_count()
 }
 
 /// An import keeps each passkey's site as its slice carries it, and names the accounts whose
-/// sites this cluster does not hold. A slice written before they were kept brings its passkeys
-/// as they were, whatever origins the cluster holds.
+/// sites this cluster does not hold.
 #[test]
 fn an_import_carries_its_passkeys_sites() {
     use super::{BackupHolder, ImportedApp};
@@ -1353,13 +1346,9 @@ fn an_import_carries_its_passkeys_sites() {
         .expect("the slice carries its people");
     account.passkeys.push(cred.clone());
     let site_name = format!("origin:r:{NOTES}");
-    account.passkey_sites = Some(std::collections::BTreeMap::from([(
-        cred.id.clone(),
-        site_name.clone(),
-    )]));
+    account.passkey_sites =
+        std::collections::BTreeMap::from([(cred.id.clone(), site_name.clone())]);
     let id = account.account_id.clone();
-    let mut legacy = slice.clone();
-    legacy.accounts[0].passkey_sites = None;
     let import = |slice: &super::HolderSlice| SystemCmd::ImportHolder {
         holder: holder.clone(),
         slice: Box::new(slice.clone()),
@@ -1391,8 +1380,6 @@ fn an_import_carries_its_passkeys_sites() {
     for (slice, origins, want, answer) in [
         (&slice, false, Some(site_name.as_str()), Some(&locked)),
         (&slice, true, Some(site_name.as_str()), None),
-        (&legacy, false, None, None),
-        (&legacy, true, None, None),
     ] {
         let mut m = SystemMachine::default();
         let _ok = m.run_unproven(genesis(Governance::default())).unwrap();

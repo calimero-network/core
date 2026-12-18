@@ -28,13 +28,8 @@ pub const MAX_RUNTIME_ANSWER_BYTES: usize = 256;
 pub enum NodeRuntime {
     /// The release it names.
     Known(Version),
-    /// Older than this one: the node answered, but does not know the
-    /// question, so it runs a release from before runtimes were asked for,
-    /// older than the asking node's own.
-    Before(Version),
     /// Not known: no answer, or a release that is not a version (a
-    /// development build). Judged as meeting every requirement, as before
-    /// runtimes were asked for.
+    /// development build). Judged as meeting every requirement.
     Unknown,
 }
 
@@ -50,18 +45,15 @@ impl NodeRuntime {
     pub fn short_of(&self, min: &Version) -> bool {
         match self {
             Self::Known(v) => v < min,
-            // Older than `v`, which is not newer than `min`.
-            Self::Before(v) => v <= min,
             Self::Unknown => false,
         }
     }
 
-    /// As a report or a refusal names it: the version, or `{ "before": v }`.
+    /// As a report or a refusal names it: the version, or null.
     #[must_use]
     pub fn to_json(&self) -> Value {
         match self {
             Self::Known(v) => json!(v.to_string()),
-            Self::Before(v) => json!({ "before": v.to_string() }),
             Self::Unknown => Value::Null,
         }
     }
@@ -98,13 +90,12 @@ pub fn short_of(
 pub fn refusal(what: &str, min: &Version, nodes: Vec<Value>) -> ApiError {
     let named: Vec<String> = nodes
         .iter()
-        .map(|n| match &n["runtime"] {
-            Value::String(v) => format!("node {} runs {v}", n["node"]),
-            r => format!(
-                "node {} runs a release older than {}",
+        .map(|n| {
+            format!(
+                "node {} runs {}",
                 n["node"],
-                r["before"].as_str().unwrap_or("this one")
-            ),
+                n["runtime"].as_str().unwrap_or("?")
+            )
         })
         .collect();
     ApiError::new(
@@ -132,14 +123,7 @@ mod tests {
         assert!(NodeRuntime::named("1.0.0-rc.15").short_of(&min));
         assert!(!NodeRuntime::named("1.0.0-rc.16").short_of(&min));
         assert!(!NodeRuntime::named("1.0.0").short_of(&min));
-        // A node from before runtimes were asked for is older than the asker.
-        assert!(NodeRuntime::Before(v("1.0.0-rc.16")).short_of(&min));
-        assert!(NodeRuntime::Before(v("1.0.0-rc.15")).short_of(&min));
-        assert!(
-            !NodeRuntime::Before(v("1.0.0")).short_of(&min),
-            "older than 1.0.0 may still be rc.16 or newer"
-        );
-        // A development build names no version: judged as before.
+        // A development build names no version.
         assert_eq!(NodeRuntime::named("test"), NodeRuntime::Unknown);
         assert!(!NodeRuntime::Unknown.short_of(&v("99.0.0")));
     }
@@ -149,25 +133,13 @@ mod tests {
         let runtimes = BTreeMap::from([
             (1, NodeRuntime::named("2.0.0")),
             (2, NodeRuntime::named("1.0.0")),
-            (3, NodeRuntime::Before(v("1.5.0"))),
-            (4, NodeRuntime::Unknown),
+            (3, NodeRuntime::Unknown),
         ]);
         let min = v("1.5.0");
-        let short = short_of(&[1, 2, 3, 4, 5], &runtimes, &min);
-        assert_eq!(
-            short,
-            vec![
-                json!({ "node": 2, "runtime": "1.0.0" }),
-                json!({ "node": 3, "runtime": { "before": "1.5.0" } }),
-            ]
-        );
+        let short = short_of(&[1, 2, 3, 4], &runtimes, &min);
+        assert_eq!(short, vec![json!({ "node": 2, "runtime": "1.0.0" })]);
         let e = refusal("release 2.0.0", &min, short);
         assert_eq!(e.code, RUNTIME_TOO_OLD);
-        assert!(
-            e.message.contains("node 2 runs 1.0.0")
-                && e.message.contains("node 3 runs a release older than 1.5.0"),
-            "{}",
-            e.message
-        );
+        assert!(e.message.contains("node 2 runs 1.0.0"), "{}", e.message);
     }
 }

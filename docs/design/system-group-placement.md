@@ -98,7 +98,6 @@ voters once the group is formed (`MarkGroupsFormed`), until the group's leader r
 voters (`NoteGroupVoters`, which drops them), so a node that places the next group still counts
 this one: a node that holds no copy of a tenant group sees its voters only on root, and with
 neither record in between a burst of new organizations all landed on the same lowest-id nodes.
-Below `Feature::FoundingUntilVoters` (1.0.0) the mark drops them, as it did.
 
 ### 3. Turned on by the cluster version
 
@@ -107,7 +106,7 @@ group back on the system voters. So placement waits for every node to support it
 - `Feature::PlacedSystemGroups` in `system::cluster_version::FEATURES`, with the release it
   ships in.
 - Founders and leaders use sections 1 and 2 once the logged cluster version brings it
-  (`SystemState::cluster_brings`), and the old founding and following below it, exactly as
+  (`SystemState::cluster_version`), and the old founding and following below it, exactly as
   now.
 
 The system leader raises the cluster version only once every node runs a release that has the

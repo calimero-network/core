@@ -113,8 +113,7 @@ operator has no list of trusted external endpoints, a TEE included
 ## What runs where
 
 `GET /ops/apps` is how the operator follows a rollout: per app, its id, group
-and **scope** (`{ kind: "org", org }`, with `personal: true` for a personal
-organization, never the account), the **bundle digest** it runs, its publisher (the package's pinned signer,
+and **scope** (`{ kind: "org", org }`, never the account), the **bundle digest** it runs, its publisher (the package's pinned signer,
 with the package), who holds
 app upgrades, its **last upgrade** (`from` and `to` digests, with each end's
 release where the operator may see it, when, whether it

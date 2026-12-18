@@ -261,8 +261,7 @@ pub const PEER_NODE_HEADER: &str = "x-calimero-node";
 
 /// The header a leader answers a forwarded system write (`internal/system`) with: the log index
 /// the command committed at in its shard's group. The forwarding node waits until its own replica
-/// applied it before it answers its client; an answer without it (from a leader of an earlier
-/// release) is answered at once, as before. The JSON body stays the command's output.
+/// applied it before it answers its client. The JSON body stays the command's output.
 /// Spec: <https://calimero-network.github.io/core/protocol/write-path/#forwarded-system-writes-are-read-where-they-were-asked>
 pub const APPLIED_INDEX_HEADER: &str = "x-calimero-applied-index";
 
@@ -281,22 +280,6 @@ pub const ISSUER_RETRY_SECS: u64 = 5;
 /// How long one attestation of a session issuer may take: a frozen issuer
 /// would otherwise hold it for the HTTP client's 30 s.
 pub const ISSUER_ATTEST_WAIT: Duration = Duration::from_secs(5);
-
-/// Whether a peer's receipt-key quote may be the unbound form a release
-/// before [`crate::attest::RECEIPT_KEY_BOUND_SINCE`] makes (it binds no
-/// cluster or node): only while the logged cluster version is below that
-/// release (or not logged yet), so while a node on an earlier release may
-/// still be in the cluster. Once every node runs it, the system leader logs a
-/// cluster version at or above it, no older node is admitted again, and only
-/// bound quotes count. A version that does not parse is not taken as earlier.
-#[must_use]
-pub fn takes_unbound_receipt_key(cluster_version: Option<&str>) -> bool {
-    cluster_version.is_none_or(|v| {
-        semver::Version::parse(v).is_ok_and(|v| {
-            semver::Version::parse(crate::attest::RECEIPT_KEY_BOUND_SINCE).is_ok_and(|s| v < s)
-        })
-    })
-}
 
 /// At most this many issuers are attested at once ([`Node::warm_issuers`]).
 pub const MAX_CONCURRENT_ISSUER_ATTESTS: usize = 8;
@@ -740,19 +723,7 @@ impl Node {
             let bound =
                 crate::attest::verify_receipt_key(&doc, &nonce, &self.config.cluster, id, &policy)
                     .await;
-            let logged = self.sys(|s| s.cluster_version.clone());
-            let attested = match bound {
-                Ok(attested) => Ok(attested),
-                // A peer still on an earlier release quotes the unbound form,
-                // taken only while the cluster runs that release too.
-                Err(bound) if takes_unbound_receipt_key(logged.as_deref()) => {
-                    crate::attest::verify_unbound_receipt_key(&doc, &nonce, &policy)
-                        .await
-                        .map_err(|unbound| eyre::eyre!("{bound:#}; unbound: {unbound:#}"))
-                }
-                Err(bound) => Err(bound),
-            };
-            let (key, _governance) = attested
+            let (key, _governance) = bound
                 .map_err(|e| {
                     warn!(node = id, error = %format!("{e:#}"), "could not attest a session issuer");
                 })
@@ -798,24 +769,6 @@ impl Node {
                 }
             })
             .await;
-    }
-}
-
-#[cfg(test)]
-mod unbound_receipt_key_tests {
-    use super::takes_unbound_receipt_key;
-    use crate::attest::RECEIPT_KEY_BOUND_SINCE;
-
-    /// A cluster rolling from the release before takes its nodes' unbound
-    /// quotes; once the cluster version reaches the bound form's release, it
-    /// does not.
-    #[test]
-    fn only_a_cluster_still_on_an_earlier_release_takes_unbound_quotes() {
-        assert!(takes_unbound_receipt_key(Some("1.0.0-rc.18")));
-        assert!(takes_unbound_receipt_key(None));
-        assert!(!takes_unbound_receipt_key(Some(RECEIPT_KEY_BOUND_SINCE)));
-        assert!(!takes_unbound_receipt_key(Some("1.0.0")));
-        assert!(!takes_unbound_receipt_key(Some("garbage")));
     }
 }
 

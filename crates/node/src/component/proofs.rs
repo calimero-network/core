@@ -99,7 +99,6 @@ impl AppMachine {
             result_sha256: hex::encode(calimero_identity::sha256(&r.result)),
             message: r.message.clone(),
             segments: r.outputs.iter().map(|o| o.segments.clone()).collect(),
-            log: r.log.clone(),
             assignment: (record.job.is_some())
                 .then(|| self.assignment_evidence(record))
                 .flatten(),

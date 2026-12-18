@@ -28,7 +28,7 @@ use tokio::task::JoinHandle;
 use super::files::Logged;
 use super::{
     consent, grants_admit, holder, inside_app, manages_app, may_handle_files, person, reaches,
-    ApiResult, ConfirmBody, Principal, Reach, FEATURE_NOT_ACTIVE,
+    ApiResult, ConfirmBody, Principal, Reach,
 };
 use crate::app::Status;
 use crate::component::blobs::{
@@ -37,7 +37,6 @@ use crate::component::blobs::{
 use crate::component::{parse_hex32, Egressed};
 use crate::error::ApiError;
 use crate::node::{require_caught_up, CallRequest, Node, Opened};
-use crate::system::cluster_version::Feature;
 use crate::types::{AppRecord, Caller};
 
 const NOT_DECLARED: &str = "BYTES_EGRESS_NOT_DECLARED";
@@ -140,9 +139,8 @@ async fn permitted(
 /// The instance `p` may name, as a component app: another package's instance of any kind is
 /// `404` before the kind is judged, so a bound session learns nothing past a missing one.
 async fn files_app(node: &Node, p: &Principal, app_id: &str) -> Result<AppRecord, ApiError> {
-    let app = node.app(&node.canonical_app_id(app_id)).await?;
+    let app = node.app(app_id).await?;
     p.within(node, &app)?;
-    crate::types::require_files_app(&app)?;
     Ok(app)
 }
 
@@ -627,10 +625,7 @@ impl Node {
     /// Judges again, after its entry committed, a call's answer that opened files for a caller
     /// who may not handle files: it goes only when the apps its files came from have egress
     /// open and, for an outside caller, the entry carries the row and egress is open for the app;
-    /// nothing is logged or counted. An answer
-    /// the rules of this release did not judge (a leader or a record of the previous release)
-    /// goes only when it names an empty `opened`, else `409 FEATURE_NOT_ACTIVE`. The previous
-    /// release omits an empty `opened`, so its leader's answer is always refused here.
+    /// nothing is logged or counted.
     pub(crate) async fn egress_recheck(
         &self,
         app_id: &str,
@@ -640,14 +635,6 @@ impl Node {
     ) -> Result<(), ApiError> {
         #[cfg(feature = "testing")]
         crate::testing::park_call_answer(&self.config.data_dir).await;
-        if !opened.judged {
-            if self.egress_gate(app_id, caller, via).await?.is_none()
-                || opened.files.as_ref().is_some_and(Vec::is_empty)
-            {
-                return Ok(());
-            }
-            return Err(self.unjudged_answer());
-        }
         let Some(sources) = &opened.from else {
             return Ok(());
         };
@@ -660,19 +647,6 @@ impl Node {
             return Err(ApiError::not_found("no such stream"));
         }
         Ok(())
-    }
-
-    /// The refusal of an answer whose egress the previous release's rules judged: the cluster
-    /// version's while it is not active, else a record written before it that is not replayed.
-    fn unjudged_answer(&self) -> ApiError {
-        let feature = Feature::CallEgressRows;
-        (self.require_logged(feature).err()).unwrap_or_else(|| {
-            let active = self.sys(|s| s.cluster_version.clone());
-            let msg = "the saved answer predates the cluster version that logs a call's files: retry with a new idempotency key";
-            ApiError::new(409, FEATURE_NOT_ACTIVE, msg).with_details(
-                json!({ "feature": feature.name(), "needs": feature.since(), "active": active }),
-            )
-        })
     }
 
     /// The app, whether `caller` is inside it, and the hex refs and total size of `opened` when

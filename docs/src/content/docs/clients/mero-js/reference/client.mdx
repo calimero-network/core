@@ -313,7 +313,7 @@ Every generated method, by group (`?` marks an optional argument):
 | `teamDelete({ org, team })` (step-up) | `DELETE orgs/{org}/teams/{team}` |
 | `teamGet({ org, team })` | `GET orgs/{org}/teams/{team}` |
 | `teamRemoveMember({ org, team, account })` (step-up) | `DELETE orgs/{org}/teams/{team}/members/{account}` |
-| `teamSetMember({ org, team, account, lead?, role?, capabilities? })` (step-up) | `POST orgs/{org}/teams/{team}/members` |
+| `teamSetMember({ org, team, account, role?, capabilities? })` (step-up) | `POST orgs/{org}/teams/{team}/members` |
 | `teamUpdate({ org, team, name?, join?, parent?, metadata? })` | `POST orgs/{org}/teams/{team}` |
 | `upgrade({ org, package, version, team?, cascade?, migrate? })` (step-up) | `POST orgs/{org}/upgrade` |
 | `upgradeRetry({ org, run })` (step-up, operator signature) | `POST orgs/{org}/upgrades/{run}/retry` |

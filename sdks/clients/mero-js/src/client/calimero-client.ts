@@ -169,8 +169,8 @@ export function deployerKey(deployer: Deployer): string {
  */
 export interface FrontendManifest {
   package: string;
-  /** The cluster that served the page (merod's `--cluster`); absent from nodes older than the release that added it. */
-  cluster?: string;
+  /** The cluster that served the page (merod's `--cluster`). */
+  cluster: string;
   /** On a deployment's own host, that deployment's id; `null` on the package's host. */
   deployment?: string | null;
   versions: string[];
@@ -991,15 +991,13 @@ export class CalimeroClient {
         requestId: started.requestId,
       });
     }
-    if (started.code !== undefined) {
-      const expected = await confirmationCode(started.requestId);
-      if (started.code !== expected) {
-        throw new CalimeroError(200, 'CONSENT_CODE_MISMATCH', 'the consent page code does not match the request', {
-          requestId: started.requestId,
-          code: started.code,
-          expected,
-        });
-      }
+    const expected = await confirmationCode(started.requestId);
+    if (started.code !== expected) {
+      throw new CalimeroError(200, 'CONSENT_CODE_MISMATCH', 'the consent page code does not match the request', {
+        requestId: started.requestId,
+        code: started.code,
+        expected,
+      });
     }
     if (options.confirm && !(await options.confirm(started))) return started;
     try {

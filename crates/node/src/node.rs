@@ -20,7 +20,7 @@ use crate::attest::{HttpAttestor, Mode, Policy};
 use crate::error::ApiError;
 use crate::membership::{grow_voters, PROMOTE_MAX_LAG, SYSTEM_VOTERS};
 use crate::system::{output, Rejection, SystemCmd, SystemMachine, SystemState};
-use crate::types::{AppRecord, Caller, Executor as Kind, NodeRecord, NodeRole};
+use crate::types::{AppRecord, Caller, NodeRecord, NodeRole};
 use crate::usage::{Meter, Usage};
 
 mod auto_updates;
@@ -44,7 +44,7 @@ pub use restore_points::{
 mod runtime;
 mod segments;
 
-pub use read_index::{LeaderIndexCounts, MAX_READ_INDEXES, NO_BATCH_FOR};
+pub use read_index::{LeaderIndexCounts, MAX_READ_INDEXES};
 pub use segments::{SegmentPin, SEGMENT_GRACE, SWEEP_EVERY};
 
 /// How often a node deletes the compiled components no app uses any more
@@ -53,17 +53,13 @@ pub use segments::{SegmentPin, SEGMENT_GRACE, SWEEP_EVERY};
 pub const COMPONENT_CACHE_SWEEP_EVERY: std::time::Duration =
     std::time::Duration::from_secs(60 * 60);
 
-/// Where earlier releases kept full-text search indexes, derived data a node now deletes.
-const OLD_SEARCH_DIR: &str = "search";
-
 #[cfg(feature = "testing")]
 pub use component::ComputeLimits;
 pub(crate) use job::JobAttestError;
 pub use job::{JobPeer, JOB_CONTROL_TIMEOUT, MAX_INFLIGHT_JOB_OPS};
 pub use peers::{
-    takes_unbound_receipt_key, Issuer, PeerIdentity, APPLIED_GROUP_HEADER, APPLIED_INDEX_HEADER,
-    ISSUER_ATTEST_WAIT, ISSUER_RETRY_SECS, ISSUER_WARM_EVERY, MAX_CONCURRENT_ISSUER_ATTESTS,
-    PEER_NODE_HEADER,
+    Issuer, PeerIdentity, APPLIED_GROUP_HEADER, APPLIED_INDEX_HEADER, ISSUER_ATTEST_WAIT,
+    ISSUER_RETRY_SECS, ISSUER_WARM_EVERY, MAX_CONCURRENT_ISSUER_ATTESTS, PEER_NODE_HEADER,
 };
 
 pub use component::BodyHold;
@@ -141,7 +137,6 @@ struct StatsWire {
     files: Vec<(String, u64, String)>,
     #[serde(default)]
     content_types: std::collections::BTreeMap<String, String>,
-    #[serde(default)]
     hidden_files: u64,
 }
 
@@ -569,15 +564,6 @@ impl CallRequest {
             host: true,
             ..Self::new(app_id, method.to_owned(), args, caller)
         }
-    }
-}
-
-/// Deletes the full-text search indexes an earlier release left under `data_dir`.
-fn remove_old_search_indexes(data_dir: &std::path::Path) {
-    match std::fs::remove_dir_all(data_dir.join(OLD_SEARCH_DIR)) {
-        Ok(()) => info!("removed the full-text search indexes of an earlier release"),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => warn!(error_kind = ?e.kind(), "old full-text search indexes not removed"),
     }
 }
 
@@ -1233,22 +1219,6 @@ pub fn stalled(stall: &crate::system::Stall) -> ApiError {
     }))
 }
 
-/// `409 UPGRADE_PENDING`: `what` needs every node on `release`, and the nodes `behind` run
-/// an older one (`None`: a release this node could not attest).
-#[must_use]
-pub fn upgrade_pending(what: &str, release: &str, behind: &[(NodeId, Option<String>)]) -> ApiError {
-    let nodes: Vec<Value> = behind
-        .iter()
-        .map(|(id, release)| json!({ "node": id, "release": release }))
-        .collect();
-    ApiError::new(
-        409,
-        crate::api::UPGRADE_PENDING,
-        &format!("{what} needs every node on this node's release or newer"),
-    )
-    .with_details(json!({ "release": release, "nodes": nodes }))
-}
-
 /// An install refused for want of a deployer grant: `403 DEPLOY_NOT_GRANTED`.
 pub fn not_a_deployer() -> ApiError {
     rejected(crate::system::NOT_A_DEPLOYER)
@@ -1342,7 +1312,6 @@ impl Node {
         check_sys_read_lease(config.sys_read_lease, &config.raft)?;
         std::fs::create_dir_all(&config.data_dir)?;
         crate::api::clear_leftovers(&config.data_dir);
-        remove_old_search_indexes(&config.data_dir);
         let receipt_key =
             crate::signing_key::load_or_create(&config.data_dir, &config.storage_key)?;
         let peer_transport = Arc::new(PeerTransport {
@@ -1762,12 +1731,11 @@ impl Node {
     }
 
     /// Whether `who` may use a release of `package` ([`SystemState::package_used`]),
-    /// the serving organizations read fresh from their shards. `frontend`: a
-    /// session bound to the package's frontend.
+    /// the serving organizations read fresh from their shards.
     #[must_use]
-    pub fn package_used_fresh(&self, package: &str, who: &str, frontend: bool) -> bool {
+    pub fn package_used_fresh(&self, package: &str, who: &str) -> bool {
         let extra = self.release_org_view(package);
-        self.sys(|s| s.package_used_with(package, who, frontend, &extra))
+        self.sys(|s| s.package_used_with(package, who, &extra))
     }
 
     /// The organizations a deployment's serve check reads — its owner
@@ -1876,7 +1844,7 @@ impl Node {
     }
 
     /// Read the state that holds the session refresh token `token` names
-    /// (`shard::refresh_shard`; root for an unsharded token).
+    /// (`shard::refresh_shard`; root for a token naming no shard).
     pub fn refresh_sys<R>(&self, token: &str, f: impl FnOnce(&SystemState) -> R) -> R {
         let group = crate::system::shard::refresh_shard(token).and_then(|k| self.hosted_session(k));
         match group {
@@ -3202,7 +3170,6 @@ impl Node {
                             // Read-your-writes: this node answers once its own replica of the
                             // group applied the write, as it would had it led
                             // (<https://calimero-network.github.io/core/protocol/write-path/#forwarded-system-writes-are-read-where-they-were-asked>).
-                            // A leader of an earlier release names no index: answered at once.
                             if read_here {
                                 self.await_forwarded(&shard, applied, deadline).await;
                             }
@@ -3446,46 +3413,6 @@ impl Node {
         }
     }
 
-    /// The registered nodes whose attested release is older than this node's own,
-    /// or that could not be attested, with what each named (`None`): until there are
-    /// none, a setting only this release knows is not written, as `base_seq` is
-    /// gated on the replicas' releases. An older node would drop the setting
-    /// from what it applies, and its snapshots would bring it back to its default.
-    pub async fn nodes_behind_release(&self) -> Vec<(NodeId, Option<String>)> {
-        let own = self.own_release();
-        let ids: Vec<NodeId> = self.sys(|s| {
-            s.fleet
-                .nodes
-                .keys()
-                .filter(|id| !s.fleet.removed_nodes.contains(id))
-                .copied()
-                .collect()
-        });
-        let releases = futures_util::future::join_all(
-            ids.iter()
-                .map(|id| async move { (*id, self.release_of_node(*id).await) }),
-        )
-        .await;
-        releases
-            .into_iter()
-            .filter(|(_, r)| {
-                r.as_deref().is_none_or(|r| {
-                    crate::system::compare_versions(r, &own) == std::cmp::Ordering::Less
-                })
-            })
-            .collect()
-    }
-
-    /// `409 UPGRADE_PENDING` while a registered node runs an older release: the gate for a
-    /// cluster-wide write (`what`) that only this release understands.
-    pub async fn require_current_release(&self, what: &str) -> Result<(), ApiError> {
-        let behind = self.nodes_behind_release().await;
-        if behind.is_empty() {
-            return Ok(());
-        }
-        Err(upgrade_pending(what, &self.own_release(), &behind))
-    }
-
     /// The release node `id` runs, as its verified attestation names it (this
     /// node's own for itself), attesting the node first if this one has not
     /// yet. `None` when it cannot be attested.
@@ -3653,26 +3580,6 @@ impl Node {
                 return self.sys(&f);
             }
         }
-    }
-
-    /// The app record, as applied here (waiting briefly for a fresh one).
-    /// An app's id from either its id or its context id, hex (`SHA-256(app_id)`):
-    /// the id SDK 0.12 apps saw and handed to each other and to their users, so
-    /// either names the app here. A component reads its id with `env::app_id()`.
-    #[must_use]
-    pub fn canonical_app_id(&self, id: &str) -> String {
-        if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return id.to_owned();
-        }
-        let wanted = id.to_ascii_lowercase();
-        self.sys(|s| {
-            s.apps
-                .records
-                .keys()
-                .find(|a| hex::encode(calimero_identity::sha256(a.as_bytes())) == wanted)
-                .cloned()
-        })
-        .unwrap_or_else(|| id.to_owned())
     }
 
     /// One not found here is looked for on a state that caught up with the
@@ -4193,17 +4100,13 @@ impl Node {
             if restoring.contains(&app.app_id) {
                 self.resume_restore(&app, &g);
             }
-            // An SDK 0.12 app runs nothing here, its init included. A component app
-            // may be given a bundle by an upgrade before its init applied (its init
+            // An app may be given a bundle by an upgrade before its init applied (its init
             // timed out), and still needs its init then, on that bundle.
             // A group being restored is seeded from its backup, never initialized.
-            let needs_init = app.executor == Kind::Component
-                && app.restore.is_none()
+            let needs_init = app.restore.is_none()
                 && g.read_local(|m, _| {
                     !m.state.initialized
-                        && (m.state.bundle.is_none()
-                            || (m.state.executor() == Some(Kind::Component)
-                                && m.state.init_error.is_none()))
+                        && (m.state.bundle.is_none() || m.state.init_error.is_none())
                 });
             // Its write is bounded (`init_component`), so an app group that cannot commit (a
             // leader that lost its quorum keeps leading) holds this pass no longer than
@@ -6399,9 +6302,9 @@ impl Node {
             return self.upgrade_local(g, req).await;
         }
         // What reaches here is one of the node's own commands: a component's calls
-        // are `call_component`'s, and an SDK 0.12 app runs nothing.
-        let executor = g.read_local(|m, _| m.state.executor());
-        if executor == Some(Kind::Component)
+        // are `call_component`'s.
+        let started = g.read_local(|m, _| m.state.started());
+        if started
             && req.host
             && matches!(
                 req.method.as_str(),
@@ -6410,27 +6313,20 @@ impl Node {
         {
             return self.component_blob_cmd(g, req).await;
         }
-        if executor == Some(Kind::Component)
-            && req.host
-            && matches!(req.method.as_str(), "__secret_set" | "__secret_clear")
-        {
+        if started && req.host && matches!(req.method.as_str(), "__secret_set" | "__secret_clear") {
             return self.component_secret_cmd(g, req).await;
         }
-        if executor == Some(Kind::Component)
+        if started
             && req.host
             && matches!(req.method.as_str(), "__job_cancel" | "__jobs_transferred")
         {
             return self.component_job_cancel_cmd(g, req).await;
         }
-        let why = match executor {
-            Some(Kind::Component) => COMPONENT_REFUSES,
-            _ => crate::app::WASMER_GONE,
-        };
         Ok(Applied {
             index: g.applied(),
             status: Status::AppError,
             result: Value::Null,
-            error: Value::String(why.into()),
+            error: Value::String(COMPONENT_REFUSES.into()),
             events: Vec::new(),
             conflict: false,
         })
@@ -6458,31 +6354,20 @@ impl Node {
             .get("migrate")
             .and_then(Value::as_str)
             .map(str::to_owned);
-        // Judged from the executor the app's state names, or, before its `init`
-        // applied (none named yet), the one the replicated app record names
-        // (decided once, at creation); and from the target's WASM.
-        let recorded = self
-            .sys(|s| s.apps.records.get(&req.app_id).map(|a| a.executor))
-            .unwrap_or(Kind::Wasmer);
-        let from = g.read_local(|m, _| m.state.executor()).unwrap_or(recorded);
-        let to = self
-            .executor_of(&bundle)
+        // Judged from the target's WASM: only a component runs.
+        let is_component = self
+            .bundle_is_component(&bundle)
             .await
             .map_err(|e| WriteError::Unavailable(e.message))?;
-        let refused = match (from, to) {
-            (Kind::Component, Kind::Component) => None,
-            (Kind::Wasmer, _) => Some(crate::app::WASMER_GONE.to_owned()),
-            (_, Kind::Wasmer) => Some(format!(
-                "upgrade refused: {bundle}: {}",
-                crate::error::UNSUPPORTED_BUNDLE
-            )),
-        };
-        if let Some(why) = refused {
+        if !is_component {
             return Ok(Applied {
                 index: g.applied(),
                 status: Status::AppError,
                 result: Value::Null,
-                error: Value::String(why),
+                error: Value::String(format!(
+                    "upgrade refused: {bundle}: {}",
+                    crate::error::UNSUPPORTED_BUNDLE
+                )),
                 events: Vec::new(),
                 conflict: false,
             });
@@ -6534,9 +6419,6 @@ impl Node {
             &keyed
         };
         let app = self.app(&req.app_id).await?;
-        if app.executor == Kind::Wasmer {
-            return Err(ApiError::unsupported_engine());
-        }
         // A component's calls are `call_component`'s (the API routes them there);
         // only the node's own commands reach here.
         if !req.host {
@@ -6607,17 +6489,10 @@ impl Node {
     /// further. The node's own commands (`req.host`) are the node's.
     pub async fn call_here_any(&self, req: &CallRequest) -> Result<Value, ApiError> {
         let app = self.app(&req.app_id).await?;
-        if app.executor == Kind::Wasmer {
-            return Err(ApiError::unsupported_engine());
-        }
         if !req.host {
             crate::types::require_app_component(&app)?;
             let (a, opened) = self.call_here_component(&app, req).await?;
-            #[cfg_attr(not(feature = "testing"), allow(unused_mut))]
-            let mut answer = component::applied_json(&a, &opened)?;
-            #[cfg(feature = "testing")]
-            crate::testing::answer_shaped(&self.config.data_dir, &mut answer);
-            return Ok(answer);
+            return component::applied_json(&a, &opened);
         }
         let a = self.call_here(req).await?;
         serde_json::to_value(a).map_err(|e| ApiError::internal(&e.to_string()))
@@ -6760,10 +6635,7 @@ impl Node {
         g: &Group<AppMachine>,
         req: &ViewRequest,
     ) -> Result<ViewAnswer, ApiError> {
-        if g.read_local(|m, _| m.state.executor()) == Some(Kind::Component) {
-            return self.view_local_component(g, req).await;
-        }
-        Err(ApiError::unsupported_engine())
+        self.view_local_component(g, req).await
     }
 
     /// Run a read-only method. Its writes, if any, are discarded. A view that answers a stream
@@ -6794,9 +6666,6 @@ impl Node {
         }
         let app = self.app(&req.app_id).await?;
         self.refuse_while_restoring(&app).await?;
-        if app.executor == Kind::Wasmer {
-            return Err(ApiError::unsupported_engine());
-        }
         if !matches!(
             req.method.as_str(),
             component::RUN_VIEW | component::JOB_RECEIPT_VIEW
@@ -6844,8 +6713,7 @@ impl Node {
                         // has applied that far, so the leader runs no WASM.
                         // Every write committed before the request is at or
                         // below that index (as for `Node::sys_fresh`). A
-                        // leader on an earlier release (no route), or a
-                        // replica that cannot catch up in `read_wait`, sends
+                        // replica that cannot catch up in `read_wait` sends
                         // the view to the leader instead.
                         // A round that named an index this replica could not apply in
                         // `read_wait` is not asked again (it would wait as long once more):
@@ -7431,24 +7299,6 @@ mod retry_within_tests {
 }
 
 #[cfg(test)]
-mod old_search_indexes_tests {
-    use super::{remove_old_search_indexes, OLD_SEARCH_DIR};
-
-    #[test]
-    fn the_old_search_directory_is_deleted_and_the_rest_of_the_data_dir_kept() {
-        let dir = tempfile::tempdir().unwrap();
-        let old = dir.path().join(OLD_SEARCH_DIR);
-        std::fs::create_dir_all(old.join("app")).unwrap();
-        std::fs::write(old.join("app/meta.json"), b"{}").unwrap();
-        std::fs::write(dir.path().join("kept"), b"").unwrap();
-        remove_old_search_indexes(dir.path());
-        assert!(!old.exists());
-        assert!(dir.path().join("kept").exists());
-        remove_old_search_indexes(dir.path());
-    }
-}
-
-#[cfg(test)]
 mod cluster_secret_tests {
     use super::cluster_secret;
 
@@ -7785,24 +7635,5 @@ mod sys_read_lease_tests {
         check_sys_read_lease(max, &raft).unwrap();
         let e = check_sys_read_lease(max + Duration::from_millis(1), &raft).unwrap_err();
         assert!(e.to_string().contains(&max.as_millis().to_string()), "{e}");
-    }
-}
-
-#[cfg(test)]
-mod stats_wire_tests {
-    use super::StatsWire;
-    use crate::app::StorageStats;
-    use serde_json::json;
-
-    #[test]
-    fn a_stats_reply_from_an_earlier_release_has_no_hidden_files() {
-        let old = json!({ "keys": 1, "bytes": 2, "blobBytes": 3, "blobs": [], "files": [] });
-        let stats: StorageStats = serde_json::from_value::<StatsWire>(old).unwrap().into();
-        assert_eq!(stats.hidden_files, 0);
-        let new = json!({
-            "keys": 1, "bytes": 2, "blobBytes": 3, "blobs": [], "files": [], "hiddenFiles": 4
-        });
-        let stats: StorageStats = serde_json::from_value::<StatsWire>(new).unwrap().into();
-        assert_eq!(stats.hidden_files, 4);
     }
 }

@@ -990,11 +990,11 @@ impl AppMachine {
         new
     }
 
-    /// The job's own file of content `cid`: held, and no log.
+    /// The job's own file of content `cid`: held.
     pub(super) fn job_file(&self, job: &str, cid: &str) -> Option<RunInputRef> {
         let id = job_file_id(job, cid);
         let record = self.state.component.blobs.records.get(&parse_hex32(&id)?)?;
-        (record.file.held && !record.file.log).then(|| RunInputRef {
+        (record.file.held).then(|| RunInputRef {
             id,
             size: record.size,
             sha256: hex::encode(&record.file.sha256.0),
@@ -1009,7 +1009,7 @@ impl AppMachine {
             let record = parse_hex32(&i.id).and_then(|id| blobs.get(&id));
             record.is_some_and(|r| {
                 let cid = r.file.content_id();
-                r.file.held && !r.file.log && cid.is_some_and(|c| job_file_id(job, &c) == i.id)
+                r.file.held && cid.is_some_and(|c| job_file_id(job, &c) == i.id)
             })
         })
     }

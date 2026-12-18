@@ -1458,7 +1458,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /auth/me
      * The caller&#39;s account
-     * The account, its passkeys (with &#x60;addedAt&#x60; and &#x60;lastSignInAt&#x60;), organizations (a sign-up makes none; &#x60;personal&#x60; is always false, kept for older clients), recovery state, and how the caller came (&#x60;via&#x60;). A session opened on an instance&#39;s own site reads the account&#39;s id and name and that instance&#39;s organization alone: &#x60;passkeys&#x60; empty, no recovery state. The listing is read from root&#39;s mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror&#39;s lag.  **Who:** signed in (a session or an API key).
+     * The account, its passkeys (with &#x60;addedAt&#x60; and &#x60;lastSignInAt&#x60;), organizations (a sign-up makes none), recovery state, and how the caller came (&#x60;via&#x60;). A session opened on an instance&#39;s own site reads the account&#39;s id and name and that instance&#39;s organization alone: &#x60;passkeys&#x60; empty, no recovery state. The listing is read from root&#39;s mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror&#39;s lag.  **Who:** signed in (a session or an API key).
      * @return AccountView
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -1489,7 +1489,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /auth/me
      * The caller&#39;s account
-     * The account, its passkeys (with &#x60;addedAt&#x60; and &#x60;lastSignInAt&#x60;), organizations (a sign-up makes none; &#x60;personal&#x60; is always false, kept for older clients), recovery state, and how the caller came (&#x60;via&#x60;). A session opened on an instance&#39;s own site reads the account&#39;s id and name and that instance&#39;s organization alone: &#x60;passkeys&#x60; empty, no recovery state. The listing is read from root&#39;s mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror&#39;s lag.  **Who:** signed in (a session or an API key).
+     * The account, its passkeys (with &#x60;addedAt&#x60; and &#x60;lastSignInAt&#x60;), organizations (a sign-up makes none), recovery state, and how the caller came (&#x60;via&#x60;). A session opened on an instance&#39;s own site reads the account&#39;s id and name and that instance&#39;s organization alone: &#x60;passkeys&#x60; empty, no recovery state. The listing is read from root&#39;s mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror&#39;s lag.  **Who:** signed in (a session or an API key).
      * @return ApiResponse<AccountView?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception

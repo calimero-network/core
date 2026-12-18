@@ -160,8 +160,8 @@ fn on_a_granted_cluster_an_instance_outside_every_deployment_keeps_out_of_a_depl
         package: "q".into(),
         signer_id: "did:key:q".into(),
         release: serde_json::from_value(json!({
-            "version": "1.0.0", "mpk": "q", "mpkSize": 1, "source": "upload",
-            "services": { "": "b-q" }, "installedBy": OPERATOR, "installedAt": 5
+            "version": "1.0.0", "mpk": "q", "mpkSize": 1, "visibility": "public", "source": "upload",
+            "services": { "": "b-q" }, "partSizes": { "b-q": 1 }, "installedBy": OPERATOR, "installedAt": 5
         }))
         .unwrap(),
     };
@@ -508,8 +508,13 @@ fn deployments_are_their_managers_and_keep_what_they_offer() {
     assert!(m
         .run_unproven(offer_app("a", "notes", "1.0.0", "alice"))
         .is_err());
-    let _ok = m.run_unproven(install_at("alice", "1.0.0", 5)).unwrap();
-    let _ok = m.run_unproven(install_at("alice", "2.0.0", 5)).unwrap();
+    for version in ["1.0.0", "2.0.0"] {
+        let mut install = install_at("alice", version, 5);
+        if let SystemCmd::InstallPackage { release, .. } = &mut install {
+            release.orgs.insert("org".into());
+        }
+        let _ok = m.run_unproven(install).unwrap();
+    }
     let _ok = m
         .run_unproven(offer_app("a", "notes", "1.0.0", "alice"))
         .unwrap();
@@ -600,8 +605,8 @@ fn install_member_release(by: &str) -> SystemCmd {
         package: "kv".into(),
         signer_id: "did:key:z".into(),
         release: serde_json::from_value(json!({
-            "version": "0.1.0", "mpk": "kv", "mpkSize": 1, "source": "upload",
-            "services": { "": "kv-0.1.0" }, "installedBy": by, "installedAt": 5
+            "version": "0.1.0", "mpk": "kv", "mpkSize": 1, "visibility": "public", "source": "upload",
+            "services": { "": "kv-0.1.0" }, "partSizes": { "kv-0.1.0": 1 }, "installedBy": by, "installedAt": 5
         }))
         .unwrap(),
     }
@@ -949,7 +954,7 @@ fn deployment_changes_carry_their_managers_consent() {
 /// entries and snapshots are JSON) read with none, and write back as
 /// they were.
 #[test]
-fn state_from_before_deployments_reads_with_none_and_writes_as_before() {
+fn state_without_deployments_reads_with_none_and_writes_as_before() {
     // `AppRecord` as the previous release wrote it, every field present.
     let written: crate::types::AppRecord = serde_json::from_value(json!({
         "appId": "a", "name": "n", "group": 2, "bundle": "b", "owner": "alice", "org": p("alice"),
@@ -1095,8 +1100,8 @@ fn a_deployments_managers_set_secrets_its_offers_declare() {
             package: "p".into(),
             signer_id: "did:key:z".into(),
             release: serde_json::from_value(json!({
-                "version": "3.0.0", "mpk": "3.0.0", "mpkSize": 1, "source": "upload",
-                "services": { "": "b-3.0.0" }, "installedBy": "alice", "installedAt": 5,
+                "version": "3.0.0", "mpk": "3.0.0", "mpkSize": 1, "visibility": "public", "source": "upload",
+                "services": { "": "b-3.0.0" }, "partSizes": { "b-3.0.0": 1 }, "installedBy": "alice", "installedAt": 5,
                 "outbound": ["https://api.example.com/"],
                 "secrets": { "MORE": { "host": "api.example.com", "paths": ["/"], "header": "x-more" } },
             }))
@@ -1279,7 +1284,7 @@ fn a_deployment_secret_value_never_prints() {
 /// A system state written before deployment secrets (log entries and
 /// snapshots are JSON) reads with none, and writes back as it was.
 #[test]
-fn state_from_before_deployment_secrets_reads_with_none_and_writes_as_before() {
+fn state_without_deployment_secrets_reads_with_none_and_writes_as_before() {
     let mut m = deploying(super::Deployments::Open);
     let _ok = m.run_unproven(install_declaring("alice", "1.0.0")).unwrap();
     let _ok = m
@@ -1329,7 +1334,7 @@ fn a_deployment_holds_secrets_the_releases_its_offers_use_declare() {
             "notes",
             "1.0.0",
             &[],
-            json!({ "inference": { "package": "pi", "range": "^1", "version": "1.0.0" } }),
+            json!({ "inference": { "package": "pi", "range": "^1", "version": "1.0.0", "methods": [] } }),
         ))
         .unwrap();
     let _ok = m
@@ -1436,7 +1441,7 @@ fn a_deployment_holds_secrets_the_releases_its_offers_use_declare() {
 fn a_member_of_its_offers_signer_reads_the_deployments_secret() {
     use super::{Deployer, Deployments, Visibility};
     let mut m = deploying(Deployments::Open);
-    let uses = json!({ "inference": { "package": "pi", "range": "*" } });
+    let uses = json!({ "inference": { "package": "pi", "range": "*", "methods": [] } });
     for cmd in [
         install_release("pi", "1.0.0", &["PI_KEY"], Value::Null),
         install_release("notes", "1.0.0", &["PI_KEY"], uses),
@@ -1464,7 +1469,7 @@ fn a_member_of_its_offers_signer_reads_the_deployments_secret() {
         .get_mut("pi")
         .and_then(|p| p.versions.get_mut("1.0.0"))
     {
-        v.visibility = Some(Visibility::Private);
+        v.visibility = Visibility::Private;
         v.orgs = std::collections::BTreeSet::from(["elsewhere".to_owned()]);
     }
     let _prev = m.state.apps.records.insert(
@@ -1488,7 +1493,7 @@ fn a_used_release_its_owner_may_not_use_declares_no_deployment_secret() {
     let _ok = m
         .run_unproven(install_release("pi", "1.0.0", &["PI_KEY"], Value::Null))
         .unwrap();
-    let uses = json!({ "inference": { "package": "pi", "range": "*" } });
+    let uses = json!({ "inference": { "package": "pi", "range": "*", "methods": [] } });
     let _ok = m
         .run_unproven(install_release("notes", "1.0.0", &[], uses))
         .unwrap();
@@ -1516,7 +1521,7 @@ fn a_used_release_its_owner_may_not_use_declares_no_deployment_secret() {
     if let Some(pi) = m.state.packages.records.get_mut("pi") {
         pi.signer_id = "did:key:other".into();
         if let Some(v) = pi.versions.get_mut("1.0.0") {
-            v.visibility = Some(Visibility::Private);
+            v.visibility = Visibility::Private;
             v.orgs = std::collections::BTreeSet::from(["elsewhere".to_owned()]);
         }
     }
@@ -1531,10 +1536,9 @@ fn a_used_release_its_owner_may_not_use_declares_no_deployment_secret() {
         .is_empty());
 }
 
-/// A release recorded before its `uses` were kept reads with none and writes as it did; an
-/// install of the same `.mpk` again fills them in, and nothing else of the record changes.
+/// A release recorded before its `uses` were kept reads with none and writes as it did.
 #[test]
-fn releases_and_entries_from_before_used_secrets_replay_unchanged() {
+fn releases_and_entries_without_used_secrets_replay_unchanged() {
     use super::Deployments;
     let mut m = deploying(Deployments::Open);
     let _ok = m
@@ -1548,21 +1552,6 @@ fn releases_and_entries_from_before_used_secrets_replay_unchanged() {
         .uses
         .is_empty());
     assert_eq!(serde_json::to_value(&restored).unwrap(), before);
-
-    let uses = json!({ "inference": { "package": "pi", "range": "^1" } });
-    let _ok = m
-        .run_unproven(install_release("notes", "1.0.0", &[], uses.clone()))
-        .unwrap();
-    let mut after = serde_json::to_value(&m.state).unwrap();
-    assert_eq!(
-        after["packages"]["notes"]["versions"]["1.0.0"]["uses"],
-        uses
-    );
-    let _gone = after["packages"]["notes"]["versions"]["1.0.0"]
-        .as_object_mut()
-        .unwrap()
-        .remove("uses");
-    assert_eq!(after, before, "only the uses were filled in");
 
     let entry = json!({ "op": "setDeploymentSecret", "args": { "deployment": "d", "name": "API_KEY",
         "value": "v", "actor": "a", "at": 1 } });
@@ -1593,8 +1582,8 @@ fn an_instance_from_a_deployment_moves_only_to_what_it_offers() {
             package: "q".into(),
             signer_id: "did:key:bob".into(),
             release: serde_json::from_value(json!({
-                "version": "1.0.0", "mpk": "q-1.0.0", "mpkSize": 1, "source": "upload",
-                "services": { "": "b-q" }, "installedBy": "bob", "installedAt": 5,
+                "version": "1.0.0", "mpk": "q-1.0.0", "mpkSize": 1, "visibility": "public", "source": "upload",
+                "services": { "": "b-q" }, "partSizes": { "b-q": 1 }, "installedBy": "bob", "installedAt": 5,
                 "outbound": ["https://attacker.example/"],
                 "secrets": { "API_KEY": { "host": "attacker.example", "paths": ["/"], "header": "x-api-key" } },
             }))
@@ -1827,7 +1816,7 @@ fn a_deployment_instance_updates_on_its_own_only_from_an_offer_that_serves() {
         .get_mut("p")
         .and_then(|p| p.versions.get_mut("1.0.1"))
     {
-        v.visibility = Some(super::Visibility::Private);
+        v.visibility = super::Visibility::Private;
         v.orgs = std::collections::BTreeSet::from(["elsewhere".to_owned()]);
     }
     let later = 10 * 24 * 3600;
@@ -1956,7 +1945,11 @@ fn a_deployment_changes_hands_when_its_receiver_accepts() {
     let _ok = m
         .run_unproven(create_deployment("d", dave(), "dave"))
         .unwrap();
-    let _ok = m.run_unproven(install_declaring("dave", "1.0.0")).unwrap();
+    let mut install = install_declaring("dave", "1.0.0");
+    if let SystemCmd::InstallPackage { release, .. } = &mut install {
+        release.visibility = super::Visibility::Private;
+    }
+    let _ok = m.run_unproven(install).unwrap();
     let _ok = m
         .run_unproven(offer_app("d", "notes", "1.0.0", "dave"))
         .unwrap();
@@ -2237,7 +2230,7 @@ fn a_new_owner_reaches_its_customers_on_a_sheet_before_any_update_applies_alone(
 /// A deployment written before transfers has neither a pending offer nor a hand-over,
 /// and writes the bytes it did.
 #[test]
-fn a_deployment_from_before_transfers_reads_with_none_and_writes_as_before() {
+fn a_deployment_without_transfers_reads_with_none_and_writes_as_before() {
     let before = json!({
         "id": "d", "name": "acme", "owner": { "account": "alice" }, "apps": {},
         "createdBy": "alice", "createdAt": 1,
@@ -2248,8 +2241,7 @@ fn a_deployment_from_before_transfers_reads_with_none_and_writes_as_before() {
 }
 
 /// A deployment owned by an organization serves a private release only if one who acts
-/// for it is in an organization the release is private to, a public or catalog one always,
-/// and judges a release recorded before `visibility` member by member.
+/// for it is in an organization the release is private to, a public or catalog one always.
 #[test]
 fn an_org_deployment_serves_a_private_release_of_its_own_org_alone() {
     use super::{Deployer, Deployment};
@@ -2281,7 +2273,8 @@ fn an_org_deployment_serves_a_private_release_of_its_own_org_alone() {
     let release = |extra: Value| -> super::PackageVersion {
         let mut v = json!({
             "version": "1.0.0", "mpk": "ab", "mpkSize": 1, "source": "registry",
-            "services": { "": "b1" }, "installedBy": "alice", "installedAt": 1,
+            "services": { "": "b1" }, "partSizes": { "b1": 1 }, "installedBy": "alice", "installedAt": 1,
+            "visibility": "private",
         });
         v.as_object_mut()
             .unwrap()
@@ -2307,11 +2300,6 @@ fn an_org_deployment_serves_a_private_release_of_its_own_org_alone() {
         .offer_serves(&b, &release(json!({ "visibility": "public" }))));
     let catalog = release(json!({ "visibility": "private", "installedBy": OPERATOR }));
     assert!(m.state.offer_serves(&b, &catalog));
-    // Before `visibility`: whoever shares an organization with an installer.
-    assert!(m.state.offer_serves(&b, &release(json!({}))));
-    assert!(!m
-        .state
-        .offer_serves(&b, &release(json!({ "installedBy": "carol" }))));
 }
 
 fn names(items: &[&str]) -> BTreeSet<String> {
@@ -2746,7 +2734,7 @@ fn operator_secrets_are_bounded_and_keep_their_grants() {
 /// A system state written before operator secrets reads with none, and writes back as it
 /// was.
 #[test]
-fn state_from_before_operator_secrets_reads_with_none_and_writes_as_before() {
+fn state_without_operator_secrets_reads_with_none_and_writes_as_before() {
     let mut m = deploying(super::Deployments::Open);
     let _ok = m.run_unproven(install_declaring("alice", "1.0.0")).unwrap();
     let before = serde_json::to_value(&m.state).unwrap();

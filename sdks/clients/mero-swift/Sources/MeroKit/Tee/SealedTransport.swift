@@ -108,7 +108,7 @@ public enum TransportKeySource: Sendable {
 /// node runs the resend only if the original cannot have run. A request whose
 /// session may have lapsed is not sent again at all.
 public actor SealedTransport {
-    /// Where a session is opened, relative to the node's base URL (nodes from 1.0.0-rc.25 on).
+    /// Where a session is opened, relative to the node's base URL.
     /// (== mero-js `HANDSHAKE_PATH`.)
     public static let handshakePath = "/sealed/handshake"
     /// A loaded node answers a cookieless handshake 503 with this header; the same handshake is resent carrying it.
@@ -116,7 +116,7 @@ public actor SealedTransport {
     static let maxHandshakeCookieLength = 96
     /// Where a session is renewed from inside itself: a sealed request carrying a handshake body.
     static let renewPath = "/sealed/renew"
-    /// Where sealed requests are posted (nodes from 1.0.0-rc.25 on). (== mero-js `SEALED_PATH`.)
+    /// Where sealed requests are posted. (== mero-js `SEALED_PATH`.)
     public static let sealedPath = "/sealed"
     /// Content type of every sealed body. (== mero-js `SEALED_CONTENT_TYPE`.)
     public static let contentType = "application/vnd.calimero.sealed"

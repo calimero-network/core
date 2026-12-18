@@ -38,7 +38,6 @@ scripts/                     # generate.sh (sdk.json `generate`), the generators
 tests/                       # pytest: unit tests, plus cluster tests against a merod
   fixtures/stream-vectors.json   # a copy of crates/client's, made by `generate`; never hand-edit
 examples/                    # example_usage.py (compiled by CI)
-abi-codegen/                 # calimero-abi-codegen: DEPRECATED, use `meroctl app codegen --lang python`
 ```
 
 ## Build, test, lint
@@ -56,7 +55,6 @@ cargo fmt --check
 cargo test                   # without --features python, on purpose (see Cargo.toml)
 pytest tests/ -v --tb=short  # the cluster tests skip without merod
 python -m py_compile examples/*.py
-(cd abi-codegen && pip install -e . pytest pytest-cov && pytest)
 ```
 
 `[profile.release]` must not set `panic = "abort"`: pyo3 turns a panic into a
@@ -91,7 +89,6 @@ tree (`../../../docs/public/openapi.json`). Nothing is vendored or fetched.
 - `calimero_client_py/openapi/`: openapi-python-client 0.26.2's output.
 - `calimero_client_py/facade.py`: `scripts/generate_facade.py`, one method per operation.
 - `docs/src/content/docs/clients/mero-py/reference/methods.mdx` (core's docs site, three directories up): `scripts/generate_api_docs.py`.
-- `abi-codegen/examples/generated_client/`: `calimero-abi-codegen` on its example schema.
 - `calimero_client_py/products/kv/client.py`: core's `meroctl app codegen` (`../../../scripts/app-codegen.sh`, so generating needs cargo) on the Confidential KV's released ABI, vendored once for every SDK at `sdks/abi/kv.abi.json` (its origin in `sdks/abi/SOURCE`), committed unedited (Black skips it). A newer KV release replaces that file, then regenerates.
 
 ```bash
@@ -130,9 +127,9 @@ clients) imports `calimero_client_py.facade` from this package.
 
 The version is core's root `VERSION`. `Cargo.toml` states it (`1.0.0-rc.30`).
 `pyproject.toml` takes it from there (`dynamic = ["version"]`), and maturin
-writes the PEP 440 form (`1.0.0rc30`) into the wheel. `Cargo.lock` and
-abi-codegen also state it. All four are `sdk.json` `version_files`; change
-them only with `python3 scripts/sdks.py version-sync`.
+writes the PEP 440 form (`1.0.0rc30`) into the wheel. `Cargo.lock` also states
+it. Both are `sdk.json` `version_files`; change them only with
+`python3 scripts/sdks.py version-sync`.
 
 ## CI and release
 

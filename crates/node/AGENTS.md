@@ -19,13 +19,9 @@ that implements it. A module's own detail is in its `//!` doc. Read
 - **`base_index` refuses a stale diff.** An entry names the app's last entry it built on
   (`AppState::last_index`); a deposed leader's entry commits as a no-op `conflict`, and
   `Node::call` runs the call again.
-- **One engine** (`types::Executor`). An app is a `calimero:app` component (built with
-  `calimero-sdk`) on wasmtime, through the host core (`node/component.rs`, `component.rs`). The
-  executor is fixed when the app is created and recorded in its group's state.
-- **SDK 0.12 apps (wasmer) are gone.** A core-module bundle is refused `400 UNSUPPORTED_BUNDLE`;
-  an existing wasmer app is listed and deletable, every other route answers
-  `410 UNSUPPORTED_ENGINE`, and its log entries apply as no-ops (`AppMachine::unsupported`).
-  `Executor::Wasmer` stays only so records written before still read (no executor = wasmer).
+- **One engine.** An app is a `calimero:app` component (built with
+  `calimero-sdk`) on wasmtime, through the host core (`node/component.rs`, `component.rs`).
+- **SDK 0.12 apps (wasmer) are gone.** A core-module bundle is refused `400 UNSUPPORTED_BUNDLE`.
 - **The system group** (group 1; its state and rules are `calimero-control-plane`'s, re-exported as
   `system`, which `system.rs` here runs in the log) holds the fleet, app directory, bundles and
   releases, accounts and credentials, organizations, teams, invites and used proofs.
@@ -131,7 +127,7 @@ that implements it. A module's own detail is in its `//!` doc. Read
 - **One request per leader.** A follower asks a leader about every group it leads in one
   `internal/read-index` (`Node::leader_index`, `node/read_index.rs`), and a leader shares one
   confirmation among the peers asking (`led_read_index`); each index is still from a round begun
-  after the request arrived. A peer that answers `404` is asked group by group.
+  after the request arrived.
 - **Entry format** (`component::ENTRY_FORMAT`, 2). An app entry is its format as one byte (a
   CBOR integer below 24), then the command as CBOR (`component::encode_entry`,
   `decode_entry`), adjacently tagged (`{ "op": <name>, "args": <its fields> }`, the name first,
@@ -153,10 +149,10 @@ that implements it. A module's own detail is in its `//!` doc. Read
   alike is a `Feature` with the release it ships in; `Node::sys_write` refuses it
   `409 FEATURE_NOT_ACTIVE` below the logged cluster version, which the system leader raises once
   every node supports it. 1.0.0 is a hard cutover from its release candidates: genesis logs
-  1.0.0, every rule a release candidate gated is on from the first entry, and the list starts
-  again with `ClusterVersion` alone.
+  1.0.0, every rule an earlier release gated is on from the first entry, and the list starts
+  again at 1.0.0.
 - **Apply reads only the log.** Apply judges an entry by the cluster version logged before it
-  (`SystemState::cluster_brings`) and by the entry's own time, never a node's clock, so a log
+  (`SystemState::cluster_version`) and by the entry's own time, never a node's clock, so a log
   replays the same on every replica.
 - **Runs leave the async workers.** A WASM run inside a group's proposal lock goes through
   `node::off_workers` (`block_in_place`), so Raft heartbeats and HTTP keep their workers.
@@ -301,14 +297,9 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 9. **No user data at `info` and above.** Log what the node names; use `log_safe` for errors.
 10. **Reserved methods stay the node's.** `__*` methods run only for a `CallRequest::host` the API
     built; `/intents`, `/views`, xcalls and follow-ups refuse them.
-11. **Raft addressee transition.** A Raft message without `target` comes from a peer on rc.4 or
-    earlier: this release accepts it, counts it in
-    `calimero_raft_misaddressed_total{reason="no_target"}` and warns once per
-    `api::NO_TARGET_WARN_EVERY`. Make `RaftBody::target` required only once that count is zero
-    on every node.
-12. **An app's log pins what it runs.** The bundle and compute component a run uses are the ones
+11. **An app's log pins what it runs.** The bundle and compute component a run uses are the ones
     its group's own log names (`ComponentHead`), never the system record, which another log moves.
-13. **Every wait in a loop or a pass names its bound.** Each `.await` in a background loop, a
+12. **Every wait in a loop or a pass names its bound.** Each `.await` in a background loop, a
     reconcile/tend/sweep step or a per-item pass has a deadline (a `calimero_log::Deadline`, a
     `timeout`, or a `select!` on the stop token), and one item that fails or times out is logged
     and the pass goes on to the next. A group write past its deadline answers

@@ -38,8 +38,7 @@ wasmtime::component::bindgen!({
 });
 
 use self::calimero::app::{
-    action, bytes, context, crypto, events, files, jobs, rebuild, runs, search, storage, types,
-    xcall,
+    action, bytes, context, crypto, events, files, jobs, rebuild, runs, storage, types, xcall,
 };
 
 /// Links the `calimero:app` interfaces of the app world and `wasi:http` onto `StoreData`.
@@ -50,7 +49,6 @@ pub(crate) fn add_to_linker(linker: &mut Linker<StoreData>) -> Result<()> {
     rebuild::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
     context::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
     events::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
-    search::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
     files::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
     xcall::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
     action::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
@@ -387,30 +385,6 @@ impl crypto::Host for StoreData {
 
     fn verify(&mut self, data: Vec<u8>, tag: Vec<u8>) -> Result<std::result::Result<bool, String>> {
         self.host.crypto_verify(&data, &tag).map_err(denied)
-    }
-}
-
-impl search::Host for StoreData {
-    fn query(
-        &mut self,
-        table: String,
-        text: String,
-        _mode: search::SearchMode,
-        _cursor: u32,
-        _limit: u32,
-    ) -> Result<std::result::Result<search::SearchPage, String>> {
-        Ok(Err(self.host.search_query(&table, &text)))
-    }
-
-    fn query_any(
-        &mut self,
-        table: String,
-        text: String,
-        _min_match: u32,
-        _cursor: u32,
-        _limit: u32,
-    ) -> Result<std::result::Result<search::SearchPage, String>> {
-        Ok(Err(self.host.search_query(&table, &text)))
     }
 }
 
@@ -762,24 +736,6 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
         charged!(i, "verify", |d, data: Vec<u8>, tag: Vec<u8>| {
             crypto::Host::verify(d, data, tag)
         });
-    }
-    {
-        let mut i = calimero(linker, "search")?;
-        charged!(i, "query", |d,
-                              table: String,
-                              text: String,
-                              mode: search::SearchMode,
-                              cursor: u32,
-                              limit: u32| {
-            search::Host::query(d, table, text, mode, cursor, limit)
-        });
-        charged!(
-            i,
-            "query-any",
-            |d, table: String, text: String, min_match: u32, cursor: u32, limit: u32| {
-                search::Host::query_any(d, table, text, min_match, cursor, limit)
-            }
-        );
     }
     {
         let mut i = calimero(linker, "runs")?;

@@ -1,5 +1,5 @@
 /**
- * `Calimero.fromEnv()` and its `kv()` against a stand-in node on a real local
+ * `Calimero.fromEnv()` against a stand-in node on a real local
  * HTTP server: which environment connects how, and what each mistake says.
  * Synthetic data only.
  */
@@ -9,7 +9,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { StandInNode } from '../../tests/support/stand-in-node.js';
 import { CalimeroClient } from '../client/index.js';
 import { Calimero } from './calimero.js';
-import { KvClient } from './kv/client.js';
 
 const node = new StandInNode();
 beforeAll(() => node.start());
@@ -27,54 +26,28 @@ const devEnv = () => ({
   CALIMERO_NODE_URL: node.url,
   CALIMERO_ALLOW_UNATTESTED: '1',
   CALIMERO_API_KEY: 'cal_test',
-  CALIMERO_KV_STORE: 'kv-1',
 });
 const failure = (p: Promise<unknown>) => p.then(() => undefined, (e: unknown) => e);
 
 describe('Calimero.fromEnv: a dev node', () => {
-  it('kv() sends the generated call to the store, with the API key', async () => {
-    const kv = (await Calimero.fromEnv(devEnv())).kv();
-    expect(kv).toBeInstanceOf(KvClient);
-    expect(await kv.set({ bucket: 'default', key: 'flags/beta', value: '{"enabled":true}' })).toBe('7');
+  it('sends a call to the node with the API key', async () => {
+    const { client } = await Calimero.fromEnv(devEnv());
+    expect(await client.apps.call({ app: 'kv-1', method: 'set', args: { key: 'k' } })).toMatchObject({ result: '7' });
     const sent = node.requests.find((r) => r.head.path === '/apps/kv-1/intents');
-    expect(sent?.body).toMatchObject({ method: 'set', args: { bucket: 'default', key: 'flags/beta', value: '{"enabled":true}' } });
+    expect(sent?.body).toMatchObject({ method: 'set', args: { key: 'k' } });
     expect(sent?.head.headers).toContainEqual(['authorization', 'Bearer cal_test']);
-  });
-
-  it('kv(store) binds another store', async () => {
-    node.answer = () => ({ status: 200, json: { index: 3, result: null } });
-    expect(await (await Calimero.fromEnv(devEnv())).kv('kv-2').get({ bucket: 'b', key: 'k' })).toBeNull();
-    expect(node.requests.map((r) => r.head.path)).toContain('/apps/kv-2/views');
-  });
-
-  it('kv() without CALIMERO_KV_STORE or a store names the variable', async () => {
-    const calimero = await Calimero.fromEnv({ ...devEnv(), CALIMERO_KV_STORE: '' });
-    expect(() => calimero.kv()).toThrow(/CALIMERO_KV_STORE/);
   });
 
   it('refuses the stand-in mock quote without CALIMERO_ALLOW_UNATTESTED=1', async () => {
     const env = { ...devEnv(), CALIMERO_ALLOW_UNATTESTED: undefined, CALIMERO_MIN_RELEASE: '2.3.109' };
-    const error = await failure((await Calimero.fromEnv(env)).kv().whoami());
+    const error = await failure((await Calimero.fromEnv(env)).client.apps.view({ app: 'kv-1', method: 'whoami', args: {} }));
     expect(String(error)).toMatch(/mock quote refused/);
   });
 
   it('reads process.env by default', async () => {
     for (const [name, value] of Object.entries(devEnv())) vi.stubEnv(name, value);
-    await (await Calimero.fromEnv()).kv().whoami();
+    await (await Calimero.fromEnv()).client.apps.view({ app: 'kv-1', method: 'whoami', args: {} });
     expect(node.requests.at(-1)?.head.path).toBe('/apps/kv-1/views');
-  });
-});
-
-describe('Calimero.kv deprecation', () => {
-  it('warns once per process and still works', async () => {
-    vi.resetModules();
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const fresh = (await import('./calimero.js')).Calimero;
-    const calimero = await fresh.fromEnv(devEnv());
-    expect(await calimero.kv().set({ bucket: 'default', key: 'k', value: 'v' })).toBe('7');
-    calimero.kv('kv-2');
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(String(warn.mock.calls[0]?.[0])).toContain('@calimero-network/confidential-kv');
   });
 });
 
@@ -85,7 +58,7 @@ describe('Calimero.fromEnv: a cluster', () => {
     const calimero = await Calimero.fromEnv({ CALIMERO_CLUSTER: 'eu-shared-1', CALIMERO_MIN_RELEASE: '2.3.109', CALIMERO_API_KEY: 'cal_test' });
     expect(connect).toHaveBeenCalledWith({ cluster: 'eu-shared-1', policy: { release: { minReleaseVersion: '2.3.109' } } });
     expect(calimero.client).toBe(stand);
-    await calimero.kv('kv-1').whoami();
+    await calimero.client.apps.view({ app: 'kv-1', method: 'whoami', args: {} });
     expect(node.requests.at(-1)?.head.headers).toContainEqual(['authorization', 'Bearer cal_test']);
   });
 

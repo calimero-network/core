@@ -74,13 +74,12 @@ public struct JobAssignment: Codable, Sendable, Equatable {
 }
 
 /// The rest of what a job's report signs: the result's hash, the failure
-/// text, each output's segment hashes, the module log, and what its assignment
+/// text, each output's segment hashes, and what its assignment
 /// digest hashes. (== mero-js `JobEvidence`.)
 public struct JobEvidence: Codable, Sendable, Equatable {
     public var resultSha256: String
     public var message: String?
     public var segments: [[String]]
-    public var log: JobOutput?
     public var assignment: JobAssignment?
     /// What the run was started as: `<method>`, or `<package>@<version>:<method>` (version 2 only).
     public var reference: String?
@@ -172,11 +171,10 @@ public struct ReportFields: Codable, Sendable, Equatable {
     public var outputs: [JobOutput]
     /// CPU micros, GiB micros, fuel, as decimal strings.
     public var usage: [String]
-    public var log: JobOutput?
 
     public init(
         assignment: String, app: String, run: String, attempt: UInt32, reason: String?, message: String,
-        resultSha256: String, outputs: [JobOutput], usage: [String], log: JobOutput?
+        resultSha256: String, outputs: [JobOutput], usage: [String]
     ) {
         self.assignment = assignment
         self.app = app
@@ -187,7 +185,6 @@ public struct ReportFields: Codable, Sendable, Equatable {
         self.resultSha256 = resultSha256
         self.outputs = outputs
         self.usage = usage
-        self.log = log
     }
 }
 
@@ -195,7 +192,6 @@ public struct ReportFields: Codable, Sendable, Equatable {
 
 private let jobReceiptDomain = Data("calimero.job.receipt.v1\0".utf8)
 private let jobReportDomain = Data("calimero.compute.report.v1\0".utf8)
-private let jobReportLogDomain = Data("calimero.compute.report.log.v1\0".utf8)
 private let jobAssignmentDomain = Data("calimero.compute.assignment.digest.v1\0".utf8)
 private let jobKeyDomain = Data("calimero.tee-attest.job-key.v2".utf8)
 private let receiptKeyDomain = Data("calimero.tee-attest.receipt-key.v3".utf8)
@@ -323,8 +319,8 @@ private func outputBytes(_ o: JobOutput) throws -> Data {
 
 /// The bytes a job node signs for one report (core's `report_message`): the
 /// domain, the assignment digest, the length-prefixed app, run, reason and
-/// message, the result's hash, the outputs, the usage, then the log after its
-/// own domain; integers big-endian, hashes as their 32 bytes.
+/// message, the result's hash, the outputs, then the usage;
+/// integers big-endian, hashes as their 32 bytes.
 /// (== mero-js `reportMessage`.)
 public func reportMessage(_ f: ReportFields) throws -> Data {
     guard f.usage.count == 3 else { throw ReceiptError("usage is three numbers") }
@@ -335,7 +331,6 @@ public func reportMessage(_ f: ReportFields) throws -> Data {
     out += BigEndian.u32(UInt32(f.outputs.count))
     for output in f.outputs { out += try outputBytes(output) }
     for n in f.usage { out += BigEndian.u64(try decimal(n)) }
-    if let log = f.log { out += jobReportLogDomain + (try outputBytes(log)) }
     return out
 }
 
@@ -573,7 +568,7 @@ private func checkReport(_ app: String, _ p: StepRunProof) throws -> (key: Strin
             ReportFields(
                 assignment: assignment, app: app, run: p.run, attempt: p.attempt, reason: signed,
                 message: job.message ?? "", resultSha256: job.resultSha256, outputs: outputs,
-                usage: [p.usage.cpuMicros, p.usage.gibMicros, p.usage.fuel], log: job.log))
+                usage: [p.usage.cpuMicros, p.usage.gibMicros, p.usage.fuel]))
     } catch {
         throw ReceiptError("\(p.run): \(message(error))")
     }
@@ -983,14 +978,13 @@ enum ReceiptSchema {
     }
 
     static let fileRef = structure(["id": str, "size": u64, "sha256": str])
-    static let jobOutput = structure(["id": str, "size": u64, "sha256": str, "segments": list(str)])
     static let jobAssignment = structure([
         "method": str, "argsSha256": str, "bundle": str, "caller": str, "owner": str, "startTsMs": str, "fuel": str,
         "memoryMib": u32, "wallSecs": u32, "inputs": list(fileRef),
     ])
     static let jobEvidence = structure(
         ["resultSha256": str, "segments": list(list(str))],
-        optional: ["log": jobOutput, "assignment": jobAssignment],
+        optional: ["assignment": jobAssignment],
         defaulted: ["message": str, "reference": str])
     static let attestationDoc = structure(
         [

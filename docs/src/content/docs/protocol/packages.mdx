@@ -9,8 +9,8 @@ import SeqDiagram from '../../../components/SeqDiagram.astro';
 
 An app instance runs one **bundle**: a `calimero:app` WebAssembly component
 named by `hex(SHA-256(wasm))`. A core module (an SDK 0.12 app, which ran on
-wasmer) is refused at upload, create and install (`400 UNSUPPORTED_BUNDLE`),
-and an instance the node left behind answers `410 UNSUPPORTED_ENGINE`. In production a bundle always comes out of a **package
+wasmer) is refused at upload, create and install (`400 UNSUPPORTED_BUNDLE`).
+In production a bundle always comes out of a **package
 release**: a signed `.mpk` (`calimero-bundle`) holding a `calimero:app`
 component built with `meroctl app build`, its manifest signed by its publisher
 with `meroctl app pack` (or `meroctl app sign`). See
@@ -415,7 +415,6 @@ check stays as it is.
 
 The check has three limits.
 It is plain DNS: the answer is not DNSSEC-validated, so whoever can forge the node's resolver's answers can forge a proof.
-During a rollout a node on an earlier release registers an origin with no proof, and that entry replicates to every node.
 A package's record names a package, not a cluster, so whoever installs a public package first on their own cluster can register a domain that publishes `package:{name}` there.
 
 A custom domain's sessions are only as safe as its DNS: whoever controls the
@@ -490,7 +489,7 @@ A component app's first-use prepare (`Node::prepare_bytes`) stays outside the co
 #### Release reads
 
 - `GET /packages/{package}/{version}/capabilities` answers the release's card before any app of it exists, to whoever sees the release.
-  A session bound to the package sees what its account does, and every release only for a record from before `visibility` (`SystemState::sees_release_from`).
+  A session bound to the package sees what its account does.
   It is read through `consent_page::release_capabilities`; its first eight keys match `consent_page::diff::side`, and `abi` is the embedded `calimero:abi` verbatim.
   `?service=` picks the service; an unknown name, or none on a multi-service release, is `400 NO_SUCH_SERVICE` (`packages::no_such_service`).
   A name over `MAX_SERVICE_QUERY_BYTES` is `400 BAD_REQUEST`, checked first.
@@ -510,11 +509,11 @@ An org run writes such an `UpgradeApp` without running anything on the app's gro
 - Create and upgrade carry the compute hash of the release they name (`resolve_release_parts`); apply checks the pair with `SystemState::ships_compute`.
 - By bundle hash alone, `SystemState::compute_of` resolves the compute part; `400 AMBIGUOUS_COMPUTE` when releases differ, `compute: false` when none ships one.
 - `ComponentCmd::Init` and `Upgrade` carry `compute_bundle` into `ComponentHead::compute_bundle`, so a run pins what the group runs, not the system record.
-- A release's parts are charged at their own sizes (`PackageVersion::part_sizes`); an older release counts the whole `.mpk` per part.
+- A release's parts are charged at their own sizes (`PackageVersion::part_sizes`).
 
 #### Who sees a release
 
-`SystemState::sees_release` is the rule above; a release recorded before `visibility` keeps the earlier one (`sees_release_from`).
+`SystemState::sees_release` is the rule above.
 
 - Reading an instance's release (`report::release_of_app`) is `SystemState::reads_release`, by the package and version the app's record names.
 - A route (`src/api`, `src/consent_page`) reads a release a client names only through `release_used`, `releases_used`, `package_used`, `newest_used`, `newest_read` and `release_offered_to`.
@@ -559,7 +558,7 @@ Code: `DeploymentTables::deployment_secrets` (deployment id → name → `compon
 - `GET` adds `declaredBy` (`deployment_declarers`).
 - Lookup at run time: `Node::outbound_for` → `component::run_secrets`.
   The deployment's value comes from `SystemState::deployment_secrets_of` on this node's system state, not the app's log, and only where `SystemState::deployment_covers`.
-- The gate attaches a value where `PackageVersion::secrets` binds it: one host and one header or body field each (a hard cutover in 1.0.0-rc.37).
+- The gate attaches a value where `PackageVersion::secrets` binds it: one host and one header or body field each.
 - `SecretValue`'s `Debug` hides the value, and `apply`'s answers never carry it.
 
 ### Instance secrets
@@ -644,5 +643,4 @@ Code: `app_host.rs`.
 
 - **Init**: `initArgs` is kept on the `AppRecord`; a failed init answers `422 INIT_FAILED` (`AppState::init_error`).
 - **Typed ids** (accounts, apps, organizations, teams, upgrade runs, API keys) are base64url that never starts with `-` (`api::typed_id`), which meroctl would read as a flag.
-- **Context ids**: an app answers to `hex(SHA-256(app_id))` wherever the API takes an app id (`Node::canonical_app_id`); a component reads its id with `env::app_id`.
 - **Inspection**: `GET /apps/{app}/storage`, `GET /apps/{app}/abi`, `GET /auth/usage` (with `developerFuelToday` and `developerWritesToday`), `GET /orgs/{org}/usage` (admins) and `GET /apps/{app}/usage` (owner and org admins; see [Execution](/protocol/execution/)).

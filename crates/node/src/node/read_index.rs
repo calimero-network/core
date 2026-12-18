@@ -14,14 +14,11 @@
 //! leader answers each group from a round of that group begun after the request arrived
 //! (`led_read_index`), so every index is as fresh as a request of its own would have named.
 //!
-//! A queue of one goes by the group's own route, as before. A peer that has no
-//! `internal/read-index` (a release before it, through a rollout) answers `404`: the queue is then
-//! sent group by group, and so is every queue to that peer for [`NO_BATCH_FOR`].
+//! A queue of one goes by the group's own route.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -33,10 +30,6 @@ use super::{Node, FORWARD_TIMEOUT};
 /// one after another. Root, the session groups and one tenant group per organization a request
 /// arrived for: a few at a time in practice.
 pub const MAX_READ_INDEXES: usize = 256;
-
-/// How long a peer that answered `internal/read-index` with `404` is asked group by group
-/// instead: a peer still on a release before the route, through a rollout.
-pub const NO_BATCH_FOR: Duration = Duration::from_secs(60);
 
 /// A system-family group whose leader is asked for its read index.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,8 +75,6 @@ struct Queue {
     /// A request to this leader is in flight; what arrives meanwhile waits for it.
     busy: bool,
     waiting: Vec<Waiting>,
-    /// Until when this peer is asked group by group (it answered `404`).
-    no_batch_until: Option<Instant>,
 }
 
 /// The queues of read-index requests, per leader address (`Node::leader_index`).
@@ -119,10 +110,10 @@ impl LeaderIndexes {
         !std::mem::replace(&mut q.busy, true)
     }
 
-    /// The next requests for `addr` (at most [`MAX_READ_INDEXES`]) and whether the peer takes
-    /// them together; none when its queue is empty, which also ends its turn (`busy` off), under
-    /// the same lock a `push` takes, so nothing queued is left without a sender.
-    fn next(&self, addr: &str) -> Option<(Vec<Waiting>, bool)> {
+    /// The next requests for `addr` (at most [`MAX_READ_INDEXES`]); none when its queue is empty,
+    /// which also ends its turn (`busy` off), under the same lock a `push` takes, so nothing
+    /// queued is left without a sender.
+    fn next(&self, addr: &str) -> Option<Vec<Waiting>> {
         let mut queues = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
         let q = queues.get_mut(addr)?;
         if q.waiting.is_empty() {
@@ -130,9 +121,7 @@ impl LeaderIndexes {
             return None;
         }
         let take = q.waiting.len().min(MAX_READ_INDEXES);
-        let batch: Vec<Waiting> = q.waiting.drain(..take).collect();
-        let together = q.no_batch_until.is_none_or(|t| Instant::now() >= t);
-        Some((batch, together))
+        Some(q.waiting.drain(..take).collect())
     }
 
     /// The most requests waiting in any one leader's queue now.
@@ -140,14 +129,6 @@ impl LeaderIndexes {
     fn longest_queue(&self) -> usize {
         let queues = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
         queues.values().map(|q| q.waiting.len()).max().unwrap_or(0)
-    }
-
-    /// `addr` answered `internal/read-index` with `404`.
-    fn refuses_batches(&self, addr: &str) {
-        let mut queues = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(q) = queues.get_mut(addr) {
-            q.no_batch_until = Some(Instant::now() + NO_BATCH_FOR);
-        }
     }
 }
 
@@ -231,18 +212,14 @@ impl Node {
     async fn send_leader_indexes(&self, addr: &str) {
         #[cfg(feature = "testing")]
         self.leader_indexes_held().await;
-        while let Some((batch, together)) = self.leader_indexes.next(addr) {
+        while let Some(batch) = self.leader_indexes.next(addr) {
             let groups: Vec<IndexOf> = batch.iter().map(|(of, _)| of.clone()).collect();
-            let indexes = match (groups.len(), together) {
-                (1, _) | (_, false) => self.indexes_one_by_one(addr, &groups).await,
-                _ => match self.indexes_together(addr, &groups).await {
-                    Together::Answered(indexes) => indexes,
-                    Together::NoRoute => {
-                        self.leader_indexes.refuses_batches(addr);
-                        self.indexes_one_by_one(addr, &groups).await
-                    }
-                    Together::Failed => vec![None; groups.len()],
-                },
+            let indexes = if groups.len() == 1 {
+                self.indexes_one_by_one(addr, &groups).await
+            } else {
+                self.indexes_together(addr, &groups)
+                    .await
+                    .unwrap_or_else(|| vec![None; groups.len()])
             };
             let unanswered = indexes.iter().filter(|i| i.is_none()).count();
             let q = &self.leader_indexes;
@@ -270,8 +247,10 @@ impl Node {
         .await
     }
 
-    /// `groups` in one `internal/read-index`.
-    async fn indexes_together(&self, addr: &str, groups: &[IndexOf]) -> Together {
+    /// `groups` in one `internal/read-index`; `None` when there is no usable answer
+    /// (unreachable, timed out, refused, malformed), so each caller's round tries again as one
+    /// that failed on its own would.
+    async fn indexes_together(&self, addr: &str, groups: &[IndexOf]) -> Option<Vec<Option<u64>>> {
         let _prev = self.leader_indexes.requests.fetch_add(1, Ordering::Relaxed);
         let body = ReadIndexRequest {
             groups: groups.to_vec(),
@@ -281,16 +260,11 @@ impl Node {
             self.peer_post_answer(addr, "internal/read-index", &body),
         )
         .await;
-        match asked {
-            Ok(Ok((status, _))) if status == reqwest::StatusCode::NOT_FOUND => Together::NoRoute,
-            Ok(Ok((status, v))) if status.is_success() => {
-                match serde_json::from_value::<ReadIndexAnswer>(v) {
-                    Ok(a) if a.indexes.len() == groups.len() => Together::Answered(a.indexes),
-                    _ => Together::Failed,
-                }
-            }
-            _ => Together::Failed,
-        }
+        let Ok(Ok((status, v))) = asked else {
+            return None;
+        };
+        let answer = serde_json::from_value::<ReadIndexAnswer>(v).ok()?;
+        (status.is_success() && answer.indexes.len() == groups.len()).then_some(answer.indexes)
     }
 
     /// What `internal/read-index` answers a peer: each group's index from a round begun after
@@ -306,16 +280,6 @@ impl Node {
         }))
         .await
     }
-}
-
-/// How a peer answered `internal/read-index`.
-enum Together {
-    Answered(Vec<Option<u64>>),
-    /// It has no such route (`404`): a release before it.
-    NoRoute,
-    /// No usable answer (unreachable, timed out, refused, malformed): no index for any group,
-    /// so each caller's round tries again as one that failed on its own would.
-    Failed,
 }
 
 #[cfg(test)]
@@ -338,19 +302,18 @@ mod tests {
             q.push("b", waiting(IndexOf::Root)),
             "another peer has its own queue"
         );
-        let (batch, together) = q.next("a").expect("two waiting");
+        let batch = q.next("a").expect("two waiting");
         assert_eq!(batch.len(), 2);
-        assert!(together);
         // Its turn is still on while it sends: a new request waits for the next batch.
         assert!(!q.push("a", waiting(IndexOf::Root)));
-        assert_eq!(q.next("a").map(|(b, _)| b.len()), Some(1));
+        assert_eq!(q.next("a").map(|b| b.len()), Some(1));
         // Empty: the turn ends, so the next request sends again.
         assert!(q.next("a").is_none());
         assert!(q.push("a", waiting(IndexOf::Root)));
     }
 
     #[test]
-    fn a_long_queue_goes_in_bounded_requests_and_a_peer_without_the_route_one_by_one() {
+    fn a_long_queue_goes_in_bounded_requests() {
         let q = LeaderIndexes::default();
         for k in 0..=MAX_READ_INDEXES {
             let _send = q.push(
@@ -360,14 +323,8 @@ mod tests {
                 }),
             );
         }
-        assert_eq!(q.next("a").map(|(b, _)| b.len()), Some(MAX_READ_INDEXES));
-        q.refuses_batches("a");
-        let (rest, together) = q.next("a").expect("one left");
-        assert_eq!(rest.len(), 1);
-        assert!(
-            !together,
-            "a peer that answered 404 is asked group by group"
-        );
+        assert_eq!(q.next("a").map(|b| b.len()), Some(MAX_READ_INDEXES));
+        assert_eq!(q.next("a").map(|b| b.len()), Some(1));
     }
 
     #[test]

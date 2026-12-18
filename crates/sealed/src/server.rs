@@ -69,11 +69,6 @@
 //!   req head  {"method": "POST", "path": "/apps/{app}/views?x=y", "headers": [[name, value], ..]}
 //!   resp head {"status": 200, "headers": [[name, value], ..]}
 //! ```
-//!
-//! Releases up to 1.0.0-rc.24 served the two endpoints at `/sealed/v2/handshake`
-//! and `/sealed/v2`; 1.0.0-rc.25 to 1.0.0-rc.29 served those too, deprecated, and
-//! this release no longer does. The `v2` there never named the wire format: the
-//! version byte does, and it is still `0x02`.
 
 use core::ops::Range;
 use core::time::Duration;

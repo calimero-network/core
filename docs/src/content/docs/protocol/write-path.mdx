@@ -79,8 +79,7 @@ can later prove which node answered what at which log index.
 1. **Open.** The sealed envelope wraps the whole router: the node opens the
    request and routes the inner one afresh, so a sealed request meets exactly
    the handlers and limits a direct one would.
-2. **Name the app.** `{app}` may be the app id or its context id
-   (`hex(SHA-256(app_id))`); the node maps one to the other. The app record is
+2. **Name the app.** `{app}` is the app id. The app record is
    read from the system state, waiting briefly if it was just created through
    another node.
 3. **Authenticate.** The `Authorization` header holds a session token or an API
@@ -96,7 +95,7 @@ can later prove which node answered what at which log index.
 5. **Views called as calls.** If the bundle's ABI declares the method
    `#[app::view]`, the call runs as a strong view instead: it reads the latest
    state and writes nothing.
-6. **Confirm methods.** If the app lists the method in `confirmMethods`, the
+6. **Confirm methods.** If the bundle's ABI marks the method `confirm`, the
    call needs the account holder's consent (below).
 7. **Route.** `Node::call` gives the call an idempotency key if it has none,
    then runs it locally if this node leads the app's group, or forwards it to
@@ -144,14 +143,13 @@ call with that key, the stored answer is replayed and nothing is appended.
   ([Bytes egress](/protocol/blobs/#bytes-egress)).
 - A key starting `node:apikey:` (an API key's follow-ups) or `page:` (a page session's keys, which
   the node prefixes to its client's) is the node's own: a client's is `400 RESERVED_IDEMPOTENCY_KEY`.
-  The prefix changes a key's retention class only on an entry the leader marked, once the
-  cluster version brings `pageKeyRetention`; then the key keeps the class of the key it wraps.
+  A `page:` key keeps the retention class of the key it wraps.
 - A call that hit a [conflict](/protocol/replication/#proposing-the-leader-runs-everyone-applies)
   records no key, so its rerun is a real run.
 
 ## Confirm methods
 
-A method listed in the app's `confirmMethods` (`#[app::confirm]`) runs only
+A method the ABI marks `confirm` (`#[app::confirm]`) runs only
 with a fresh passkey assertion over that exact call:
 
 1. The first `intents` request answers `412 CONFIRM_REQUIRED` with a challenge
@@ -245,8 +243,7 @@ command, is answered once it commits (`Node::sys_propose_committed`): the node t
 command catches up itself, and a tenant leader whose root replica lags would otherwise hold that
 node's request past its deadline
 (`component_cluster::events::an_event_after_a_removal_never_reaches_the_removed_member_on_a_lagging_replica`).
-The headers are optional: a leader of an earlier release sends none, and the
-forwarding node answers at once, as before; an earlier forwarding node ignores them. Test:
+Test:
 `cluster::sessions::a_forwarded_sign_in_refreshes_at_once_on_the_node_it_went_through`.
 
 An app call answers its entry's `index` in the body instead, and the forwarding node does not wait

@@ -38,7 +38,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rv2  # noqa: E402
 import soak  # noqa: E402
-from rv2 import ORIGIN, ROOT, CliError, Cluster, HttpError, PackageRegistry, items  # noqa: E402
+from rv2 import ORIGIN, ROOT, CliError, Cluster, HttpError, PackageRegistry  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target")
@@ -306,7 +306,7 @@ def packages(ctx, cl):
     alice.raw("delete", f"apps/{app}")
     alice.raw("delete", f"packages/{package}")
     left = alice.raw("get", "packages")
-    left = items(left, "packages") if isinstance(left, dict) else left
+    left = left["items"] if isinstance(left, dict) else left
     check(left == [], f"packages left: {left}")
 
 

@@ -22,7 +22,6 @@ async fn app_attestation(
     Path(app_id): Path<String>,
     Query(q): Query<AppAttestQuery>,
 ) -> ApiResult<Json<AppAttestations>> {
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let _p = gate(&node, &headers, &app, "*", false).await?;
     let mut replicas = Vec::new();
@@ -189,29 +188,23 @@ pub(crate) fn no_organization(needs: &str) -> ApiError {
     )
 }
 
-/// The instance mode of `release` (`instanceOrg` in its signed manifest): the one its
-/// record keeps, else (a release recorded before the node kept it) its `.mpk`'s. A raw
-/// bundle, or a release no longer installed, is `either`.
-pub(crate) async fn instance_org_of(
+/// The instance mode of `release` (`instanceOrg` in its signed manifest) its record keeps.
+/// A raw bundle, or a release no longer installed, is `either`.
+pub(crate) fn instance_org_of(
     node: &Node,
     release: Option<&PackageRef>,
-) -> Result<calimero_bundle::InstanceOrg, ApiError> {
-    let Some(r) = release else {
-        return Ok(calimero_bundle::InstanceOrg::Either);
-    };
-    let Some(v) = node.sys(|s| {
-        s.packages
-            .records
-            .get(&r.package)
-            .and_then(|p| p.versions.get(&r.version))
-            .cloned()
-    }) else {
-        return Ok(calimero_bundle::InstanceOrg::Either);
-    };
-    if let Some(mode) = v.instance_org {
-        return Ok(mode);
-    }
-    crate::consent_page::declared_instance_org(node, &r.package, &v).await
+) -> calimero_bundle::InstanceOrg {
+    release
+        .and_then(|r| {
+            node.sys(|s| {
+                s.packages
+                    .records
+                    .get(&r.package)
+                    .and_then(|p| p.versions.get(&r.version))
+                    .and_then(|v| v.instance_org)
+            })
+        })
+        .unwrap_or_default()
 }
 
 /// The name an organization made with an instance gets: the one the request gives, else
@@ -264,7 +257,7 @@ async fn instance_org(
             "name an organization (`org`) or ask for a new one (`newOrg`), not both",
         ));
     }
-    let mode = instance_org_of(node, release).await?;
+    let mode = instance_org_of(node, release);
     let label = release.map_or_else(|| "this bundle".to_owned(), |r| r.package.clone());
     if let Some(org) = &body.org {
         if mode == InstanceOrg::Standalone {
@@ -321,7 +314,7 @@ pub(super) struct NewOrgBody {
 }
 
 #[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct CreateAppBody {
     #[serde(default)]
     name: String,
@@ -366,11 +359,6 @@ pub(super) struct CreateAppBody {
     /// there. The node's own, never a client's.
     #[serde(skip)]
     unit_release: Option<PackageRef>,
-    /// Asked by a session bound to the package's own frontend through the consent page's
-    /// install sheet: it runs a release that frontend sees, as `POST /apps` from that
-    /// session does. The node's own, never a client's.
-    #[serde(skip)]
-    from_frontend: bool,
 }
 
 /// What the consent page's install sheet creates (`install`), in `POST /apps`'s terms.
@@ -383,8 +371,6 @@ pub(crate) struct Install {
     pub org: Option<String>,
     pub new_org: Option<String>,
     pub init_args: Value,
-    /// Asked from the package's own frontend (a session bound to it).
-    pub from_frontend: bool,
 }
 
 /// Create the instance an install sheet showed, for `owner`, as `POST /apps` does.
@@ -408,7 +394,6 @@ pub(crate) async fn create_installed(
         deployment: i.deployment,
         unit_offer: None,
         unit_release: None,
-        from_frontend: i.from_frontend,
     };
     create_instance(node, p, owner, body, 0, None).await
 }
@@ -423,7 +408,7 @@ fn held_elsewhere(org: &str) -> ApiError {
 
 /// `POST /apps`. An instance for an organization this node holds no copy of is made on a
 /// node that holds it (`api/relay.rs`): at once when the body names it, else once this node
-/// chose it (the account's only or personal organization, or one made for the instance),
+/// chose it (the account's only organization, or one made for the instance),
 /// with the organization it chose, so the other node does not choose again.
 async fn app_create(
     State(node): State<Arc<Node>>,
@@ -471,19 +456,7 @@ async fn app_create_here(
 ) -> ApiResult {
     let node = Arc::clone(node);
     let headers = headers.clone();
-    let raw: Value = serde_json::from_slice(&body)
-        .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
-    // The single access mode clients before 1.0.0-rc.33 sent is refused, never ignored:
-    // read as no grants it would admit the whole organization to an instance the client
-    // meant to keep to a few. Judged on the raw body, so `CreateAppBody` (and the API
-    // document clients are generated from) never names it.
-    if raw.get("access").is_some() {
-        return Err(ApiError::bad_request(
-            "ACCESS_REMOVED",
-            "`access` was replaced by `grants`: name who reaches the instance as a list of grants",
-        ));
-    }
-    let body: CreateAppBody = serde_json::from_value(raw)
+    let body: CreateAppBody = serde_json::from_slice(&body)
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
     if let Some(grants) = &body.grants {
         grants_fit(grants)?;
@@ -585,12 +558,6 @@ async fn create_instance(
         }
         // An app from a release or a bundle.
         (None, None) => {
-            // Checked above: a bound session names its own package only.
-            let via = if p.bound_app().is_some() || body.from_frontend {
-                Via::Frontend
-            } else {
-                Via::Account
-            };
             bundle_named(
                 node,
                 body.bundle.clone(),
@@ -598,7 +565,6 @@ async fn create_instance(
                 body.version.as_deref(),
                 body.service.as_deref(),
                 (&owner, body.org.as_deref()),
-                via,
             )
             .await?
         }
@@ -606,18 +572,14 @@ async fn create_instance(
     if body.deployment.is_none() {
         outside_offers(node, &owner, release.as_ref(), now).await?;
     }
-    // The executor is decided once, here, from the WASM the bundle names (a
-    // package's service, or the raw upload), and recorded with the app. A core
-    // module (an SDK 0.12 app) makes no app.
-    let executor = node.executor_of(&bundle).await?;
-    if executor != crate::types::Executor::Component {
+    // Only a component, from the WASM the bundle names (a package's service, or the raw
+    // upload), makes an app.
+    if !node.bundle_is_component(&bundle).await? {
         return Err(ApiError::unsupported_bundle());
     }
-    // A component's confirm methods are its ABI's, never the request's.
     if serde_json::to_vec(&body.init_args).map_or(0, |a| a.len()) > crate::node::MAX_ARGS_BYTES {
         return Err(crate::node::args_too_large());
     }
-    let confirm_methods: Vec<String> = Vec::new();
     // Every instance is in an organization: a unit's member joins its instance's, any
     // other goes where its release's instance mode says (`instance_org`).
     let org = match (&body.org, depth, chosen) {
@@ -723,7 +685,6 @@ async fn create_instance(
                         deployment: body.deployment.clone(),
                         unit_offer: unit_offer.clone(),
                         unit_release: Some(chosen),
-                        from_frontend: body.from_frontend,
                     };
                     let made = Box::pin(create_instance(
                         node,
@@ -777,8 +738,6 @@ async fn create_instance(
                 owner,
                 org,
                 access,
-                confirm_methods,
-                executor,
                 replicas,
                 created_at: now,
                 init_args,
@@ -1087,7 +1046,6 @@ async fn app_delete(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     // As of a round of its organization's tenant group, the record read after it.
@@ -1126,7 +1084,6 @@ async fn app_get(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let p = principal(&node, &headers).await?;
     // As in `gate`: an anonymous caller is judged on the cluster's latest
     // system state too, so an app made private through another node is hidden
@@ -1237,7 +1194,6 @@ async fn app_invite_create(
     Path(app_id): Path<String>,
     Json(body): Json<AppInviteBody>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
     crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
@@ -1330,7 +1286,6 @@ async fn app_invite_list(
     Query(q): Query<PageQuery>,
 ) -> ApiResult {
     let (limit, after) = (q.limit()?, q.after()?);
-    let app_id = node.canonical_app_id(&app_id);
     let p = signed_in(&node, &headers).await?;
     let actor = p.account()?;
     crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
@@ -1374,7 +1329,6 @@ async fn app_invite_revoke(
     Path((app_id, key)): Path<(String, String)>,
     body: Option<Json<ConfirmOnlyBody>>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
     crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
@@ -1438,7 +1392,6 @@ async fn app_access(
 ) -> ApiResult {
     grants_fit(&body.grants)?;
     let access = Access::new(body.grants);
-    let app_id = node.canonical_app_id(&app_id);
     let p = person(&node, &headers).await?;
     let account = p.account()?;
     // As of a round of its organization's tenant group, the record read after it.
@@ -1504,7 +1457,6 @@ async fn app_transfer(
     Path(app_id): Path<String>,
     Json(body): Json<TransferBody>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
     // As of a round of its organization's tenant group, the record read after it.
@@ -1545,9 +1497,7 @@ async fn app_transfer(
             org,
         })
         .await?;
-    if app.executor == crate::types::Executor::Component {
-        node.end_transferred_jobs(&app_id).await;
-    }
+    node.end_transferred_jobs(&app_id).await;
     Ok(Json(done))
 }
 
@@ -1572,7 +1522,6 @@ async fn app_move(
     Path(app_id): Path<String>,
     Json(body): Json<MoveBody>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
     let app = node.app(&app_id).await?;
@@ -1710,7 +1659,6 @@ async fn app_metadata(
     Path(app_id): Path<String>,
     Json(body): Json<MetadataBody>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let p = signed_in(&node, &headers).await?;
     let actor = p.account()?;
     // As of a round of its organization's tenant group, the record read after it.
@@ -1738,16 +1686,12 @@ async fn app_xcalls(
     Query(q): Query<PageQuery>,
 ) -> ApiResult {
     let (limit, after) = (q.limit()?, q.after()?);
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, "*", false).await?;
     if !manages_app(&node, &app, p.caller.account()) {
         return Err(ApiError::forbidden(
             "only the app's owner or an org admin reads its xcalls",
         ));
-    }
-    if app.executor != crate::types::Executor::Component {
-        return Err(ApiError::unsupported_engine());
     }
     let replica: crate::component::ReplicaXcalls =
         serde_json::from_value(node.app_xcalls(&app).await?)
@@ -1762,7 +1706,6 @@ async fn app_storage(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let _p = gate(&node, &headers, &app, "*", false).await?;
     let stats = node.storage_stats(&app).await?;
@@ -1781,12 +1724,8 @@ async fn app_abi(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let _p = gate(&node, &headers, &app, "*", false).await?;
-    if app.executor != crate::types::Executor::Component {
-        return Err(ApiError::unsupported_engine());
-    }
     // The ABI the component embeds (its `calimero:abi` section), of the
     // bundle the app group runs.
     let bundle = node.running_bundle(&app);
@@ -1802,12 +1741,8 @@ async fn app_openapi(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let _p = gate(&node, &headers, &app, "*", false).await?;
-    if app.executor != crate::types::Executor::Component {
-        return Err(ApiError::unsupported_engine());
-    }
     let bundle = node.running_bundle(&app);
     let wasm = node.bundle_wasm(&bundle).await?;
     let Some(abi) = crate::component::embedded_abi(&wasm) else {
@@ -1851,7 +1786,6 @@ async fn app_usage(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, "*", false).await?;
     // After the gate: one who can't reach the app learns nothing of it (404).
@@ -1882,7 +1816,6 @@ async fn app_outbound_log(
     Query(q): Query<PageQuery>,
 ) -> ApiResult {
     let (limit, after) = (q.limit()?, q.after()?);
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, "*", false).await?;
     // After the gate: one who can't reach the app learns nothing of it (404).
@@ -1996,8 +1929,6 @@ async fn app_delegate(
     Json(body): Json<DelegateBody>,
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
-    let source_id = node.canonical_app_id(&source_id);
-    let target_id = node.canonical_app_id(&target_id);
     delegate(&node, &p, &source_id, &target_id, body.confirm).await
 }
 
@@ -2036,8 +1967,6 @@ async fn app_undelegate(
     headers: HeaderMap,
     Path((source_id, target_id)): Path<(String, String)>,
 ) -> ApiResult {
-    let source_id = node.canonical_app_id(&source_id);
-    let target_id = node.canonical_app_id(&target_id);
     let p = signed_in(&node, &headers).await?;
     p.beyond_instance(&node)?;
     let account = p.account()?;
@@ -2075,7 +2004,6 @@ async fn app_delegations(
     Query(q): Query<PageQuery>,
 ) -> ApiResult {
     let (limit, after) = (q.limit()?, q.after()?);
-    let source_id = node.canonical_app_id(&source_id);
     let p = signed_in(&node, &headers).await?;
     let account = p.account()?;
     let source = node.app(&source_id).await?;
@@ -2125,14 +2053,13 @@ async fn secrets_gate(
     ),
     ApiError,
 > {
-    let app_id = node.canonical_app_id(app_id);
     let p = if holder_only {
         holder(node, headers).await?
     } else {
         signed_in(node, headers).await?
     };
     // As of a round of its organization's tenant group, the record read after it.
-    let app = node.app_caught_up(&app_id).await?;
+    let app = node.app_caught_up(app_id).await?;
     p.within(node, &app)?;
     if !manages_app(node, &app, p.caller.account()) {
         let refused = ApiError::forbidden(
@@ -2414,7 +2341,6 @@ async fn app_links(
     Query(q): Query<PageQuery>,
 ) -> ApiResult {
     let (limit, after) = (q.limit()?, q.after()?);
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let _p = gate(&node, &headers, &app, "*", false).await?;
     let uses = release_uses(&node, &app).await?;
@@ -2468,8 +2394,7 @@ async fn app_link(
     Path((app_id, name)): Path<(String, String)>,
     Json(body): Json<LinkBody>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
-    let target_id = node.canonical_app_id(&body.app);
+    let target_id = body.app.clone();
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
     // As of a round of its organization's tenant group, the record read after it.
@@ -2543,7 +2468,6 @@ async fn app_unlink(
     Path((app_id, name)): Path<(String, String)>,
     Json(body): Json<UnlinkBody>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
     // As of a round of its organization's tenant group, the record read after it.
@@ -2618,7 +2542,6 @@ async fn app_origins(
     Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<AppOriginList>> {
     let (limit, after) = (q.limit()?, q.after()?);
-    let app = node.canonical_app_id(&app);
     let account = holder(&node, &headers).await?.account()?;
     manages_instance(&node, &account, &app).await?;
     let mut origins: Vec<crate::origins::OriginView> = node.sys(|s| {
@@ -2649,7 +2572,6 @@ async fn app_origin_add(
     Path(app): Path<String>,
     Json(body): Json<AddAppOriginBody>,
 ) -> ApiResult {
-    let app = node.canonical_app_id(&app);
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     let origin = body.origin;
@@ -2738,7 +2660,6 @@ async fn app_origin_remove(
     Path(app): Path<String>,
     Json(body): Json<super::origins::RemoveOriginBody>,
 ) -> ApiResult {
-    let app = node.canonical_app_id(&app);
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     manages_instance(&node, &account, &app).await?;

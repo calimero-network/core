@@ -462,7 +462,6 @@ async function rereport(r: Doc, run: Doc, reason: string | null, seed = 0x41) {
     resultSha256: run.job.resultSha256,
     outputs: run.outputs.map((o: Doc, i: number) => ({ ...o, segments: run.job.segments[i] })),
     usage: [run.usage.cpuMicros, run.usage.gibMicros, run.usage.fuel],
-    log: run.job.log,
   });
   const key = await privateKey(new Uint8Array(32).fill(seed), false);
   run.reportSha256 = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', message)));
@@ -475,11 +474,8 @@ describe('a job-signed receipt', () => {
     expect([...keys]).toEqual([[JOB_KEY, 4]]);
   });
 
-  it('verifies with a done report with no log, and a failure that carries its message', async () => {
+  it('verifies a failure that carries its message', async () => {
     const r = goodReceipt();
-    lastRun(r).job.log = null;
-    await rereport(r, lastRun(r), null);
-    await verifyJobRuns(r as JobReceipt);
     Object.assign(lastRun(r), { outcome: 'failed:app-error', outputs: [] });
     Object.assign(lastRun(r).job, { message: 'invalid input: row 7', segments: [] });
     await rereport(r, lastRun(r), 'app-error');
@@ -490,7 +486,7 @@ describe('a job-signed receipt', () => {
     for (const outcome of ['failed:cancelled', 'cancelled']) {
       const r = goodReceipt();
       Object.assign(lastRun(r), { outcome, outputs: [] });
-      Object.assign(lastRun(r).job, { segments: [], log: null });
+      Object.assign(lastRun(r).job, { segments: [] });
       await rereport(r, lastRun(r), 'cancelled');
       await verifyJobRuns(r as JobReceipt);
     }
@@ -499,7 +495,7 @@ describe('a job-signed receipt', () => {
   it('refuses a report that says it was not cancelled when the job reported a cancel', async () => {
     const r = goodReceipt();
     Object.assign(lastRun(r), { outcome: 'cancelled', outputs: [] });
-    Object.assign(lastRun(r).job, { segments: [], log: null });
+    Object.assign(lastRun(r).job, { segments: [] });
     await rereport(r, lastRun(r), null);
     await refusedAs(r, 'the report hash is not that of what the proof says');
   });

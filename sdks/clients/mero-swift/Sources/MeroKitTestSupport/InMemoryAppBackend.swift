@@ -145,12 +145,10 @@ public final class InMemoryAppBackend: MeroInstanceBackend, @unchecked Sendable 
     private var state = State()
 
     private struct State {
-        var hasRelay = true
         var canSubscribe = true
         var applicationId = String(repeating: "ap", count: 32)
         var failure: Error?
-        var haEnabled = true
-        var joinRelayURL = "https://relay.test"
+        var joinNodeURL = "https://node.test"
         var organizations: [Organization] = []
         var teams: [String: [Team]] = [:]
         var rootInstances: [String: [String]] = [:]
@@ -177,12 +175,7 @@ public final class InMemoryAppBackend: MeroInstanceBackend, @unchecked Sendable 
 
     // MARK: Scripted state
 
-    /// The contract: ``recording``, or ``SignedOutInstanceContract`` while ``hasRelay`` is false.
-    public var contract: any InstanceContract { hasRelay ? recording : SignedOutInstanceContract() }
-    public var hasRelay: Bool {
-        get { read { $0.hasRelay } }
-        set { write { $0.hasRelay = newValue } }
-    }
+    public var contract: any InstanceContract { recording }
     public var canSubscribe: Bool {
         get { read { $0.canSubscribe } }
         set { write { $0.canSubscribe = newValue } }
@@ -197,15 +190,10 @@ public final class InMemoryAppBackend: MeroInstanceBackend, @unchecked Sendable 
         get { read { $0.failure } }
         set { write { $0.failure = newValue } }
     }
-    /// What ``foundOrganization(name:)`` reports about hosting.
-    public var haEnabled: Bool {
-        get { read { $0.haEnabled } }
-        set { write { $0.haEnabled = newValue } }
-    }
-    /// The relay ``joinOrganization(orgId:invitation:)`` reports.
-    public var joinRelayURL: String {
-        get { read { $0.joinRelayURL } }
-        set { write { $0.joinRelayURL = newValue } }
+    /// The node ``joinOrganization(orgId:invitation:)`` reports.
+    public var joinNodeURL: String {
+        get { read { $0.joinNodeURL } }
+        set { write { $0.joinNodeURL = newValue } }
     }
     public var organizations: [Organization] {
         get { read { $0.organizations } }
@@ -267,13 +255,11 @@ public final class InMemoryAppBackend: MeroInstanceBackend, @unchecked Sendable 
 
     public func foundOrganization(name: String) async throws -> AppFoundedOrganization {
         try step("foundOrganization \(name)") { state in
-            guard state.hasRelay else { throw SignedOutError(method: "foundOrganization") }
             let id = Self.mint("aa", &state.next)
             state.organizations.append(
                 Organization(id: id, name: name, applicationId: state.applicationId, memberCount: 1))
             state.groupMembers[id] = [AppMember(identity: account, role: GovernanceMemberRole.admin.rawValue)]
-            return AppFoundedOrganization(
-                orgId: id, haEnabled: state.haEnabled, haError: state.haEnabled ? nil : "not hosted (fake)")
+            return AppFoundedOrganization(orgId: id)
         }
     }
 
@@ -325,8 +311,7 @@ public final class InMemoryAppBackend: MeroInstanceBackend, @unchecked Sendable 
                 state.groupMembers[orgId, default: []].append(
                     AppMember(identity: account, role: GovernanceMemberRole.member.rawValue))
             }
-            state.hasRelay = true
-            return AppJoinedOrganization(orgId: orgId, published: true, nodeURL: state.joinRelayURL)
+            return AppJoinedOrganization(orgId: orgId, nodeURL: state.joinNodeURL)
         }
     }
 

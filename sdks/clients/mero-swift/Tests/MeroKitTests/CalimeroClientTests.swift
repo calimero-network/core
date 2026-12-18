@@ -178,10 +178,12 @@ final class CalimeroClientTests: XCTestCase {
         XCTAssertEqual(
             (error(409, "RELEASE_DEADLINE", ["release": "2.3.110"]) as? ReleaseDeadlineError)?.release, "2.3.110")
         XCTAssertEqual((error(422, "TRAP", ["kind": "OutOfFuel"]) as? TrapError)?.kind, "OutOfFuel")
-        let app =
-            error(422, "APP_ERROR", ["index": 1, "error": ["code": "Taken", "fields": ["name": "x"]]]) as? AppError
+        let app = error(422, "APP_ERROR", ["index": 1, "code": "Taken", "fields": ["name": "x"]]) as? AppError
         XCTAssertEqual(app?.appCode, "Taken")
         XCTAssertEqual(app?.fields["name"], "x")
+        let nested = error(422, "APP_ERROR", ["error": ["code": "Taken", "fields": ["name": "x"]]]) as? AppError
+        XCTAssertEqual(nested?.appCode, "")
+        XCTAssertEqual(nested?.fields, [:])
         let flat = error(422, "APP_ERROR", ["code": "Forbidden", "fields": ["0": "positional"]]) as? AppError
         XCTAssertEqual(flat?.appCode, "Forbidden")
         let unavailable = errorFrom(status: 503, body: ["error": "UNAVAILABLE"], retryAfter: "2") as? UnavailableError
@@ -449,7 +451,7 @@ final class CalimeroClientTests: XCTestCase {
         XCTAssertEqual(literal, #"{"a":[1.5,0,1000,"xé\n/",true,null,{}],"b":1}"#)
     }
 
-    // MARK: - core rc.7+ parity (mero-js #317–#323)
+    // MARK: - parity with mero-js
 
     private static let stepUpChallenge: JSONValue = [
         "challengeId": "su1", "challenge": .string(b64url(Data(repeating: 5, count: 32))), "rpId": "localhost",
@@ -674,7 +676,7 @@ final class CalimeroClientTests: XCTestCase {
                 ])
             case ("GET", "/deployments/dep1/orgs"):
                 return .json([
-                    "deployment": "dep1", "outsideOrgs": 1,
+                    "deployment": "dep1",
                     "items": [
                         [
                             "orgId": "o2", "name": .null, "instances": 3, "firstCreatedAt": "2026-01-02T00:00:00Z",
@@ -749,7 +751,6 @@ final class CalimeroClientTests: XCTestCase {
         XCTAssertEqual(shown.owner.name, "Acme")
         let orgs = try await cloud.answer(as: DeploymentOrgs.self) { try await cloud.deployments.orgs(id: "dep1") }
         XCTAssertEqual(orgs.items.first?.instances, 3)
-        XCTAssertEqual(orgs.outsideOrgs, 1)
         let deployers = try await cloud.answer(as: DeployersInfo.self) { try await cloud.deployments.deployerList() }
         XCTAssertEqual(deployers.deployments, .granted)
         XCTAssertEqual(deployers.items.first?.deployer, .org("o1"))

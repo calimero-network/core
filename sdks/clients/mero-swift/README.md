@@ -21,8 +21,8 @@ the same methods, the same typed errors, the same retry and failover rules.
 - Swift 5.9+, iOS 15+ / macOS 12+. Dependencies: Apple's
   [swift-openapi-runtime](https://github.com/apple/swift-openapi-runtime) and
   [swift-http-types](https://github.com/apple/swift-http-types), pinned exactly.
-- A Calimero 1.0 cluster (core `1.0.0-rc.25` or later; developed against
-  `1.0.0-rc.30`, [`ci/core-version`](ci/core-version)),
+- A Calimero 1.0 cluster (developed against the core release in
+  [`ci/core-version`](ci/core-version)),
   or `merod local` for development.
 - Compatibility: Works with the Calimero node release it ships with and every later one until the next major release; the single source for that promise is [Compatibility and versioning](https://calimero-network.github.io/core/operate/compatibility/).
 - Docs: <https://calimero-network.github.io/core/clients/mero-swift/>

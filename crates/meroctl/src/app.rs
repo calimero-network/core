@@ -4,9 +4,7 @@
 //! packs and installs in one step. `meroctl package` ([`PackageCmd`]) handles
 //! the packages installed on the cluster (verified on every node); each
 //! running copy of one is an instance (`meroctl instance create --package`).
-//! `meroctl app install` and the rest of `package`'s commands still parse,
-//! hidden from `app`'s help. `check` judges a release against the one it
-//! replaces (`app/check.rs`): offline against a `.mpk`, with a node against an
+//! `check` judges a release against the one it replaces (`app/check.rs`): offline against a `.mpk`, with a node against an
 //! installed version.
 
 use calimero_client::pages::all_pages;
@@ -106,10 +104,6 @@ pub enum AppCmd {
     /// that is not newer than every release of the package the cluster has
     /// installed, before building anything.
     Release(Box<crate::make::ReleaseArgs>),
-    /// The packages installed on the cluster (`meroctl package`): hidden
-    /// here, where they parse as before.
-    #[command(flatten)]
-    Package(PackageCmd),
 }
 
 /// `meroctl package`: the packages installed on the cluster.
@@ -289,7 +283,6 @@ pub async fn run_offline(cmd: AppCmd, home: &Home) -> eyre::Result<Value> {
 
 pub async fn run(cmd: AppCmd, env: &Env) -> eyre::Result<Value> {
     Ok(match cmd {
-        AppCmd::Package(cmd) => run_package(cmd, env).await?,
         AppCmd::Check(a) => check::run(*a, Some(env)).await?,
         AppCmd::Release(a) => release(&a, env).await?,
         AppCmd::Export {

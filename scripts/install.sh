@@ -2,7 +2,7 @@
 # Install Calimero's command line tools from a core release:
 #
 #   curl -fsSL https://raw.githubusercontent.com/calimero-network/core/master/scripts/install.sh | sh
-#   curl -fsSL .../install.sh | sh -s -- merod meroctl --version 1.0.0-rc.24
+#   curl -fsSL .../install.sh | sh -s -- merod meroctl --version 1.0.0
 #
 # Installs `meroctl` (default) and/or `merod` into $CALIMERO_INSTALL_DIR
 # (default ~/.local/bin), each checked against the release's SHA256SUMS before
@@ -12,7 +12,7 @@
 # `meroctl local up` runs the node in the release's Docker image either way.
 #
 # Options:
-#   --version X   the release (a tag such as 1.0.0-rc.24)
+#   --version X   the release (a tag such as 1.0.0)
 #   --dir DIR     where to install (also CALIMERO_INSTALL_DIR)
 #   -h, --help    this text
 #

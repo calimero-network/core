@@ -7,7 +7,7 @@ import json
 import urllib.parse
 
 import ed25519_sign
-from rv2 import b64url, items
+from rv2 import b64url
 from upgrade_deep import (DeepCase, check, eq, install, kv_wasm, new_org, ops, pack, people, person, refused,
                           signed_ops, subset)
 from upgrade_deep import not_covered, until
@@ -189,10 +189,10 @@ class DeploymentQuotaPayer(DeepCase):
     area = "Deployments"
     since = "1.0.0-rc.42"
     seeds = ("a deployment offering a release, a customer organization's instance from it, and a file the instance "
-             "keeps (`putBody`), seeded on the old release, where the file bytes count against the customer's "
-             "organization")
-    verifies = ("the file bytes held in all (customer plus developer) stay the file's size across the roll; once the "
-                "cluster version 1.0.2 is logged the customer's organization holds none and the developer's account "
+             "keeps (`putBody`), seeded on the old release, where the file bytes count against the developer's "
+             "account")
+    verifies = ("the file bytes held in all (customer plus developer) stay the file's size across the roll; after "
+                "the roll the customer's organization holds none and the developer's account "
                 "holds them, the developer's override refuses one more byte of the instance (`429 QUOTA_EXCEEDED`) "
                 "while the customer's own quota is far from reached, and the override is put back")
 
@@ -208,7 +208,7 @@ class DeploymentQuotaPayer(DeepCase):
 
     def check(self, w, s):
         dev, cus = people(w, "quota-dev", "quota-cust")
-        # Two requests, which may reach replicas that applied the version's crossing at different times.
+        # Two requests, which may reach replicas that applied the roll at different times.
         until("the instance's file bytes, whoever they count against",
               lambda: eq(_held(cus, s["org"]) + _held(dev, s["payer"]), QUOTA_FILE_BYTES, "the file bytes held"))
 
@@ -218,7 +218,7 @@ class DeploymentQuotaPayer(DeepCase):
         def developer_pays():
             eq((_held(cus, s["org"]), _held(dev, s["payer"])), (0, QUOTA_FILE_BYTES), "who holds the file bytes")
 
-        until("the logged cluster version counts the instance against its developer", developer_pays, timeout=120)
+        until("the instance counts against its developer", developer_pays, timeout=120)
         signed_ops(w, "POST", "ops/quotas", {"org": s["payer"], "maxFileBytes": QUOTA_FILE_BYTES})
         try:
             refused("QUOTA_EXCEEDED", lambda: cus.a.put_file(s["app"], b"y"),
@@ -374,7 +374,7 @@ class DeploymentTransfer(DeepCase):
         refused("FORBIDDEN", lambda: tilda.raw("post", f"deployments/{d}/apps",
                                               {"app": "kv", "package": OFFERED, "version": "1.0.0"}, approve=False),
                 "the previous owner offering in it")
-        eq([x.get("id") for x in items(ursa.get("deployments"), "deployments")], [d], "the receiver manages it")
+        eq([x.get("id") for x in ursa.get("deployments")["items"]], [d], "the receiver manages it")
 
     def exercise(self, w, s):
         tilda, ursa = people(w, "tilda", "ursa")
@@ -392,7 +392,7 @@ class DeploymentTransfer(DeepCase):
 def _grants(w, node=None):
     """`GET /deployers` as the operator, each grant without its time of granting."""
     got = ops(w, "GET", "deployers", node=node)
-    rows = items(got, "grants")
+    rows = got["items"]
     got = {k: v for k, v in got.items() if k not in ("grants", "items", "next")}
     got["grants"] = sorted(({k: g.get(k) for k in ("key", "deployer", "until", "grantedBy")} for g in rows),
                            key=lambda g: g["key"])

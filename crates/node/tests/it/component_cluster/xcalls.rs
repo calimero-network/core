@@ -395,16 +395,9 @@ struct Plugin {
 }
 
 impl Plugin {
-    /// `recorded`: the releases keep their methods in the system state; otherwise the cluster
-    /// stays on the version before that, and they are read from the manifest.
-    async fn start(declared: &[&str], recorded: bool) -> Self {
+    async fn start(declared: &[&str]) -> Self {
         let publisher = ed25519_dalek::SigningKey::from_bytes(&[43; 32]);
-        let c = Cluster::start_with(3, |cfg| {
-            if !recorded {
-                calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some("1.0.0"));
-            }
-        })
-        .await;
+        let c = Cluster::start(3).await;
         let (alice, pk) = signed_up(&c, 0, "alice").await;
         let _org = alice.orgs().create("alice org", None, None).await.unwrap();
         let alice_id = alice.auth().me().await.map(wire).unwrap()["accountId"]
@@ -440,11 +433,6 @@ impl Plugin {
             .await
             .map(|a| a.app_id)
             .unwrap();
-        let kept = c.nodes[0].as_ref().unwrap().node.sys(|s| {
-            let release = s.packages.records["com.test.d-plugin"].versions["1.0.0"].clone();
-            release.uses["cal"].methods.clone()
-        });
-        assert_eq!(kept.is_some(), recorded, "{kept:?}");
         Self {
             c,
             alice,
@@ -609,7 +597,7 @@ fn assert_delegation_required(fields: &Value, target: &str, method: &str) {
 /// (`DELEGATION_REQUIRED`) and the target never sees the source app in the person's place.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_app_calls_another_as_the_person_only_with_their_grant() {
-    let mut p = Plugin::start(&["recordWho", "whoView"], true).await;
+    let mut p = Plugin::start(&["recordWho", "whoView"]).await;
     let (source, target) = (p.source.clone(), p.target.clone());
     p.warm_up().await;
 
@@ -746,7 +734,7 @@ async fn an_app_calls_another_as_the_person_only_with_their_grant() {
 /// refused request inside a batch leaves the others as they would have been.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_undeclared_method_runs_as_the_app_and_a_batch_refuses_only_the_declared_one() {
-    let mut p = Plugin::start(&["recordWho"], true).await;
+    let mut p = Plugin::start(&["recordWho"]).await;
     let (source, target) = (p.source.clone(), p.target.clone());
 
     // `whoView` is not listed: the calendar sees the plugin, as it always has.
@@ -780,7 +768,7 @@ async fn an_undeclared_method_runs_as_the_app_and_a_batch_refuses_only_the_decla
 /// refused once an upgrade stops listing it, rather than running as the app.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_message_is_judged_by_the_release_that_sent_it() {
-    let mut p = Plugin::start(&["recordWho"], true).await;
+    let mut p = Plugin::start(&["recordWho"]).await;
     let (source, target) = (p.source.clone(), p.target.clone());
     p.publish_plugin("1.0.1", &[]).await;
     p.warm_up().await;
@@ -818,7 +806,7 @@ async fn a_message_is_judged_by_the_release_that_sent_it() {
 /// and the node that writes root meanwhile.
 async fn plugin_led_apart_from_root(declared: &[&str]) -> (Plugin, usize, usize) {
     for _ in 0..12 {
-        let p = Plugin::start(declared, true).await;
+        let p = Plugin::start(declared).await;
         let node = |i: usize| &p.c.nodes[i].as_ref().unwrap().node;
         if let Some(leader) =
             p.c.app_leader(&p.source)
@@ -945,7 +933,7 @@ async fn a_message_recorded_as_not_listed_is_delivered_by_a_replica_that_cannot_
 /// member without one, and an unlisted one runs as the app.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_public_link_visitor_is_refused_a_listed_method() {
-    let mut p = Plugin::start(&["recordWho"], true).await;
+    let mut p = Plugin::start(&["recordWho"]).await;
     let (source, target) = (p.source.clone(), p.target.clone());
     let made = p
         .alice
@@ -1004,7 +992,7 @@ async fn acted(alice: &Client, source: &str, target: &str, key: &str) -> Value {
 /// and granted it runs as them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_action_calls_a_listed_method_only_with_the_starters_grant() {
-    let mut p = Plugin::start(&["recordWho", "whoView"], true).await;
+    let mut p = Plugin::start(&["recordWho", "whoView"]).await;
     let (source, target) = (p.source.clone(), p.target.clone());
     let refused = acted(&p.alice, &source, &target, "refused").await;
     assert!(
@@ -1017,48 +1005,6 @@ async fn an_action_calls_a_listed_method_only_with_the_starters_grant() {
         acted(&p.alice, &source, &target, "granted").await,
         json!(p.as_alice())
     );
-}
-
-/// An install whose release keeps the methods it calls as the person is refused
-/// `409 FEATURE_NOT_ACTIVE` while the cluster version is below `declaredXcalls`, so no path
-/// proposes it to replicas that would drop them; once the version is raised it is not refused for that.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn an_install_keeping_methods_is_refused_below_the_cluster_version_that_brings_them() {
-    let p = Plugin::start(&["recordWho"], false).await;
-    let node = p.c.nodes[0].as_ref().unwrap().node.clone();
-    let install = || {
-        let release = serde_json::from_value(json!({
-            "version": "9.0.0", "mpk": "", "mpkSize": 0, "source": "upload",
-            "services": {}, "installedBy": "alice", "installedAt": 0,
-            "uses": { "cal": { "package": "com.test.d-cal", "range": "^1", "methods": ["recordWho"] } },
-        }))
-        .unwrap();
-        calimero_node::system::SystemCmd::InstallPackage {
-            package: "com.test.d-plugin".into(),
-            signer_id: String::new(),
-            release,
-        }
-    };
-    let e = node.sys_write(&install()).await.unwrap_err();
-    assert_eq!(
-        (e.status, e.code.as_str()),
-        (409, "FEATURE_NOT_ACTIVE"),
-        "{e}"
-    );
-    for c in &p.c.configs {
-        calimero_node::testing::advertise_cluster_version(&c.public_url, None);
-    }
-    crate::harness::poll::eventually(
-        crate::harness::poll::EVENTUALLY,
-        "the cluster version brings the feature",
-        || async {
-            match node.sys_write(&install()).await {
-                Err(e) if e.code == "FEATURE_NOT_ACTIVE" => Err(e.to_string()),
-                _ => Ok(()),
-            }
-        },
-    )
-    .await;
 }
 
 /// A grant taken back through another node stops a message whose delivery starts on a leader
@@ -1104,7 +1050,7 @@ async fn a_grant_revoked_while_the_leader_lags_stops_the_message_it_delivers() {
 /// runs as the app whatever the person granted before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_grant_does_not_outlive_the_method_the_release_lists() {
-    let mut p = Plugin::start(&["recordWho"], true).await;
+    let mut p = Plugin::start(&["recordWho"]).await;
     let (source, target) = (p.source.clone(), p.target.clone());
     p.publish_plugin("1.0.1", &[]).await;
     p.grant().await;
@@ -1127,48 +1073,6 @@ async fn a_grant_does_not_outlive_the_method_the_release_lists() {
     )
     .await;
     assert_eq!(p.stored("after").await, json!(p.as_app()));
-}
-
-/// A release recorded before its methods were kept is judged by its manifest once the
-/// cluster version brings the feature: the declared method is refused, the undeclared one
-/// runs as the app. Below it nothing is refused, whichever node leads the source app.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_release_that_kept_no_methods_is_judged_by_its_manifest_once_the_feature_is_on() {
-    let p = Plugin::start(&["recordWho"], false).await;
-    let target = p.target.clone();
-    let below = who_call(
-        &p.alice,
-        &p.source,
-        "callWho",
-        json!({ "app": target, "key": "below" }),
-    )
-    .await;
-    let _ = below;
-    assert_eq!(p.stored("below").await, json!(p.as_app()));
-    for c in &p.c.configs {
-        calimero_node::testing::advertise_cluster_version(&c.public_url, None);
-    }
-    let node = p.c.nodes[0].as_ref().unwrap().node.clone();
-    crate::harness::poll::eventually(
-        crate::harness::poll::EVENTUALLY,
-        "the cluster version brings the feature",
-        || async {
-            let logged = node.sys(|s| s.cluster_version.clone());
-            match logged.as_deref() {
-                Some(v) if v >= "1.0.2" => Ok(()),
-                _ => Err(logged),
-            }
-        },
-    )
-    .await;
-    let called = p
-        .refused("callWho", json!({ "app": target, "key": "sync" }))
-        .await;
-    assert_delegation_required(&called, &target, "recordWho");
-    assert_eq!(
-        who_call(&p.alice, &p.source, "askWho", json!({ "app": target })).await,
-        json!(p.as_app())
-    );
 }
 
 async fn who_call(client: &Client, app: &str, method: &str, args: Value) -> Value {

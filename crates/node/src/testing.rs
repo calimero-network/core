@@ -329,29 +329,6 @@ pub fn fail_egress_log(data_dir: &std::path::Path, writes: u32) {
     EGRESS_LOG_FAILS.set(data_dir, writes);
 }
 
-/// Per node: the shape its `internal/call` answers take, `0` this release's, `1` the previous
-/// release's (`opened` only when the run opened a file), `2` that with `opened` always present.
-pub(crate) static ANSWER_SHAPE: PerNode<u8> = PerNode::new();
-
-/// Make the node whose data directory is `data_dir` answer a peer's `internal/call` as a leader
-/// of the previous release does (`shape` 1, or 2 for an `opened` that is always present).
-pub fn previous_release_answers(data_dir: &std::path::Path, shape: u8) {
-    ANSWER_SHAPE.set(data_dir, shape);
-}
-
-pub(crate) fn answer_shaped(data_dir: &std::path::Path, answer: &mut serde_json::Value) {
-    let shape = ANSWER_SHAPE.get(data_dir).unwrap_or(0);
-    let Some(map) = answer.as_object_mut().filter(|_| shape > 0) else {
-        return;
-    };
-    for key in ["openedFrom", "rowLogged", "egressJudged"] {
-        let _gone = map.remove(key);
-    }
-    if shape == 2 {
-        let _kept = map.entry("opened").or_insert_with(|| serde_json::json!([]));
-    }
-}
-
 /// Per node: whether call answers wait before their post-commit egress check, and how many wait.
 pub(crate) static CALL_ANSWERS: PerNode<(bool, u32)> = PerNode::new();
 

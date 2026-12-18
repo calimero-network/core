@@ -13,7 +13,7 @@ use serde_json::Value;
 use tracing::{info, warn};
 
 use super::Node;
-use crate::api::{FEATURE_NOT_ACTIVE, PLACEMENT_RELEASE_WAIT};
+use crate::api::PLACEMENT_RELEASE_WAIT;
 use crate::error::ApiError;
 use crate::system::cluster_version::{self as cv, Feature};
 use crate::system::SystemCmd;
@@ -32,7 +32,7 @@ pub(super) struct Raising {
 }
 
 fn not_active(refused: cv::NotActive) -> ApiError {
-    ApiError::new(409, FEATURE_NOT_ACTIVE, &refused.message()).with_details(refused.details())
+    crate::api::feature_not_active(&refused)
 }
 
 impl Node {
@@ -121,18 +121,6 @@ impl Node {
                 cv::check(logged.as_deref(), features).map_err(not_active)
             }
         }
-    }
-
-    /// Whether the logged cluster version brings `feature`: what the node's leader may write.
-    pub(crate) fn feature_logged(&self, feature: Feature) -> bool {
-        self.require_logged(feature).is_ok()
-    }
-
-    /// `409 FEATURE_NOT_ACTIVE` unless the logged cluster version brings `feature`; asks no node
-    /// and logs nothing.
-    pub(crate) fn require_logged(&self, feature: Feature) -> Result<(), ApiError> {
-        let logged = self.sys(|s| s.cluster_version.clone());
-        cv::check(logged.as_deref(), &[feature]).map_err(not_active)
     }
 
     /// On the system leader: log the cluster version every registered node

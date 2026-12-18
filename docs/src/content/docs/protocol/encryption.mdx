@@ -97,9 +97,7 @@ retires the old ones ([Upgrade the cluster's release](/operate/runbooks/#upgrade
 So nothing the nodes share is keyed by K_r itself (`calimero_node::cluster_key`):
 
 - **Minted once.** The founding node (`--bootstrap`) takes its own K_r as
-  K_c. A node whose store was written before K_c existed does the same: its
-  data is sealed under K_r, which was then the cluster's only key, so nothing
-  on disk changes.
+  K_c. A data directory with a store and no `cluster-key` file is refused.
 - **Wrapped per release.** Every node keeps K_c in `<data-dir>/cluster-key`,
   AES-256-GCM under `HMAC-SHA256(K_r, "calimero.cluster-key.wrap.v1")`, and
   unwraps it at each start. A K_r that does not open it (the same disk booted
@@ -333,7 +331,7 @@ Code: `cluster_key.rs`.
 K_c seals the store, snapshots, backups and feeds the cluster secret, TEE, member and
 component-cache keys, so data outlives a release.
 Kept in `<data_dir>/cluster-key`, wrapped under K_r.
-The founder (`--bootstrap`) and a store from before K_c take K_c = K_r (nothing on disk changes).
+The founder (`--bootstrap`) takes K_c = K_r; a store with no `cluster-key` file is refused.
 A node on an empty data directory (`run`, before `Node::start`) serves only `/health` (`waiting`),
 `/attestation` and `/internal/cluster-key/deliver` while it asks its `--peers` (`POST
 /internal/cluster-key { cluster, node, token }`, no cluster secret); a peer never answers with K_c

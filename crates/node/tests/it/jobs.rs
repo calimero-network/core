@@ -12,7 +12,7 @@ use std::time::Duration;
 use calimero_client::receipt::{
     verify_job_runs, verify_signed_job_receipt, JobExpect, ReceiptAnswer,
 };
-use calimero_client::types::{TeamJoin, ViewsRequestConsistency};
+use calimero_client::types::{TeamJoin, TeamRole, ViewsRequestConsistency};
 use calimero_client::visitor::Visitor;
 use calimero_client::{Client, Request};
 use calimero_identity::testing::SoftAuthenticator;
@@ -628,12 +628,18 @@ async fn org_job() -> OrgJob {
         .await
         .unwrap()
         .team_id;
-    for (who, role) in [(&member, "member"), (&reader, "readOnly")] {
+    for (who, role) in [(&member, TeamRole::Member), (&reader, TeamRole::ReadOnly)] {
         join_org(&owner, &mut pk, who, &org, "member").await;
         let id = who.auth().me().await.map(wire).unwrap()["accountId"].clone();
-        let body = typed(json!({ "account": id, "role": role }));
         let _ok = (owner.orgs())
-            .team_set_member(&org, &team, body, Some(&mut pk))
+            .team_set_member(
+                &org,
+                &team,
+                id.as_str().unwrap(),
+                Some(role),
+                None,
+                Some(&mut pk),
+            )
             .await
             .unwrap();
     }
@@ -1234,7 +1240,9 @@ async fn a_job_receipt_is_refused_without_a_reason_to_read_it() {
         .team_set_member(
             &org,
             &team,
-            typed(json!({ "account": carol_id, "role": "readOnly" })),
+            &carol_id,
+            Some(TeamRole::ReadOnly),
+            None,
             Some(&mut a),
         )
         .await

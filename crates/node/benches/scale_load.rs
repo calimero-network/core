@@ -26,10 +26,8 @@
 //! - every system group's state, collection by collection (encoded whole, CBOR).
 //! - each node's share of the system family (here only): the tenant and session groups it
 //!   holds once placement settles, and the entries it applies per second on root, its tenant
-//!   groups and its session groups, so a run at `--cluster-version 1.0.0-rc.40` (every node
-//!   holds every organization) and one at the newest (each organization on its voters and its
-//!   apps' replicas) can be compared; and this process's CPU (every node together) in each
-//!   phase.
+//!   groups and its session groups, so runs at different `--cluster-version`s can be
+//!   compared; and this process's CPU (every node together) in each phase.
 //!
 //! A refresh exchanges its token in a session group's log only once the token is older than
 //! `--refresh-rotate-after-secs` (production's `api::REFRESH_ROTATE_AFTER`, an hour, by
@@ -39,7 +37,7 @@
 //! ```text
 //! cargo bench -p calimero-node --bench scale_load -- [--orgs 100] [--users 1000] [--nodes 3] \
 //!     [--secs 30] [--think-ms 2000] [--refresh-every 20] [--sign-up-concurrency 32] [--sign-up-retries 0] \
-//!     [--sys-read-lease-ms 0] [--project-users 100000] [--out FILE.json] [--cluster-version 1.0.0-rc.40] \
+//!     [--sys-read-lease-ms 0] [--project-users 100000] [--out FILE.json] [--cluster-version 1.0.0] \
 //!     [--refresh-rotate-after-secs 3600]
 //! ```
 //!
@@ -118,7 +116,7 @@ struct Opts {
     sign_up_invite: Option<String>,
     prefix: String,
     /// Hold the cluster at this cluster version (node 1 advertises it as its newest), e.g.
-    /// `1.0.0-rc.40` to measure below `TenantsOnReplicas`; none: the newest.
+    /// `1.0.0`; none: the newest.
     cluster_version: Option<String>,
     /// How old a refresh token is before a refresh exchanges it in the log (here only;
     /// zero: every refresh does).

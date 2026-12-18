@@ -231,9 +231,8 @@ pub fn emit_raw<T: Serialize + ?Sized>(name: &str, data: &T, audience: Audience)
 /// Send `args` (serialized as JSON) to `method` of app `app`: the message waits in
 /// this run's outbox and the platform delivers it after the entry commits, only if the run
 /// succeeds, at least once and in order per sending app, as `Caller::App(<this app>)`. The
-/// target app must be in the same organization (or, for a personal app, have the same
-/// owner) and its method must `allow(app = "<this app>")` or `allow(app = "*")`. Calls,
-/// timers, `init` and deliveries only.
+/// target app must be in the same organization and its method must
+/// `allow(app = "<this app>")` or `allow(app = "*")`. Calls, timers, `init` and deliveries only.
 ///
 /// # Errors
 ///
@@ -273,8 +272,7 @@ pub fn xcall_with_bytes<T: Serialize + ?Sized>(
 
 /// Call `method` of app `app` synchronously and decode its JSON result: the target runs it
 /// as one call in its own log, as `Caller::App(<this app>)`, before this run continues.
-/// The target must be in the same organization (or, for a personal app, have the same
-/// owner), a component app other than this one, and its method must
+/// The target must be in the same organization, a component app other than this one, and its method must
 /// `allow(app = "<this app>")` or `allow(app = "*")`. Calls, timers and actions only; a
 /// delivered xcall makes none.
 ///

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 
-from rv2 import items, run_apps, run_targets
+from rv2 import run_apps, run_targets
 from upgrade_deep import (DeepCase, Failed, check, decision, eq, install, join, new_org, people, person, refused,
                           scrub, subset, until)
 from upgrade_path import case
@@ -228,7 +228,7 @@ class AttachedAppDelegation(DeepCase):
 
     @staticmethod
     def _link(bran, s):
-        rows = items(bran.get(f"apps/{s['app']}/links"), "links") or []
+        rows = bran.get(f"apps/{s['app']}/links")["items"] or []
         return next((r for r in rows if r.get("name") == "calendar"), None)
 
     def check(self, w, s):
@@ -254,7 +254,7 @@ class AttachedAppDelegation(DeepCase):
         eq(bree.result(s["cal"], "myEvents"), s["mine"], "the booking on the new release in bree's calendar")
         bree.raw("delete", f"apps/{s['app']}/delegations/{s['cal']}", approve=False)
         s["granted"] = False
-        until("the cluster version brings declaredXcalls",
+        until("the grant taken back stops the listed method",
               lambda: "DELEGATION_REQUIRED" in str(getattr(decision(lambda: bree.result(s["app"], "freeSlots")), "detail", "")), 90)
         _delegation_required(lambda: bree.call(s["app"], "book", {"at": self.SLOTS[2], "title": "after the grant"}),
                              "a booking once the grant is taken back")

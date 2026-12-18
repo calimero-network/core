@@ -300,10 +300,9 @@ pub struct TeamIdsBody {
 
 /// The request body of `POST /orgs/{org}/teams/{team}/members`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TeamMemberBody {
     pub account: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lead: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<TeamRole>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -770,7 +769,7 @@ pub struct AppsReport {
     pub extra: Map<String, Value>,
 }
 
-/// What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups the node stopped holding while the backup ran and so skipped (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three.
+/// What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups the node stopped holding while the backup ran and so skipped (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none (`behind`). Each list is left out when empty.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BackupWritten {
     pub written: u64,
@@ -2698,14 +2697,13 @@ pub struct SignUpPublic {
     pub extra: Map<String, Value>,
 }
 
-/// One organization of an [`AccountView`]: the caller's role; `personal` is always false (a 1.0 cluster has no personal organization), kept for older clients.
+/// One organization of an [`AccountView`]: the caller's role.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AccountOrg {
     #[serde(rename = "orgId")]
     pub org_id: String,
     pub name: String,
     pub role: OrgRole,
-    pub personal: bool,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -3394,8 +3392,6 @@ pub struct DeploymentOrgs {
     pub deployment: String,
     pub items: Vec<DeploymentCustomer>,
     pub next: Option<String>,
-    #[serde(rename = "outsideOrgs")]
-    pub outside_orgs: u64,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -3771,7 +3767,7 @@ pub struct DeploymentSecretView {
     pub extra: Map<String, Value>,
 }
 
-/// An organization invite as its list shows it, never its token: `createdBy`/`createdAt` `null` for one made before they were kept.
+/// An organization invite as its list shows it, never its token.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct InviteView {
     #[serde(rename = "inviteKey")]
@@ -3784,9 +3780,9 @@ pub struct InviteView {
     pub expires_at: u64,
     pub expired: bool,
     #[serde(rename = "createdBy")]
-    pub created_by: Option<String>,
+    pub created_by: String,
     #[serde(rename = "createdAt")]
-    pub created_at: Option<u64>,
+    pub created_at: u64,
     #[serde(rename = "allApps")]
     pub all_apps: bool,
     /// The fields this client does not name, as the node sent them.
@@ -4062,21 +4058,13 @@ pub struct FeatureNotActive {
     pub active: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-#[allow(clippy::large_enum_variant, reason = "an answer, read once")]
-pub enum RuntimeTooOldNodesItemRuntime {
-    Text(String),
-    Before { before: String },
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RuntimeTooOldNodesItem {
     pub node: u64,
-    pub runtime: RuntimeTooOldNodesItemRuntime,
+    pub runtime: String,
 }
 
-/// `details` of a `409 RUNTIME_TOO_OLD`: the runtime the release needs and the replicas known to fall short of it, each with what it runs (a version, or `{ before }`: a release older than that one).
+/// `details` of a `409 RUNTIME_TOO_OLD`: the runtime the release needs and the replicas known to fall short of it, each with what it runs.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RuntimeTooOld {
     #[serde(rename = "minRuntimeVersion")]
@@ -4088,8 +4076,6 @@ pub struct RuntimeTooOld {
 pub enum VersionRequiredReason {
     /// `notInstalled`.
     NotInstalled,
-    /// `notVisible`.
-    NotVisible,
     /// A value this client does not know yet.
     Other(String),
 }
@@ -4100,7 +4086,6 @@ impl VersionRequiredReason {
     pub fn as_str(&self) -> &str {
         match self {
             Self::NotInstalled => "notInstalled",
-            Self::NotVisible => "notVisible",
             Self::Other(s) => s,
         }
     }
@@ -4116,13 +4101,12 @@ impl<'de> Deserialize<'de> for VersionRequiredReason {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         Ok(match String::deserialize(d)?.as_str() {
             "notInstalled" => Self::NotInstalled,
-            "notVisible" => Self::NotVisible,
             other => Self::Other(other.to_owned()),
         })
     }
 }
 
-/// `details` of a `400 VERSION_REQUIRED` for a package named with no version and no release of it the caller may use (other `VERSION_REQUIRED` answers carry none): `notVisible`, one is installed that a session the package's frontend opened may use (a release recorded before releases were public or private), so open it from there or install it yourself; `notInstalled`, none is, or only a private release the caller may not see, which answers the same so nothing of it shows.
+/// `details` of a `400 VERSION_REQUIRED` for a package named with no version and no release of it the caller may use (other `VERSION_REQUIRED` answers carry none): `notInstalled`, none is, or only a private release the caller may not see, which answers the same so nothing of it shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VersionRequired {
     pub reason: VersionRequiredReason,
@@ -4135,19 +4119,6 @@ pub struct ReleaseDeadline {
     pub after: String,
     #[serde(rename = "afterSecs")]
     pub after_secs: u64,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct UpgradePendingNodesItem {
-    pub node: u64,
-    pub release: Option<String>,
-}
-
-/// `details` of a `409 UPGRADE_PENDING`: the release every node must run first, and the nodes that run an older one (`release` `null`: one this node could not attest).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct UpgradePending {
-    pub release: String,
-    pub nodes: Vec<UpgradePendingNodesItem>,
 }
 
 /// `details` of a `422 APP_ERROR`: the app's error code, its fields (the app's own value, free-form: the object its ABI declares for the error, or the app's message as a string when that is not JSON), and the log index of the call (absent when the node refused it before it ran: `UnknownMethod`, `WrongKind`, `Forbidden`, `ConfirmNotAView`, `NotAView`, `ConfirmRequired`).
@@ -4635,7 +4606,7 @@ pub struct NodeRecord {
     pub extra: Map<String, Value>,
 }
 
-/// The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default).
+/// The per-account limits, and the compute and file limits of each organization that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Quotas {
     #[serde(rename = "maxAppsPerAccount")]
@@ -5550,7 +5521,7 @@ pub struct RunQueue {
     pub extra: Map<String, Value>,
 }
 
-/// A compute run's record, without its arguments or keys: its method, state, caps (`fuel` a JSON number here), inputs, attempts (`tsMs` Unix milliseconds) and final outcome (`null` while it runs; `message` the failure text, `null` unless the caller may list the app's files). `progress` is the leader's last poll (`null` elsewhere, when it is not active, or to a caller who may not list files); `queue` where the run waits for a job node, to a caller who may list files only; `logs` (deprecated: a run keeps no log) is always empty, to the same callers.
+/// A compute run's record, without its arguments or keys: its method, state, caps (`fuel` a JSON number here), inputs, attempts (`tsMs` Unix milliseconds) and final outcome (`null` while it runs; `message` the failure text, `null` unless the caller may list the app's files). `progress` is the leader's last poll (`null` elsewhere, when it is not active, or to a caller who may not list files); `queue` where the run waits for a job node, to a caller who may list files only.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Run {
     pub run: String,
@@ -5567,8 +5538,6 @@ pub struct Run {
     pub progress: Option<RunProgress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue: Option<RunQueue>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub logs: Option<Vec<Value>>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -5850,44 +5819,6 @@ pub struct UpgradeRunPage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum AppExecutor {
-    /// `component`.
-    Component,
-    /// `wasmer`.
-    Wasmer,
-    /// A value this client does not know yet.
-    Other(String),
-}
-
-impl AppExecutor {
-    /// The value on the wire.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::Component => "component",
-            Self::Wasmer => "wasmer",
-            Self::Other(s) => s,
-        }
-    }
-}
-
-impl Serialize for AppExecutor {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(self.as_str())
-    }
-}
-
-impl<'de> Deserialize<'de> for AppExecutor {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(match String::deserialize(d)?.as_str() {
-            "component" => Self::Component,
-            "wasmer" => Self::Wasmer,
-            other => Self::Other(other.to_owned()),
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum AppComponents {
     /// `computeOnly`.
     ComputeOnly,
@@ -5953,7 +5884,7 @@ pub struct AppLineage {
     pub extra: Map<String, Value>,
 }
 
-/// An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to see: a member who does not manage its grants is answered neither (`grants` holds the others and their own). `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`.
+/// An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to see: a member who does not manage its grants is answered neither (`grants` holds the others and their own). `release` is the package release it runs, absent for a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct App {
     #[serde(rename = "appId")]
@@ -5964,10 +5895,6 @@ pub struct App {
     pub owner: String,
     pub org: Option<String>,
     pub grants: Vec<Grant>,
-    #[serde(rename = "confirmMethods")]
-    pub confirm_methods: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub executor: Option<AppExecutor>,
     pub replicas: Vec<u64>,
     #[serde(rename = "createdAt")]
     pub created_at: u64,
@@ -6129,7 +6056,7 @@ pub struct Upgrade {
     pub extra: Map<String, Value>,
 }
 
-/// A package and a page of the releases of it the caller may see, oldest first by version; `latest` is the newest of all of those, `next` the `cursor` of the next page (`null` on the last). A release's `visibility`: `public` (everyone here uses it; a release the operator installed, the cluster's catalog, is always), `private` (members of the organizations it was installed for; none: the accounts that installed it), absent for one recorded before the node kept it. `orgs`: of a private release's organizations, only those the caller is a member of.
+/// A package and a page of the releases of it the caller may see, oldest first by version; `latest` is the newest of all of those, `next` the `cursor` of the next page (`null` on the last). A release's `visibility`: `public` (everyone here uses it; a release the operator installed, the cluster's catalog, is always), `private` (members of the organizations it was installed for; none: the accounts that installed it). `orgs`: of a private release's organizations, only those the caller is a member of.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Package {
     pub package: String,
@@ -6301,8 +6228,7 @@ pub struct PackageRelease {
     pub installed_by: String,
     #[serde(rename = "installedAt")]
     pub installed_at: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub visibility: Option<PackageReleaseVisibility>,
+    pub visibility: PackageReleaseVisibility,
     pub orgs: Vec<PackageReleaseOrgsItem>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
@@ -6321,7 +6247,7 @@ pub struct ApiKeyUpgrades {
     pub extra: Map<String, Value>,
 }
 
-/// An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key; `pipelines`, only on a key made on 1.0.0-rc.45 or earlier, holds it to its `methods` (none when `null`).
+/// An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ApiKey {
     #[serde(rename = "keyId")]
@@ -6338,8 +6264,6 @@ pub struct ApiKey {
     pub expires_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upgrades: Option<ApiKeyUpgrades>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pipelines: Option<Vec<String>>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -6517,8 +6441,6 @@ pub struct Org {
     #[serde(rename = "allApps")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub all_apps: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub personal: Option<bool>,
     #[serde(rename = "allowGuests")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_guests: Option<bool>,
@@ -6545,12 +6467,7 @@ pub struct Org {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publishes: Option<Vec<String>>,
     #[serde(rename = "newWorkStopped")]
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        with = "crate::route::present"
-    )]
-    pub new_work_stopped: Option<Option<OrgNewWorkStopped>>,
+    pub new_work_stopped: Option<OrgNewWorkStopped>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -6820,11 +6737,7 @@ pub struct OutboundApproval {
 #[serde(tag = "kind")]
 pub enum AppScope {
     #[serde(rename = "org")]
-    Org {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        personal: Option<bool>,
-        org: String,
-    },
+    Org { org: String },
     #[serde(rename = "account")]
     Account,
 }
@@ -7124,18 +7037,10 @@ impl<'de> Deserialize<'de> for ReportAppLatestBlockedReason {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-#[allow(clippy::large_enum_variant, reason = "an answer, read once")]
-pub enum ReportAppLatestBlockedNodesItemRuntime {
-    Text(String),
-    Before { before: String },
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ReportAppLatestBlockedNodesItem {
     pub node: u64,
-    pub runtime: Option<ReportAppLatestBlockedNodesItemRuntime>,
+    pub runtime: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -7422,6 +7327,7 @@ pub struct AppCreateRequestNewOrg {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AppCreateRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -8604,18 +8510,6 @@ impl<'de> Deserialize<'de> for OrgMembersDetail {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MemberSetTeamsRequestTeamsItem {
     pub team: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role: Option<TeamRole>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub capabilities: Option<u64>,
-}
-
-/// The request body of `POST /orgs/{org}/teams/{team}/members`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct TeamSetMemberRequest {
-    pub account: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lead: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<TeamRole>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

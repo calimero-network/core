@@ -26,7 +26,7 @@ pub struct Recovery {
     /// Recovery codes: the code's public key ([`crate::proof::recovery_key`],
     /// hex) -> the account it recovers. At most one per account; the code
     /// itself is never logged. Stored as the state's `recovery_keys` field was, and left out
-    /// when empty, so state from before reads and writes as it did.
+    /// when empty, so the default adds nothing to the encoding.
     #[serde(
         rename = "recoveryKeys",
         default,
@@ -46,7 +46,7 @@ pub struct Recovery {
     /// The public keys the recovery disk encrypts backups to, by
     /// [`BackupHolder::key`] (`SetBackupKey`): whoever upgrades an app holds
     /// the key that opens its backups ([`SystemState::backup_holder`]). Left
-    /// out when empty, so state from before reads and writes as it did.
+    /// out when empty, so the default adds nothing to the encoding.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub backup_keys: TrackedMap<String, BackupKey>,
 }
@@ -608,17 +608,14 @@ fn finish_account_recovery(
     // full account must still get back in. Each recovery spends a code a
     // passkey approved, so this grows by one per code at most.
     record.passkeys.push(credential.clone());
-    // Added and signed in with when the session opened (none: a finish an
-    // earlier release logged).
+    // Added and signed in with when the session opened.
     let opened = refresh.record.opened_at;
-    if opened > 0 {
-        let mut times = crate::types::PasskeyTimes {
-            added_at: Some(opened),
-            last_sign_in_at: None,
-        };
-        times.signed_in(opened);
-        let _prev = record.passkey_times.insert(credential.id.clone(), times);
-    }
+    let mut times = crate::types::PasskeyTimes {
+        added_at: Some(opened),
+        last_sign_in_at: None,
+    };
+    times.signed_in(opened);
+    let _prev = record.passkey_times.insert(credential.id.clone(), times);
     drop(record);
     let _prev = state
         .accounts
@@ -801,14 +798,6 @@ fn import_holder(
     at: u64,
 ) -> Result<Value, Rejection> {
     check_importable(state, &holder, &slice, &public_key)?;
-    if slice
-        .packages
-        .values()
-        .any(PackageRecord::has_handover_state)
-        && !state.cluster_brings(super::cluster_version::Feature::PackageHandover)
-    {
-        return Err(super::packages::HANDOVER_NOT_ACTIVE);
-    }
     check_imported_apps(state, &slice, seed, &apps)?;
     // A passkey another account here holds would sign in as either.
     let incoming: Vec<&SliceAccount> = slice
@@ -1034,9 +1023,8 @@ fn imported_lineage(
     Ok(Some(pin))
 }
 
-/// Raise an imported pin's floor to the release the record runs; where the floor is missing or
-/// does not parse, that release's version becomes it, and with none that parses the import is
-/// refused.
+/// Raise an imported pin's floor to the release the record runs; where the floor does not
+/// parse, that release's version becomes it, and with none that parses the import is refused.
 ///
 /// # Errors
 /// [`UNFLOORED_IMPORT`].
@@ -1108,16 +1096,12 @@ fn check_imported_apps(
     Ok(())
 }
 
-/// The site each of `imported`'s passkeys was registered on, as its slice carries it. A slice
-/// from before they were kept names none: it carries no origin a site's passkey is told by.
+/// The site each of `imported`'s passkeys was registered on, as its slice carries it.
 fn imported_sites(imported: &SliceAccount) -> BTreeMap<String, String> {
-    let Some(known) = &imported.passkey_sites else {
-        return BTreeMap::new();
-    };
     imported
         .passkeys
         .iter()
-        .filter_map(|c| Some((c.id.clone(), known.get(&c.id)?.clone())))
+        .filter_map(|c| Some((c.id.clone(), imported.passkey_sites.get(&c.id)?.clone())))
         .collect()
 }
 

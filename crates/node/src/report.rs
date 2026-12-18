@@ -91,7 +91,7 @@ pub struct ReleaseName {
 
 /// The release `app` runs, if `reader` may read it: the one its record names
 /// (`AppRecord::release`, set at create and at every upgrade), else, for a
-/// record from before or a raw upload, the only one its bundle ships in
+/// raw upload's record, the only one its bundle ships in
 /// ([`release_of_bundle`]).
 #[must_use]
 pub fn release_of_app(s: &SystemState, app: &AppRecord, reader: Reader<'_>) -> Option<ReleaseName> {
@@ -347,8 +347,7 @@ fn scope_json(_s: &SystemState, app: &AppRecord) -> Value {
     json!({ "kind": "org", "org": app.org })
 }
 
-/// A set of approved releases; `null` when none was ever recorded (state
-/// from before approvals), which leaves the apps unrestricted.
+/// A set of approved releases; `null` when none was ever recorded, which leaves the apps unrestricted.
 fn approved_json(set: Option<&BTreeSet<String>>) -> Value {
     set.map_or(Value::Null, |s| json!(s))
 }
@@ -659,8 +658,8 @@ mod tests {
     fn app(owner: &str, org: Option<&str>) -> AppRecord {
         serde_json::from_value(json!({
             "appId": "a", "name": "n", "group": 2, "bundle": "b", "owner": owner,
-            // Without one named, its owner's personal organization.
-            "org": org.map_or_else(|| format!("p-{owner}"), str::to_owned),
+            // Without one named, an organization of its owner's.
+            "org": org.map_or_else(|| format!("org-{owner}"), str::to_owned),
             "replicas": [1], "createdAt": 0,
         }))
         .unwrap()
@@ -690,7 +689,7 @@ mod tests {
     fn shared_wasm() -> SystemState {
         let version = |v: &str| {
             json!({
-                "version": v, "mpk": "m", "mpkSize": 1, "source": "upload",
+                "version": v, "mpk": "m", "mpkSize": 1, "visibility": "public", "source": "upload",
                 "services": { "": "b" }, "installedBy": "alice", "installedAt": 0,
             })
         };
@@ -710,20 +709,19 @@ mod tests {
         s
     }
 
-    /// An app record written before `release` existed (on disk, or in a
-    /// log entry of an older node) loads without it, writes as it read, and
-    /// its release is inferred from its bundle; one that names its release
-    /// is reported at that release, whatever else ships its WASM.
+    /// A raw upload's record names no release: it writes without one and its
+    /// release is inferred from its bundle; one that names its release is
+    /// reported at that release, whatever else ships its WASM.
     #[test]
     fn a_record_without_its_release_falls_back_to_its_bundle() {
         let s = shared_wasm();
         let reader = Reader::Account("alice");
-        let old = app("alice", None);
-        assert_eq!(old.release, None);
-        assert!(serde_json::to_value(&old).unwrap().get("release").is_none());
+        let raw = app("alice", None);
+        assert_eq!(raw.release, None);
+        assert!(serde_json::to_value(&raw).unwrap().get("release").is_none());
         // Two releases ship the WASM: which one runs is not guessed.
-        assert_eq!(release_of_app(&s, &old, reader), None);
-        let v = app_json(&s, &old, &BTreeMap::new(), &BTreeMap::new(), reader);
+        assert_eq!(release_of_app(&s, &raw, reader), None);
+        let v = app_json(&s, &raw, &BTreeMap::new(), &BTreeMap::new(), reader);
         assert!(v["package"].is_null(), "{v}");
         // One release ships it: that is the one.
         let mut sole = s.clone();
@@ -734,12 +732,12 @@ mod tests {
             .unwrap()
             .versions
             .remove("1.1.0");
-        let r = release_of_app(&sole, &old, reader).unwrap();
+        let r = release_of_app(&sole, &raw, reader).unwrap();
         assert_eq!(r.version, "1.0.0");
-        let v = app_json(&sole, &old, &BTreeMap::new(), &BTreeMap::new(), reader);
+        let v = app_json(&sole, &raw, &BTreeMap::new(), &BTreeMap::new(), reader);
         assert_eq!(v["package"]["version"], json!("1.0.0"), "{v}");
 
-        let mut named = old;
+        let mut named = raw;
         named.release = Some(PackageRef {
             package: "p".into(),
             version: "1.1.0".into(),
@@ -836,7 +834,7 @@ mod tests {
         );
     }
 
-    /// An upgrade record from before names no releases: its ends are
+    /// An upgrade record that names no releases: its ends are
     /// inferred from their bundles. One that names them is reported as named.
     #[test]
     fn an_upgrade_record_names_the_releases_it_moved_between() {
@@ -882,7 +880,7 @@ mod tests {
         let mut s = shared_wasm();
         let release = |v: &str, min: Option<&str>| {
             let mut r = json!({
-                "version": v, "mpk": v, "mpkSize": 1, "source": "upload",
+                "version": v, "mpk": v, "mpkSize": 1, "visibility": "public", "source": "upload",
                 "services": { "": "b" }, "installedBy": "alice", "installedAt": 0,
             });
             if let Some(min) = min {

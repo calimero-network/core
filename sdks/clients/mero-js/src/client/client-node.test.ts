@@ -213,6 +213,12 @@ describe('refusals map to typed errors in one place', () => {
     expect((error as Error).message).toBe('422 APP_ERROR: app_error (stand-in)');
   });
 
+  it('422 APP_ERROR reads only details.code and details.fields, not a nested error', async () => {
+    node.answer = () => refused(422, 'APP_ERROR', { error: { code: 'Taken', fields: { start: '1' } } });
+    const error = await failure(client().apps.call({ app: 'app-1', method: 'book', args: {} }));
+    expect(error).toMatchObject({ appCode: '', fields: {} });
+  });
+
   it.each([
     [{ code: 'NotGranted', fields: { bucket: 'default', need: 'read' } }, "You can't view bucket default."],
     [{ code: 'NotGranted', fields: { bucket: 'default', need: 'write' } }, "You can't edit bucket default."],

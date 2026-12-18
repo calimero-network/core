@@ -5,7 +5,7 @@ is declared in one WIT file, and this crate tells the engine which of those inte
 component may import.
 
 - **Crate**: `calimero-app-wit` (`publish = false`)
-- **WIT**: `wit/calimero-app.wit` (package `calimero:app@1.1.0`); vendored WASI 0.2.12 in `wit/deps/`
+- **WIT**: `wit/calimero-app.wit` (package `calimero:app@1.2.0`); vendored WASI 0.2.12 in `wit/deps/`
 - **Rust**: `src/lib.rs`, the version constants and the import allow-lists
 - **Spec**: [What the host offers a cloud run](https://calimero-network.github.io/core/protocol/execution/#what-the-host-offers-a-cloud-run), [Kinds of run](https://calimero-network.github.io/core/protocol/execution/#kinds-of-run); the WIT is the authority, the docs explain it
 
@@ -38,7 +38,7 @@ flowchart TB
     subgraph app["world app · export handle(kind, method, args)"]
         direction LR
         A1["storage · rebuild<br/>context · events"]
-        A2["files · search"]
+        A2["files"]
         A3["xcall · action · runs"]
         A4["wasi:http<br/>(outbound HTTPS)"]
     end
@@ -62,7 +62,6 @@ flowchart TB
 | `context` | ✓ | | Who is calling and through what, the app, its org and teams, unique ids, `start-action` |
 | `events` | ✓ | | Emit an event to an audience |
 | `files` | ✓ | ✓ | Sealed files: create (optionally typed), open (compute runs only), info |
-| `search` | ✓ | | Kept so a component built against it links; every query answers that full-text search moved to Confidential Docs |
 | `xcall` | ✓ | | Other apps: `send` (outbox), synchronous `call`/`view`, `batch` |
 | `action` | ✓ | | Inside an action: its key, views and calls of the app, `usage` |
 | `runs` | ✓ | | Start/cancel compute runs |
@@ -80,7 +79,7 @@ A run cannot start runs: `start` and `cancel` are in `runs`.
 ## How the allow-lists are enforced
 
 `src/lib.rs` exports three lists, spelled the way a component names its imports
-(`calimero:app/storage@1.1.0`, `wasi:io/poll@0.2.12`):
+(`calimero:app/storage@1.2.0`, `wasi:io/poll@0.2.12`):
 
 | Function | Holds |
 | --- | --- |
@@ -92,7 +91,7 @@ A run cannot start runs: `start` and `cancel` are in `runs`.
 flowchart TD
     I["a component import<br/>name@version"] --> Q{"in its world's list<br/>or stubbed_imports()?"}
     Q -- "yes, same version" --> OK["linked"]
-    Q -- "yes, older patch of this or an earlier minor<br/>(1.1.z / 0.2.z, z ≤ current; 1.0.z but rebuild)" --> OK
+    Q -- "yes, older patch of this or an earlier minor<br/>(1.2.z / 0.2.z, z ≤ current; 1.1.0; 1.0.z but rebuild)" --> OK
     Q -- "no (wasi:random/insecure, unknown,<br/>newer patch, other minor)" --> NO["refused at install<br/>400 BAD_BUNDLE"]
     OK --> R{"stubbed?"}
     R -- "no" --> H["served by the host"]
@@ -112,7 +111,7 @@ is built from them, so a version bump touches one line:
 ```rust
 const COMPUTE_ALLOWED_IMPORTS: &[&str] =
     with_guest_wasi![app!("types"), app!("files"), app!("job")];
-// = ["calimero:app/types@1.1.0", …, "wasi:io/error@0.2.12", …]
+// = ["calimero:app/types@1.2.0", …, "wasi:io/error@0.2.12", …]
 ```
 
 `with_guest_wasi!` appends the WASI set both worlds share, so the two lists cannot drift
@@ -126,7 +125,7 @@ Each patch only adds; nothing existing changes.
 | Version | Added |
 | --- | --- |
 | 1.0.0 | The worlds as core 1.0.0 ships them. The numbering started again at 1.0.0: a component built on any `0.y.z` world (core's release candidates) is refused at install and must be rebuilt with this release's SDK. From here a patch only adds, and an older patch of the same minor keeps linking |
-| 1.0.1 | `search.query-any`: the records holding at least `min-match` of the text's words (full-text search has since moved to Confidential Docs, and every query answers so) |
+| 1.0.1 | `search.query-any`: the records holding at least `min-match` of the text's words (removed in 1.2.0) |
 | 1.0.2 | `jobs.submit` and `jobs.status`: a logged run submits a job a runner method drives, under the budget its caller stated ([Jobs](https://calimero-network.github.io/core/protocol/compute-actions/#jobs)) |
 | 1.0.3 | `jobs.cancel`: a job's submitter cancels it from a logged write |
 | 1.0.4 | `jobs.receipt`: the signed receipt of an ended job, as JSON; a view only ([Job receipts](https://calimero-network.github.io/core/protocol/compute-actions/#job-receipts)) |
@@ -135,6 +134,7 @@ Each patch only adds; nothing existing changes.
 | 1.0.7 | `jobs.resume`: a new job from a failed or cancelled one, its done steps inherited, by its submitter or the app's owner |
 | 1.0.8 | `files.join`: one new file of files the app holds, made without reading a byte; the parts are consumed |
 | 1.1.0 | `rebuild.put`, `delete` and `add` answer `result<_, limit-exceeded>`, as `storage`'s `-checked` writes do; a declared hard cutover, but components built on 1.0.z still install and run; only an import of `rebuild@1.0.z` is refused |
+| 1.2.0 | The `search` interface is gone: full-text search moved to Confidential Docs, and a component importing `calimero:app/search` at any version is refused at install; components built on 1.1.z or 1.0.z without it still install and run (1.0.z without `rebuild`); a declared hard cutover |
 
 `context.linked`, `unit-of` and `grant-scope` are answered by the host's `Directory`
 (`crates/app-host/src/types.rs`), which answers none by default.

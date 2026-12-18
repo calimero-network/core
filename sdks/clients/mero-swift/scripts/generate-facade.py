@@ -194,7 +194,7 @@ def nullable_fields(document, spec):
 def taken_names(root):
     """The member names CalimeroClient already declares (in its own files), which a group may not take."""
     names = set()
-    for file in ("Cloud/CalimeroClient.swift", "Cloud/CalimeroClient+Deprecated.swift", "Api/CalimeroApi.swift"):
+    for file in ("Cloud/CalimeroClient.swift", "Api/CalimeroApi.swift"):
         path = os.path.join(root, "Sources", "MeroKit", file)
         if not os.path.exists(path):
             continue

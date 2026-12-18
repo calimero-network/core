@@ -178,16 +178,13 @@ final class ReceiptTests: XCTestCase {
                 sha256: o["sha256"]?.stringValue ?? "",
                 segments: job?["segments"]?.arrayValue?[i].arrayValue?.compactMap { $0.stringValue } ?? [])
         }
-        let log: JobOutput? = try job?["log"].flatMap {
-            $0 == .null ? nil : try MeroJSON.convert($0, to: JobOutput.self)
-        }
         let message = try reportMessage(
             ReportFields(
                 assignment: p["assignmentDigest"]?.stringValue ?? "", app: r["app"]?.stringValue ?? "",
                 run: p["run"]?.stringValue ?? "", attempt: UInt32(p["attempt"]?.doubleValue ?? 0), reason: reason,
                 message: job?["message"]?.stringValue ?? "", resultSha256: job?["resultSha256"]?.stringValue ?? "",
                 outputs: outputs,
-                usage: ["cpuMicros", "gibMicros", "fuel"].map { p["usage"]?[$0]?.stringValue ?? "" }, log: log))
+                usage: ["cpuMicros", "gibMicros", "fuel"].map { p["usage"]?[$0]?.stringValue ?? "" }))
         r[path + ["reportSha256"]] = .string(Hex.encode(sha256(message)))
         r[path + ["signature"]] = .string(
             Hex.encode(try Ed25519.sign(seed: Data(repeating: seed, count: 32), message: message)))
@@ -404,7 +401,7 @@ final class ReceiptTests: XCTestCase {
 
     func testRebuildsEveryReportMessageAndJobKeyBindingCoreComputes() throws {
         let messages = v["reportMessages"]?.arrayValue ?? []
-        XCTAssertEqual(messages.count, 5)
+        XCTAssertEqual(messages.count, 4)
         for m in messages {
             let fields = try MeroJSON.convert(m, to: ReportFields.self)
             let message = try reportMessage(fields)
@@ -475,11 +472,8 @@ final class ReceiptTests: XCTestCase {
         XCTAssertEqual(try verifyJobRuns(receipt), [jobKey: 4])
     }
 
-    func testVerifiesReportsWithoutALogFailuresWithAMessageAndCancels() async throws {
+    func testVerifiesFailuresWithAMessageAndCancels() async throws {
         var r = goodReceipt
-        r[Self.last + ["job", "log"]] = .null
-        try rereport(&r, Self.last, reason: nil)
-        try await accepts(r)
         r[Self.last + ["outcome"]] = "failed:app-error"
         r[Self.last + ["outputs"]] = []
         r[Self.last + ["job", "message"]] = "invalid input: row 7"
@@ -491,7 +485,6 @@ final class ReceiptTests: XCTestCase {
             c[Self.last + ["outcome"]] = outcome
             c[Self.last + ["outputs"]] = []
             c[Self.last + ["job", "segments"]] = []
-            c[Self.last + ["job", "log"]] = .null
             try rereport(&c, Self.last, reason: "cancelled")
             try await accepts(c)
             if outcome == "cancelled" {

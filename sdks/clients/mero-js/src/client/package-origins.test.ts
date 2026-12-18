@@ -176,7 +176,7 @@ describe('packageOrigins.add served (a custom domain)', () => {
     expect(node.requests[0].body).toEqual({ origin: DOMAIN, rpId: 'example.com', served: true });
   });
 
-  it('a plain add sends no served, so a node that predates served origins takes it', async () => {
+  it('a plain add sends no served', async () => {
     stepUp({ package: PKG, ...ORIGIN });
     await client().packages.originsAdd({ package: PKG, origin: SITE }, { confirm: passkeyConfirm(recording().pk) });
     expect(node.requests[0].body).toEqual({ origin: SITE });

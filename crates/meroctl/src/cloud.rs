@@ -145,11 +145,9 @@ pub enum KeysCmd {
 }
 
 /// Which credential a bearer is: a console session renews, a key does not.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Kind {
-    /// A file saved before keys existed holds a session.
-    #[default]
     Session,
     ApiKey,
 }
@@ -160,7 +158,6 @@ enum Kind {
 struct Saved {
     url: String,
     token: String,
-    #[serde(default)]
     kind: Kind,
 }
 

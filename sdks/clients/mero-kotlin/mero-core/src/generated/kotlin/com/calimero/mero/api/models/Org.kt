@@ -50,9 +50,9 @@ import kotlinx.serialization.Contextual
  * @param metadata Free-form JSON: its shape is not this API's (see the description around it for whose it is).
  * @param memberMetadata 
  * @param upgradeRuns 
+ * @param newWorkStopped 
  * @param recovery 
  * @param allApps 
- * @param personal 
  * @param allowGuests 
  * @param allowPublicLinks 
  * @param egressOff 
@@ -62,7 +62,6 @@ import kotlinx.serialization.Contextual
  * @param mode 
  * @param releaseApprovers 
  * @param publishes 
- * @param newWorkStopped 
  * @param next 
  */
 @Serializable
@@ -103,14 +102,14 @@ data class Org (
     @Contextual @SerialName(value = "upgradeRuns")
     val upgradeRuns: kotlin.collections.Map<kotlin.String, UpgradeRun>,
 
+    @SerialName(value = "newWorkStopped")
+    val newWorkStopped: OrgNewWorkStopped?,
+
     @SerialName(value = "recovery")
     val recovery: OrgRecovery? = null,
 
     @SerialName(value = "allApps")
     val allApps: kotlin.collections.List<kotlin.String>? = null,
-
-    @SerialName(value = "personal")
-    val personal: kotlin.Boolean? = null,
 
     @SerialName(value = "allowGuests")
     val allowGuests: kotlin.Boolean? = null,
@@ -138,9 +137,6 @@ data class Org (
 
     @SerialName(value = "publishes")
     val publishes: kotlin.collections.List<kotlin.String>? = null,
-
-    @SerialName(value = "newWorkStopped")
-    val newWorkStopped: OrgNewWorkStopped? = null,
 
     @SerialName(value = "next")
     val next: kotlin.String? = null

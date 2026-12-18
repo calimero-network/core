@@ -59,9 +59,8 @@ impl Node {
         rt
     }
 
-    /// Ask the node at `addr` its runtime (`POST /internal/runtime`). A node
-    /// that does not know the route answers `404`: it runs a release from
-    /// before it, older than this node's. `None` when there is no answer.
+    /// Ask the node at `addr` its runtime (`POST /internal/runtime`). `None`
+    /// when there is no answer.
     async fn ask_runtime(&self, addr: &str) -> Option<NodeRuntime> {
         let peer = self.connected(addr).await.ok()?;
         let url =
@@ -74,12 +73,6 @@ impl Node {
             .build()
             .ok()?;
         let mut resp = peer.execute(req).await.ok()?;
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            return Some(match self.own_runtime() {
-                NodeRuntime::Known(own) => NodeRuntime::Before(own),
-                _ => NodeRuntime::Unknown,
-            });
-        }
         if !resp.status().is_success() {
             return None;
         }
@@ -108,7 +101,7 @@ impl Node {
     /// The runtime every node of `ids` must run to hold the release
     /// `release`, or else the release `bundle` comes out of: its
     /// `minRuntimeVersion`. `None` for a raw development bundle, which has no
-    /// manifest, and for a release whose `.mpk` cannot be read now.
+    /// manifest.
     pub async fn min_runtime_of(
         &self,
         release: Option<&PackageRef>,
@@ -127,18 +120,8 @@ impl Node {
                 .map(|v| (r.package.clone(), v)),
             None => self.release_of(bundle).map(|r| (r.at.package, r.version)),
         };
-        let (package, v) = found?;
-        if let Some(min) = &v.min_runtime_version {
-            return crate::runtime::required(min);
-        }
-        // Recorded before releases kept it, or by a node on an earlier release.
-        match crate::consent_page::declared_min_runtime(self, &package, &v).await {
-            Ok(min) => crate::runtime::required(&min),
-            Err(e) => {
-                debug!(%package, version = %v.version, error = %e.message, "a release's runtime requirement could not be read");
-                None
-            }
-        }
+        let (_, v) = found?;
+        crate::runtime::required(v.min_runtime_version.as_deref()?)
     }
 
     /// `409 RUNTIME_TOO_OLD` when a node of `nodes` runs a runtime older than

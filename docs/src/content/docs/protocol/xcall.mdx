@@ -60,10 +60,6 @@ source app's group. A failed run sends nothing. The outbox holds at most
 `MAX_OUTBOX` (10,000) messages; one past it goes to the dead letters at once,
 and the messages already queued stay queued and are delivered in order.
 
-Before the logged cluster version brings `xcallKeepsQueue` (1.0.0-rc.39), an
-xcall past a full outbox also skipped every message queued before it; an entry
-logged then replays as it applied, so replicas keep one outbox.
-
 ## Delivery
 
 The source's leader delivers the head of its outbox one message at a time, so
@@ -118,8 +114,7 @@ person's events works unchanged under a scheduling plugin.
   A method the release lists that the person has not granted, or whose target the person no longer reaches, is refused.
   The call does not run as the source app instead.
   A message is judged by the release that sent it, as its leader recorded when it logged the run.
-  A message queued by an earlier release, or by a node before the cluster version brings that record, is judged by the release running at its delivery.
-  Below cluster version 1.0.2 (`declaredXcalls`) nothing is refused and a call without a grant runs as the source app, whichever node leads it.
+  A message whose row records no judgment is judged by the release running at its delivery.
   A listed method, a grant, or a release the state cannot tie to the run is judged at a read index, root and the organization's group: a replica that cannot catch up answers `503` (a message is retried), and never refuses or runs as the person on a stale state.
   A method the run's own release does not list needs no such read: the record of the release whose bundle ran, or the row a message carries, says so alone, and the call runs as the app.
   The leader records a row's answer only when the release record it reads names the bundle that ran.
@@ -138,9 +133,7 @@ person's events works unchanged under a scheduling plugin.
   passkey confirmation is refused (`ConfirmRequired`); a plugin never confirms for
   them. A target that wants less for a call through an app reads `env::via()`.
 
-Grants exist only once every node runs 1.0.0-rc.31, and a
-message's outbox row names its person from the logged cluster version that brings
-it, so every replica keeps the row alike.
+A message's outbox row names its person, so every replica keeps the row alike.
 
 ## Synchronous calls and views
 
@@ -238,10 +231,7 @@ than running with no client calling it. A chain of a few hops, or a delivered
 run that fans out to a few apps, stays well inside the budget.
 
 The leader of the sending run sets the budget, and replicas dead-letter a spent
-one, only once the logged cluster version brings `xcallBudget`
-(1.0.0-rc.39): an earlier release would queue it. A message logged without a
-budget (an earlier release's) starts a chain when it is delivered, or when its
-`onXcallFailed` runs.
+one.
 
 ## Bytes in xcalls
 

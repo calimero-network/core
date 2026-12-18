@@ -134,7 +134,6 @@ fn read_all(segments: Vec<Vec<u8>>, mark: &FileMark) -> Result<Vec<u8>, ReadErro
         sha256: mark.sha256.clone(),
         segments: mark.segments.clone(),
         output: false,
-        log: false,
         held: false,
         final_refs: 0,
         uploader: None,
@@ -306,12 +305,7 @@ fn a_held_file_some_run_hands_out_is_seen_and_a_plain_one_too() {
 }
 
 #[test]
-fn a_log_file_is_no_file_of_the_apps_and_neither_is_a_held_one() {
-    let (mut files, id) = files_with(false, 0);
-    let raw = parse_blob_id(&id).unwrap();
-    let records = Arc::make_mut(&mut files.blobs);
-    records.get_mut(&raw).unwrap().file.log = true;
-    assert!(files.info(&id).is_none(), "a log is no file of the app's");
+fn a_held_file_is_no_file_of_the_apps() {
     let (held, id) = files_with(true, 0);
-    assert!(held.info(&id).is_none(), "a held file is not either");
+    assert!(held.info(&id).is_none());
 }

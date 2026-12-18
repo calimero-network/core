@@ -33,14 +33,12 @@ fn the_defaults_are_the_values_the_limiters_had() {
         (32, 24)
     );
     q.check_byte_caps().expect("the defaults are valid");
-    assert!(q.byte_caps_are_default());
 }
 
 #[test]
 fn a_state_without_the_fields_reads_the_defaults() {
     let q: Quotas = serde_json::from_str(r#"{"maxAccounts":7}"#).unwrap();
     assert_eq!(q.max_accounts, 7);
-    assert!(q.byte_caps_are_default());
     let q: Quotas = serde_json::from_str(r#"{"maxViewStreamsPerApp":3}"#).unwrap();
     assert_eq!(q.byte_caps().view_streams_per_app, 3);
 }

@@ -24,7 +24,7 @@ pub const FILE_YAML: u32 = 0; // `jobReceiptFiles` kind of the job's pipeline fi
 pub const FILE_INPUT: u32 = 1; // kind of an input, by its place in the submit
 pub const FILE_DELIVERY: u32 = 2; // kind of a file the runner delivered, by its delivery index
 
-pub const NO_RECEIPT: &str = "NO_RECEIPT"; // the job began before its receipt was kept
+pub const NO_RECEIPT: &str = "NO_RECEIPT"; // the job's rows lack its spec or a file it delivered
 pub use calimero_app_host::{MAX_RECEIPT_BYTES, RECEIPT_TOO_LARGE};
 pub const JOB_NOT_ENDED: &str = "JOB_NOT_ENDED"; // the job or one of its runs is still going
 

@@ -20,7 +20,7 @@ impl AppMachine {
         ids.into_iter()
             .map(|id| {
                 let record = blobs.get(&parse_hex32(id)?)?;
-                let seal = Some(&record.file).filter(|f| !f.log)?;
+                let seal = &record.file;
                 Some(RunInputRef {
                     id: id.clone(),
                     size: record.size,

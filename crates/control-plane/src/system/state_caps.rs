@@ -75,7 +75,7 @@ impl SystemState {
 
     /// `metadata` written at `slot` keeps `org` within `maxMetadataBytesPerOrg` and its owner
     /// within `maxMetadataBytesPerAccount`. A write that does not grow a total always passes,
-    /// so an organization over a bound (from before it, or a lowered quota) can still shrink.
+    /// so an organization over a bound (after a lowered quota) can still shrink.
     ///
     /// # Errors
     /// `429 QUOTA_EXCEEDED` when the write grows a total past its bound.

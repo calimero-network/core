@@ -102,8 +102,7 @@ pub(super) async fn create_request(
     subject: CreatePublicLinkSubject,
 ) -> Result<(LinkAction, Value), ApiError> {
     bounded("app", &subject.app)?;
-    let app_id = node.canonical_app_id(&subject.app);
-    let app = own_instance(node, p, &app_id).await?;
+    let app = own_instance(node, p, &subject.app).await?;
     let app = may_create_public_link(node, account, &app.app_id).await?;
     let name = app_name(&app);
     let rate = public_link_terms(
@@ -169,8 +168,7 @@ pub(super) async fn revoke_request(
 ) -> Result<(LinkAction, Value), ApiError> {
     bounded("app", &subject.app)?;
     bounded("link", &subject.link)?;
-    let app_id = node.canonical_app_id(&subject.app);
-    let app = own_instance(node, p, &app_id).await?;
+    let app = own_instance(node, p, &subject.app).await?;
     let app = may_revoke_public_link(node, account, &app.app_id, &subject.link).await?;
     let name = app_name(&app);
     // Which link it is, as its managers' list names it: the passkey signs only its key.

@@ -489,8 +489,7 @@ async fn a_restore_that_stopped_part_way_is_ended_by_its_seed() {
 
 /// What is refused before anything changes: a backup sealed for another
 /// app, one a newer release wrote, one in an unknown format, one the node
-/// does not hold. A backup from before manifests (format 0) is still read,
-/// for the group it was taken from.
+/// does not hold, one with no manifest.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_backup_is_restored_only_where_it_belongs() {
     let c = Cluster::start(3).await;
@@ -596,27 +595,8 @@ async fn a_backup_is_restored_only_where_it_belongs() {
         json!("1")
     );
 
-    // A backup from before manifests restores into the group it was taken from.
+    // A snapshot file with no manifest is refused.
     std::fs::remove_file(&manifest_path).unwrap();
-    let _i = set(&alice, &kv, "a", "later").await;
-    let out = restore(&c, at, &kv, json!({ "backup": name }))
-        .await
-        .unwrap();
-    assert_eq!(out["backup"]["format"], 0, "{out}");
-    let v = alice
-        .apps()
-        .view(
-            &kv,
-            "get",
-            Some(json!({ "key": "a" })),
-            Some(ViewsRequestConsistency::Strong),
-            None,
-        )
-        .await
-        .unwrap()
-        .result;
-    assert_eq!(v, json!("1"));
-    // ...and not into another one: the app has moved on to a new group.
     let e = restore(&c, at, &kv, json!({ "backup": name }))
         .await
         .unwrap_err();

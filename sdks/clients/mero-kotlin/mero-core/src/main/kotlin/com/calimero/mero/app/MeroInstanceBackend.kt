@@ -29,13 +29,6 @@ interface MeroInstanceBackend {
     /** The contract in any app instance: views for reads, intents for writes. */
     val contract: InstanceContract
 
-    /**
-     * Whether the account can reach the cluster. 0.x: "a relay serves this account". On 1.0 there
-     * is no relay, so a signed-in backend is always `true`; kept so apps written against 0.x
-     * compile unchanged.
-     */
-    val hasRelay: Boolean
-
     /** Whether [events] streams. Always `true` on 1.0 (`GET /apps/{app}/events`, sealed SSE). */
     val canSubscribe: Boolean
 
@@ -103,84 +96,6 @@ interface MeroInstanceBackend {
         name: String,
         initArgs: JsonElement,
     ): String = createInstance(groupId, "$applicationId#$service", name, initArgs)
-
-    // ---- the names before the glossary's ---------------------------------------------------
-
-    @Deprecated("renamed listOrganizations", ReplaceWith("listOrganizations()"))
-    suspend fun listNamespaces(): List<Organization> = listOrganizations()
-
-    @Deprecated("renamed listTeams", ReplaceWith("listTeams(orgId)"))
-    suspend fun listSubgroups(orgId: String): List<Team> = listTeams(orgId)
-
-    @Deprecated("renamed listInstances", ReplaceWith("listInstances(groupId)"))
-    suspend fun listContexts(groupId: String): List<String> = listInstances(groupId)
-
-    @Deprecated("renamed joinInstance", ReplaceWith("joinInstance(instanceId)"))
-    suspend fun joinContext(instanceId: String) = joinInstance(instanceId)
-
-    @Deprecated("renamed foundOrganization", ReplaceWith("foundOrganization(name)"))
-    suspend fun foundNamespace(name: String): AppFoundedOrganization = foundOrganization(name)
-
-    @Deprecated("renamed createTeam", ReplaceWith("createTeam(orgId, name, isPublic)"))
-    suspend fun createSubgroup(
-        orgId: String,
-        name: String,
-        isPublic: Boolean,
-    ): String = createTeam(orgId, name, isPublic)
-
-    @Deprecated("renamed createInstance", ReplaceWith("createInstance(groupId, applicationId, name, initArgs)"))
-    suspend fun createContext(
-        groupId: String,
-        applicationId: String,
-        name: String,
-        initArgs: JsonElement,
-    ): String = createInstance(groupId, applicationId, name, initArgs)
-
-    @Deprecated("renamed joinOrganization", ReplaceWith("joinOrganization(orgId, invitation)"))
-    suspend fun joinNamespace(
-        orgId: String,
-        invitation: OrgInvitation,
-    ): AppJoinedOrganization = joinOrganization(orgId, invitation)
-
-    @Deprecated("renamed createServiceInstance", ReplaceWith("createServiceInstance(groupId, applicationId, service, name, initArgs)"))
-    suspend fun createServiceContext(
-        groupId: String,
-        applicationId: String,
-        service: String,
-        name: String,
-        initArgs: JsonElement,
-    ): String = createServiceInstance(groupId, applicationId, service, name, initArgs)
-
-    @Deprecated("renamed listInstanceEntries", ReplaceWith("listInstanceEntries(groupId)"))
-    suspend fun listContextEntries(groupId: String): List<AppInstanceEntry> = listInstanceEntries(groupId)
-
-    @Deprecated("renamed instanceMetadata", ReplaceWith("instanceMetadata(groupId, instanceId)"))
-    suspend fun contextMetadata(
-        groupId: String,
-        instanceId: String,
-    ): AppMetadata? = instanceMetadata(groupId, instanceId)
-
-    @Deprecated("renamed setInstanceName", ReplaceWith("setInstanceName(groupId, instanceId, name)"))
-    suspend fun setContextName(
-        groupId: String,
-        instanceId: String,
-        name: String,
-    ): Unit = setInstanceName(groupId, instanceId, name)
-
-    @Deprecated("renamed leaveOrganization", ReplaceWith("leaveOrganization(orgId)"))
-    suspend fun leaveNamespace(orgId: String): Unit = leaveOrganization(orgId)
-
-    @Deprecated("renamed leaveTeam", ReplaceWith("leaveTeam(groupId)"))
-    suspend fun leaveSubgroup(groupId: String): Unit = leaveTeam(groupId)
-
-    @Deprecated("renamed deleteTeam", ReplaceWith("deleteTeam(groupId)"))
-    suspend fun deleteSubgroup(groupId: String): Unit = deleteTeam(groupId)
-
-    @Deprecated("renamed removeInstance", ReplaceWith("removeInstance(groupId, instanceId)"))
-    suspend fun removeContext(
-        groupId: String,
-        instanceId: String,
-    ): Unit = removeInstance(groupId, instanceId)
 
     // ---- names ---------------------------------------------------------------------------
 
@@ -309,34 +224,20 @@ data class Team(
     val instanceIds: List<String>,
     /** Whether every member of the organization is in it (`join: everyone`). */
     val isPublic: Boolean = false,
-) {
-    @Deprecated("renamed instanceIds", ReplaceWith("instanceIds"))
-    val contextIds: List<String> get() = instanceIds
-}
+)
 
 /** What creating an organization came to. (Swift `AppFoundedOrganization`.) */
 data class AppFoundedOrganization(
     val orgId: String,
-    /** 0.x: whether the cloud agreed to host the organization. Always `true` on 1.0: the cluster hosts it. */
-    val haEnabled: Boolean = true,
-    val haError: String? = null,
     val nameError: String? = null,
-) {
-    @Deprecated("renamed orgId", ReplaceWith("orgId"))
-    val namespaceId: String get() = orgId
-}
+)
 
 /** What redeeming an invite came to. (Swift `AppJoinedOrganization`.) */
 data class AppJoinedOrganization(
     val orgId: String,
-    /** 0.x: the join was published, not yet applied. On 1.0 the account is a member at once: `true`. */
-    val published: Boolean = true,
-    /** 0.x: the relay that admitted the account. On 1.0 the node the client uses. */
-    val relayUrl: String = "",
-) {
-    @Deprecated("renamed orgId", ReplaceWith("orgId"))
-    val namespaceId: String get() = orgId
-}
+    /** The node that admitted the account: the one the client uses. */
+    val nodeUrl: String = "",
+)
 
 /** A live event in an app instance: something changed there. (Swift `AppInstanceEvent`.) */
 data class AppInstanceEvent(
@@ -347,31 +248,7 @@ data class AppInstanceEvent(
     val data: JsonElement = JsonNull,
     /** The event's id (its log position), when the node sent one. */
     val id: String = "",
-) {
-    @Deprecated("renamed instanceId", ReplaceWith("instanceId"))
-    val contextId: String get() = instanceId
-}
-
-@Deprecated("renamed MeroInstanceBackend", ReplaceWith("MeroInstanceBackend"))
-typealias MeroAppBackend = MeroInstanceBackend
-
-@Deprecated("renamed Organization", ReplaceWith("Organization"))
-typealias AppNamespace = Organization
-
-@Deprecated("renamed Team", ReplaceWith("Team"))
-typealias AppSubgroup = Team
-
-@Deprecated("renamed AppFoundedOrganization", ReplaceWith("AppFoundedOrganization"))
-typealias AppFoundedNamespace = AppFoundedOrganization
-
-@Deprecated("renamed AppJoinedOrganization", ReplaceWith("AppJoinedOrganization"))
-typealias AppJoinedNamespace = AppJoinedOrganization
-
-@Deprecated("renamed AppInstanceEntry", ReplaceWith("AppInstanceEntry"))
-typealias AppContextEntry = AppInstanceEntry
-
-@Deprecated("renamed AppInstanceEvent", ReplaceWith("AppInstanceEvent"))
-typealias AppContextEvent = AppInstanceEvent
+)
 
 /** The group id of [team] in [org]: what [Team.groupId] and the team calls take. */
 fun teamGroupId(

@@ -18,7 +18,7 @@ T = TypeVar("T", bound="RuntimeTooOld")
 @_attrs_define
 class RuntimeTooOld:
     """`details` of a `409 RUNTIME_TOO_OLD`: the runtime the release needs and the replicas known to fall short of it, each
-    with what it runs (a version, or `{ before }`: a release older than that one).
+    with what it runs.
 
         Attributes:
             min_runtime_version (str):

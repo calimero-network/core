@@ -25,12 +25,7 @@ New code reads the app's data, so an upgrade is one of the three decisions
   and nobody else: not the member who created the app, a team's lead, a holder of
   `MANAGE_PACKAGE`, or the publisher, for an instance of another
   organization. Anyone else is refused `403` before the passkey, and `apply`
-  refuses the entry (`ownerApprovedUpgrades`, below). Until every node runs
-  1.0.0-rc.33 the rule before holds, and entries logged before it replay as they
-  applied: for `owner` the app's owner or whoever holds `MANAGE_PACKAGE` on
-  its team or organization-wide; for `publisher` the publisher organization's
-  `MANAGE_PACKAGE` holders, for every instance, and nobody until its key is
-  bound.
+  refuses the entry (`ownerApprovedUpgrades`, below).
 
   An app's frontend asks `GET /apps/{app}/update` whether there is a release to
   move to (`available`: a deployment's offer, else the newest newer release the
@@ -217,7 +212,7 @@ Only an `APPROVE_RELEASES` holder of that organization may bind the new key (`PO
 A key bound to an organization stays bound to it: a package is published by another organization under a new key.
 A handover to a key bound to an organization other than the one governing the package is refused, an ungoverned package included, and so is a handover of a package the operator manages.
 An organization that governs or publishes a package is not deleted, and an import is refused where the package's governing organization is not on the cluster or its key is bound here to another.
-A handover is refused below cluster version 1.0.2, and so is an import (`ImportHolder`) whose slice carries handover state; an import keeps the package's count at least at the one a removed package of that name left.
+An import (`ImportHolder`) keeps the package's count at least at the one a removed package of that name left.
 A package signed with the development key is not handed over.
 The passkeys users made on the package's own host under earlier keys stay valid under the new key's frontend: users' site passkeys carry over, so a new key's holder serves the same sign-in as the old one.
 Handovers chain (A to B, then B to C).
@@ -234,7 +229,6 @@ The update is red (`movesLineage`): the consent page and the update view name th
 Where the app's policy asks for a second approver, another owner or admin first approves the same target (`POST /apps/{app}/upgrade-approvals { package, version }`), which is refused unless the instance's owner may use the release, and the move is applied by the other.
 The move is per instance and never in bulk: an organization's or publisher's run, an upgrade key, an auto-update and the operator never make it, and neither does the publisher, and the target must be a release the person moving it may use.
 Versions of unrelated packages are not compared: the instance is pinned to the new package and its signer from then on, with the floor at the target, and moves only forward from there.
-Below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`.
 A move link can name any public package, so an admin may be sent one for a package they have no reason to trust: the red page naming both signers and the passkey statement are the barrier, and an admin reads the signer on the page before approving.
 
 An operator cannot restore a pinned instance to older code, and a pinned release that is broken is fixed only by its publisher shipping a newer one.
@@ -284,9 +278,7 @@ run the app:
   can always be moved off one.
 
 Each node names its runtime over the sealed peer channel (`POST
-/internal/runtime`, an attested node's own answer), kept for 30 s. A node on
-a release from before this answers `404`: it is older than the asking
-node, and judged so. A node that does not answer, or whose release is not a
+/internal/runtime`, an attested node's own answer), kept for 30 s. A node that does not answer, or whose release is not a
 version (a development build), is not judged, as before.
 
 ## Which release an app can reach
@@ -379,23 +371,17 @@ consent page's sheets and approval step; what compares the two sides, its
 destinations, signer, state version and methods, is unknown: `null` in the API,
 "Unknown" on the page), and
 apply refuses an `unclassified` reason that names anything else, or one on a
-move the log rebuilds. An entry carrying that reason needs cluster version
-1.0.0-rc.35, as rc.34 cannot decode it: below
-it, under a `secondApprover` policy, the first approval, the upgrade and the
-consent page of such a move are refused `409 FEATURE_NOT_ACTIVE` before the
-passkey (every node must run 1.0.0-rc.35 first), and without that policy the
-upgrade is logged without a class, as rc.34 logs it; the update still shows red.
+move the log rebuilds.
 The class and its reasons are kept on the app's last upgrade
 (`lastUpgrade.class`, `reasons`). An entry without a class (an earlier
 release's, a raw bundle's, or a release the classifier could not read) is taken
-as red by every rule below; one logged before the feature replays as it applied.
+as red by every rule below.
 
 The consent page cannot show such an update.
 Its sheet builds the "before" side from the files of the release the app runs, and that release is gone.
 Opening it answers `404` for a session opened on the app's frontend and `400 NOT_A_RELEASE` for any other.
 Approve it from the command line or the API instead: `meroctl instance update INSTANCE --version V` (`POST /apps/{app}/upgrade`), which names the release by the app's own record.
 Under a `secondApprover` policy one owner or admin first runs `meroctl instance approve-update INSTANCE --version V` (`POST /apps/{app}/upgrade-approvals`), and another then runs `instance update`.
-Both are refused `409 FEATURE_NOT_ACTIVE` until every node runs 1.0.0-rc.35.
 
 ## Update policies
 
@@ -526,13 +512,12 @@ it. Neither is replicated: a new leader starts without them, which only means
 the work is done again. The record says `lastUpgrade.auto: true`. Only the app moves,
 so an update whose release would move its members (its lock pins a member at
 another release) is refused and waits for an owner or admin, who moves the unit
-whole (`upgrade-unit`). Below 1.0.0-rc.36 it applied to the app alone and left
-the members where they were.
+whole (`upgrade-unit`).
 
 ### Restore points and undo
 
-Every upgrade that runs on an app's group takes a restore point first
-(1.0.0-rc.34): the group's sealed snapshot, brought up
+Every upgrade that runs on an app's group takes a restore point first:
+the group's sealed snapshot, brought up
 to what the replica applied, copied with its manifest into that replica's
 `<data>/restore-points/<app>/` exactly as a backup is written
 (`node::restore_points`; on this node when it hosts the app, else the first
@@ -725,11 +710,7 @@ its customers' organizations never see it). Each keeps its newest 20
      (the release it runs, `app_release`, as an organization's run and each
      app's `UpgradeApp { run }` judge it) and that the starter may upgrade
      (`published_run_apps`: under `ownerApprovedUpgrades`, the instances of the
-     organizations the starter is an owner or admin of). An entry logged by a release before 1.0.0-rc.24
-     (no `by_release`) replays judging each app by the package its bundle was
-     first recorded from, which left out an instance whose component another
-     package's release shipped first; the `publishedRunByRelease` feature
-     keeps publisher runs refused until every node reads the field;
+     organizations the starter is an owner or admin of).
    - `__upgrade_org_retry`: the apps the retried run failed on, still in the
      directory.
 
@@ -812,8 +793,7 @@ cluster version**: the newest version every node supports.
 
 - **What a node supports.** `GET /health` answers `clusterVersion`: the newest
   of the node's core release and the features it knows (a build between two
-  releases supports the coming one). A node from before this release answers
-  only its core `release`, which counts in its place. A peer asks over the
+  releases supports the coming one). A peer asks over the
   node's sealed channel, so the answer comes from the attested image.
 - **Raising it.** The system leader asks every registered node (and every
   member of the system group) at most every 10 seconds while the logged
@@ -859,18 +839,12 @@ the cluster's system log; the other nodes go on.
 | Feature | Command or field | Since |
 | --- | --- | --- |
 | `clusterVersion` | `SetClusterVersion` | 1.0.0 |
-| `foundingUntilVoters` | `MarkGroupsFormed` keeps a group's founding voters until `NoteGroupVoters` (an apply rule; nothing refused) | 1.0.0 |
-| `callEgressRows` | an app call's entry carries an egress row (`egressed`) and the apps its files came from (`opened`); a call opening files for a caller outside the organization is refused until it is active | 1.0.1 |
-| `packageHandover` | `HandOverPackage` | 1.0.2 |
-| `lineageMove` | an `UpgradeApp` or `ApproveUpgrade` whose class says `movesLineage` | 1.0.2 |
-| `pageKeyRetention` | a call entry marked `pageKey` keeps a `page:` idempotency key as long as the key it wraps (an apply rule on the mark; nothing refused) | 1.0.1 |
-| `declaredXcalls` | a release's record keeps the methods it calls as the person (`uses.<ref>.methods`), and an outbox row records whether its sender's release lists its method (`declared`); the node refuses a listed method the person has not granted only once it is active, and below it the call runs as the app | 1.0.2 |
-| `deploymentQuotaPayer` | the file, run and fuel quotas of a deployment's instances count against the deployment's owner, not the customer's organization, as one pool per developer, each customer capped at its own limit inside it; the entry that logs 1.0.2 sets each developer's limits to the sum of its customers' (an apply rule; nothing refused) | 1.0.2 |
+| `packageHandover` | `HandOverPackage` | 1.0.0 |
+| `lineageMove` | an `UpgradeApp` or `ApproveUpgrade` whose class says `movesLineage` | 1.0.0 |
 
-Until every registered node runs a release that brings `callEgressRows`, calls that open a file for a
-non-member or a page session answer `409 FEATURE_NOT_ACTIVE`. The system leader raises the logged
-version in the background, every 10 seconds, to what every registered node advertises; one node that
-never upgrades, or does not answer, keeps the version where it is.
+The system leader raises the logged version in the background, every 10 seconds, to what every
+registered node advertises; one node that never upgrades, or does not answer, keeps the version
+where it is.
 
 1.0.0 starts the list. It is a hard cutover from its release candidates: a
 cluster is founded again from genesis, and no entry or state a release
@@ -896,7 +870,7 @@ Code: `system/cluster_version.rs`, `node/cluster_version.rs`.
 - `Node::sys_write` refuses it through `Node::require_features`, judged on `SystemState::cluster_version`, or on every node's `/health` `clusterVersion` when that is newer.
 - When every node supports a feature above the logged version, `cv::admit` answers `Admission::LogFirst`, and `raise_cluster_version_once` logs that version first through `Node::sys_propose` (the ungated write).
 - The system leader's `reconcile` calls `raise_cluster_version`; `joins_at_cluster_version` keeps older nodes out of the system group.
-- Apply reads `SystemState::cluster_brings` at the entry's own position.
+- Apply reads `SystemState::cluster_version` at the entry's own position.
 - `GENESIS_CLUSTER_VERSION` (1.0.0) is logged by `Genesis`, so every rule is on from the first entry.
 - An entry a node cannot decode stops its group there (`StateTx::fail`).
 - `/health` advertises `Node::advertises` (`cv::supported`).
@@ -923,9 +897,8 @@ Code: `system.rs` (`SystemState::within_lineage`), `system/apps.rs` (`SystemStat
 
 Code: `runtime.rs`, `node/runtime.rs`.
 
-- `PackageVersion::min_runtime_version` is absent for older releases or after an older node applied the install; `Node::min_runtime_of` then reads the `.mpk` (`consent_page::declared_min_runtime`).
 - A node's runtime is `Config::release`, asked by `Node::runtime_of_node` and kept `RUNTIME_KEPT`.
-  A `404` is `NodeRuntime::Before`, judged as the asker's own; no answer or a non-version is `Unknown`, not judged.
+  No answer or a non-version is `Unknown`, not judged.
 - `Node::require_runtime` guards `upgrade_app` (before the step-up), the consent request, `run_upgrade` and `ops_set_replicas`; `Node::place` leaves such nodes out.
 - `latestReachable` and `latestBlocked` come from `report::upgrade_targets`.
 
@@ -934,7 +907,7 @@ Code: `runtime.rs`, `node/runtime.rs`.
 - Who may start: `approves_upgrades`.
 - `StartUpgradeRun` records a `types::UpgradeRun` (newest `UPGRADE_RUNS_KEPT`); each `UpgradeApp`/`UpgradeFailed` notes the app on the run and on `AppRecord::last_upgrade`.
 - Apply derives the apps with `SystemState::upgrade_run_apps`: `org_run_apps`, `published_run_apps` or a retry's failed apps.
-- A publisher's run sets `StartUpgradeRun { by_release }`, judging each app by `app_release`.
+- A publisher's run judges each app by `app_release`.
 - `SystemState::run_may_move` judges each `UpgradeApp { run }`; `api::start_run` asks it first and notes `NOT_IN_RUN`.
 
 ### Upgrade keys

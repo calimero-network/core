@@ -46,7 +46,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import rv2
-from rv2 import Cluster, PackageRegistry, items, next_page
+from rv2 import Cluster, PackageRegistry, next_page
 
 # The node tests' operator key (harness OPERATOR_SEED, [9; 32]), as compute_e2e.py signs with.
 OPERATOR_SEED = "09" * 32
@@ -144,7 +144,7 @@ class Fleet(Cluster):
         home.mkdir(parents=True, exist_ok=True)
         for attempt in range(1, CAUGHT_UP_TRIES + 1):
             out = subprocess.run([self.meroctl, "--home", str(home), "--api", self.url(i), "--allow-mock",
-                                  *rv2.spelled_for(self.meroctl, args)],
+                                  *map(str, args)],
                                  env=env, capture_output=True, text=True, timeout=180)
             if out.returncode == 0:
                 return json.loads(out.stdout) if out.stdout.strip() else None
@@ -425,8 +425,8 @@ def _stuck_groups(fleet, said: str) -> str:
             groups, more = [], None
             while True:
                 page = fleet.ops_get("ops/groups?limit=100" + (f"&{more}" if more else ""), n)
-                groups += items(page, "groups") or []
-                more = next_page(page, "after")
+                groups += page["items"] or []
+                more = next_page(page)
                 if more is None:
                     break
         except Exception as e:  # noqa: BLE001 -- a report on a failure: name the node that did not answer

@@ -475,22 +475,6 @@ impl Client {
         }
     }
 
-    /// The caller's personal organization (`personal` in `/auth/me`), made with
-    /// the account at sign-up on a cluster before 1.0.0-rc.32: where its instances went
-    /// unless they named another. From 1.0.0-rc.32 a sign-up makes no organization; an
-    /// account's organizations are ordinary ones ([`Self::sole_org`]).
-    #[deprecated(note = "a sign-up makes no personal organization from 1.0.0-rc.32: use sole_org")]
-    pub async fn personal_org(&self) -> Result<String> {
-        let me = self.auth().me().await?;
-        me.orgs
-            .iter()
-            .find(|o| o.personal)
-            .map(|o| o.org_id.clone())
-            .ok_or_else(|| {
-                Error::Transport(eyre::eyre!("the account has no personal organization"))
-            })
-    }
-
     /// Swap the refresh token for a new session, on this node (any node of
     /// the cluster takes it).
     pub async fn refresh(&self) -> Result<Session> {

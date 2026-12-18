@@ -1192,11 +1192,9 @@ async fn rehome_root_session(
 }
 
 /// Whether `rec`'s token is young enough to be kept rather than exchanged
-/// ([`kept_refresh`]): it uses a key and is younger than
-/// `Config::refresh_rotate_after`.
+/// ([`kept_refresh`]): it is younger than `Config::refresh_rotate_after`.
 fn keepable(node: &Node, rec: &RefreshRecord, now: u64) -> bool {
-    !rec.key.is_empty()
-        && now.saturating_sub(rec.issued_at()) < node.config.refresh_rotate_after.as_secs()
+    now.saturating_sub(rec.issued_at()) < node.config.refresh_rotate_after.as_secs()
 }
 
 /// A refresh that keeps its token and writes nothing to the system log: the
@@ -1207,9 +1205,8 @@ fn keepable(node: &Node, rec: &RefreshRecord, now: u64) -> bool {
 /// recovery or a passkey removal committed through any node before this
 /// refresh ends it here, and no node mints a session for a token the log does
 /// not hold. `None`: the log decides, by exchanging the token (`UseRefresh`):
-/// it is old enough to rotate, it uses no key (`RefreshRecord::key`), this
-/// replica could not catch up, or the fresh state no longer holds it (revoked,
-/// or exchanged elsewhere, which the log then tells from a stolen copy).
+/// it is old enough to rotate, this replica could not catch up, or the fresh state no longer
+/// holds it (revoked, or exchanged elsewhere, which the log then tells from a stolen copy).
 /// Called once the caller made root's and the session group's read-index
 /// rounds ([`keepable`] says when it may be).
 fn kept_refresh(
@@ -1516,7 +1513,6 @@ async fn me(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<Json
                     org_id: o.org_id.clone(),
                     name: o.name.clone(),
                     role,
-                    personal: o.personal,
                 })
             })
             .collect();
@@ -1564,8 +1560,8 @@ async fn me(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<Json
     }))
 }
 
-/// Closed: a field the node does not read (such as the `pipelines` scope of earlier releases)
-/// is refused rather than dropped, which would widen the key.
+/// Closed: a field the node does not read is refused rather than dropped, which would widen
+/// the key.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ApiKeyBody {
@@ -1602,14 +1598,14 @@ struct UpgradesBody {
 }
 
 /// The scope an upgrade key asked for `body` gets, its proof key left for
-/// the key it is made with: the app (by id or context id), its package by
+/// the key it is made with: the app, its package by
 /// default, and that package's pinned signer as the log holds it now.
 async fn upgrade_scope(
     node: &Node,
     account: &str,
     body: &UpgradesBody,
 ) -> Result<crate::types::UpgradeScope, ApiError> {
-    let app = node.app(&node.canonical_app_id(&body.app)).await?;
+    let app = node.app(&body.app).await?;
     let package = body
         .package
         .clone()
@@ -1623,7 +1619,7 @@ async fn upgrade_scope(
     // A package with no release the account may use answers as a missing one.
     let signer = node
         .sys(|s| {
-            s.package_used(&package, account, false)
+            s.package_used(&package, account)
                 .map(|p| p.signer_id.clone())
         })
         .ok_or_else(|| ApiError::not_found("no such package"))?;
@@ -1676,14 +1672,13 @@ async fn follow_ups(
     let mut out = Vec::with_capacity(body.then.len());
     for f in &body.then {
         super::calls::not_reserved(&f.method)?;
-        let app_id = node.canonical_app_id(&f.app);
-        if !apps.contains(&app_id) {
+        if !apps.contains(&f.app) {
             return Err(bad_follow_up(&format!(
                 "{} is not one of the key's apps",
                 f.app
             )));
         }
-        let app = node.app(&app_id).await?;
+        let app = node.app(&f.app).await?;
         let p = gate(node, headers, &app, &f.method, true).await?;
         if read_only_in(node, &app, p.caller.account(), p.sys_index).await {
             return Err(ApiError::forbidden("read-only in this team"));
@@ -1709,7 +1704,7 @@ async fn follow_ups(
             )));
         }
         out.push(crate::types::KeyFollowUp {
-            app: app_id,
+            app: f.app.clone(),
             ..f.clone()
         });
     }
@@ -2002,11 +1997,10 @@ async fn apikey_create(
         Err(e) => return ApiError::bad_request("BAD_REQUEST", &e.to_string()).into_response(),
     };
     if let Some(first) = body.then.first() {
-        let app = node.canonical_app_id(&first.app);
         if let Some(relayed) = super::relay::for_subject(
             &node,
             None,
-            Some(&app),
+            Some(&first.app),
             &method,
             &uri,
             &headers,
@@ -2048,7 +2042,6 @@ async fn apikey_create_here(node: &Arc<Node>, headers: &HeaderMap, body: ApiKeyB
         label: body.label,
         apps: body.apps,
         methods: body.methods,
-        legacy_pipelines: None,
         read_only: body.read_only,
         allow_confirm: body.allow_confirm,
         expires_at: now_secs()
@@ -2211,8 +2204,7 @@ async fn alias_set(
     let p = signed_in(&node, &headers).await?;
     p.settings_write()?;
     let account = p.account()?;
-    let app = node.canonical_app_id(&body.app);
-    let rec = node.app(&app).await?;
+    let rec = node.app(&body.app).await?;
     p.within(&node, &rec)?;
     if !reaches(&node, &rec, Some(&account)) {
         return Err(ApiError::not_found("no such app"));
@@ -2221,7 +2213,7 @@ async fn alias_set(
         .sys_write(&SystemCmd::SetAlias {
             account,
             alias,
-            app: Some(app),
+            app: Some(body.app.clone()),
         })
         .await?;
     Ok(Json(json!({})))
@@ -2765,14 +2757,13 @@ pub(super) struct AccountPasskey {
     last_sign_in_at: Option<u64>,
 }
 
-/// One organization of an [`AccountView`]: the caller's role, and whether it is a personal one.
+/// One organization of an [`AccountView`]: the caller's role.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct AccountOrg {
     org_id: String,
     name: String,
     role: OrgRole,
-    personal: bool,
 }
 
 /// `GET /auth/usage`: what the account uses against the quotas, and its developer usage today

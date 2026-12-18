@@ -12,7 +12,7 @@ from pathlib import Path
 from upgrade_deep import (DeepCase, anyone, check, decision, eq, host, hosts, install, kv_wasm, new_org, ops,
                           ops_text, person, refused, rolled_from, same_read, scrub, signed_ops, snap, subset, until)
 from upgrade_deep import not_covered
-from rv2 import HttpError, items, next_page
+from rv2 import HttpError, next_page
 from upgrade_path import case
 
 
@@ -244,8 +244,8 @@ def _ops_groups(w, node):
     groups, more = [], None
     while True:
         page = ops(w, "GET", "ops/groups" + (f"?{more}" if more else ""), node=node)
-        groups += items(page, "groups")
-        more = next_page(page, "after")
+        groups += page["items"]
+        more = next_page(page)
         if more is None:
             return groups
 
@@ -300,9 +300,9 @@ class OperatorSecrets(DeepCase):
         one = ops(w, "GET", "ops/secrets/API_KEY")
         subset(one, {"name": "API_KEY", "fingerprint": s["fingerprint"], "grants": [OPERATOR_GRANTEE],
                      **OPERATOR_SCOPE}, "the operator's secret")
-        eq(_keyed(items(ops(w, "GET", "ops/secrets"), "secrets"), "name").get("API_KEY"), one,
+        eq(_keyed(ops(w, "GET", "ops/secrets")["items"], "name").get("API_KEY"), one,
            "the operator's secret, listed")
-        eq(items(ops(w, "GET", "ops/secrets/API_KEY/grants"), "grants"), [OPERATOR_GRANTEE], "its grants")
+        eq(ops(w, "GET", "ops/secrets/API_KEY/grants")["items"], [OPERATOR_GRANTEE], "its grants")
         check("operator-key" not in json.dumps(one), f"an operator secret's value in its answer: {one}")
 
     def exercise(self, w, s):
@@ -336,7 +336,7 @@ class OperatorSecretCeiling(DeepCase):
         eq(one.get("limits"), s["limits"], "the operator's secret's ceiling")
         usage = ops(w, "GET", "ops/secrets/CAPPED_KEY/usage")
         eq(usage.get("limits", {}), s["limits"] or {}, "the ceiling beside its use")
-        eq(sorted(_keyed(items(usage, "grantees"), "grantee")), [OPERATOR_GRANTEE], "its grantee's use")
+        eq(sorted(_keyed(usage["items"], "grantee")), [OPERATOR_GRANTEE], "its grantee's use")
         eq(sorted(usage["total"]), ["requests", "units"], "its total's use")
         check("capped-key" not in json.dumps([one, usage]), f"an operator secret's value in its answer: {one}")
 
@@ -374,13 +374,13 @@ class ManagedPackages(DeepCase):
     def check(self, w, s):
         moe = person(w, "moe")
         for n in w.members():
-            got = _keyed(items(ops(w, "GET", "ops/managed-packages", node=n), "managedPackages"), "package")
+            got = _keyed(ops(w, "GET", "ops/managed-packages", node=n)["items"], "package")
             eq({"managedPackages": {p: m["signer"] if isinstance(m, dict) else m for p, m in got.items()}},
                s["managed"], f"the managed packages on node {n}")
         if s["managed"]["managedPackages"]:
             refused("OPERATOR_MANAGED", lambda: moe.raw("post", f"orgs/{s['org']}/outbound", {
                 "package": s["package"], "prefixes": "manifest"}), "an organization's approval of a managed package")
-        eq(items(ops(w, "GET", "ops/secrets/DEPLOYED_KEY/grants"), "grants"), s["grants"], "the deployment's grant")
+        eq(ops(w, "GET", "ops/secrets/DEPLOYED_KEY/grants")["items"], s["grants"], "the deployment's grant")
 
     def exercise(self, w, s):
         moe = person(w, "moe")

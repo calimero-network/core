@@ -54,7 +54,7 @@ use tracing::debug;
 
 use self::files::{blobs_of, stored_of_blobs, Blob, NodeFiles, PendingBytes, Stored};
 use super::{status_of, CallRequest, Node, ViewAnswer, ViewRequest, APP_WRITE_TIMEOUT};
-use crate::api::{Reach, FEATURE_NOT_ACTIVE};
+use crate::api::Reach;
 use crate::app::{AppMachine, Status};
 use crate::component::action::Admit;
 use crate::component::blobs::{
@@ -73,9 +73,8 @@ use crate::component::{
 };
 use crate::error::ApiError;
 use crate::metrics::CallPhase;
-use crate::system::cluster_version::Feature;
 use crate::system::Declaration;
-use crate::types::{now_ms, AppRecord, Caller, Executor};
+use crate::types::{now_ms, AppRecord, Caller};
 use crate::usage::{Kind as RunKind, Meter};
 
 /// App time: this host's clock plus a shared offset. It stamps a
@@ -604,98 +603,42 @@ pub(crate) type OpenedFiles = Vec<(String, u64)>;
 /// What a call's run opened, and whether its entry carries the egress row for it.
 #[derive(Default)]
 pub(crate) struct Opened {
-    /// The previous release's `opened`: the files, sent only when the run opened any.
-    pub files: Option<OpenedFiles>,
     pub from: Option<Vec<String>>, // the apps the files came from; none when it opened no file
     pub logged: bool,
-    /// The answer's egress was gated and logged by this release's rules; false for an answer
-    /// from a leader on the previous release and for a record written before they applied.
-    pub judged: bool,
 }
 
 impl Opened {
-    /// What a saved answer says of its run's files: judged only when its entry was written under the logged version that records them.
+    /// What a saved answer says of its run's files.
     pub(crate) fn of_record(spent: &Spent) -> Self {
         Self {
-            judged: spent.judged,
             from: spent.opened.clone(),
             logged: spent.logged,
-            files: None,
-        }
-    }
-
-    /// A call that opened nothing under this release's rules.
-    fn fresh() -> Self {
-        Self {
-            judged: true,
-            ..Self::default()
         }
     }
 }
 
-/// Refuses a call whose entry would carry an egress row before the logged cluster version brings
-/// rows, whether or not the gate ran: a replica that does not know the row would drop it.
-fn require_row_logged(egressed: bool, rows_on: bool) -> Result<(), ApiError> {
-    if egressed && !rows_on {
-        return Err(ApiError::new(
-            409,
-            FEATURE_NOT_ACTIVE,
-            "the cluster version does not yet log the files a call opens",
-        ));
-    }
-    Ok(())
-}
-
-/// The entry shapes the cluster version lets a call carry ([`Node::call_entry_gates`]).
-struct EntryGates {
-    rows_on: bool,
-    page_key: bool,
-}
-
-/// What `internal/call` answers: the applied call, and under `opened` the files its run opened
-/// (the previous release's shape), `openedFrom` the apps they came from, `rowLogged` whether its
-/// entry carries their row and `egressJudged` whether this release's rules judged the answer.
+/// What `internal/call` answers: the applied call, and under `openedFrom` the apps the files
+/// its run opened came from and `rowLogged` whether its entry carries their row.
 pub(super) fn applied_json(a: &Applied, opened: &Opened) -> Result<Value, ApiError> {
     let mut v = serde_json::to_value(a).map_err(|e| ApiError::internal(&e.to_string()))?;
-    if let Some(map) = v.as_object_mut() {
-        if let Some(files) = opened.files.as_ref().filter(|f| !f.is_empty()) {
-            let _prev = map.insert("opened".to_owned(), json!(files));
-        }
-        if let Some(from) = &opened.from {
-            let _prev = map.insert("openedFrom".to_owned(), json!(from));
-            let _prev = map.insert("rowLogged".to_owned(), json!(opened.logged));
-        }
-        let _prev = map.insert("egressJudged".to_owned(), json!(opened.judged));
+    if let (Some(map), Some(from)) = (v.as_object_mut(), &opened.from) {
+        let _prev = map.insert("openedFrom".to_owned(), json!(from));
+        let _prev = map.insert("rowLogged".to_owned(), json!(opened.logged));
     }
     Ok(v)
 }
 
-/// [`applied_json`] read back; an answer of the previous release has `opened` only.
+/// [`applied_json`] read back.
 fn applied_with_opened(mut v: Value) -> Result<(Applied, Opened), ApiError> {
     let mut take = |key| v.as_object_mut().and_then(|map| map.remove(key));
     let bad = |e: serde_json::Error| ApiError::internal(&e.to_string());
-    let files = take("opened")
-        .map(serde_json::from_value)
-        .transpose()
-        .map_err(bad)?;
     let from = take("openedFrom")
         .map(serde_json::from_value)
         .transpose()
         .map_err(bad)?;
     let logged = take("rowLogged").and_then(|l| l.as_bool()).unwrap_or(false);
-    let judged = take("egressJudged")
-        .and_then(|l| l.as_bool())
-        .unwrap_or(false);
     let applied = serde_json::from_value(v).map_err(bad)?;
-    Ok((
-        applied,
-        Opened {
-            files,
-            from,
-            logged,
-            judged,
-        },
-    ))
+    Ok((applied, Opened { from, logged }))
 }
 
 /// A finished run: its outcome, and the ciphertext of the files it made, which stays
@@ -1069,27 +1012,6 @@ impl Node {
         self.probes.system_outage.store(on, Ordering::Relaxed);
     }
 
-    /// Makes this node answer `internal/read-index` `404`, as a peer on a release before the
-    /// route does. Tests only.
-    #[cfg(feature = "testing")]
-    pub fn set_read_index_route_gone(&self, on: bool) {
-        self.probes
-            .read_index_route_gone
-            .store(on, Ordering::Relaxed);
-    }
-
-    /// Whether [`Node::set_read_index_route_gone`] is on.
-    pub(crate) fn read_index_route_gone(&self) -> bool {
-        #[cfg(feature = "testing")]
-        {
-            self.probes.read_index_route_gone.load(Ordering::Relaxed)
-        }
-        #[cfg(not(feature = "testing"))]
-        {
-            false
-        }
-    }
-
     /// Makes this node refuse the system group's Raft messages, so its system replica falls
     /// behind while its app groups go on applying. Tests only.
     #[cfg(feature = "testing")]
@@ -1151,10 +1073,12 @@ impl Node {
         self.engines.compute()
     }
 
-    /// The executor `bundle` runs on, from its WASM (the bytes of its package's
-    /// service, or of the raw upload).
-    pub async fn executor_of(&self, bundle: &str) -> Result<Executor, ApiError> {
-        Ok(crate::types::executor_of(&self.bundle_wasm(bundle).await?))
+    /// Whether `bundle`'s WASM (the bytes of its package's service, or of the raw upload)
+    /// is a component.
+    pub async fn bundle_is_component(&self, bundle: &str) -> Result<bool, ApiError> {
+        Ok(wasmparser::Parser::is_component(
+            &self.bundle_wasm(bundle).await?,
+        ))
     }
 
     /// The prepared component of `bundle`, preparing it on first use. A component
@@ -1204,7 +1128,6 @@ impl Node {
                     .values()
                     .chain(a.attached.values())
                     .filter_map(|t| s.apps.records.get(t))
-                    .filter(|t| t.executor == Executor::Component)
                     .cloned()
                     .collect()
             })
@@ -1222,9 +1145,6 @@ impl Node {
     /// Only such targets: preparing every hosted replica would hold compiled components no
     /// request may ever run. A prepare that fails is left for the first request to try again.
     pub(crate) fn warm_named_target(&self, app: &AppRecord) {
-        if app.executor != Executor::Component {
-            return;
-        }
         let named = self.sys(|s| {
             s.apps.records.values().any(|a| {
                 a.app_id != app.app_id
@@ -1430,15 +1350,13 @@ impl Node {
                 outcome.name_app(&owner, &release);
                 // An outbox row names the person its run served, and carries its chain's
                 // budget.
-                let judged = forward.is_some() && self.feature_logged(Feature::DeclaredXcalls);
                 for x in &mut outcome.xcalls {
                     x.on_behalf_of.clone_from(&forward);
-                    if judged {
+                    if forward.is_some() {
                         x.declared = self.declared_by(app_id, &x.app, &x.method, &prepared.hash);
                     }
                 }
                 share_budget(incoming_budget, &mut outcome.xcalls);
-                outcome.keep_queue = !outcome.xcalls.is_empty();
                 Ran {
                     outcome,
                     blobs,
@@ -1880,9 +1798,7 @@ impl Node {
             .map(|a| {
                 a.iter()
                     .filter(|(_, g)| g.status().is_leader)
-                    .filter(|(_, g)| {
-                        g.read_local(|m, _| m.state.executor() == Some(Executor::Component))
-                    })
+                    .filter(|(_, g)| g.read_local(|m, _| m.state.started()))
                     .map(|(id, g)| (*id, Arc::clone(g)))
                     .collect()
             })
@@ -2134,19 +2050,6 @@ impl Node {
         Ok(())
     }
 
-    /// What the logged cluster version lets a call's entry carry: `rows_on` whether it brings
-    /// `CallEgressRows`, `page_key` whether the key's class may be read past `page:`
-    /// (`PageKeyRetention`). The system leader's background raise activates them.
-    fn call_entry_gates(&self, req: &CallRequest) -> EntryGates {
-        let page_key = (req.idempotency_key.as_deref())
-            .is_some_and(|k| k.starts_with(crate::idempotency::PAGE_KEY_PREFIX))
-            && self.feature_logged(Feature::PageKeyRetention);
-        EntryGates {
-            rows_on: self.feature_logged(Feature::CallEgressRows),
-            page_key,
-        }
-    }
-
     /// Run a component's call on this node, which must be the app group's leader; with the files
     /// its run opened, which a call that did not run (a replay, a refusal) has none of. `charged`
     /// is set once the call has been counted among its caller's egress starts, whatever number
@@ -2218,7 +2121,7 @@ impl Node {
                     ..Outcome::default()
                 },
             );
-            return Ok((unreached, Opened::fresh()));
+            return Ok((unreached, Opened::default()));
         }
         // A read-only member's call runs, but one that would write keys or emit
         // events is refused (v1 discarded such writes; a client is told).
@@ -2235,7 +2138,7 @@ impl Node {
             Some(app) if req.action.is_none() => self.fuel_quota_refusal(app),
             _ => None,
         };
-        // A delivered xcall only within one organization (or one owner's personal apps),
+        // A delivered xcall only within one organization,
         // judged again here on this replica's system state.
         let source = req
             .xcall
@@ -2260,7 +2163,7 @@ impl Node {
         let meter = self.meter(&req.app_id, &bundle);
         let mut answered = false;
         let mut persisted = Stored::default();
-        let mut opened = Opened::fresh();
+        let mut opened = Opened::default();
         let mut replayed = false;
         // The run that built the entry, and when the entry was proposed: a logged
         // call's two phases (`calimero_call_phase_duration_seconds`).
@@ -2273,7 +2176,6 @@ impl Node {
         // before it burned, so every run is kept.
         let mut timed_out = Vec::new();
         let egress_fenced = self.egress_fenced(&req.app_id, &bundle).await;
-        let gates = self.call_entry_gates(req);
         let mut build = |stage: Stage<'_, AppMachine, LoggedRun>, basis: Basis| {
             let leadership = basis.leadership;
             let (m, applied) = match stage {
@@ -2439,10 +2341,6 @@ impl Node {
                         .as_ref()
                         .filter(|_| sent)
                         .and_then(|app| self.egressed_by_call(app, req, &ran.opened));
-                    if let Err(e) = require_row_logged(egressed.is_some(), gates.rows_on) {
-                        refused = Some(e);
-                        return Staged::Done(Proposal::Reply(Vec::new()));
-                    }
                     if let Some(e) = egressed
                         .as_ref()
                         .and_then(|row| call_row_refusal(row, &req.caller))
@@ -2460,10 +2358,8 @@ impl Node {
                     }
                     let any = sent && !ran.opened.is_empty();
                     opened = Opened {
-                        files: any.then(|| ran.opened.clone()),
                         from: any.then(|| ran.from.clone()),
                         logged: egressed.is_some(),
-                        judged: true,
                     };
                     let mut outcome = ran.outcome;
                     outcome.charge_job_copies(&records);
@@ -2519,9 +2415,7 @@ impl Node {
                         received,
                         body_hash: body_hash(req),
                         egressed,
-                        opened: opened.from.clone().filter(|_| gates.rows_on),
-                        page_key: gates.page_key,
-                        judged: gates.rows_on,
+                        opened: opened.from.clone(),
                         via: req.via.clone(),
                         max_usage: req.max_usage,
                     }));
@@ -2544,7 +2438,7 @@ impl Node {
             refused = None;
             answered = false;
             replayed = false;
-            opened = Opened::fresh();
+            opened = Opened::default();
             moved_runs = false;
             ran_for = None;
             proposed_at = None;
@@ -2707,7 +2601,7 @@ impl Node {
         }
         // Only a run whose entry was logged, or a replay of one, answers with what it opened.
         if !replayed && (!(p.appended && answered) || a.conflict) {
-            opened = Opened::fresh();
+            opened = Opened::default();
         }
         Ok((a, opened))
     }
@@ -2717,13 +2611,9 @@ impl Node {
     /// whichever node answers: this node's replica once it applied the index the
     /// app's leader named ([`Self::usage_fresh_here`]), else a replica that did
     /// (`internal/usage`), else, best effort, the first replica's applied state
-    /// (this node's first). An app recorded before components (SDK 0.12, no longer
-    /// run) has none. See
+    /// (this node's first). See
     /// [Reads](https://calimero-network.github.io/core/protocol/reads/#usage).
     pub async fn app_usage(&self, app: &AppRecord) -> Result<UsageBook, ApiError> {
-        if app.executor != Executor::Component {
-            return Ok(UsageBook::default());
-        }
         let here = self.replica_group(app);
         let mut leader = None;
         if let Some(g) = &here {
@@ -2794,14 +2684,7 @@ impl Node {
     /// peer asks for in [`Self::refresh_usage`].
     #[must_use]
     pub fn replicas_usage_on(&self, day: u64) -> HashMap<String, DayUsage> {
-        let apps: Vec<AppRecord> = self.sys(|s| {
-            s.apps
-                .records
-                .values()
-                .filter(|a| a.executor == Executor::Component)
-                .cloned()
-                .collect()
-        });
+        let apps: Vec<AppRecord> = self.sys(|s| s.apps.records.values().cloned().collect());
         apps.iter()
             .filter_map(|a| {
                 let g = self.replica_group(a)?;
@@ -2897,10 +2780,7 @@ impl Node {
             s.apps
                 .records
                 .values()
-                .filter(|a| {
-                    a.executor == Executor::Component
-                        && crate::usage::Billed::of(s, a).developer == developer
-                })
+                .filter(|a| crate::usage::Billed::of(s, a).developer == developer)
                 .cloned()
                 .collect()
         })
@@ -3639,7 +3519,7 @@ impl Node {
                         failed: failed.clone(),
                         retry,
                         ts_ms: self.stamp(m),
-                        attempt: Some(record.attempts),
+                        attempt: record.attempts,
                         usage: used,
                     }))
                 },
@@ -3794,10 +3674,9 @@ impl Node {
         })
         .await;
         match ran {
-            Ok((mut out, run)) => {
+            Ok((out, run)) => {
                 self.usage.ran(&meter, run, out.peak_memory);
                 crate::metrics::wasm_run(InvocationKind::Action, run.wall);
-                out.keep_queue = !out.xcalls.is_empty();
                 out
             }
             Err(e) => Outcome::trap(TrapKind::Fault, &e.to_string()),
@@ -4023,9 +3902,6 @@ impl Node {
         }
         if let Some(why) = self.sys(|s| egress_refusal(s, source, &target.app_id)) {
             return Ok(Some(why.into()));
-        }
-        if target.executor != Executor::Component {
-            return Ok(Some("the target app is not a component".into()));
         }
         // As the person the sending run served, where they granted the source this method
         // of the target, judged now (a grant taken back since stops it); else as the app.
@@ -4496,11 +4372,9 @@ impl Node {
 
     /// Whom `source`'s call of `method` on `target` runs as: `person` (and `via` = `source`)
     /// where they granted `source` that method of `target` (`SystemState::delegates`) and
-    /// still reach `target`; else `source` itself, with no person named. Once the cluster
-    /// version brings [`Feature::DeclaredXcalls`], a run that serves a person and calls a
-    /// method its release lists to call as them (`uses.<ref>.methods`) without that grant is
-    /// refused `DELEGATION_REQUIRED`, never run as the app; below it the call runs as the app,
-    /// whichever node leads. A method that needs the person's passkey confirmation is refused
+    /// still reach `target`; else `source` itself, with no person named. A run that serves a
+    /// person and calls a method its release lists to call as them (`uses.<ref>.methods`) without that grant is
+    /// refused `DELEGATION_REQUIRED`, never run as the app. A method that needs the person's passkey confirmation is refused
     /// at the target (`ConfirmRequired`), as for any call without one.
     ///
     /// `declared` is what the release that ran lists, from an outbox row or from the state's
@@ -4549,14 +4423,6 @@ impl Node {
                 }),
             }
         };
-        if !self.feature_logged(Feature::DeclaredXcalls) {
-            let (delegated, reaches) = grant();
-            return Ok(if delegated && reaches {
-                (person.clone(), Some(source.to_owned()))
-            } else {
-                as_app()
-            });
-        }
         // A grant follows the release that runs: a method it does not list is the app's.
         if declared == Some(false) {
             return Ok(as_app());
@@ -4569,7 +4435,7 @@ impl Node {
         let (delegated, reaches) = grant();
         let declared = match declared {
             Some(declared) => declared,
-            None => self.declares(source, target, method).await?,
+            None => self.declares(source, target, method),
         };
         match verdict(delegated && reaches, declared, fresh) {
             Verdict::Person => Ok((person.clone(), Some(source.to_owned()))),
@@ -4582,34 +4448,22 @@ impl Node {
     }
 
     /// What the state alone says of whether the release that ran `source`, on the bundle `ran`,
-    /// lists `method` of `target` (an outbox row records it); `None` where only the manifest
-    /// could, or where the state's release is not the one that ran.
+    /// lists `method` of `target` (an outbox row records it); `None` where the state's release
+    /// is not the one that ran.
     fn declared_by(&self, source: &str, target: &str, method: &str, ran: &str) -> Option<bool> {
-        let target = self.canonical_app_id(target);
-        self.sys(|s| declared_in(s, source, &target, method, ran))
+        self.sys(|s| declared_in(s, source, target, method, ran))
     }
 
     /// Whether the release that runs `source` lists `method` of `target` to call as the
-    /// person: from its record in the system state, else from its manifest. A manifest that
-    /// cannot be read is an error, never "nothing listed".
-    async fn declares(&self, source: &str, target: &str, method: &str) -> Result<bool, ApiError> {
-        let records = self.sys(|s| {
-            let (from, to) = (
-                s.apps.records.get(source)?.clone(),
-                s.apps.records.get(target)?.clone(),
-            );
-            let declaration = s.declaration(&from, &to, method);
-            Some((from, to, declaration))
-        });
-        match records {
-            None => Ok(false),
-            Some((_, _, Declaration::Listed)) => Ok(true),
-            Some((_, _, Declaration::Unlisted)) => Ok(false),
-            Some((from, to, Declaration::Unrecorded)) => {
-                let listed = crate::api::apps::delegable_methods(self, &from, &to).await;
-                listed_by_manifest(listed, method)
-            }
-        }
+    /// person, from its record in the system state.
+    fn declares(&self, source: &str, target: &str, method: &str) -> bool {
+        self.sys(|s| {
+            let (Some(from), Some(to)) = (s.apps.records.get(source), s.apps.records.get(target))
+            else {
+                return false;
+            };
+            s.declaration(from, to, method) == Declaration::Listed
+        })
     }
 }
 
@@ -4649,12 +4503,6 @@ fn verdict(granted: bool, declared: bool, fresh: bool) -> Verdict {
     }
 }
 
-/// Whether a manifest read lists `method`; a manifest that cannot be read is an error, never
-/// "nothing listed", so a release the state kept no methods of is not run as the app unjudged.
-fn listed_by_manifest(read: Result<Vec<String>, ApiError>, method: &str) -> Result<bool, ApiError> {
-    read.map(|listed| listed.iter().any(|m| m == method))
-}
-
 /// [`Node::declared_by`] on a state: only a release whose bundle is the one that ran judges.
 fn declared_in(
     s: &crate::system::SystemState,
@@ -4677,7 +4525,6 @@ fn declared_in(
     match s.declaration(from, to, method) {
         Declaration::Listed => Some(true),
         Declaration::Unlisted => Some(false),
-        Declaration::Unrecorded => None,
     }
 }
 
@@ -4883,19 +4730,15 @@ impl NodeXcall {
     /// The target's canonical id, if this run may reach it: another component app, in the
     /// caller's boundary (`same_boundary`).
     fn target(&self, app: &str) -> Result<String, String> {
-        let target = self.node.canonical_app_id(app);
+        let target = app.to_owned();
         if target == self.source {
             return Err(xcall_failure(calimero_app_host::XCALL_SYNC_SELF));
         }
         let ok = self.node.sys(|s| {
-            s.apps
-                .records
-                .get(&target)
-                .is_some_and(|a| a.executor == Executor::Component)
-                && same_boundary(s, &self.source, &target)
+            s.apps.records.contains_key(&target) && same_boundary(s, &self.source, &target)
         });
         if !ok {
-            // One answer for missing, foreign and wasmer apps: nothing is revealed.
+            // One answer for missing, and foreign apps: nothing is revealed.
             return Err(xcall_failure("no such app in this organization"));
         }
         if let Some(why) = self.node.sys(|s| egress_refusal(s, &self.source, &target)) {
@@ -5123,9 +4966,6 @@ pub(crate) fn xcall_bytes_refusal(
     }
     if a.org != b.org {
         return Some("the apps are not in the same organization");
-    }
-    if b.executor != Executor::Component {
-        return Some("the target app is not a component");
     }
     if !(a.links.values().chain(a.attached.values())).any(|t| *t == b.app_id) {
         return Some("the sending release's uses does not name the target");

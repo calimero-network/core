@@ -18,7 +18,7 @@ a node answers from a quote it makes once a minute over a key of its own and sig
 request's nonce with that key, so attesting never waits for a quote. Then the signature must be
 that key's over the nonce, the app hash and the transport key, the quote at most 5 minutes old
 by this device's clock, and its report data must bind that key, the transport key and the time.
-A node that answers without `interval` (an older release) is checked as above.
+A node that answers without `interval` is checked as above.
 
 Either way, as core's Rust client (`attest::verify`, `Measurements::Release`):
 
@@ -64,8 +64,7 @@ A node under load answers a handshake `503 busy` with a cookie in `x-calimero-ha
 The client sends the same handshake again once, carrying that cookie, before the usual busy retry.
 A cookie that is not `<digits>.<64 hex>` or is longer than 96 characters is not echoed.
 
-Both paths are served by nodes from core 1.0.0-rc.25 on. An older node answers the handshake with a
-refusal (`404`, say), which is reported as a `SealedTransportException`; no other path is tried.
+A node that answers the handshake with a refusal (`404`, say) is reported as a `SealedTransportException`; no other path is tried.
 
 Responses stream frame by frame, so server-sent events are sealed too. A restarted node
 (`stale_transport_key`) is attested again; a session about to lapse first renews from inside

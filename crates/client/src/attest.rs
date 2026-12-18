@@ -312,23 +312,6 @@ pub fn receipt_key_binding(
     h.finalize().into()
 }
 
-/// The first core release whose nodes quote [`receipt_key_binding`]. Nodes of
-/// an earlier release quote the unbound `receipt-key.v2` binding instead
-/// ([`verify_unbound_receipt_key`]).
-pub const RECEIPT_KEY_BOUND_SINCE: &str = "1.0.0-rc.19";
-
-/// The `receipt-key.v2` binding a node of a release before
-/// [`RECEIPT_KEY_BOUND_SINCE`] quotes: the receipt key and the governance,
-/// with no cluster or node.
-fn unbound_receipt_key_binding(receipt_key: &[u8; 32], governance: &Governance) -> [u8; 32] {
-    use sha2::Digest;
-    let mut h = sha2::Sha256::new();
-    h.update(b"calimero.tee-attest.receipt-key.v2");
-    h.update(receipt_key);
-    h.update(sha2::Sha256::digest(governance.canonical()));
-    h.finalize().into()
-}
-
 /// What a job-node attestation's report data binds after the nonce: both keys, the
 /// release, cluster and node id (text u32-BE length-prefixed).
 #[must_use]
@@ -847,35 +830,6 @@ pub async fn verify_receipt_key(
     Ok((key, governance))
 }
 
-/// Verify a receipt-key attestation from a node of a release before
-/// [`RECEIPT_KEY_BOUND_SINCE`], whose quote binds the receipt key and the
-/// governance but no cluster or node (`receipt-key.v2`). It proves that some
-/// genuine node holds the key, not which one, so a client never takes it:
-/// only a node attesting a peer while its cluster still runs that earlier
-/// release (`calimero-node`'s `attest_issuer`), until every node quotes the
-/// bound form.
-#[doc(hidden)]
-pub async fn verify_unbound_receipt_key(
-    doc: &AttestationDoc,
-    nonce: &[u8; 32],
-    policy: &Policy,
-) -> eyre::Result<([u8; 32], Governance)> {
-    let key = hex32(
-        doc.receipt_key
-            .as_deref()
-            .ok_or_else(|| eyre::eyre!("the attestation names no receipt key"))?,
-    )?;
-    let governance = doc
-        .governance
-        .clone()
-        .ok_or_else(|| eyre::eyre!("the attestation names no governance"))?;
-    let mut expected = [0; 64];
-    expected[..32].copy_from_slice(nonce);
-    expected[32..].copy_from_slice(&unbound_receipt_key_binding(&key, &governance));
-    verify_report(doc, nonce, policy, &expected).await?;
-    Ok((key, governance))
-}
-
 /// Verify a job-node attestation (`purpose=jobs`): [`verify`]'s checks over a
 /// quote binding see [`job_key_binding`]. Answers `(transport_key, job_key)`.
 pub async fn verify_job_key(
@@ -1370,40 +1324,6 @@ mod tests {
             receipt_key_binding(&[5; 32], &Governance::default(), "c", 1),
             receipt_key_binding(&[5; 32], &Governance::default(), "c\0", 1)
         );
-    }
-
-    /// An earlier release's quote (`receipt-key.v2`) verifies only as unbound,
-    /// and a bound quote never as unbound: the two forms do not stand for each
-    /// other.
-    #[tokio::test]
-    async fn an_unbound_receipt_key_quote_is_not_a_bound_one() {
-        let mock = Policy {
-            allow_mock: true,
-            ..Policy::default()
-        };
-        let nonce = [7; 32];
-        let mut report = [0; 64];
-        report[..32].copy_from_slice(&nonce);
-        report[32..].copy_from_slice(&unbound_receipt_key_binding(
-            &[5; 32],
-            &Governance::default(),
-        ));
-        let quote = calimero_tee_attestation::generate_mock_attestation(report).quote_bytes;
-        let earlier = AttestationDoc {
-            quote: STANDARD.encode(quote),
-            ..mock_receipt_doc("c", 1, nonce)
-        };
-        let (key, _) = verify_unbound_receipt_key(&earlier, &nonce, &mock)
-            .await
-            .expect("an earlier release's quote verifies as unbound");
-        assert_eq!(key, [5; 32]);
-        assert!(verify_receipt_key(&earlier, &nonce, "c", 1, &mock)
-            .await
-            .is_err());
-        let bound = mock_receipt_doc("c", 1, nonce);
-        assert!(verify_unbound_receipt_key(&bound, &nonce, &mock)
-            .await
-            .is_err());
     }
 
     #[tokio::test]
@@ -2079,7 +1999,7 @@ mod tests {
         // A node that reports nothing verifies as it always has.
         verify(&mock_doc(plain, None), &nonce, &mock_policy())
             .await
-            .expect("an older node's document");
+            .expect("a document with no KMS record");
     }
 
     #[test]
@@ -2337,8 +2257,8 @@ mod tests {
         refused(redated, "does not bind").await;
     }
 
-    /// `verify` takes either form: a document without `interval` (a node of an
-    /// earlier release) is the per-request quote, checked as before, and an
+    /// `verify` takes either form: a document without `interval` is the
+    /// per-request quote, checked as before, and an
     /// interval document never carries a KMS record.
     #[tokio::test]
     async fn verify_takes_the_per_request_form_and_the_interval_form() {

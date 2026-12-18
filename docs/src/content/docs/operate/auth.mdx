@@ -216,8 +216,7 @@ refreshToken }`.
   less than ending all of them.
 - **Passkey times:** `/auth/me` gives each passkey `addedAt` and
   `lastSignInAt` (Unix seconds): a sign-up, a sign-in and a recovery's
-  finish move the last sign-in; a refresh does not. `null` means it happened
-  on a release that kept no times (1.0.0-rc.14 and earlier).
+  finish move the last sign-in; a refresh does not. `null` means the time is not known.
   Only the account's own credentials read them: no operator, organization or
   deployment route shows them.
 
@@ -243,9 +242,7 @@ not have are `null`.
 The account keeps the last 100 entries; the oldest goes first. A removed
 passkey's entries stay.
 The route pages like every list (`?cursor&limit`), and has no time filter.
-Entries
-are kept from 1.0.0-rc.15: what a release before did is not listed (its log
-entries carry no time, and replaying them adds nothing). The route takes the
+The route takes the
 account holder's own session on the cluster's origin, as `GET /auth/sessions`
 does: never an API key or a package-bound session (`403`). No operator,
 organization or deployment route shows any entry.

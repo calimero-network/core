@@ -14,7 +14,7 @@ async fn an_owner_transfers_an_app_with_their_passkey() {
         .as_str()
         .unwrap()
         .to_owned();
-    let (app, _) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
+    let app = deploy(&alice, "kv", kv_wasm(), json!({})).await;
     // An organization's app goes only to a member: Bob joins the app's organization
     // (made with it) first.
     let org = alice.apps().get(&app).await.map(wire).unwrap()["org"]
@@ -159,7 +159,7 @@ async fn an_apps_last_write_is_the_same_on_every_node_and_survives_a_restart() {
     // replica, by index.
     let mut c = Cluster::start_dense(4).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
-    let (app, _ctx) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
+    let app = deploy(&alice, "kv", kv_wasm(), json!({})).await;
     let operator = ops(&c).await;
     let a = reported_app(&operator, "ops/apps", &app).await;
     assert_eq!(a["lastWriteAt"], Value::Null, "no write yet: {a}");

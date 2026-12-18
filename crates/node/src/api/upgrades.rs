@@ -143,7 +143,6 @@ async fn app_upgrade(
     Path(app_id): Path<String>,
     Json(body): Json<UpgradeBody>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     // An upgrade key upgrades here and nowhere else; any other credential
     // is a passkey session's, as before.
     let p = credential(&node, &headers)
@@ -273,7 +272,6 @@ pub(crate) async fn upgrade_app(
                 body.version.as_deref(),
                 service.as_deref(),
                 (&account, Some(&app.org)),
-                Via::Account,
             )
             .await?
         }
@@ -285,8 +283,6 @@ pub(crate) async fn upgrade_app(
         ));
     }
     let lineage_class = if moving {
-        node.require_features(&[crate::system::cluster_version::Feature::LineageMove])
-            .await?;
         move_class(node, &app_id, release.as_ref()).await
     } else {
         None
@@ -1193,7 +1189,6 @@ async fn org_upgrade(
             Some(&body.version),
             None,
             (&account, Some(&org)),
-            Via::Account,
         )
         .await;
     let consent = consent(
@@ -1270,13 +1265,7 @@ async fn publisher_upgrade(
     run_refusal(&node, &org, &account)?;
     // Installed from the registry first if the cluster lacks the release.
     let _bundle = node
-        .resolve_release(
-            &package,
-            Some(&body.version),
-            None,
-            (&account, Some(&org)),
-            Via::Account,
-        )
+        .resolve_release(&package, Some(&body.version), None, (&account, Some(&org)))
         .await;
     let consent = consent(
         &node,
@@ -1505,7 +1494,6 @@ async fn ops_upgrade(
     // the system leader but not applied here yet: read fresh, or it is
     // answered `NOT_INSTALLED`.
     crate::node::require_caught_up(node.sys_fresh().await)?;
-    let app_id = node.canonical_app_id(&app_id);
     // As of a round of its organization's tenant group, the record read after it.
     let app = node.app_caught_up(&app_id).await?;
     let current = node.release_of_app(&app);
@@ -1614,7 +1602,6 @@ async fn app_upgrade_unit(
     Path(app_id): Path<String>,
     Json(mut body): Json<UnitUpgradeBody>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let version = body.version.clone();
     upgrade_unit(&node, &p, &app_id, &version, body.confirm.take()).await
@@ -1673,7 +1660,6 @@ pub(crate) async fn unit_plan(
                 Some(version),
                 target.service.as_deref(),
                 (account, Some(&app.org)),
-                Via::Account,
             )
             .await?;
     }
@@ -1897,17 +1883,14 @@ async fn app_update(
 ) -> ApiResult {
     let (app, p) = readable_app(&node, &headers, &app_id).await?;
     let account = p.as_ref().and_then(|p| p.caller.account());
-    let bound = p.as_ref().and_then(Principal::bound_app);
-    Ok(Json(update_view(&node, &app, account, bound).await))
+    Ok(Json(update_view(&node, &app, account).await))
 }
 
-/// `GET /apps/{app}/update`'s answer for `app`, read by `account` (through package
-/// `bound`'s frontend, `SystemState::sees_release_from`); `GET /orgs/{org}/updates` lists the same.
+/// `GET /apps/{app}/update`'s answer for `app`, read by `account`; `GET /orgs/{org}/updates` lists the same.
 pub(crate) async fn update_view(
     node: &Node,
     app: &crate::types::AppRecord,
     account: Option<&str>,
-    bound: Option<&str>,
 ) -> Value {
     let app = app.clone();
     // The release it runs, named by its record even once uninstalled while another ships
@@ -1961,9 +1944,8 @@ pub(crate) async fn update_view(
             version: r.version.clone(),
             service: r.service.clone(),
         };
-        let frontend = bound == Some(r.package.as_str());
         let sees = |v: &crate::system::PackageVersion| {
-            account.is_some_and(|a| s.sees_release_from(v, a, frontend))
+            account.is_some_and(|a| s.sees_release(v, a))
                 || s.sees_release(v, crate::system::OPERATOR)
         };
         let newer = crate::report::newer_versions(s, &current, sees);
@@ -2214,14 +2196,13 @@ pub(super) async fn readable_app(
     headers: &HeaderMap,
     app_id: &str,
 ) -> Result<(crate::types::AppRecord, Option<Principal>), ApiError> {
-    let app_id = node.canonical_app_id(app_id);
     let p = principal(node, headers).await?;
     // As `GET /apps/{app}`: an anonymous caller is judged on fresh state too.
     if p.is_none() {
         node.sys_fresh().await;
     }
     // As of a round of its organization's tenant group, the record read after it.
-    let (app, _org_fresh) = node.fresh_app(&app_id).await?;
+    let (app, _org_fresh) = node.fresh_app(app_id).await?;
     if let Some(p) = &p {
         p.within(node, &app)?;
     }

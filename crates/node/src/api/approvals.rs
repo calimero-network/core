@@ -141,7 +141,7 @@ pub(crate) fn outbound_release_fresh(
     account: &str,
 ) -> Option<crate::system::PackageVersion> {
     let extra = node.release_org_view(package);
-    node.sys(|s| s.newest_read_with(package, account, false, &extra).cloned())
+    node.sys(|s| s.newest_read_with(package, account, &extra).cloned())
 }
 
 /// Approve URL prefixes a package's publisher may call out to from the apps
@@ -428,7 +428,6 @@ pub(super) async fn app_set_egress(
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
-    let app_id = node.canonical_app_id(&app_id);
     let org_rec = node
         .sys(|s| s.apps.records.get(&app_id).map(|a| a.org.clone()))
         .and_then(|o| node.org_of(&o));

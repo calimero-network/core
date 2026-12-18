@@ -6,7 +6,7 @@
 //! Builds `apps/fixture-notes-v2` from this checkout: its `set` is a confirm
 //! method, its `get` a view.
 
-use calimero_client::types::ViewsRequestConsistency;
+use calimero_client::types::{TeamRole, ViewsRequestConsistency};
 use calimero_client::{Client, Request};
 use calimero_identity::testing::SoftAuthenticator;
 use reqwest::Method;
@@ -429,7 +429,9 @@ async fn a_read_only_member_is_refused_before_the_passkey() {
         .team_set_member(
             &org,
             &team,
-            typed(json!({ "account": bob_id, "role": "readOnly" })),
+            &bob_id,
+            Some(TeamRole::ReadOnly),
+            None,
             Some(&mut a),
         )
         .await

@@ -19,7 +19,6 @@ use crate::component::job_receipts::JobReceiptSource;
 use crate::error::ApiError;
 use crate::job_wire::caller_bytes;
 use crate::node::{Node, JOB_RECEIPT_VIEW};
-use crate::types::Executor;
 
 const BAD_VERSION: &str = "BAD_VERSION";
 /// The module name a receipt gives the job's own compute component.
@@ -110,7 +109,6 @@ pub(super) async fn receipt(
             ))
         }
     };
-    let app_id = node.canonical_app_id(&app_id);
     let p = person(&node, &headers).await?;
     let account = p.account()?;
     let app = node.app_caught_up(&app_id).await?;
@@ -118,9 +116,6 @@ pub(super) async fn receipt(
     if app.owner != account {
         let refused = ApiError::forbidden("only the app's owner reads a job's receipt here");
         return Err(hidden_from(&node, &app, Some(&account), refused));
-    }
-    if app.executor != Executor::Component {
-        return Err(ApiError::not_found("no such job"));
     }
     let answer = node
         .view(&crate::node::ViewRequest::new(

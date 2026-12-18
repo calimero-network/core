@@ -1068,7 +1068,6 @@ class CalimeroClient(
         source: AppSource,
         org: String? = null,
         grants: List<AppGrant>? = null,
-        confirmMethods: List<String>? = null,
         initArgs: JsonElement? = null,
         metadata: JsonElement? = null,
     ): String {
@@ -1088,9 +1087,7 @@ class CalimeroClient(
                         metadata = metadata,
                     )
             }
-        // `confirmMethods` is not in core's OpenAPI document, so the generated request has no field for it.
-        val extra = confirmMethods?.let { list -> buildJsonObject { put("confirmMethods", JsonArray(list.map(::JsonPrimitive))) } }
-        return (raw(defaultApi.apps.appCreateRequestConfig(request), extra = extra) as JsonObject).string("appId").orEmpty()
+        return (raw(defaultApi.apps.appCreateRequestConfig(request)) as JsonObject).string("appId").orEmpty()
     }
 
     /**
@@ -1481,11 +1478,9 @@ class CalimeroClient(
 
         /**
          * Throw [CalimeroError] `CONSENT_CODE_MISMATCH` when the node answered a consent request with
-         * a `code` that is not the one its page shows for that request ([confirmationCode]). A node
-         * that predates the code (`""`) passes.
+         * a `code` that is not the one its page shows for that request ([confirmationCode]).
          */
         fun checkConsentCode(started: ConsentStarted) {
-            if (started.code.isEmpty()) return
             val expected = confirmationCode(started.requestId)
             if (started.code != expected) {
                 throw CalimeroError(

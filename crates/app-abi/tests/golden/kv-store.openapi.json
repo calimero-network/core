@@ -90,16 +90,6 @@
         },
         "description": "The caller may not call this method of this app (`FORBIDDEN`), or the app is read-only."
       },
-      "Gone": {
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/ApiError"
-            }
-          }
-        },
-        "description": "`UNSUPPORTED_ENGINE`: the app is an SDK 0.12 app, which this node no longer runs."
-      },
       "NotFound": {
         "content": {
           "application/json": {
@@ -1555,9 +1545,6 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
-          "410": {
-            "$ref": "#/components/responses/Gone"
-          },
           "422": {
             "$ref": "#/components/responses/AppError"
           },
@@ -1621,9 +1608,6 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
-          },
-          "410": {
-            "$ref": "#/components/responses/Gone"
           },
           "422": {
             "$ref": "#/components/responses/AppError"
@@ -1689,9 +1673,6 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
-          "410": {
-            "$ref": "#/components/responses/Gone"
-          },
           "422": {
             "$ref": "#/components/responses/AppError"
           },
@@ -1755,9 +1736,6 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
-          },
-          "410": {
-            "$ref": "#/components/responses/Gone"
           },
           "422": {
             "$ref": "#/components/responses/AppError"
@@ -1823,9 +1801,6 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
-          "410": {
-            "$ref": "#/components/responses/Gone"
-          },
           "422": {
             "$ref": "#/components/responses/AppError"
           },
@@ -1889,9 +1864,6 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
-          },
-          "410": {
-            "$ref": "#/components/responses/Gone"
           },
           "422": {
             "$ref": "#/components/responses/AppError"
@@ -1957,9 +1929,6 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
-          "410": {
-            "$ref": "#/components/responses/Gone"
-          },
           "422": {
             "$ref": "#/components/responses/AppError"
           },
@@ -2023,9 +1992,6 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
-          },
-          "410": {
-            "$ref": "#/components/responses/Gone"
           },
           "422": {
             "$ref": "#/components/responses/AppError"
@@ -2091,9 +2057,6 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
-          "410": {
-            "$ref": "#/components/responses/Gone"
-          },
           "422": {
             "$ref": "#/components/responses/AppError"
           },
@@ -2157,9 +2120,6 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
-          },
-          "410": {
-            "$ref": "#/components/responses/Gone"
           },
           "422": {
             "$ref": "#/components/responses/AppError"
@@ -2225,9 +2185,6 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
-          "410": {
-            "$ref": "#/components/responses/Gone"
-          },
           "422": {
             "$ref": "#/components/responses/AppError"
           },
@@ -2291,9 +2248,6 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
-          },
-          "410": {
-            "$ref": "#/components/responses/Gone"
           },
           "422": {
             "$ref": "#/components/responses/AppError"
@@ -2359,9 +2313,6 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
-          "410": {
-            "$ref": "#/components/responses/Gone"
-          },
           "422": {
             "$ref": "#/components/responses/AppError"
           },
@@ -2425,9 +2376,6 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
-          },
-          "410": {
-            "$ref": "#/components/responses/Gone"
           },
           "422": {
             "$ref": "#/components/responses/AppError"
@@ -2493,9 +2441,6 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
-          "410": {
-            "$ref": "#/components/responses/Gone"
-          },
           "422": {
             "$ref": "#/components/responses/AppError"
           },
@@ -2560,9 +2505,6 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
-          "410": {
-            "$ref": "#/components/responses/Gone"
-          },
           "422": {
             "$ref": "#/components/responses/AppError"
           },
@@ -2608,6 +2550,6 @@
   "x-calimero": {
     "abiVersion": 1,
     "stateVersion": 1,
-    "world": "calimero:app@1.1.0"
+    "world": "calimero:app@1.2.0"
   }
 }

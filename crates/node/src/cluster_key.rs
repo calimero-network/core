@@ -9,12 +9,11 @@
 //! app's TEE and member keys (`backup::tee_key`, `backup::member_key`), the
 //! component cache's MAC and the peers' cluster secret.
 //!
-//! - The founding node (`--bootstrap`) takes its own K_r as K_c, and so does a
-//!   node whose store was written before K_c existed: its data is sealed under
-//!   K_r, which was then the cluster's one key, so nothing on disk changes. A
-//!   node founding a cluster again from its backups (`--restore-from`) takes
+//! - The founding node (`--bootstrap`) takes its own K_r as K_c. A node
+//!   founding a cluster again from its backups (`--restore-from`) takes
 //!   the cluster's own K_c from the copy kept there for its release
-//!   (`backup::cluster_key_from`).
+//!   (`backup::cluster_key_from`). A data directory with a store and no K_c
+//!   file is refused.
 //! - Every node keeps K_c wrapped under its own K_r ([`FILE`] in the data
 //!   directory) and unwraps it at each start; a K_r that does not open it (the
 //!   same disk booted on another release's KMS) stops the node.
@@ -189,7 +188,7 @@ fn save(dir: &Path, storage_key: &[u8; 32], cluster_key: &[u8; 32]) -> eyre::Res
 }
 
 /// This node's K_c and the listener it serves on: unwrapped from its data
-/// directory, minted (a founder, or a store from before K_c), or delivered by
+/// directory, minted (a founder), or delivered by
 /// a peer (a new node, which serves `waiting_router` on `listener` meanwhile).
 pub async fn resolve(
     config: &Config,
@@ -217,7 +216,11 @@ pub async fn resolve(
             "--restore-from founds a cluster on an empty data directory; {} holds a store",
             config.data_dir.display()
         ),
-        None if config.bootstrap || existing => (config.storage_key, listener),
+        None if existing => bail!(
+            "{} holds a store but no {FILE}: its cluster key is lost",
+            config.data_dir.display()
+        ),
+        None if config.bootstrap => (config.storage_key, listener),
         None => receive(config, listener).await?,
     };
     save(&config.data_dir, &config.storage_key, &key)?;
@@ -575,7 +578,7 @@ mod tests {
             Some("http://registered-two/")
         );
         assert_eq!(recipient_addr(&s, None, &peers, 9), None);
-        // A member the log admitted (a genesis from before registered peers).
+        // A member the log admitted (one with no registered peer).
         assert_eq!(
             recipient_addr(&s, Some("http://member-nine/".into()), &peers, 9).as_deref(),
             Some("http://member-nine/")

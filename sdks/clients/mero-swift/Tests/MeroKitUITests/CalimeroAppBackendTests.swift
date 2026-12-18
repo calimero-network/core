@@ -34,7 +34,6 @@ final class CalimeroAppBackendTests: XCTestCase {
     func testFoundsAnOrgForTheAppAndListsOnlyThisAppsOrgs() async throws {
         let backend = try await backend()
         let founded = try await backend.foundOrganization(name: "Acme")
-        XCTAssertTrue(founded.haEnabled)
         cluster.orgs["org_other"] = ("Other", ["package": "com.calimero.calendar"], [FakeCloud.me: "member"], [:])
         let listed = try await backend.listOrganizations()
         XCTAssertEqual(listed.map(\.id), [founded.orgId])

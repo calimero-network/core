@@ -82,12 +82,11 @@ export interface JobAssignment {
   inputs: FileRef[];
 }
 
-/** The rest of what a job's report signs: the result's hash, the failure text, each output's segment hashes, the module log, and what its assignment digest hashes. */
+/** The rest of what a job's report signs: the result's hash, the failure text, each output's segment hashes, and what its assignment digest hashes. */
 export interface JobEvidence {
   resultSha256: string;
   message?: string;
   segments: string[][];
-  log?: JobOutput | null;
   assignment?: JobAssignment | null;
   /** What the run was started as: `<method>`, or `<package>@<version>:<method>`. */
   reference?: string;
@@ -202,7 +201,6 @@ const struct =
   };
 
 const fileRef = struct({ id: str, size: u64, sha256: str });
-const jobOutput = struct({ id: str, size: u64, sha256: str, segments: list(str) });
 const jobAssignment = struct({
   method: str,
   argsSha256: str,
@@ -215,7 +213,7 @@ const jobAssignment = struct({
   wallSecs: u32,
   inputs: list(fileRef),
 });
-const jobEvidence = struct({ resultSha256: str, segments: list(list(str)) }, { log: jobOutput, assignment: jobAssignment }, { message: str, reference: str });
+const jobEvidence = struct({ resultSha256: str, segments: list(list(str)) }, { assignment: jobAssignment }, { message: str, reference: str });
 const attestationDoc = struct(
   {
     quote: str,
@@ -423,7 +421,6 @@ export async function verifyJobReceipt(
 }
 
 const JOB_REPORT_DOMAIN = 'calimero.compute.report.v1\0';
-const JOB_REPORT_LOG_DOMAIN = 'calimero.compute.report.log.v1\0';
 const JOB_ASSIGNMENT_DOMAIN = 'calimero.compute.assignment.digest.v1\0';
 const JOB_KEY_DOMAIN = 'calimero.tee-attest.job-key.v2';
 const JOB_SCRATCH_DOMAIN = 'calimero.tee-attest.job-scratch.v1';
@@ -449,7 +446,6 @@ export interface ReportFields {
   outputs: JobOutput[];
   /** CPU micros, GiB micros, fuel, as decimal strings. */
   usage: [string, string, string];
-  log?: JobOutput | null;
 }
 
 const sha256 = async (bytes: Uint8Array) => new Uint8Array(await crypto.subtle.digest('SHA-256', buf(bytes)));
@@ -496,8 +492,8 @@ function outputBytes(o: JobOutput): Uint8Array {
 
 /**
  * The bytes a job node signs for one report (core's `report_message`): the domain, the assignment digest,
- * the length-prefixed app, run, reason and message, the result's hash, the outputs, the usage, then the
- * log after its own domain; integers big-endian, hashes as their 32 bytes.
+ * the length-prefixed app, run, reason and message, the result's hash, the outputs, then the usage;
+ * integers big-endian, hashes as their 32 bytes.
  */
 export function reportMessage(f: ReportFields): Uint8Array {
   return concat(
@@ -513,7 +509,6 @@ export function reportMessage(f: ReportFields): Uint8Array {
     u32be(f.outputs.length),
     ...f.outputs.map(outputBytes),
     ...f.usage.map((n) => u64be(decimal(n))),
-    ...(f.log ? [utf8(JOB_REPORT_LOG_DOMAIN), outputBytes(f.log)] : []),
   );
 }
 
@@ -629,7 +624,6 @@ async function checkReport(app: string, p: StepRunProof): Promise<{ key: string;
       resultSha256: job.resultSha256,
       outputs,
       usage: [p.usage.cpuMicros, p.usage.gibMicros, p.usage.fuel],
-      log: job.log,
     });
   } catch (error) {
     throw new Error(`${p.run}: ${error instanceof Error ? error.message : String(error)}`);

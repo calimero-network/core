@@ -32,11 +32,6 @@ const NO_HOLDER_PROOF: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "this refresh token is bound to a device key: a reuse ends its session only with that key's proof",
 );
-/// An exchange of a refresh token recorded without a key.
-const REFRESH_WITHOUT_KEY: Rejection = Rejection::new(
-    RejectionKind::Rejected,
-    "this refresh token has no key; sign in again",
-);
 /// An exchange whose new token continues another session than the old one's.
 const OTHER_SESSION: Rejection = Rejection::new(
     RejectionKind::Rejected,
@@ -239,9 +234,6 @@ fn authorize_exchange(
         .refresh
         .get(old_hash)
         .ok_or(UNKNOWN_REFRESH_TOKEN)?;
-    if old.key.is_empty() {
-        return Err(REFRESH_WITHOUT_KEY);
-    }
     if old.account != record.account
         || old.session != record.session
         || old.passkey != record.passkey
@@ -324,7 +316,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
 }
 
 /// Record a sign-in's refresh token. Its passkey's last sign-in is when the
-/// session opened (unknown in an earlier release's entry).
+/// session opened (unknown when the entry carries no time).
 fn create_refresh(
     state: &mut SystemState,
     hash: String,
@@ -360,8 +352,7 @@ fn use_refresh(
     if state.sessions.is_revoked(&old.session) {
         return Err(SESSION_REVOKED);
     }
-    // The session opened when its first token did, whatever the exchange
-    // states (an earlier release's states none).
+    // The session opened when its first token did, whatever the exchange states.
     record.opened_at = old.opened_at;
     state.note_rotated(old_hash, old);
     state.sessions.insert(new_hash, record);

@@ -214,7 +214,7 @@ state a bad release or a bad write corrupted, or one whose replicas were lost.
    release reads its format (`409 UNKNOWN_BACKUP_FORMAT`), a `merod` no newer
    than this node's wrote it (`409 BACKUP_FROM_NEWER_RELEASE`), the bundle its
    state runs is still installed (`409 BUNDLE_GONE`: install that release
-   again), and every node runs this release (`409 UPGRADE_PENDING`).
+   again).
 
 4. The node puts every segment the backup's files list in its own store,
    from the nodes hosting the app now, so any node that holds the backup can
@@ -241,10 +241,7 @@ time (`409 MOVE_IN_PROGRESS`).
 **Versions.** A backup restores on the release that wrote it or any later
 one: a later release reads every earlier backup format and state, and
 refuses, by name, a format it has no reader for. A backup is never restored
-on an older release than the one that wrote it. A backup from before
-manifests (format 0, a lone `.snap` file) restores only into the group it
-was taken from, since nothing seals its file name: take a new backup once
-the cluster runs a release that writes manifests.
+on an older release than the one that wrote it. A snapshot file with no manifest is refused.
 
 **Trust.** A backup is sealed under the cluster key K_c, so only a node of
 the same cluster opens it, whatever its release; the operator holding the
@@ -322,8 +319,7 @@ node ever holds that key's private half.
 
 ### Before: set the backup key
 
-Do this once the cluster is formed, on every release from 1.0.0-rc.20 (`409
-FEATURE_NOT_ACTIVE` while an older node is registered):
+Do this once the cluster is formed:
 
 ```bash
 # on a machine that is not a node; keep operator-backup.key offline
@@ -496,32 +492,6 @@ usage is billed to: the owner of the deployment an app was created from, or for 
 app made from a release directly, its organization or owner. It is checked where a
 call runs, not at apply ([Limits](/protocol/limits/#quotas)).
 
-A node of an earlier release does not know `maxFuelPerDeveloperPerDay`: it would
-drop the field, and its snapshots would bring the cap back to 0. So a non-zero cap is
-written only once every node runs a release that knows it (see `UPGRADE_PENDING`
-below).
-
-After setting the fuel cap, don't add nodes older than release `1.0.0-rc.12`. A node
-that old, added later and then sent a quota change itself, writes the quotas without
-the cap, and every node then applies 0, no limit (#4809).
-
-### `409 UPGRADE_PENDING`
-
-**What refuses with it:** a write that only the receiving node's release, or a newer
-one, understands, while a registered node runs an older release or could not be
-attested. Today that is `set-quotas` with a non-zero `maxFuelPerDeveloperPerDay`; a
-quota change that leaves the cap at `"0"` is written as before. The gate comes
-before the operator is asked to sign.
-
-**Why:** a node on an older release would drop what it does not understand from the
-system state it applies, and its snapshots would carry that loss to the other nodes.
-
-**What to do:** read `details.release` (the receiving node's release) and
-`details.nodes` (each node behind it, with the release its attestation named, or
-`null` if it could not be attested). Upgrade those nodes to that release or newer,
-or retire them ([Upgrade the cluster's release](#upgrade-the-clusters-release),
-[Remove a node](#remove-a-node)), then send the same request again.
-
 ### `409 FEATURE_NOT_ACTIVE`
 
 **What refuses with it:** a command, or a field of one, that a node of the
@@ -617,8 +587,7 @@ app's data moves only to nodes on a release approved for it.
   A hard-cutover release (its notes list the breaking PR) cannot read what the releases
   before it stored, so a cluster is not rolled onto it: mdma refuses the rollout
   (`release_compat` `CUTOVERS`) and the cluster is recreated on the new release
-  instead, with an empty state. 1.0.0-rc.20 is one: every app is in an
-  organization, and a cluster from an earlier release is recreated.
+  instead, with an empty state. 1.0.0 is one: a cluster from an earlier release is recreated.
 </Aside>
 
 <Aside type="caution" title="New nodes, not new images under old nodes">
@@ -662,7 +631,7 @@ again as a new run.
 An operator cannot restore a pinned instance to older code, and a broken pinned release is fixed only by its publisher shipping a newer one.
 A publisher who rotates a key hands the package to the new key with a signed statement, and the pinned instances follow with no action from you or the owners.
 When the key is lost, the owner of each instance moves it to a release of the publisher's new package, with their passkey (and a second admin's approval where the policy asks for one), one instance at a time.
-Neither path is an operator action, and both are `409 FEATURE_NOT_ACTIVE` until the cluster version is 1.0.2
+Neither path is an operator action
 ([When the publisher's key changes](/protocol/upgrades/#when-the-publishers-key-changes)).
 
 ## Rotate the ops token

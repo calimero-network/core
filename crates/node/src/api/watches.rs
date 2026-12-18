@@ -744,7 +744,6 @@ pub(super) async fn watch_add(
             &format!("a watched view's arguments are at most {MAX_WATCH_ARGS_BYTES} bytes"),
         ));
     }
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     // The gate `/views` uses: who reaches the app, and an API key's app and method scope.
     let p = gate(&node, &headers, &app, &body.view, false).await?;
@@ -773,7 +772,6 @@ pub(super) async fn watch_remove(
     headers: HeaderMap,
     Path((app_id, sub)): Path<(String, String)>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, "*", false).await?;
     let remove = RemoveWatch {

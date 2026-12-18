@@ -116,9 +116,9 @@ struct JobNode {
     /// While set, every output route answers an error (feature `testing`).
     #[cfg(feature = "testing")]
     outputs_fail: AtomicBool,
-    /// While set, a report names a log, as no job node of this release does (feature `testing`).
+    /// While set, a report's usage is altered after it is signed (feature `testing`).
     #[cfg(feature = "testing")]
-    log_named: AtomicBool,
+    report_tampered: AtomicBool,
     /// Milliseconds every output route waits before it answers (feature `testing`).
     #[cfg(feature = "testing")]
     outputs_delay_ms: AtomicU64,
@@ -196,10 +196,11 @@ impl RunningJob {
         self.job.outputs_fail.store(true, Ordering::Relaxed);
     }
 
-    /// Makes every report name a log from now on, signed: what a leader must refuse. Tests only.
+    /// Makes every report's usage change after it is signed, so its signature fails: what a
+    /// leader must refuse. Tests only.
     #[cfg(feature = "testing")]
-    pub fn name_logs(&self) {
-        self.job.log_named.store(true, Ordering::Relaxed);
+    pub fn tamper_reports(&self) {
+        self.job.report_tampered.store(true, Ordering::Relaxed);
     }
 
     /// Makes every output route wait `delay` before it answers, as a slow link would. Tests only.
@@ -340,7 +341,7 @@ pub async fn run_job(config: JobConfig) -> eyre::Result<RunningJob> {
         #[cfg(feature = "testing")]
         outputs_fail: AtomicBool::new(false),
         #[cfg(feature = "testing")]
-        log_named: AtomicBool::new(false),
+        report_tampered: AtomicBool::new(false),
         #[cfg(feature = "testing")]
         outputs_delay_ms: AtomicU64::new(0),
         #[cfg(feature = "testing")]

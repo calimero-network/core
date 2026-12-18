@@ -46,7 +46,7 @@ fn secrets_never_leave_and_other_rows_are_state() {
 }
 
 #[test]
-fn a_file_that_may_leave_is_exported_and_a_log_or_a_held_one_is_not() {
+fn a_file_that_may_leave_is_exported_and_a_held_one_is_not() {
     let seal = |extra: serde_json::Value| {
         let mut seal = json!({ "sha256": "", "segments": ["aa"] });
         seal.as_object_mut()
@@ -55,7 +55,6 @@ fn a_file_that_may_leave_is_exported_and_a_log_or_a_held_one_is_not() {
         blob_row(seal)
     };
     assert_eq!(kind(&seal(json!({}))), "file");
-    assert_eq!(kind(&seal(json!({ "log": true }))), "skip");
     assert_eq!(kind(&seal(json!({ "held": true }))), "skip");
     assert_eq!(kind(&seal(json!({ "held": true, "finalRefs": 1 }))), "file");
 }
@@ -102,7 +101,6 @@ fn the_leaders_record_decides_whether_a_file_still_leaves() {
     let held = |extra| judge(Some(Some((5, seal(extra)))));
     assert_eq!(held(json!({})), Leader::Yes);
     assert_eq!(held(json!({ "held": true, "finalRefs": 1 })), Leader::Yes);
-    assert_eq!(held(json!({ "log": true })), Leader::No);
     assert_eq!(held(json!({ "held": true })), Leader::No);
     assert_eq!(
         judge(Some(None)),

@@ -2616,21 +2616,6 @@ mod tests {
         (url, contacts)
     }
 
-    /// The `[tee.kms.attestation]` table a config could carry, allowlists that
-    /// pin a KMS. It still parses; nothing reads it.
-    fn pinning_allowlists() -> serde_json::Value {
-        json!({
-            "enabled": true,
-            "accept_mock": false,
-            "allowed_tcb_statuses": ["UpToDate"],
-            "allowed_mrtd": ["aa".repeat(48)],
-            "allowed_rtmr0": ["bb".repeat(48)],
-            "allowed_rtmr1": ["cc".repeat(48)],
-            "allowed_rtmr2": ["dd".repeat(48)],
-            "allowed_rtmr3": ["ee".repeat(48)]
-        })
-    }
-
     /// A signed release policy's allowlists, as `policy.rs` parses them.
     fn pinning_release_policy() -> KmsAttestationPolicy {
         KmsAttestationPolicy {
@@ -2646,21 +2631,15 @@ mod tests {
         }
     }
 
-    /// A config pointing at a stand-in KMS, with `attestation` as its
-    /// `[tee.kms.attestation]` table, and the count of who dialled it.
-    async fn stand_in_kms_config(
-        attestation: serde_json::Value,
-    ) -> (KmsConfig, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    /// A config pointing at a stand-in KMS, and the count of who dialled it.
+    async fn stand_in_kms_config() -> (KmsConfig, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
         let (url, contacts) = silent_kms().await;
-        let kms = parse_kms_config(json!({ "url": url.as_str(), "attestation": attestation }));
+        let kms = parse_kms_config(json!({ "url": url.as_str() }));
         (kms, contacts)
     }
 
-    async fn fetch_with(
-        attestation: serde_json::Value,
-        policy: Option<&KmsAttestationPolicy>,
-    ) -> (Result<Vec<u8>>, usize) {
-        let (kms, contacts) = stand_in_kms_config(attestation).await;
+    async fn fetch_with(policy: Option<&KmsAttestationPolicy>) -> (Result<Vec<u8>>, usize) {
+        let (kms, contacts) = stand_in_kms_config().await;
         let identity = Keypair::generate_ed25519();
         let result = fetch_storage_key(Some(&kms), "peer", &identity, policy, None)
             .await
@@ -2668,8 +2647,8 @@ mod tests {
         (result, contacts.load(std::sync::atomic::Ordering::SeqCst))
     }
 
-    async fn probe_with(attestation: serde_json::Value) -> (KmsProbeResult, usize) {
-        let (kms, contacts) = stand_in_kms_config(attestation).await;
+    async fn probe_with() -> (KmsProbeResult, usize) {
+        let (kms, contacts) = stand_in_kms_config().await;
         let identity = Keypair::generate_ed25519();
         let result = probe_storage_key(&kms, "peer", &identity, None).await;
         (result, contacts.load(std::sync::atomic::Ordering::SeqCst))
@@ -2704,7 +2683,7 @@ mod tests {
     /// fetch ends before the first request, in every build.
     #[tokio::test]
     async fn a_kms_nothing_verifies_is_not_contacted() {
-        let (result, contacts) = fetch_with(json!({}), None).await;
+        let (result, contacts) = fetch_with(None).await;
         let err = result
             .expect_err("an unverified KMS is refused")
             .to_string();
@@ -2712,36 +2691,12 @@ mod tests {
         assert_eq!(contacts, 0, "the KMS was contacted");
     }
 
-    /// `accept_mock` cannot stand in for a policy.
-    #[tokio::test]
-    async fn a_kms_only_verified_by_accept_mock_is_not_contacted() {
-        let attestation = json!({ "enabled": true, "accept_mock": true });
-        let (result, contacts) = fetch_with(attestation, None).await;
-        let err = result
-            .expect_err("accept_mock does not verify a KMS")
-            .to_string();
-        assert!(err.contains("not verified"), "{err}");
-        assert_eq!(contacts, 0, "the KMS was contacted");
-    }
-
-    /// Allowlists in config are not a verification: only the signed release
-    /// policy is, so a KMS they alone pin is never asked for a key.
-    #[tokio::test]
-    async fn a_kms_pinned_only_by_config_allowlists_is_not_contacted() {
-        let (result, contacts) = fetch_with(pinning_allowlists(), None).await;
-        let err = result
-            .expect_err("config allowlists do not verify a KMS")
-            .to_string();
-        assert!(err.contains("not verified"), "{err}");
-        assert_eq!(contacts, 0, "the KMS was contacted");
-    }
-
     /// The signed release policy is a verification: the fetch goes on to ask
-    /// the KMS for its attestation, whatever the config's table says.
+    /// the KMS for its attestation.
     #[tokio::test]
     async fn a_kms_the_release_policy_pins_is_contacted() {
         let policy = pinning_release_policy();
-        let (result, contacts) = fetch_with(json!({}), Some(&policy)).await;
+        let (result, contacts) = fetch_with(Some(&policy)).await;
         assert!(result.is_err(), "the stand-in KMS answers nothing");
         assert!(contacts > 0, "the pinned KMS was never asked");
     }
@@ -2750,7 +2705,7 @@ mod tests {
     /// the release policy does not pin.
     #[tokio::test]
     async fn a_probe_of_a_kms_nothing_verifies_does_not_contact_it() {
-        let (result, contacts) = probe_with(json!({})).await;
+        let (result, contacts) = probe_with().await;
         assert!(!result.ok);
         assert_eq!(result.code, "KMS_UNVERIFIED");
         assert!(
@@ -2761,14 +2716,6 @@ mod tests {
                 .contains("not verified"),
             "{result:?}"
         );
-        assert_eq!(contacts, 0, "the KMS was contacted");
-    }
-
-    #[tokio::test]
-    async fn a_probe_of_a_kms_pinned_only_by_config_allowlists_does_not_contact_it() {
-        let (result, contacts) = probe_with(pinning_allowlists()).await;
-        assert!(!result.ok);
-        assert_eq!(result.code, "KMS_UNVERIFIED");
         assert_eq!(contacts, 0, "the KMS was contacted");
     }
 }

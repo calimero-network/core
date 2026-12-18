@@ -3857,10 +3857,16 @@ impl Orgs<'_> {
         self,
         org: &str,
         team: &str,
-        body: TeamSetMemberRequest,
+        account: &str,
+        role: Option<TeamRole>,
+        capabilities: Option<u64>,
         passkey: Option<&mut dyn Passkey>,
     ) -> Result<Map<String, Value>> {
-        let body = route::value(&body)?;
+        let mut fields = Map::new();
+        route::put(&mut fields, "account", &account)?;
+        route::put_some(&mut fields, "role", role)?;
+        route::put_some(&mut fields, "capabilities", capabilities)?;
+        let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,
             format!(

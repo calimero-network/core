@@ -302,11 +302,8 @@ async fn a_wedged_tenant_group_holds_up_no_other_reconcile_work_and_no_stop() {
 /// tending, so before the bound it waited for good, and with it app hosting and every tenant.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_wedged_session_group_holds_up_no_other_reconcile_work_and_no_stop() {
-    const BEFORE: &str = "1.0.0";
-    let mut c = Cluster::start_with(3, |cfg| {
-        calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some(BEFORE));
-    })
-    .await;
+    const NEXT: &str = "1.1.0"; // a version past genesis, which every node then advertises
+    let mut c = Cluster::start(3).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let ids = calimero_node::Node::session_group_ids();
     let node = |c: &Cluster, i: usize| Arc::clone(&c.nodes[i].as_ref().unwrap().node);
@@ -326,13 +323,12 @@ async fn a_wedged_session_group_holds_up_no_other_reconcile_work_and_no_stop() {
         calimero_node::testing::hold_raft(&c.urls[i], group, true);
     }
     let before = node(&c, leader).session_status(k).unwrap().last_log;
-    // Every node supports this build's version again: root logs it, and the session group's
-    // marks now lag root's.
+    // Every node supports the next version: root logs it, and the session group's marks now
+    // lag root's.
     for url in &c.urls {
-        calimero_node::testing::advertise_cluster_version(url, None);
+        calimero_node::testing::advertise_cluster_version(url, Some(NEXT));
     }
-    let supported = calimero_node::system::cluster_version::supported();
-    let raised = |c: &Cluster| node(c, 0).sys(|s| s.cluster_version.as_deref() == Some(supported));
+    let raised = |c: &Cluster| node(c, 0).sys(|s| s.cluster_version.as_deref() == Some(NEXT));
     for _ in 0..200 {
         if raised(&c) {
             break;
