@@ -70,6 +70,9 @@ pub enum Feature {
     /// A deployment's instances count against its owner's per-payer quotas, each customer capped
     /// at its own limit inside the pool, seeded at the crossing with the sum (`quota_payer`). An apply rule.
     DeploymentQuotaPayer,
+    /// The operator's cap on the instances made from a deployment (`SetInstanceCap`), and
+    /// the place an install holds under it (`ReserveInstance`), judged where it applies.
+    InstanceCaps,
     /// Passkey removals and code changes wait and older passkeys outrank newer ones; an older
     /// node applies them at once
     /// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
@@ -95,6 +98,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::LineageMove,
     Feature::DeclaredXcalls,
     Feature::DeploymentQuotaPayer,
+    Feature::InstanceCaps,
     Feature::ChangeWaits,
     Feature::DeploymentSignUp,
 ];
@@ -121,6 +125,7 @@ impl Feature {
             Self::LineageMove => "lineageMove",
             Self::DeclaredXcalls => "declaredXcalls",
             Self::DeploymentQuotaPayer => "deploymentQuotaPayer",
+            Self::InstanceCaps => "instanceCaps",
             Self::ChangeWaits => "changeWaits",
             Self::DeploymentSignUp => "deploymentSignUp",
             #[cfg(test)]
@@ -144,6 +149,7 @@ impl Feature {
             Self::PackageHandover | Self::LineageMove => "1.0.2",
             Self::DeclaredXcalls => "1.0.2",
             Self::DeploymentQuotaPayer => "1.0.2",
+            Self::InstanceCaps => "1.0.2",
             // Above 1.0.1, the newest release shipped.
             Self::ChangeWaits => "1.0.2",
             Self::DeploymentSignUp => "1.0.2",
@@ -405,6 +411,11 @@ impl SystemCmd {
             {
                 vec![Feature::DeclaredXcalls]
             }
+            Self::SetInstanceCap { .. }
+            | Self::ReserveInstance { .. }
+            | Self::ReleaseInstance { .. } => {
+                vec![Feature::InstanceCaps]
+            }
             Self::CancelAccountChange { .. } | Self::FinishAccountChange { .. } => {
                 vec![Feature::ChangeWaits]
             }
@@ -531,6 +542,33 @@ mod tests {
         assert_eq!(install(with).features(), vec![Feature::DeclaredXcalls]);
         assert!(install(without).features().is_empty());
         assert!(install(json!({})).features().is_empty());
+    }
+
+    /// A deployment's instance cap and the place an install holds under it are refused
+    /// `409 FEATURE_NOT_ACTIVE` below the version that brings them.
+    #[test]
+    fn an_instance_cap_and_a_reservation_need_their_cluster_version() {
+        let reserve = SystemCmd::ReserveInstance {
+            deployment: "d".into(),
+            app: "a".into(),
+            at: 0,
+        };
+        let cap = SystemCmd::SetInstanceCap {
+            deployment: "d".into(),
+            cap: crate::system::InstanceCap::default(),
+            proof: Value::Null,
+        };
+        let release = SystemCmd::ReleaseInstance {
+            deployment: "d".into(),
+            app: "a".into(),
+        };
+        for cmd in [reserve, release, cap] {
+            assert_gated(&cmd, Feature::InstanceCaps);
+            assert!(matches!(
+                admit(Some(NEWEST_SHIPPED), Some(NEWEST_SHIPPED), &cmd.features()),
+                Admission::Refused(_)
+            ));
+        }
     }
 
     /// Each sign-up-through-a-deployment entry is refused `409 FEATURE_NOT_ACTIVE` below its version;

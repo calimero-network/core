@@ -205,6 +205,43 @@ class OpsFacade internal constructor(
         api(null, null, emptySet()).ops.opsGroups(cursor = cursor, limit = limit)
 
     /**
+     * A deployment's instance cap
+     *
+     * On fresh state: its cap, the instances counted against it (those made from it, with the places installs underway hold) and the installs admitted this minute; `404` for no such deployment.
+     *
+     * **Who:** the ops token.
+     *
+     * `GET /ops/deployments/{id}/instance-cap` (`ops_instance_cap_get`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun instanceCapGet(
+        id: kotlin.String,
+    ): InstanceCapView =
+        api(null, null, emptySet()).ops.opsInstanceCapGet(id = id)
+
+    /**
+     * Cap the instances made from a deployment
+     *
+     * Sets the whole cap: `total`, the instances made from it that exist at once (the apps a unit creates with one not counted), and `perMinute`, the installs the whole cluster admits in one minute of the commands' own times; a bound left out is none, and neither removes the cap. Past either, an install from it is refused `429 QUOTA_EXCEEDED` before anything is made, judged where root logs the place it holds, so two installs racing for the last place make one instance; instances that exist are kept. Signed over `cluster / __set_instance_cap / { deployment, cap }`; `404` for no such deployment, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+     *
+     * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+     *
+     * `PUT /ops/deployments/{id}/instance-cap` (`ops_instance_cap_set`).
+     *
+     * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: signed by [operator], else the client's ([CalimeroClient.operator]); with neither, [com.calimero.mero.OperatorSignatureRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun instanceCapSet(
+        id: kotlin.String,
+        total: kotlin.Long? = null,
+        perMinute: kotlin.Long? = null,
+        operator: DeviceSigner? = null,
+    ): InstanceCapView =
+        api(null, operator, emptySet()).ops.opsInstanceCapSet(id = id, opsInstanceCapSetRequest = OpsInstanceCapSetRequest(total = total, perMinute = perMinute))
+
+    /**
      * Whether the cluster accepts a job node
      *
      * Runs the check the leader makes before it sends a job node work: a quote that passes the release policy, this cluster and node, this cluster's identity, a release not retired (not the per-app release approval). `admitted` carries the attested `release`; `refused` (final), with the reason: a 400 or 404 from the node, a 2xx that is oversized or does not decode, a failed verification, or a 400 or 404 from the collateral source on the PCK certificate or TCB info request; `unreachable` (transient), with the reason: anything else, including no answer, any other status from the node and any other collateral failure. `503` when this node's directory is stale. A verified answer is reused for up to a minute.

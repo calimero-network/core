@@ -361,6 +361,8 @@ from .handover_body import HandoverBody
 from .health import Health
 from .holder_recovered import HolderRecovered
 from .init_failed import InitFailed
+from .instance_cap_view import InstanceCapView
+from .instance_cap_view_cap import InstanceCapViewCap
 from .intent_result import IntentResult
 from .intents_body import IntentsBody
 from .intents_body_max_usage import IntentsBodyMaxUsage
@@ -427,6 +429,7 @@ from .ops_deployment_owner import OpsDeploymentOwner
 from .ops_deployment_owner_kind import OpsDeploymentOwnerKind
 from .ops_groups import OpsGroups
 from .ops_groups_items_item import OpsGroupsItemsItem
+from .ops_instance_cap_set_body import OpsInstanceCapSetBody
 from .ops_managed_package_set_body import OpsManagedPackageSetBody
 from .ops_orgs import OpsOrgs
 from .ops_orgs_items_item import OpsOrgsItemsItem
@@ -1124,6 +1127,8 @@ __all__ = (
     "Health",
     "HolderRecovered",
     "InitFailed",
+    "InstanceCapView",
+    "InstanceCapViewCap",
     "IntentResult",
     "IntentsBody",
     "IntentsBodyMaxUsage",
@@ -1188,6 +1193,7 @@ __all__ = (
     "OpsDeploymentOwnerKind",
     "OpsGroups",
     "OpsGroupsItemsItem",
+    "OpsInstanceCapSetBody",
     "OpsManagedPackageSetBody",
     "OpsOrgs",
     "OpsOrgsItemsItem",

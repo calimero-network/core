@@ -39,6 +39,7 @@ import com.calimero.mero.api.models.DeployerGranted
 import com.calimero.mero.api.models.DeployerRevoked
 import com.calimero.mero.api.models.Error
 import com.calimero.mero.api.models.GovernanceSet
+import com.calimero.mero.api.models.InstanceCapView
 import com.calimero.mero.api.models.InviteKey
 import com.calimero.mero.api.models.ManagedPackageList
 import com.calimero.mero.api.models.ManagedPackages
@@ -53,6 +54,7 @@ import com.calimero.mero.api.models.OpsApps
 import com.calimero.mero.api.models.OpsClusterOwnerRequest
 import com.calimero.mero.api.models.OpsDeployment
 import com.calimero.mero.api.models.OpsGroups
+import com.calimero.mero.api.models.OpsInstanceCapSetRequest
 import com.calimero.mero.api.models.OpsManagedPackageSetRequest
 import com.calimero.mero.api.models.OpsOrgs
 import com.calimero.mero.api.models.OpsOutboundRequest
@@ -950,6 +952,156 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
         return RequestConfig(
             method = RequestMethod.GET,
             path = "/ops/groups",
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /ops/deployments/{id}/instance-cap
+     * A deployment&#39;s instance cap
+     * On fresh state: its cap, the instances counted against it (those made from it, with the places installs underway hold) and the installs admitted this minute; &#x60;404&#x60; for no such deployment.  **Who:** the ops token.
+     * @param id 
+     * @return InstanceCapView
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun opsInstanceCapGet(id: kotlin.String) : InstanceCapView = withContext(Dispatchers.IO) {
+        val localVarResponse = opsInstanceCapGetWithHttpInfo(id = id)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as InstanceCapView
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /ops/deployments/{id}/instance-cap
+     * A deployment&#39;s instance cap
+     * On fresh state: its cap, the instances counted against it (those made from it, with the places installs underway hold) and the installs admitted this minute; &#x60;404&#x60; for no such deployment.  **Who:** the ops token.
+     * @param id 
+     * @return ApiResponse<InstanceCapView?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun opsInstanceCapGetWithHttpInfo(id: kotlin.String) : ApiResponse<InstanceCapView?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsInstanceCapGetRequestConfig(id = id)
+
+        return@withContext request<Unit, InstanceCapView>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation opsInstanceCapGet
+     *
+     * @param id 
+     * @return RequestConfig
+     */
+    fun opsInstanceCapGetRequestConfig(id: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/ops/deployments/{id}/instance-cap".replace("{"+"id"+"}", encodeURIComponent(id.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * PUT /ops/deployments/{id}/instance-cap
+     * Cap the instances made from a deployment
+     * Sets the whole cap: &#x60;total&#x60;, the instances made from it that exist at once (the apps a unit creates with one not counted), and &#x60;perMinute&#x60;, the installs the whole cluster admits in one minute of the commands&#39; own times; a bound left out is none, and neither removes the cap. Past either, an install from it is refused &#x60;429 QUOTA_EXCEEDED&#x60; before anything is made, judged where root logs the place it holds, so two installs racing for the last place make one instance; instances that exist are kept. Signed over &#x60;cluster / __set_instance_cap / { deployment, cap }&#x60;; &#x60;404&#x60; for no such deployment, &#x60;409 FEATURE_NOT_ACTIVE&#x60; below the cluster version that brings it.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * @param id 
+     * @param opsInstanceCapSetRequest 
+     * @return InstanceCapView
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun opsInstanceCapSet(id: kotlin.String, opsInstanceCapSetRequest: OpsInstanceCapSetRequest) : InstanceCapView = withContext(Dispatchers.IO) {
+        val localVarResponse = opsInstanceCapSetWithHttpInfo(id = id, opsInstanceCapSetRequest = opsInstanceCapSetRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as InstanceCapView
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * PUT /ops/deployments/{id}/instance-cap
+     * Cap the instances made from a deployment
+     * Sets the whole cap: &#x60;total&#x60;, the instances made from it that exist at once (the apps a unit creates with one not counted), and &#x60;perMinute&#x60;, the installs the whole cluster admits in one minute of the commands&#39; own times; a bound left out is none, and neither removes the cap. Past either, an install from it is refused &#x60;429 QUOTA_EXCEEDED&#x60; before anything is made, judged where root logs the place it holds, so two installs racing for the last place make one instance; instances that exist are kept. Signed over &#x60;cluster / __set_instance_cap / { deployment, cap }&#x60;; &#x60;404&#x60; for no such deployment, &#x60;409 FEATURE_NOT_ACTIVE&#x60; below the cluster version that brings it.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * @param id 
+     * @param opsInstanceCapSetRequest 
+     * @return ApiResponse<InstanceCapView?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun opsInstanceCapSetWithHttpInfo(id: kotlin.String, opsInstanceCapSetRequest: OpsInstanceCapSetRequest) : ApiResponse<InstanceCapView?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsInstanceCapSetRequestConfig(id = id, opsInstanceCapSetRequest = opsInstanceCapSetRequest)
+
+        return@withContext request<OpsInstanceCapSetRequest, InstanceCapView>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation opsInstanceCapSet
+     *
+     * @param id 
+     * @param opsInstanceCapSetRequest 
+     * @return RequestConfig
+     */
+    fun opsInstanceCapSetRequestConfig(id: kotlin.String, opsInstanceCapSetRequest: OpsInstanceCapSetRequest) : RequestConfig<OpsInstanceCapSetRequest> {
+        val localVariableBody = opsInstanceCapSetRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.PUT,
+            path = "/ops/deployments/{id}/instance-cap".replace("{"+"id"+"}", encodeURIComponent(id.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,

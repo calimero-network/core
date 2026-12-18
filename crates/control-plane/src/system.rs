@@ -64,6 +64,9 @@ pub use deployments::{
     SecretUseNote, BAD_GRANTEE, SECRET_TOTAL,
 };
 pub use deployments::{
+    instance_cap_args, InstanceCap, InstanceCapSet, InstanceReservation, INSTANCE_RESERVATION_SECS,
+};
+pub use deployments::{
     unit_matches, utc_month, MAX_SECRET_LIMIT_PATTERN_BYTES, MAX_SECRET_LIMIT_UNITS,
     MAX_SECRET_USE_NOTES,
 };
@@ -6493,6 +6496,9 @@ impl SystemCmd {
             Self::SetDeploymentSecret { .. } => Area::Deployments,
             Self::ClearDeploymentSecret { .. } => Area::Deployments,
             Self::SetDeploymentSignUp { .. } => Area::Deployments,
+            Self::SetInstanceCap { .. }
+            | Self::ReserveInstance { .. }
+            | Self::ReleaseInstance { .. } => Area::Deployments,
             Self::SetOperatorSecret { .. }
             | Self::ClearOperatorSecret { .. }
             | Self::GrantOperatorSecret { .. }
@@ -7742,6 +7748,31 @@ pub enum SystemCmd {
         /// The operator's signature over it ([`crate::proof`]).
         #[serde(default)]
         proof: Value,
+    },
+    /// The operator caps the instances made from `deployment` (`cluster / __set_instance_cap
+    /// / { deployment, cap }`, [`instance_cap_args`]); a cap that bounds nothing removes it.
+    SetInstanceCap {
+        deployment: String,
+        cap: InstanceCap,
+        /// The operator's signature over it ([`crate::proof`]).
+        #[serde(default)]
+        proof: Value,
+    },
+    /// Node-written, before an install from `deployment` makes anything: holds a place under its cap for
+    /// `app`, refused `429 QUOTA_EXCEEDED` past it; root judges every install in order.
+    ReserveInstance {
+        deployment: String,
+        /// The id the instance is created with.
+        app: AppId,
+        /// The install's time (Unix seconds), the instance's `createdAt`.
+        at: u64,
+    },
+    /// Node-written: an install that held a place under `deployment`'s cap failed before its instance
+    /// was made, so the place goes now, not when it expires.
+    ReleaseInstance {
+        deployment: String,
+        /// The id the instance would have been created with.
+        app: AppId,
     },
     /// The operator sets the compute pools (`cluster / __set_pools / { pools }`).
     SetPools {
