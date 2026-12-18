@@ -641,9 +641,8 @@ async fn an_upgrade_key_never_names_a_package_its_maker_may_not_use() {
     assert_eq!(private.to_string(), missing.to_string());
 }
 
-/// An upgrade key moves its app only: a release that uses an app the instance lacks would
-/// create one, which needs a person's passkey, so the key is refused (`403`) and nothing is
-/// created or moved.
+/// An upgrade key cannot create apps: a release that adds a member needs a person's passkey,
+/// so the key is refused (`403`) and nothing is created or moved.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_upgrade_key_creates_no_app_a_release_uses() {
     let c = Cluster::start(3).await;

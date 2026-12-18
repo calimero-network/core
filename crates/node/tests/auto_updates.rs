@@ -1258,9 +1258,8 @@ async fn an_update_that_would_move_the_units_members_waits_for_a_person() {
     assert_eq!(waiting["available"]["version"], "0.2.0", "{waiting}");
 }
 
-/// An update whose release uses an app the instance lacks creates it on its own when the
-/// move stays green, linked before the instance moves; one whose new member sends data out,
-/// or creates in turn an app that does, is red, so it waits for a person and creates nothing.
+/// A green update creates and links an app its release uses before the instance moves; one whose
+/// new member (or that member's own) sends data out is red, waits for a person, creates nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_update_creates_the_member_it_adds_on_its_own_unless_that_member_sends_data_out() {
     shift_update_clock(0);

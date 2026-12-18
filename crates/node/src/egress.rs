@@ -218,11 +218,8 @@ async fn placed(
     Ok(Some(out))
 }
 
-/// The update of `app` to `version` of the package it runs, classified: with `whole_unit`, the instance's members move to the
-/// releases the target's `uses` pick for them (`POST /apps/{app}/upgrade-unit`), else they
-/// stay where they are (`POST /apps/{app}/upgrade`); with `creates` (every path but an
-/// organization's, operator's or publisher's run) the members it lacks join. `None` when the
-/// instance runs no package release.
+/// The update of `app` to `version`, classified: `whole_unit` moves its members too, `creates`
+/// counts the members it lacks (not on runs); `None` when it runs no package release.
 pub(crate) async fn update(
     node: &Node,
     app: &AppRecord,

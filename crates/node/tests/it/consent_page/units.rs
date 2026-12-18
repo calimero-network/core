@@ -94,9 +94,8 @@ async fn an_upgrades_page_names_the_apps_it_creates() {
     page_names_the_apps_its_upgrade_creates(false).await;
 }
 
-/// Notes 2.0.0 uses kv and log, which notes 1.0.0 lacks: asked as `upgradeUnit` (`unit`) or
-/// `upgrade`, the page names both, a route upgrade that creates kv alone makes it stale, and
-/// a new page's approval creates log and moves notes.
+/// notes 1.0.0 -> 2.0.0 adds kv and log: the page names both, creating kv elsewhere makes it
+/// stale, and a new page's approval creates log and moves notes (`unit` picks the route).
 async fn page_names_the_apps_its_upgrade_creates(unit: bool) {
     let c = Cluster::start_with(3, |cfg| cfg.apps_domain = Some("localhost".into())).await;
     let (alice, alice_key) = signed_up(&c, 0, "alice").await;

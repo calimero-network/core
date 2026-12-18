@@ -51,10 +51,8 @@ pub(crate) async fn move_verdict(
     verdict_of(node, app_id, release, (false, true)).await
 }
 
-/// The class an upgrade run's `UpgradeApp` of `app_id` carries: for the instance of a
-/// unit's run, the whole unit's (its members moving to the run's targets), as apply
-/// judges it ([`crate::system::SystemState::run_update_gate`]); else [`move_class`]. A run
-/// creates no member, so none it lacks is counted.
+/// A run's `UpgradeApp` class: the whole unit's for a unit's instance (it creates no member), as
+/// [`crate::system::SystemState::run_update_gate`] judges it; else [`move_class`].
 async fn run_class(
     node: &Node,
     app_id: &str,
@@ -704,15 +702,8 @@ async fn run_upgrade(
     })))
 }
 
-/// Apply `to` to `app` on its own under the app's update policy, as the system leader's
-/// pass does (`node::auto_updates`): the release's part for the service the app runs,
-/// judged like any upgrade (runtime, authority, deployment, release deadlines) and by
-/// `SystemState::auto_update_allows` in place of who may, after the members it lacks are
-/// created (the pass's verdict counted them), with a restore point first;
-/// `UpgradeApp { auto }` is judged again at apply. Only a failure of the release itself
-/// is noted on the app (the group ran the upgrade and it failed, or refused it): a
-/// refusal or failure before that leaves no record, and the leader tries again after a
-/// backoff (`node::auto_updates`).
+/// Apply `to` to `app` unattended (`node::auto_updates`), judged by `auto_update_allows`, its
+/// missing members created first; only a failure of the release itself is noted on the app.
 pub(crate) async fn auto_upgrade(
     node: &Node,
     app: &crate::types::AppRecord,
