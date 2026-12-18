@@ -1141,7 +1141,7 @@ async fn ops_secret_set(
     crate::node::require_caught_up(node.sys_fresh().await)?;
     node.sys(|s| s.operator_secret_room(&name))
         .map_err(crate::node::rejected)?;
-    let at = now_secs();
+    let at = command_time(&node);
     let signed = OperatorSecretChange {
         operator_proof: body.operator_proof,
         version: body.version,

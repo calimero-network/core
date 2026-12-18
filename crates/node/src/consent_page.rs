@@ -4535,6 +4535,7 @@ mod tests {
                 allowed_rtmr1: vec!["bb".into()],
                 allowed_rtmr2: vec!["cc".into()],
                 allowed_rtmr3: vec!["dd".into()],
+                allowed_tcb_statuses: vec![],
             },
         );
         let r = calimero_tee_release::NodeRelease {

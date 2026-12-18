@@ -14,9 +14,9 @@ use serde_json::{json, Value};
 use tracing::error;
 
 use crate::types::{
-    Access, Account, AccountId, ApiKeyRecord, AppId, AppLineage, AppRecord, Audience, Components,
-    Grant, Invite, NodeRecord, NodeRole, Org, OrgId, OrgRole, RefreshRecord, Team, TeamId,
-    TeamJoin, TeamRole,
+    Access, Account, AccountChange, AccountId, ApiKeyRecord, AppId, AppLineage, AppRecord,
+    Audience, Components, Grant, Invite, NodeRecord, NodeRole, Org, OrgId, OrgRole, RefreshRecord,
+    Team, TeamId, TeamJoin, TeamRole,
 };
 
 pub mod account_log;
@@ -6436,6 +6436,7 @@ impl SystemCmd {
             Self::StartAccountRecovery { .. } => Area::Recovery,
             Self::CancelAccountRecovery { .. } => Area::Recovery,
             Self::FinishAccountRecovery { .. } => Area::Recovery,
+            Self::CancelAccountChange { .. } | Self::FinishAccountChange { .. } => Area::Accounts,
             Self::SetBackupKey { .. } => Area::Recovery,
             Self::ImportHolder { .. } => Area::Recovery,
             Self::CreateRefresh { .. } => Area::Sessions,
@@ -7579,6 +7580,10 @@ pub enum SystemCmd {
         /// The account's passkey consent over `{ recoveryKey }`
         /// (`account:<a> / __set_recovery`).
         consent: Value,
+        /// When it was asked (Unix seconds), where a replacement waits from; outside what the
+        /// passkey signs, 0 unknown.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        at: u64,
     },
     /// Remove the account's recovery code.
     RemoveAccountRecoveryKey {
@@ -7586,6 +7591,9 @@ pub enum SystemCmd {
         /// The account's passkey consent (`account:<a> / __remove_recovery
         /// {}`).
         consent: Value,
+        /// When it was asked, as `SetAccountRecoveryKey`'s.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        at: u64,
     },
     /// Start recovering an account that lost its passkeys: spend the code
     /// `recovery_key` stands for and log `credential` as the passkey it may
@@ -7607,6 +7615,25 @@ pub enum SystemCmd {
         account: AccountId,
         credential_id: String,
         consent: Value,
+        /// When it was asked (Unix seconds), where the cancelling passkey's age is judged;
+        /// outside what the passkey signs, 0 unknown.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        at: u64,
+    },
+    /// Cancel `account`'s change under way with a passkey's consent (`account:<a> /
+    /// __cancel_change / { change }`), judged at `at` ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
+    CancelAccountChange {
+        account: AccountId,
+        change: AccountChange,
+        consent: Value,
+        at: u64,
+    },
+    /// Finish `account`'s change under way once ready, judged at `at`; no passkey, one approved
+    /// it when it started.
+    FinishAccountChange {
+        account: AccountId,
+        change: AccountChange,
+        at: u64,
     },
     /// Finish a recovery once its delay passed, judged at `at`: add the
     /// passkey the start logged, end every session the account had, revoke
@@ -9383,6 +9410,26 @@ pub const RESTORE_BUNDLE_GONE: &str =
 /// A refusal: no recovery under way for that account.
 pub const NO_RECOVERY_PENDING: &str =
     "no recovery of this organization is under way for that account";
+/// A refusal: a change of that kind is under way already
+/// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
+pub const CHANGE_PENDING: Rejection = Rejection::new(
+    RejectionKind::ChangePending,
+    "a change of this kind is under way: cancel it or wait for it to finish",
+);
+/// A refusal: the change's wait has not passed.
+pub const CHANGE_NOT_READY: Rejection = Rejection::new(
+    RejectionKind::ChangeNotReady,
+    "the change may finish only once its wait has passed",
+);
+/// A refusal: no such change is under way.
+pub const NO_CHANGE_PENDING: Rejection =
+    Rejection::new(RejectionKind::NotFound, "no such change is under way");
+/// A refusal: the passkey is newer than what it would cancel
+/// ([Older passkeys outrank newer ones](https://calimero-network.github.io/core/protocol/identities/#older-passkeys-outrank-newer-ones)).
+pub const PASSKEY_TOO_NEW: Rejection = Rejection::new(
+    RejectionKind::PasskeyTooNew,
+    "a passkey added recently, or after this started, cannot cancel it: use an older passkey",
+);
 /// A refusal: the recovery's delay has not passed.
 pub const RECOVERY_NOT_READY: Rejection = Rejection::new(
     RejectionKind::RecoveryNotReady,

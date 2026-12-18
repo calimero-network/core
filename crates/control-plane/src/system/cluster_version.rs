@@ -70,6 +70,10 @@ pub enum Feature {
     /// A deployment's instances count against its owner's per-payer quotas, each customer capped
     /// at its own limit inside the pool, seeded at the crossing with the sum (`quota_payer`). An apply rule.
     DeploymentQuotaPayer,
+    /// Passkey removals and code changes wait and older passkeys outrank newer ones; an older
+    /// node applies them at once
+    /// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
+    ChangeWaits,
     /// Sign-up through a deployment: the `deployments` policy, a deployment's sign-up setting and
     /// the deployment an account came through. An older node applies such an account as one naming none.
     DeploymentSignUp,
@@ -91,6 +95,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::LineageMove,
     Feature::DeclaredXcalls,
     Feature::DeploymentQuotaPayer,
+    Feature::ChangeWaits,
     Feature::DeploymentSignUp,
 ];
 
@@ -116,6 +121,7 @@ impl Feature {
             Self::LineageMove => "lineageMove",
             Self::DeclaredXcalls => "declaredXcalls",
             Self::DeploymentQuotaPayer => "deploymentQuotaPayer",
+            Self::ChangeWaits => "changeWaits",
             Self::DeploymentSignUp => "deploymentSignUp",
             #[cfg(test)]
             Self::Later => "later",
@@ -138,6 +144,8 @@ impl Feature {
             Self::PackageHandover | Self::LineageMove => "1.0.2",
             Self::DeclaredXcalls => "1.0.2",
             Self::DeploymentQuotaPayer => "1.0.2",
+            // Above 1.0.1, the newest release shipped.
+            Self::ChangeWaits => "1.0.2",
             Self::DeploymentSignUp => "1.0.2",
             #[cfg(test)]
             Self::Later => "1.1.0",
@@ -396,6 +404,9 @@ impl SystemCmd {
                 if release.uses.values().any(|u| u.methods.is_some()) =>
             {
                 vec![Feature::DeclaredXcalls]
+            }
+            Self::CancelAccountChange { .. } | Self::FinishAccountChange { .. } => {
+                vec![Feature::ChangeWaits]
             }
             Self::SetSignUp {
                 policy: calimero_primitives::governance::SignUp::Deployments,

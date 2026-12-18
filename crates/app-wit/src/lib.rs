@@ -131,6 +131,13 @@ const STUBBED_IMPORTS: &[&str] = &[
     wasi!("cli/terminal-stderr"),
     wasi!("filesystem/types"),
     wasi!("filesystem/preopens"),
+    wasi!("sockets/network"),
+    wasi!("sockets/instance-network"),
+    wasi!("sockets/tcp"),
+    wasi!("sockets/tcp-create-socket"),
+    wasi!("sockets/udp"),
+    wasi!("sockets/udp-create-socket"),
+    wasi!("sockets/ip-name-lookup"),
 ];
 
 /// Interfaces the app world imports; the host implements all of them.
@@ -145,8 +152,11 @@ pub fn compute_allowed_imports() -> &'static [&'static str] {
     COMPUTE_ALLOWED_IMPORTS
 }
 
-/// WASI interfaces Rust's std imports that are no part of either world: accepted at install
-/// and served by stubs that refuse every call.
+/// WASI interfaces a toolchain's libc imports that are no part of either world: accepted at
+/// install and served by stubs that refuse every call. `wasi:cli` and `wasi:filesystem` are
+/// imported by Rust's std whatever the app does; `wasi:sockets` by any code that can reach for
+/// the network (a dependency's socket or name lookup) and by CPython's libc, and no socket is
+/// ever opened.
 #[must_use]
 pub fn stubbed_imports() -> &'static [&'static str] {
     STUBBED_IMPORTS

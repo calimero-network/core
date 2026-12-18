@@ -1066,7 +1066,7 @@ fn accounts_and_sessions_from_before_the_times_read_and_write_as_they_did() {
 /// activity moves.
 #[test]
 fn activity_records_sign_ins_and_step_ups_from_their_times() {
-    use crate::types::{Activity, ActivityEntry, ACTIVITY_KEPT};
+    use crate::types::{Activity, ActivityEntry, ROUTINE_KEPT};
     let (mut m, mut alice, _bob, _carol) = proven_cluster();
     let cred = alice.credential_id();
     assert!(m
@@ -1192,14 +1192,14 @@ fn activity_records_sign_ins_and_step_ups_from_their_times() {
         .is_none());
 
     // Past the cap the oldest go first.
-    for i in 0..ACTIVITY_KEPT {
+    for i in 0..ROUTINE_KEPT {
         let app = if i % 2 == 0 { "com.a" } else { "com.b" };
         sign_in(&mut m, &mut alice, 100 + i as u64, Some(app));
     }
     let kept = &m.state.accounts.activity.get("alice").unwrap_or_default();
-    assert_eq!(kept.len(), ACTIVITY_KEPT);
+    assert_eq!(kept.len(), ROUTINE_KEPT);
     assert!(!kept.contains(&approved), "the oldest went first");
-    assert_eq!(kept.back().unwrap().at, 100 + ACTIVITY_KEPT as u64 - 1);
+    assert_eq!(kept.back().unwrap().at, 100 + ROUTINE_KEPT as u64 - 1);
     assert!(!m.state.accounts.activity.contains_key("bob"));
     assert!(!m.state.accounts.activity.contains_key("carol"));
 }

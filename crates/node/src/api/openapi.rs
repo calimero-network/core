@@ -539,6 +539,7 @@ const ERROR_DETAILS: &[(&str, &str)] = &[
     ("PART_CONFLICT", "UploadPosition"),
     ("PART_OUT_OF_ORDER", "UploadPosition"),
     ("RATE_LIMITED", "RetryAfter"),
+    ("CHANGE_NOT_READY", "RecoveryNotReady"),
     ("RECOVERY_NOT_READY", "RecoveryNotReady"),
     ("RELEASE_DEADLINE", "ReleaseDeadline"),
     ("RUNTIME_TOO_OLD", "RuntimeTooOld"),
@@ -1447,9 +1448,26 @@ fn components() -> Vec<Component> {
         component(
             "AccountView",
             "`GET /auth/me`: the caller's account, its passkeys and organizations, how the caller came and its recovery state.",
-            "{ accountId: string, name: string, passkeys: #AccountPasskey[], orgs: #AccountOrg[], via: \"session\" | \"apiKey\", passkeyId: string | null, app: string | null, origin: string | null, recoveryCode: bool, recoveryPending: #AccountRecoveryPending | null }",
+            "{ accountId: string, name: string, passkeys: #AccountPasskey[], orgs: #AccountOrg[], via: \"session\" | \"apiKey\", passkeyId: string | null, app: string | null, origin: string | null, recoveryCode: bool, recoveryPending: #AccountRecoveryPending | null, pendingChanges?: #PendingChange[] }",
         )
         .of::<super::auth::AccountView>(),
+        component(
+            "PendingChange",
+            "A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `change` names it (`removePasskey` with `credentialId`, or `recoveryCode`, replaced or removed); `by` is the passkey that started it; times are Unix seconds.",
+            "{ change: #AccountChange, by: string, startedAt: uint, readyAt: uint }",
+        )
+        .of::<super::auth::PendingChangeView>(),
+        component(
+            "AccountChange",
+            "A change of the account that waits: removing a passkey, or replacing or removing the recovery code.",
+            "{ kind: \"removePasskey\", credentialId: string } | { kind: \"recoveryCode\" }",
+        ),
+        component(
+            "ChangeStarted",
+            "What a change that may wait answers: the change under way, left out when it applied at once (`{}`).",
+            "{ pending?: #PendingChange }",
+        )
+        .of::<super::auth::ChangeStarted>(),
         component(
             "ActivityList",
             "`GET /auth/activity`: what the account's passkeys did, newest first.",
@@ -1458,8 +1476,8 @@ fn components() -> Vec<Component> {
         .of::<super::auth::ActivityList>(),
         component(
             "ActivityView",
-            "One activity entry: a sign-in (its package and origin) or an approval (its method and subject), every key present, those its kind does not have `null`.",
-            "{ at: uint, passkey: string, kind: \"signIn\" | \"approval\", app: string | null, origin: string | null, method: string | null, subject: string | null }",
+            "One activity entry: a sign-in (its package and origin), an approval (its method and subject) or, from cluster version 1.0.2, a change to the account's security: `passkeyAdded` (`credentialId`, the passkey added; `passkey` approved it), `changeStarted` (`change`, `readyAt`), `changeCancelled` and `changeApplied` (`change`; for one that waited, `passkey` is the one that started it), `recoveryStarted` (`readyAt`; `passkey` is the one it would add). Every key present, those its kind does not have `null`.",
+            "{ at: uint, passkey: string, kind: \"signIn\" | \"approval\" | \"passkeyAdded\" | \"changeStarted\" | \"changeCancelled\" | \"changeApplied\" | \"recoveryStarted\", app: string | null, origin: string | null, method: string | null, subject: string | null, credentialId: string | null, change: #AccountChange | null, readyAt: uint | null }",
         )
         .of::<super::auth::ActivityView>(),
         component(
@@ -1500,8 +1518,8 @@ fn components() -> Vec<Component> {
         .of::<super::auth::PasskeyChallenge>(),
         component(
             "RecoveryCode",
-            "`POST /auth/recovery`: the account's recovery code, shown once.",
-            "{ code: string }",
+            "`POST /auth/recovery`: the account's recovery code, shown once; `pending` is the replacement under way when it waits (the code works once it finishes), left out when the code works now.",
+            "{ code: string, pending?: #PendingChange }",
         )
         .of::<super::recovery::RecoveryCode>(),
         component(
@@ -1902,7 +1920,7 @@ fn components() -> Vec<Component> {
         ),
         component(
             "RecoveryNotReady",
-            "`details` of a `409 RECOVERY_NOT_READY`: when the recovery may finish (Unix seconds).",
+            "`details` of a `409 RECOVERY_NOT_READY` or `409 CHANGE_NOT_READY`: when the recovery or the change may finish (Unix seconds).",
             "{ readyAt: uint }",
         ),
         component(
@@ -2515,20 +2533,34 @@ fn operations() -> Vec<Op> {
             .json::<super::PasskeyLabelBody>("{ label: string }")
             .ok("{}"),
         delete("/auth/passkeys/{cred}", "passkey_remove", AccountHolder, "Remove a passkey")
-            .about("Its sessions end. `412` first; the retry's JSON body is `{ confirm }`.")
+            .about("Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2 the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (`{}`); `409 CHANGE_PENDING` while its removal is under way.")
             .opt_json::<super::ConfirmOnlyBody>("#ConfirmOnly")
-            .ok("{}")
-            .step_up(),
+            .ok("#ChangeStarted")
+            .step_up()
+            .errors(&[(409, "CHANGE_PENDING")]),
         post("/auth/recovery", "recovery_create", AccountHolder, "Make a recovery code")
-            .about("Shown once, replacing any; `412` first.")
+            .about("Shown once, replacing any; `412` first. From cluster version 1.0.2 replacing a code waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.")
             .opt_json::<super::ConfirmOnlyBody>("#ConfirmOnly")
             .ok("#RecoveryCode")
             .step_up()
             .errors(&[(400, "WRONG_CHALLENGE")]),
         delete("/auth/recovery", "recovery_remove", AccountHolder, "Remove the recovery code")
+            .about("From cluster version 1.0.2 it waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.")
             .opt_json::<super::ConfirmOnlyBody>("#ConfirmOnly")
+            .ok("#ChangeStarted")
+            .step_up()
+            .errors(&[(409, "CHANGE_PENDING")]),
+        post("/auth/changes/cancel", "change_cancel", AccountHolder, "Cancel a change that waits")
+            .about("With a passkey of the account other than one the change removes; `412` first. `403 PASSKEY_TOO_NEW` for a passkey added within the last 24 hours or after the change started; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.")
+            .json::<super::ChangeBody>("{ change: #AccountChange, confirm?: #Confirm }")
             .ok("{}")
-            .step_up(),
+            .step_up()
+            .errors(&[(403, "PASSKEY_TOO_NEW"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE")]),
+        post("/auth/changes/finish", "change_finish", AccountHolder, "Finish a change that waited")
+            .about("Once its `readyAt` passed, with no passkey: the passkey goes with its sessions, or the code is replaced or removed. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.")
+            .json::<super::ChangeFinishBody>("{ change: #AccountChange }")
+            .ok("{}")
+            .errors(&[(404, "NOT_FOUND"), (409, "CHANGE_NOT_READY"), (409, "FEATURE_NOT_ACTIVE")]),
         post("/auth/recovery/begin", "account_recovery_begin", Anyone, "Start an account recovery")
             .about("Signed out, with the recovery code: creation options for the passkey that will replace the lost ones. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.")
             .json::<super::RecoveryBegin>("{ code: string }")
@@ -2568,7 +2600,7 @@ fn operations() -> Vec<Op> {
             .ok("{}")
             .errors(&[(404, "NOT_FOUND")]),
         get("/auth/activity", "activity_list", AccountHolder, "What the account's passkeys did")
-            .about("Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.")
+            .about("Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. `next` is the `cursor` of the next page.")
             .query::<super::PageQuery>(PAGE)
             .ok("#ActivityList"),
         get("/auth/me", "me", SignedIn, "The caller's account")
@@ -4974,6 +5006,7 @@ mod tests {
             failure(&Status::Ok, &Value::Null, true),
             super::super::apps::init_failed("app", &app_error),
             super::super::recovery::recovery_not_ready(9),
+            super::super::recovery::change_not_ready(9),
             crate::node::upload_refusal(409, "PART_CONFLICT", "m", 1),
             crate::node::upload_refusal(409, "PART_OUT_OF_ORDER", "m", 1),
             crate::node::upload_refusal(409, "UPLOAD_INCOMPLETE", "m", 1),

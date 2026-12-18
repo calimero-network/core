@@ -192,6 +192,24 @@ final class CalimeroClientTests: XCTestCase {
         XCTAssertEqual(other.code, "CONFLICT")
     }
 
+    func testReadsARefusalInEitherEnvelopeAsTheSameTypedError() {
+        let common: JSONValue = [
+            "status": 401, "error": "UNAUTHENTICATED", "message": "sign in", "details": ["reason": "expired"],
+        ]
+        let older: JSONValue = [
+            "error": ["code": "UNAUTHENTICATED", "message": "sign in", "details": ["reason": "expired"]]
+        ]
+        for body in [common, older] {
+            let error = errorFrom(status: 401, body: body)
+            XCTAssertTrue(error is LoginRequired, "\(body)")
+            XCTAssertEqual(error.code, "UNAUTHENTICATED", "\(body)")
+            XCTAssertEqual(error.details["reason"], "expired", "\(body)")
+        }
+        XCTAssertTrue(
+            errorFrom(status: 421, body: ["error": ["code": "WRONG_NODE", "message": "m"]]) is WrongNode)
+        XCTAssertEqual(errorFrom(status: 502, body: "Bad Gateway").code, "ERROR")
+    }
+
     func testRefreshesOnceForConcurrentRequestsAfterA401AndRepeatsThem() async throws {
         let refreshes = Counter()
         let node = FakeCloudNode { request in

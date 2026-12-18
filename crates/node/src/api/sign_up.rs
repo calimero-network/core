@@ -330,7 +330,7 @@ async fn ops_sign_up_invite_create(
         ));
     }
     let uses = sign_up_uses(body.uses)?;
-    let now = now_secs();
+    let now = command_time(&node);
     let expires_at = unix_secs(Some(&body.expires_at), "expiresAt")?.unwrap_or_default();
     if expires_at <= now || expires_at > now + MAX_SIGN_UP_INVITE_TTL {
         return Err(ApiError::bad_request(
@@ -383,7 +383,7 @@ async fn sign_up_invite_create(
     let p = owner_runs_sign_up(&node, &headers).await?;
     let actor = p.account()?;
     let token = format!("sup_{}", b64url(&random::<24>()));
-    let now = now_secs();
+    let now = command_time(&node);
     let invite = SignUpInvite {
         expires_at: now + ttl,
         uses_left: uses,

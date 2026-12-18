@@ -186,7 +186,8 @@ is withdrawn, and a policy change never removes an account.
 Devices: `POST /auth/passkeys/add/*` adds one (`meroctl account device add`),
 approved with a passkey the account already has; `DELETE
 /auth/passkeys/{cred}` removes one, approved with a passkey, and ends the
-sessions it opened. Both answer `412 CONFIRM_REQUIRED` first, and every node
+sessions it opened; from cluster version 1.0.2 a removal waits 24 hours
+([Changes that wait](/protocol/identities/#changes-that-wait)). Both answer `412 CONFIRM_REQUIRED` first, and every node
 checks the approval where the change applies.
 
 Recovery (lost every passkey; how it works and what it protects against:
@@ -257,7 +258,7 @@ refreshToken }`.
 
 `GET /auth/activity` (`meroctl account activity`) answers what the account's
 passkeys did, newest first: `{ items: [{ at, passkey, kind, app, origin,
-method, subject }], next }`. Every key is present; the ones an entry's kind does
+method, subject, credentialId, change, readyAt }], next }`. Every key is present; the ones an entry's kind does
 not have are `null`.
 
 - `kind: "signIn"`: a sign-up, a sign-in or a recovery's finish with
@@ -271,6 +272,11 @@ not have are `null`.
   `org:<id>`, `account:<id>`, ...) its consent states; never its arguments.
   Approvals inside an app (an app's own confirm methods) are the app's, and
   are not listed.
+- From cluster version 1.0.2, the changes to the account's security
+  ([Security alerts](/protocol/identities/#security-alerts)): `passkeyAdded`
+  (`credentialId`), `changeStarted` (`change`, `readyAt`), `changeCancelled`,
+  `changeApplied` (`change`) and `recoveryStarted` (`readyAt`). Accounts have
+  no contact address, so no alert is emailed.
 
 The account keeps the last 100 entries; the oldest goes first. A removed
 passkey's entries stay.

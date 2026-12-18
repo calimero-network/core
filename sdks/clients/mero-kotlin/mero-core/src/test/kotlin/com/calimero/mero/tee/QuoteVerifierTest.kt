@@ -12,6 +12,7 @@ import com.calimero.mero.tee.TeeFixtures.QUOTE_B64
 import com.calimero.mero.tee.TeeFixtures.SAMPLE_TD
 import com.calimero.mero.tee.TeeFixtures.SUFFIX
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import org.bouncycastle.util.encoders.Base64
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -136,9 +137,19 @@ class QuoteVerifierTest {
     )
 
     @Test
-    fun `accepts only up-to-date platforms by default`() {
-        assertRefuses("TCB status is OutOfDate") { stub(report("OutOfDate")).check() }
-        assertTrue(stub(report("OutOfDate"), listOf("UpToDate", "OutOfDate")).check())
+    fun `accepts up-to-date and out-of-date platforms by default, and nothing else`() {
+        assertTrue(stub(report("UpToDate")).check())
+        assertTrue(stub(report("OutOfDate")).check())
+        assertRefuses("SWHardeningNeeded") { stub(report("SWHardeningNeeded")).check() }
+        assertRefuses("Revoked") { stub(report("Revoked")).check() }
+        assertRefuses("TCB status is OutOfDate") { stub(report("OutOfDate"), listOf("UpToDate")).check() }
+    }
+
+    @Test
+    fun `takes uptodate and outofdate from a release that lists none`() {
+        val bare = release("2.3.78", IMAGE.rtmr3)
+        val noList = bare.copy(profiles = bare.profiles.mapValues { it.value.copy(allowedTcbStatuses = null) })
+        assertEquals(listOf("UpToDate", "OutOfDate"), trustedMeasurementsFromReleases(listOf(noList), "locked-read-only").allowedTcbStatuses)
     }
 
     @Test
@@ -309,6 +320,27 @@ class QuoteVerifierTest {
     }
 
     @Test
+    fun `accepts a release that allows uptodate alone or with outofdate`() {
+        val only = trustedMeasurementsFromReleases(listOf(release("2.3.78", IMAGE.rtmr3, listOf("uptodate"))), "locked-read-only")
+        assertEquals(listOf("UpToDate"), only.allowedTcbStatuses)
+        val both = trustedMeasurementsFromReleases(listOf(release("2.3.78", IMAGE.rtmr3, listOf("uptodate", "outofdate"))), "locked-read-only")
+        assertEquals(listOf("UpToDate", "OutOfDate"), both.allowedTcbStatuses)
+    }
+
+    @Test
+    fun `refuses a release that allows another status or no uptodate`() {
+        for (list in listOf(listOf("uptodate", "outofdate", "revoked"), listOf("uptodate", "swhardeningneeded"), listOf("outofdate"))) {
+            assertRefuses("only [\"uptodate\"]") { trustedMeasurementsFromReleases(listOf(release("2.3.78", IMAGE.rtmr3, list)), "locked-read-only") }
+        }
+    }
+
+    @Test
+    fun `refuses a release whose TCB list holds a non-string`() {
+        val json = """{"role":"node","profiles":{"locked-read-only":{"mrtd":"a","rtmr0":"b","rtmr1":"c","rtmr2":"d","rtmr3":"e","allowed_tcb_statuses":["uptodate",7]}}}"""
+        assertRefuses("non-string") { PublishedMrtds.fromJson(Json.parseToJsonElement(json)) }
+    }
+
+    @Test
     fun `accepts only the TCB statuses every release accepts`() {
         val trusted =
             trustedMeasurementsFromReleases(listOf(release("2.3.76", IMAGE.rtmr3, listOf("uptodate")), release("2.3.78", IMAGE.rtmr3)), "locked-read-only")
@@ -320,10 +352,10 @@ class QuoteVerifierTest {
         assertRefuses("No release") { trustedMeasurementsFromReleases(emptyList(), "locked-read-only") }
         assertRefuses("has no profile \"prod\"") { trustedMeasurementsFromReleases(listOf(release("2.3.78", IMAGE.rtmr3)), "prod") }
         assertRefuses("not of a node image") { trustedMeasurementsFromReleases(listOf(release("2.3.78", IMAGE.rtmr3, role = "kms")), "locked-read-only") }
-        assertRefuses("does not know") {
+        assertRefuses("only [\"uptodate\"]") {
             trustedMeasurementsFromReleases(listOf(release("2.3.78", IMAGE.rtmr3, listOf("sometimes"))), "locked-read-only")
         }
-        assertRefuses("no TCB status in common") {
+        assertRefuses("only [\"uptodate\"]") {
             trustedMeasurementsFromReleases(
                 listOf(release("2.3.76", IMAGE.rtmr3, listOf("uptodate")), release("2.3.78", IMAGE.rtmr3, listOf("outofdate"))),
                 "locked-read-only",

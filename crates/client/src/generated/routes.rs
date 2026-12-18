@@ -1382,6 +1382,34 @@ impl Auth<'_> {
         route::json(self.client.transport(), req, passkey, None, false).await
     }
 
+    /// Cancel a change that waits.
+    ///
+    /// `POST /auth/changes/cancel` (`change_cancel`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn change_cancel(
+        self,
+        change: AccountChange,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<Map<String, Value>> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "change", &change)?;
+        let body = Value::Object(fields);
+        let req = Request::new(Method::POST, "auth/changes/cancel").json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
+    /// Finish a change that waited.
+    ///
+    /// `POST /auth/changes/finish` (`change_finish`). Who: an account holder (a passkey session not bound to an app's frontend).
+    pub async fn change_finish(self, change: AccountChange) -> Result<Map<String, Value>> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "change", &change)?;
+        let body = Value::Object(fields);
+        let req = Request::new(Method::POST, "auth/changes/finish").json(body);
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
     /// Start a sign-in.
     ///
     /// `POST /auth/passkey/login/begin` (`login_begin`). Who: anyone.
@@ -1487,7 +1515,7 @@ impl Auth<'_> {
         self,
         cred: &str,
         passkey: Option<&mut dyn Passkey>,
-    ) -> Result<Map<String, Value>> {
+    ) -> Result<ChangeStarted> {
         let body = Value::Object(Map::new());
         let req = Request::new(
             Method::DELETE,
@@ -1513,10 +1541,7 @@ impl Auth<'_> {
     /// `DELETE /auth/recovery` (`recovery_remove`). Who: an account holder (a passkey session not bound to an app's frontend).
     ///
     /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
-    pub async fn recovery_remove(
-        self,
-        passkey: Option<&mut dyn Passkey>,
-    ) -> Result<Map<String, Value>> {
+    pub async fn recovery_remove(self, passkey: Option<&mut dyn Passkey>) -> Result<ChangeStarted> {
         let body = Value::Object(Map::new());
         let req = Request::new(Method::DELETE, "auth/recovery").json(body);
         route::json(self.client.transport(), req, passkey, None, false).await
