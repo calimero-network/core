@@ -775,11 +775,8 @@ async fn a_unit_upgrades_in_one_consent_and_its_members_keep_to_their_range() {
     }
 }
 
-/// An upgrade creates the members its new release uses that the instance lacks, each linked
-/// as it is created and before the instance moves. The app quota is judged for every one of
-/// them before any passkey; a member whose `init` fails is deleted with its link, the instance
-/// stays on its release, and the retry creates only the members still missing. Each gets
-/// organization access, whoever else the instance grants.
+/// An upgrade creates and links the members its release adds, quota judged first; a failed
+/// `init` drops that member, and the retry creates only the missing ones, each org-accessible.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_upgrade_creates_the_members_its_new_release_uses() {
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[29; 32]);
@@ -932,9 +929,8 @@ async fn an_upgrade_whose_added_members_nest_too_deep_is_refused_before_the_pass
     assert!(record["links"].is_null(), "{record}");
 }
 
-/// Under a second-approver policy an upgrade that adds a member sending data out is red: it
-/// waits for a first approval before anything is created. An admin who is not the owner
-/// then applies it, and the member is created as the instance's owner's.
+/// Under a second-approver policy an add that sends data out waits for approval before anything
+/// is created; a non-owner admin then applies it and the member is the instance owner's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_red_add_waits_for_its_second_approver_and_an_admin_applies_it() {
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[43; 32]);

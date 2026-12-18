@@ -891,9 +891,8 @@ impl Drop for HeldPlace {
     }
 }
 
-/// The replicas a new app of `release` (its app component `bundle`) in `org` is placed on at
-/// `now`: refused past a release deadline its approver has not met (`CreateApp` asks again),
-/// and when no node runs an approved release with the runtime the release needs.
+/// The replicas a new app of `release` in `org` is placed on at `now`; refused past an unmet
+/// release deadline (`CreateApp` asks again) or when no node can run the release.
 async fn place_for(
     node: &Node,
     org: &str,
@@ -1007,10 +1006,8 @@ fn added_member_of<'a>(instance: &'a crate::types::AppRecord, target: &PackageRe
     }
 }
 
-/// Judges, before any passkey, every app an upgrade of `instance` to `target` creates: each
-/// add and what its release creates in turn, by the rules `CreateApp` and [`create_instance`]
-/// apply, and the owner's app quota for all of them at once. Answers them by their path
-/// under the instance (`kv`, `kv.index`) with their releases.
+/// Judges before any passkey every app an upgrade of `instance` to `target` creates, nested ones
+/// and the owner's quota included; answers them by path (`kv`, `kv.index`) with their releases.
 pub(crate) async fn judge_adds(
     node: &Node,
     instance: &crate::types::AppRecord,
@@ -1111,9 +1108,8 @@ fn candidate_record(
     })
 }
 
-/// Creates each member an upgrade of `instance` to `target` adds (`UnitPlan::adds`), each
-/// linked in the entry that creates it, waiting for its `init`. A failure stops the rest; a
-/// member whose `init` failed is deleted with its link ([`drop_joined`]), so a retry makes it again.
+/// Creates and links each member an upgrade of `instance` to `target` adds (`UnitPlan::adds`);
+/// one whose `init` fails is deleted with its link ([`drop_joined`]) and stops the rest.
 pub(crate) async fn add_unit_members(
     node: &Arc<Node>,
     p: &Principal,

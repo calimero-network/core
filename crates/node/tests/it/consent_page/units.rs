@@ -80,10 +80,8 @@ async fn a_unit_upgrades_on_the_page_in_one_approval() {
     }
 }
 
-/// An upgrade whose release uses apps the instance lacks names each it creates on the page,
-/// with what those create in turn, judged with the unit (here red: kv's index sends data out)
-/// and refused before any page when the owner has no room for all of them; the approval creates and links them before the instance moves. A page made before
-/// those apps changed (one created meanwhile) is refused as stale.
+/// The page names every app an upgrade creates (red here: kv's index sends data out), refuses
+/// when the owner lacks room, creates them on approval, and refuses a stale page.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_units_page_names_the_apps_its_upgrade_creates() {
     let c = Cluster::start_with(3, |cfg| cfg.apps_domain = Some("localhost".into())).await;

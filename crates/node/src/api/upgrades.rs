@@ -1629,10 +1629,8 @@ async fn app_upgrade_unit(
     upgrade_unit(&node, &p, &app_id, &version, body.confirm.take()).await
 }
 
-/// What upgrading a unit to `version` moves: the instance's target release, each member's
-/// target (`UpgradeRun::targets`), the member records, and the members the target release
-/// creates that the instance lacks (`adds`, by name: package and release), made before it
-/// moves. The route's and the consent page's one plan, judged on the state as it is now.
+/// What upgrading a unit to `version` moves (targets, member records) and the members it creates
+/// first (`adds`): the one plan the route and the consent page judge on the current state.
 pub(crate) struct UnitPlan {
     pub app: crate::types::AppRecord,
     pub target: PackageRef,
