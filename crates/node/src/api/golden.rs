@@ -224,6 +224,10 @@ fn the_sign_up_policy_answers_as_before() {
         text(&sign_up::sign_up_json(SignUp::Closed)),
         r#"{"policy":"closed","orgInvites":false,"signUpInvites":true,"inviteRequired":true}"#
     );
+    assert_eq!(
+        text(&sign_up::sign_up_json(SignUp::Deployments)),
+        r#"{"policy":"deployments","orgInvites":true,"signUpInvites":true,"inviteRequired":false,"deploymentRequired":true}"#
+    );
     let invite = SignUpInvite {
         expires_at: 1_800_000_000,
         uses_left: 3,

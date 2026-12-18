@@ -25,7 +25,9 @@ class SignUpInviteList:
 
         Attributes:
             sign_up (SignUpState): The sign-up policy and what it implies: whether organization invites and cluster sign-up
-                invites admit a new account, and whether one is required.
+                invites admit a new account, and whether one is required. `deploymentRequired` (`deployments` only, left out
+                otherwise): a sign-up names a deployment whose sign-up setting admits it (`register/begin { deployment }`), or
+                carries an invite.
             run_by (SignUpInviteListRunBy):
             items (list['SignUpInvite']):
             next_ (Union[None, str]):

@@ -1220,6 +1220,7 @@ fn a_move_is_judged_by_the_targets_own_quota() {
             max_concurrent_runs: Some(4),
             compute_fuel: None,
             max_file_bytes: Some(1_000),
+            max_orgs: None,
         },
     );
     m.state.set_app_file_bytes("na", 0);
@@ -1237,6 +1238,7 @@ fn a_move_is_judged_by_the_targets_own_quota() {
             max_concurrent_runs: None,
             compute_fuel: None,
             max_file_bytes: Some(50),
+            max_orgs: None,
         },
     );
     let e = m.run_unproven(cmd).unwrap_err();

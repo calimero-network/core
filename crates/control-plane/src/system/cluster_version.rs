@@ -77,6 +77,9 @@ pub enum Feature {
     /// node applies them at once
     /// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
     ChangeWaits,
+    /// Sign-up through a deployment: the `deployments` policy, a deployment's sign-up setting and
+    /// the deployment an account came through. An older node applies such an account as one naming none.
+    DeploymentSignUp,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -97,6 +100,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::DeploymentQuotaPayer,
     Feature::DeploymentGates,
     Feature::ChangeWaits,
+    Feature::DeploymentSignUp,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -123,6 +127,7 @@ impl Feature {
             Self::DeploymentQuotaPayer => "deploymentQuotaPayer",
             Self::DeploymentGates => "deploymentGates",
             Self::ChangeWaits => "changeWaits",
+            Self::DeploymentSignUp => "deploymentSignUp",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -147,6 +152,7 @@ impl Feature {
             Self::DeploymentGates => "1.0.2",
             // Above 1.0.1, the newest release shipped.
             Self::ChangeWaits => "1.0.2",
+            Self::DeploymentSignUp => "1.0.2",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -409,6 +415,14 @@ impl SystemCmd {
             Self::CancelAccountChange { .. } | Self::FinishAccountChange { .. } => {
                 vec![Feature::ChangeWaits]
             }
+            Self::SetSignUp {
+                policy: calimero_primitives::governance::SignUp::Deployments,
+                ..
+            }
+            | Self::SetDeploymentSignUp { .. } => vec![Feature::DeploymentSignUp],
+            Self::CreateAccount { account, .. } if account.deployment.is_some() => {
+                vec![Feature::DeploymentSignUp]
+            }
             _ => Vec::new(),
         }
     }
@@ -439,6 +453,15 @@ mod tests {
     // The newest cluster version a published release advertises, and the features it knows.
     const NEWEST_SHIPPED: &str = "1.0.1";
     const KNOWN_TO_IT: usize = 7;
+
+    /// `cmd` uses exactly `feature`: refused `409 FEATURE_NOT_ACTIVE` naming it at the newest
+    /// shipped cluster version, and let through at the one this build supports.
+    fn assert_gated(cmd: &SystemCmd, feature: Feature) {
+        assert_eq!(cmd.features(), vec![feature], "{cmd:?}");
+        let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
+        assert_eq!(refused.details()["feature"], feature.name());
+        assert!(check(Some(supported()), &cmd.features()).is_ok());
+    }
 
     /// A machine with nodes 1..=`nodes` registered.
     fn registered(nodes: u64) -> SystemMachine {
@@ -536,6 +559,48 @@ mod tests {
         assert_eq!(install(with).features(), vec![Feature::DeclaredXcalls]);
         assert!(install(without).features().is_empty());
         assert!(install(json!({})).features().is_empty());
+    }
+
+    /// Each sign-up-through-a-deployment entry is refused `409 FEATURE_NOT_ACTIVE` below its version;
+    /// a sign-up through no deployment, or another policy, needs nothing.
+    #[test]
+    fn sign_up_through_a_deployment_needs_its_cluster_version() {
+        use calimero_primitives::governance::SignUp;
+        let account = |deployment: Option<&str>| SystemCmd::CreateAccount {
+            account: serde_json::from_value(json!({
+                "accountId": "a", "name": "a", "createdAt": 0, "passkeys": [],
+                "deployment": deployment,
+            }))
+            .unwrap(),
+            invite: None,
+            refresh: None,
+            consent: Value::Null,
+            at: 0,
+        };
+        let policy = |policy| SystemCmd::SetSignUp {
+            policy,
+            actor: "operator".into(),
+            proof: None,
+            consent: None,
+        };
+        let setting = SystemCmd::SetDeploymentSignUp {
+            deployment: "d".into(),
+            sign_up: crate::system::DeploymentSignUp::default(),
+            actor: "alice".into(),
+            consent: Value::Null,
+            standings: Vec::new(),
+        };
+        let gated = [account(Some("d")), policy(SignUp::Deployments), setting];
+        for cmd in &gated {
+            assert_gated(cmd, Feature::DeploymentSignUp);
+            assert!(matches!(
+                admit(Some(NEWEST_SHIPPED), Some(NEWEST_SHIPPED), &cmd.features()),
+                Admission::Refused(_)
+            ));
+        }
+        assert!(account(None).features().is_empty());
+        assert!(policy(SignUp::Invite).features().is_empty());
+        assert!(policy(SignUp::Open).features().is_empty());
     }
 
     /// A later feature's entry is proposed only after the version that brings it
@@ -739,9 +804,8 @@ mod tests {
         );
     }
 
-    /// What the newest shipped release (`git show <tag>:` this file) advertises, and the features
-    /// it lists: any other feature must need more, or a node of that release passes the gate and
-    /// stops on an entry it cannot decode.
+    /// What the newest shipped release (`git show <tag>:` this file) advertises: any other feature
+    /// must need more, or a node of that release passes the gate and stops on an entry it cannot decode.
     #[test]
     fn features_outside_the_shipped_list_need_more_than_it_advertises() {
         const SHIPPED_ADVERTISES: &str = "1.0.1";
@@ -883,6 +947,7 @@ mod tests {
             max_concurrent_runs: Some(1),
             compute_fuel: Some(5),
             max_file_bytes: Some(10),
+            max_orgs: None,
         };
         let _prev = m.state.fleet.org_quotas.insert("c2".into(), c2);
         let dev_own = OrgQuotas {

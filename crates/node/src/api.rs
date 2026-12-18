@@ -172,7 +172,7 @@ use {
     calls::{EventsQuery, IntentBody, MethodBody, PresenceBody, ViewBody},
     deployments::{
         ClusterOwnerBody, DeployerBody, DeploymentBody, DeploymentGateBody, DeploymentSecretBody,
-        DeploymentTransferBody, OfferBody,
+        DeploymentSignUpBody, DeploymentTransferBody, OfferBody,
     },
     ops::{
         BackupQuery, NodeBody, OperatorSecretBody, OperatorSecretChange, PoolsBody, PricesBody,

@@ -601,7 +601,7 @@ async fn an_account_request_is_held_to_the_packages_own_origins() {
     let mut pk = SoftAuthenticator::new("localhost", &origin(&url));
     let begun = alice
         .auth()
-        .register_begin(Some("eve"), None, None)
+        .register_begin(Some("eve"), None, None, None)
         .await
         .unwrap();
     let challenge =

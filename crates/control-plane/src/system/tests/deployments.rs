@@ -2286,6 +2286,7 @@ fn an_org_deployment_serves_a_private_release_of_its_own_org_alone() {
         created_at: 0,
         transfer: None,
         transferred: None,
+        sign_up: None,
     };
     let release = |extra: Value| -> super::PackageVersion {
         let mut v = json!({
@@ -3559,4 +3560,138 @@ fn a_deployments_managers_name_its_sign_up_gate() {
     let _ok = m.run(set("alice", Some(good), c)).unwrap();
     let _ok = m.run_unproven(delete_deployment("d", "alice")).unwrap();
     assert!(m.state.deployments.deployment_gates.is_empty());
+}
+
+/// A deployment's managers set its sign-up with their own passkey; out-of-bounds settings are
+/// refused, and deleting the deployment drops its count.
+#[test]
+fn a_deployments_managers_set_its_sign_up() {
+    use crate::system::{
+        deployment_sign_up_args, DeploymentSignUp, DeploymentSignUpPolicy,
+        MAX_DEPLOYMENT_SIGN_UPS_PER_MINUTE,
+    };
+    let (mut m, mut alice, mut bob) = two_accounts();
+    let _ok = m
+        .run_unproven(create_deployment(
+            "d",
+            super::Deployer::Account("alice".into()),
+            "alice",
+        ))
+        .unwrap();
+    let shut = DeploymentSignUp {
+        policy: DeploymentSignUpPolicy::None,
+        per_minute: 5,
+        total: 50,
+    };
+    let set = |actor: &str, sign_up: &DeploymentSignUp, consent: serde_json::Value| {
+        SystemCmd::SetDeploymentSignUp {
+            deployment: "d".into(),
+            sign_up: sign_up.clone(),
+            actor: actor.into(),
+            consent,
+            standings: Vec::new(),
+        }
+    };
+    let args = deployment_sign_up_args(&shut);
+    assert!(
+        m.run(set("alice", &shut, Value::Null)).is_err(),
+        "no passkey"
+    );
+    let c = consent(&mut bob, "deployment:d", "__set_sign_up", &args);
+    assert!(m.run(set("bob", &shut, c)).is_err(), "bob manages nothing");
+    let c = consent(&mut alice, "deployment:d", "__set_sign_up", &args);
+    let open = DeploymentSignUp::default();
+    assert!(
+        m.run(set("alice", &open, c)).is_err(),
+        "another setting under the consent"
+    );
+    for bad in [
+        DeploymentSignUp {
+            per_minute: 0,
+            ..shut.clone()
+        },
+        DeploymentSignUp {
+            per_minute: MAX_DEPLOYMENT_SIGN_UPS_PER_MINUTE + 1,
+            ..shut.clone()
+        },
+        DeploymentSignUp {
+            total: 0,
+            ..shut.clone()
+        },
+    ] {
+        let c = consent(
+            &mut alice,
+            "deployment:d",
+            "__set_sign_up",
+            &deployment_sign_up_args(&bad),
+        );
+        let e = m.run(set("alice", &bad, c)).unwrap_err();
+        assert_eq!(e.kind(), RejectionKind::Rejected, "{bad:?}: {e}");
+    }
+    assert!(m.state.deployments.records["d"].sign_up.is_none());
+    let c = consent(&mut alice, "deployment:d", "__set_sign_up", &args);
+    let v = m.run(set("alice", &shut, c.clone())).unwrap();
+    assert_eq!(v["signUp"]["policy"], "none");
+    assert_eq!(
+        m.state.deployments.records["d"].sign_up.as_ref(),
+        Some(&shut)
+    );
+    assert!(m.run(set("alice", &shut, c)).is_err(), "used once");
+
+    m.state
+        .count_sign_up(Some("d"), crate::system::Admission::Open, 60);
+    let _ok = m.run_unproven(delete_deployment("d", "alice")).unwrap();
+    assert!(m.state.sign_up.deployments.is_empty());
+}
+
+/// A window a far-future sign-up pinned refuses honest ones; the manager's next setting starts
+/// the allowance's minute afresh and keeps the total.
+#[test]
+fn a_sign_up_setting_change_restarts_the_allowance_minute() {
+    use crate::system::{
+        deployment_sign_up_args, Admission, DeploymentSignUp, DeploymentSignUpPolicy,
+    };
+    let (mut m, mut alice, _bob) = two_accounts();
+    let _ok = m
+        .run_unproven(create_deployment(
+            "d",
+            super::Deployer::Account("alice".into()),
+            "alice",
+        ))
+        .unwrap();
+    let setting = DeploymentSignUp {
+        policy: DeploymentSignUpPolicy::Open,
+        per_minute: 1,
+        total: 50,
+    };
+    let set = |m: &mut SystemMachine, alice: &mut _| {
+        let c = consent(
+            alice,
+            "deployment:d",
+            "__set_sign_up",
+            &deployment_sign_up_args(&setting),
+        );
+        m.run(SystemCmd::SetDeploymentSignUp {
+            deployment: "d".into(),
+            sign_up: setting.clone(),
+            actor: "alice".into(),
+            consent: c,
+            standings: Vec::new(),
+        })
+        .unwrap()
+    };
+    let _v = set(&mut m, &mut alice);
+    let now = 1_000 * 60;
+    m.state
+        .count_sign_up(Some("d"), Admission::Open, now + 365 * 86_400);
+    let e = m
+        .state
+        .admits_through(Some("d"), Admission::Open, now)
+        .unwrap_err();
+    assert!(e.is_quota(), "{e}");
+    let _v = set(&mut m, &mut alice);
+    m.state
+        .admits_through(Some("d"), Admission::Open, now)
+        .unwrap();
+    assert_eq!(m.state.sign_up.deployments["d"].total, 1);
 }

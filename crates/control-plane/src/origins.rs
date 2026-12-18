@@ -308,6 +308,45 @@ impl SystemState {
         })
     }
 
+    /// Whether a sign-up whose passkey is held to `site` may name `deployment`: the
+    /// deployment offers the package that site serves. The sites that qualify are each
+    /// offered package's own host, a registered origin of that package (its own or one of
+    /// its instances'), and this deployment's own host; another deployment's host does not,
+    /// even of the same package, so one deployment never spends another's sign-up allowance.
+    /// Read from the state alone, so the API and `apply` judge it the same.
+    ///
+    /// Spec: [Sign-up through a deployment](https://calimero-network.github.io/core/protocol/governance/#sign-up-through-a-deployment)
+    #[must_use]
+    pub fn deployment_offers_site(&self, deployment: &str, site: &str) -> bool {
+        let Some(d) = self.deployments.records.get(deployment) else {
+            return false;
+        };
+        let own_host = deployment_package(d).and_then(|package| {
+            self.served_site(&Site {
+                package: package.to_owned(),
+                deployment: Some(d.id.clone()),
+            })
+        });
+        if own_host.as_deref() == Some(site) {
+            return true;
+        }
+        d.apps.values().any(|offer| {
+            let package = offer.package.as_str();
+            self.served_site(&Site {
+                package: package.to_owned(),
+                deployment: None,
+            })
+            .as_deref()
+                == Some(site)
+                || self
+                    .packages
+                    .package_origins
+                    .iter()
+                    .filter(|(_, o)| o.package == package)
+                    .any(|(origin, o)| origin_site(origin, &o.registration) == site)
+        })
+    }
+
     /// Every site a passkey here can be held to now.
     #[must_use]
     pub fn live_sites(&self) -> std::collections::BTreeSet<String> {

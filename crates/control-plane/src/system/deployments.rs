@@ -287,6 +287,37 @@ pub struct DeploymentSecretCleared {
     pub name: String,
 }
 
+/// What `SetDeploymentSignUp` answers: the setting now in force.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeploymentSignUpSet {
+    pub deployment: String,
+    pub sign_up: DeploymentSignUp,
+}
+
+/// What a manager consents to when setting a deployment's sign-up
+/// (`deployment:{id} / __set_sign_up`): the whole setting.
+#[must_use]
+pub fn deployment_sign_up_args(sign_up: &DeploymentSignUp) -> Value {
+    json!({ "signUp": sign_up })
+}
+
+/// Whether a deployment's sign-up setting is one apply takes: 1 to [`MAX_DEPLOYMENT_SIGN_UPS_PER_MINUTE`]
+/// a minute and a total of at least 1. `400 REJECTED` naming the bounds.
+pub fn check_deployment_sign_up(sign_up: &DeploymentSignUp) -> Result<(), Rejection> {
+    if !(1..=MAX_DEPLOYMENT_SIGN_UPS_PER_MINUTE).contains(&sign_up.per_minute) || sign_up.total == 0
+    {
+        return Err(Rejection::with(
+            RejectionKind::Rejected,
+            format!(
+                "a deployment's sign-up takes 1 to {MAX_DEPLOYMENT_SIGN_UPS_PER_MINUTE} accounts \
+                 a minute, and a total of at least 1"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// An operator secret as `SetOperatorSecret` and `GET /ops/secrets` answer it: never the
 /// value, its fingerprint.
 #[derive(Debug, Serialize, Deserialize)]
@@ -914,6 +945,20 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
         } => manager_consent(proofs, actor, consent, deployment, "__set_gate", &|args| {
             *args == gate_args(gate.as_ref())
         }),
+        SystemCmd::SetDeploymentSignUp {
+            deployment,
+            sign_up,
+            actor,
+            consent,
+            ..
+        } => manager_consent(
+            proofs,
+            actor,
+            consent,
+            deployment,
+            "__set_sign_up",
+            &|args| *args == deployment_sign_up_args(sign_up),
+        ),
         cmd @ (SystemCmd::SetOperatorSecret { version, proof, .. }
         | SystemCmd::ClearOperatorSecret { version, proof, .. }
         | SystemCmd::GrantOperatorSecret { version, proof, .. }
@@ -1114,6 +1159,19 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             &actor,
             &SystemState::judged_orgs(standings),
         ),
+        SystemCmd::SetDeploymentSignUp {
+            deployment,
+            sign_up,
+            actor,
+            standings,
+            ..
+        } => set_deployment_sign_up(
+            state,
+            deployment,
+            sign_up,
+            &actor,
+            &SystemState::judged_orgs(standings),
+        ),
         SystemCmd::SetOperatorSecret {
             name,
             value,
@@ -1260,6 +1318,7 @@ fn create_deployment(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, R
         created_at: at,
         transfer: None,
         transferred: None,
+        sign_up: None,
     };
     let out = json!(DeploymentMade {
         id: id.clone(),
@@ -1549,8 +1608,37 @@ fn delete_deployment(
     let _gone = state.deployments.records.remove(&deployment);
     let _secrets = state.deployments.deployment_secrets.remove(&deployment);
     let _gate = state.deployments.deployment_gates.remove(&deployment);
+    let _counted = state.sign_up.deployments.remove(&deployment);
     state.forget_operator_grants(&Grantee::Deployment(deployment.clone()));
     Ok(json!(DeploymentDeleted { deployment }))
+}
+
+/// Set a deployment's sign-up setting: a manager of it. The accounts made through it so far
+/// still count against the new total; the allowance's minute starts afresh.
+fn set_deployment_sign_up(
+    state: &mut SystemState,
+    deployment: String,
+    sign_up: DeploymentSignUp,
+    actor: &str,
+    extra: &BTreeMap<OrgId, Org>,
+) -> Result<Value, Rejection> {
+    let _managed = managed_deployment(state, &deployment, actor, extra)?;
+    check_deployment_sign_up(&sign_up)?;
+    let record = state
+        .deployments
+        .records
+        .get_mut(&deployment)
+        .ok_or(NO_SUCH_DEPLOYMENT)?;
+    record.sign_up = Some(sign_up.clone());
+    // Undoes a minute a far-future stamp pushed forward; the total stays.
+    if let Some(mut made) = state.sign_up.deployments.get(&deployment).cloned() {
+        (made.minute, made.in_minute) = (0, 0);
+        let _prev = state.sign_up.deployments.insert(deployment.clone(), made);
+    }
+    Ok(json!(DeploymentSignUpSet {
+        deployment,
+        sign_up
+    }))
 }
 
 /// Set a deployment's secret: a well-formed name a release it offers, or one

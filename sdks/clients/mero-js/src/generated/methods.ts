@@ -985,6 +985,15 @@ export function createRoutes(api: RouteClient) {
       signUpSet: (args: operations['sign_up_set']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['sign_up_set']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/sign-up","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['sign_up_set']['responses'][200]['content']['application/json']>,
       /**
+       * Set who may sign up through a deployment.
+       *
+       * `PUT /deployments/{id}/sign-up` (`deployment_sign_up_setting_set`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      signUpSettingSet: (args: operations['deployment_sign_up_setting_set']['parameters']['path'] & operations['deployment_sign_up_setting_set']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['deployment_sign_up_setting_set']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"PUT","path":"/deployments/{id}/sign-up","pathParams":["id"],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['deployment_sign_up_setting_set']['responses'][200]['content']['application/json']>,
+      /**
        * Accept a deployment offered to an owner.
        *
        * `POST /deployments/{id}/transfer/accept` (`deployment_transfer_accept`). **Who:** an account holder (a passkey session not bound to an app's frontend).
@@ -1163,6 +1172,13 @@ export function createRoutes(api: RouteClient) {
        */
       outbound: (args: operations['ops_outbound']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['ops_outbound']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/ops/outbound","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_outbound']['responses'][200]['content']['application/json']>,
+      /**
+       * One package the operator installed.
+       *
+       * `GET /ops/packages/{package}` (`ops_package_get`). **Who:** the ops token.
+       */
+      packageGet: (args: operations['ops_package_get']['parameters']['path'] & NonNullable<operations['ops_package_get']['parameters']['query']>, options?: MethodOptions): Promise<operations['ops_package_get']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/packages/{package}","pathParams":["package"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_package_get']['responses'][200]['content']['application/json']>,
       /**
        * Install a release from the registry as the operator.
        *

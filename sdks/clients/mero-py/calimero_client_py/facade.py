@@ -129,6 +129,7 @@ from .openapi.api.ops import ops_org_upgrade as _ops_org_upgrade
 from .openapi.api.ops import ops_org_upgrade_status as _ops_org_upgrade_status
 from .openapi.api.ops import ops_orgs as _ops_orgs
 from .openapi.api.ops import ops_outbound as _ops_outbound
+from .openapi.api.ops import ops_package_get as _ops_package_get
 from .openapi.api.ops import ops_package_install as _ops_package_install
 from .openapi.api.ops import ops_package_list as _ops_package_list
 from .openapi.api.ops import ops_package_uninstall as _ops_package_uninstall
@@ -266,6 +267,9 @@ from .openapi.api.sign_up_and_deployments import (
     deployment_secrets as _deployment_secrets,
 )
 from .openapi.api.sign_up_and_deployments import (
+    deployment_sign_up_setting_set as _deployment_sign_up_setting_set,
+)
+from .openapi.api.sign_up_and_deployments import (
     deployment_transfer_accept as _deployment_transfer_accept,
 )
 from .openapi.api.sign_up_and_deployments import (
@@ -350,6 +354,7 @@ from .openapi.models import DeployerBody
 from .openapi.models import DeploymentBody
 from .openapi.models import DeploymentGateBody
 from .openapi.models import DeploymentSecretBody
+from .openapi.models import DeploymentSignUpBody
 from .openapi.models import DeploymentTransferAcceptBody
 from .openapi.models import DeploymentTransferOfferBody
 from .openapi.models import ExportAppBody
@@ -2678,10 +2683,12 @@ class Auth(Group):
             {"refreshToken": refresh_token, "holderProof": holder_proof},
         )
 
-    def register_begin(self, *, name=UNSET, origin=UNSET, invite=UNSET):
+    def register_begin(
+        self, *, name=UNSET, origin=UNSET, invite=UNSET, deployment=UNSET
+    ):
         """Start a sign-up (`POST /auth/passkey/register/begin`, `register_begin`).
 
-        Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up; `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+        Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `deployment` the deployment the person signs up through (a frontend on its host names it), whose sign-up setting is judged too unless `invite` admits it (an invite admits on its own and is not counted against the deployment): `403 SIGN_UP_REFUSED` for one that takes no new accounts, does not exist or, under the `deployments` policy, never set its sign-up, `429 QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
 
         **Who:** anyone.
 
@@ -2689,11 +2696,20 @@ class Auth(Group):
             name: body `name`
             origin: body `origin`
             invite: body `invite`
+            deployment: body `deployment`
 
         Returns: PasskeyChallenge
         """
         return self._run(
-            _REGISTER_BEGIN, (), {}, {"name": name, "origin": origin, "invite": invite}
+            _REGISTER_BEGIN,
+            (),
+            {},
+            {
+                "name": name,
+                "origin": origin,
+                "invite": invite,
+                "deployment": deployment,
+            },
         )
 
     def register_finish(
@@ -2702,12 +2718,13 @@ class Auth(Group):
         challenge_id,
         registration,
         invite=UNSET,
+        deployment=UNSET,
         holder_key=UNSET,
         confirm=None,
     ):
         """Finish a sign-up (`POST /auth/passkey/register/finish`, `register_finish`).
 
-        The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
+        The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates, the `deployment` it is created through among it; the retry with `confirm` (and the same `invite` and `deployment`: `400 WRONG_DEPLOYMENT` for another) opens a session, and redeems `invite` for the new account. The deployment's sign-up setting is judged on both halves, as on `register/begin`, and again where the account applies, which records the deployment. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
 
         **Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -2715,6 +2732,7 @@ class Auth(Group):
             challenge_id: body `challengeId`
             registration: body `registration`
             invite: body `invite`
+            deployment: body `deployment`
             holder_key: body `holderKey`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
@@ -2728,6 +2746,7 @@ class Auth(Group):
                 "challengeId": challenge_id,
                 "registration": registration,
                 "invite": invite,
+                "deployment": deployment,
                 "holderKey": holder_key,
             },
             confirm=confirm,
@@ -2954,6 +2973,13 @@ _SIGN_UP_PUBLIC = Operation(
 )
 _SIGN_UP_SET = Operation(
     _sign_up_set, "sign_up_set", body=SignUpSetBody, answer="json", confirm=True
+)
+_DEPLOYMENT_SIGN_UP_SETTING_SET = Operation(
+    _deployment_sign_up_setting_set,
+    "deployment_sign_up_setting_set",
+    body=DeploymentSignUpBody,
+    answer="json",
+    confirm=True,
 )
 _DEPLOYMENT_TRANSFER_ACCEPT = Operation(
     _deployment_transfer_accept,
@@ -3341,6 +3367,32 @@ class Deployments(Group):
         """
         return self._run(_SIGN_UP_SET, (), {}, {"policy": policy}, confirm=confirm)
 
+    def sign_up_setting_set(
+        self, *, id, policy, per_minute=UNSET, total=UNSET, confirm=None
+    ):
+        """Set who may sign up through a deployment (`PUT /deployments/{id}/sign-up`, `deployment_sign_up_setting_set`).
+
+        A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the whole setting): its policy (`open` or `none`), the accounts a minute it takes in the cluster (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where each sign-up through it without an invite applies (`register/begin { deployment }`), so a leader cannot let anyone else in; until it is set, the deployment takes no sign-ups under the cluster's `deployments` policy. The accounts made through it so far still count against a new total. `400 REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            id: path
+            policy: body `policy`
+            per_minute: body `perMinute`
+            total: body `total`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: DeploymentSignUpSet
+        """
+        return self._run(
+            _DEPLOYMENT_SIGN_UP_SETTING_SET,
+            (id,),
+            {},
+            {"policy": policy, "perMinute": per_minute, "total": total},
+            confirm=confirm,
+        )
+
     def transfer_accept(self, *, id, to, confirm=None):
         """Accept a deployment offered to an owner (`POST /deployments/{id}/transfer/accept`, `deployment_transfer_accept`).
 
@@ -3533,6 +3585,12 @@ _OPS_ORGS = Operation(
 )
 _OPS_OUTBOUND = Operation(
     _ops_outbound, "ops_outbound", body=OpsOutboundBody, answer="json", operator=True
+)
+_OPS_PACKAGE_GET = Operation(
+    _ops_package_get,
+    "ops_package_get",
+    body="none",
+    answer="json",
 )
 _OPS_PACKAGE_INSTALL = Operation(
     _ops_package_install,
@@ -4112,6 +4170,24 @@ class Ops(Group):
             operator_proof=operator_proof,
         )
 
+    def package_get(self, *, package, cursor=UNSET, limit=UNSET):
+        """One package the operator installed (`GET /ops/packages/{package}`, `ops_package_get`).
+
+        The releases the operator installed, oldest first and `limit` at a time, each with its `.mpk` digest, service bundles, outbound prefixes and installer, in the shape `GET /packages/{package}` answers an account; `404` when the operator installed none of it.
+
+        **Who:** the ops token.
+
+        Args:
+            package: path
+            cursor: query
+            limit: query
+
+        Returns: Package
+        """
+        return self._run(
+            _OPS_PACKAGE_GET, (package,), {"cursor": cursor, "limit": limit}, None
+        )
+
     def package_install(self, *, package, version):
         """Install a release from the registry as the operator (`POST /ops/packages/install`, `ops_package_install`).
 
@@ -4294,11 +4370,12 @@ class Ops(Group):
         max_concurrent_runs=UNSET,
         compute_fuel=UNSET,
         max_file_bytes=UNSET,
+        max_orgs=UNSET,
         operator_proof=None,
     ):
         """Change quotas (`POST /ops/quotas`, `ops_quotas_set`).
 
-        Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string) and `maxFileBytes` (`null` clears one, back to the cluster's), and no other limit. A deployment owner's payer id holds one pool for its instances, and each customer organization's own limits cap its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.
+        Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string), `maxFileBytes` and `maxOrgs` (the organizations an `account:{id}` payer owns, in place of `maxOrgsPerAccount`) (`null` clears one, back to the cluster's), and no other limit. A deployment owner's payer id holds one pool for its instances, and each customer organization's own limits cap its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.
 
         **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 
@@ -4329,6 +4406,7 @@ class Ops(Group):
             max_concurrent_runs: body `maxConcurrentRuns`
             compute_fuel: body `computeFuel`
             max_file_bytes: body `maxFileBytes`
+            max_orgs: body `maxOrgs`
             operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
 
         Returns: OpsQuotasSetResponse200
@@ -4364,6 +4442,7 @@ class Ops(Group):
                 "maxConcurrentRuns": max_concurrent_runs,
                 "computeFuel": compute_fuel,
                 "maxFileBytes": max_file_bytes,
+                "maxOrgs": max_orgs,
             },
             operator_proof=operator_proof,
         )

@@ -544,7 +544,7 @@ fun governanceCanonical(governance: JsonObject): ByteArray {
     field("outbound", one(g["outbound"], listOf("owner", "operator"), "outbound"))
     one(g["deployments"], listOf("open", "granted"), "deployments", "open").takeIf { it != "open" }?.let { field("deployments", it) }
     one(g["deployers"], listOf("operator", "owner"), "deployers", "operator").takeIf { it != "operator" }?.let { field("deployers", it) }
-    one(g["signUp"], listOf("open", "invite", "closed"), "signUp", "open").takeIf { it != "open" }?.let { field("signUp", it) }
+    one(g["signUp"], listOf("open", "deployments", "invite", "closed"), "signUp", "open").takeIf { it != "open" }?.let { field("signUp", it) }
     return utf8(out.append('}').toString())
 }
 

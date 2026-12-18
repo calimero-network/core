@@ -427,7 +427,7 @@ fn offered_json(
 }
 
 /// A deployment as its managers read it.
-fn deployment_json(node: &Node, d: &Deployment) -> DeploymentView {
+fn deployment_json(node: &Node, s: &crate::system::SystemState, d: &Deployment) -> DeploymentView {
     DeploymentView {
         id: d.id.clone(),
         host: node.deployment_host(&d.id),
@@ -459,6 +459,8 @@ fn deployment_json(node: &Node, d: &Deployment) -> DeploymentView {
             from: t.from.clone(),
             at: crate::system::rfc3339(t.at),
         }),
+        sign_up: d.sign_up.clone(),
+        signed_up: Some(s.sign_up.deployments.get(&d.id).map_or(0, |n| n.total)),
     }
 }
 
@@ -497,6 +499,14 @@ pub(super) struct DeploymentView {
     created_at: String,
     transfer: Option<TransferShown>,
     transferred: Option<TransferredShown>,
+    /// Who may sign up through it, how many a minute and in all; left out until its managers set it
+    /// (then, under the `deployments` policy, it takes none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sign_up: Option<crate::system::DeploymentSignUp>,
+    /// The accounts made through it so far without an invite, which its total counts. Always
+    /// written; optional only for what a node from before writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    signed_up: Option<u64>,
 }
 
 /// The offer of a [`DeploymentView`] to another owner, waiting for acceptance.
@@ -565,6 +575,11 @@ pub(super) struct PublicDeployment {
     name: String,
     owner: DeploymentOwner,
     apps: Vec<PublicDeploymentApp>,
+    /// Who may sign up through it, so a frontend on its host shows whether it takes new
+    /// accounts before a passkey ceremony ([`public_sign_up`]); left out when the cluster's
+    /// policy alone judges sign-ups through it.
+    #[serde(rename = "signUp", default, skip_serializing_if = "Option::is_none")]
+    sign_up: Option<crate::system::DeploymentSignUpPolicy>,
 }
 
 /// The owner of a [`PublicDeployment`]: its kind and name.
@@ -1054,7 +1069,7 @@ async fn deployment_list(
             .records
             .values()
             .filter(|d| s.acts_for_with(&d.owner, &account, &judged))
-            .map(|d| deployment_json(&node, d))
+            .map(|d| deployment_json(&node, s, d))
             .collect::<Vec<DeploymentView>>();
         let offered = s
             .deployments
@@ -1113,10 +1128,27 @@ async fn deployment_get(
                     version: o.version.clone(),
                 })
                 .collect(),
+            sign_up: public_sign_up(s, d),
         })
     })
     .map(Json)
     .ok_or_else(|| ApiError::not_found("no such deployment"))
+}
+
+/// Who may sign up through `d` as its public answer shows it: its own setting's policy; with
+/// none, `none` under the `deployments` policy (a deployment opts in), else nothing, as the
+/// cluster's policy alone judges sign-ups through it.
+fn public_sign_up(
+    s: &crate::system::SystemState,
+    d: &Deployment,
+) -> Option<crate::system::DeploymentSignUpPolicy> {
+    match (&d.sign_up, s.governance().sign_up) {
+        (Some(setting), _) => Some(setting.policy),
+        (None, crate::system::SignUp::Deployments) => {
+            Some(crate::system::DeploymentSignUpPolicy::None)
+        }
+        (None, _) => None,
+    }
 }
 
 /// Whose deployment `id` is, by the owner's id: the operator confirms whom a
@@ -1344,6 +1376,63 @@ async fn deployment_gate_set(
     ))
 }
 
+/// The request body of `PUT /deployments/{id}/sign-up`: the policy, and the allowance and
+/// total, each its default when left out.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct DeploymentSignUpBody {
+    policy: crate::system::DeploymentSignUpPolicy,
+    #[serde(default)]
+    per_minute: Option<u32>,
+    #[serde(default)]
+    total: Option<u64>,
+    /// The manager's passkey, once the node asked for it (`412`).
+    #[serde(default)]
+    confirm: Option<ConfirmBody>,
+}
+
+/// Set who may sign up through the deployment, how many a minute and in all, with a passkey
+/// assertion over `deployment:{id} / __set_sign_up / { signUp }`: a manager of it.
+async fn deployment_sign_up_setting_set(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<DeploymentSignUpBody>,
+) -> ApiResult {
+    let defaults = crate::system::DeploymentSignUp::default();
+    let sign_up = crate::system::DeploymentSignUp {
+        policy: body.policy,
+        per_minute: body.per_minute.unwrap_or(defaults.per_minute),
+        total: body.total.unwrap_or(defaults.total),
+    };
+    crate::system::check_deployment_sign_up(&sign_up).map_err(crate::node::rejected)?;
+    node.require_features(&[crate::system::cluster_version::Feature::DeploymentSignUp])
+        .await?;
+    let p = holder(&node, &headers).await?;
+    let account = p.account()?;
+    let _d = managed_deployment(&node, &p, &id).await?;
+    let consent = consent(
+        &node,
+        &p,
+        &format!("deployment:{id}"),
+        "__set_sign_up",
+        &crate::system::deployment_sign_up_args(&sign_up),
+        body.confirm,
+    )
+    .await?;
+    let standings = node.deployment_standings(&[&account], Some(&id), &[]).await;
+    Ok(Json(
+        node.sys_write(&SystemCmd::SetDeploymentSignUp {
+            deployment: id,
+            sign_up,
+            actor: account,
+            consent,
+            standings,
+        })
+        .await?,
+    ))
+}
+
 /// One customer organization of a deployment, as its listing counts it.
 struct Customer<'a> {
     instances: u64,
@@ -1462,6 +1551,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
             "/deployments/{id}/transfer/accept",
             post(deployment_transfer_accept),
         )
+        .route("/deployments/{id}/sign-up", put(deployment_sign_up_setting_set))
         .route("/deployments/{id}/secrets", get(deployment_secrets))
         .route(
             "/deployments/{id}/secrets/{name}",
@@ -1564,6 +1654,8 @@ mod answer_tests {
                     from: Deployer::Org("o1".to_owned()),
                     at: crate::system::rfc3339(3),
                 }),
+                sign_up: None,
+                signed_up: Some(3),
             };
             let before = json!({
                 "id": d.id,
@@ -1589,6 +1681,9 @@ mod answer_tests {
                     "from": Deployer::Org("o1".to_owned()),
                     "at": crate::system::rfc3339(3),
                 }),
+                // Added with sign-up through a deployment: a deployment from before has no
+                // setting, so `signUp` is left out.
+                "signedUp": 3,
             });
             same(&view, &before);
             let offered = OfferedDeployment {
@@ -1640,6 +1735,7 @@ mod answer_tests {
                         version: o.version.clone(),
                     })
                     .collect(),
+                sign_up: None,
             };
             let name: Option<String> = None;
             same(
