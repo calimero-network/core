@@ -46,6 +46,7 @@ and runs on every later node release with the same WIT minor (`1.1.*` today), or
 and an ABI version the host still supports. A WIT minor bump or a dropped ABI
 version is a hard cutover.
 CI runs the previous release's own app bundle on every PR.
+One change in what an app's calls do is declared in `compat.yaml`: once the cluster version brings `declaredXcalls` (1.0.2), an app that lists a method of another app under `uses.<ref>.methods` and calls it for a person who has not granted it is refused `403 DELEGATION_REQUIRED` instead of running as itself; a method it does not list still runs as the app ([Cross-app calls](/protocol/xcall/)).
 
 **Nodes and data.** A cluster rolls forward in place from the previous release
 (`N-1` to `N`, the two replicating together while apps move). A release reads
