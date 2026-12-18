@@ -30,12 +30,13 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * The sign-up policy and what it implies: whether organization invites and cluster sign-up invites admit a new account, and whether one is required.
+ * The sign-up policy and what it implies: whether organization invites and cluster sign-up invites admit a new account, and whether one is required. `deploymentRequired` (`deployments` only, left out otherwise): a sign-up names a deployment whose sign-up setting admits it (`register/begin { deployment }`), or carries an invite.
  *
  * @param policy 
  * @param orgInvites 
  * @param signUpInvites 
  * @param inviteRequired 
+ * @param deploymentRequired 
  */
 @Serializable
 
@@ -51,7 +52,10 @@ data class SignUpState (
     val signUpInvites: kotlin.Boolean,
 
     @SerialName(value = "inviteRequired")
-    val inviteRequired: kotlin.Boolean
+    val inviteRequired: kotlin.Boolean,
+
+    @SerialName(value = "deploymentRequired")
+    val deploymentRequired: kotlin.Boolean? = null
 
 ) {
 

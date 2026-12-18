@@ -224,7 +224,7 @@ async fn placed(
 pub(crate) async fn update(
     node: &Node,
     app: &AppRecord,
-    version: &str,
+    to: (&str, &str),
     whole_unit: bool,
 ) -> Result<Option<Classification>, ApiError> {
     let Some(before) = instance_unit(node, app).await? else {
@@ -234,8 +234,8 @@ pub(crate) async fn update(
         return Ok(None);
     };
     let target = PackageRef {
-        package: running.at.package.clone(),
-        version: version.to_owned(),
+        package: to.0.to_owned(),
+        version: to.1.to_owned(),
         service: running.at.service.clone(),
         compute: false,
     };
@@ -262,13 +262,10 @@ pub(crate) async fn update(
 pub(crate) async fn judged_update(
     node: &Node,
     app: &AppRecord,
-    version: &str,
+    to: (&str, &str),
     whole_unit: bool,
 ) -> Result<Option<Classification>, ApiError> {
-    let unclassified = node.sys(|s| {
-        let running = s.running(app)?;
-        s.unclassified(app, (&running.package, version), &BTreeMap::new())
-    });
+    let unclassified = node.sys(|s| s.unclassified(app, to, &BTreeMap::new()));
     if let Some(c) = unclassified {
         return Ok(Some(Classification {
             class: c.class,
@@ -280,7 +277,7 @@ pub(crate) async fn judged_update(
             signer_changed: false,
         }));
     }
-    update(node, app, version, whole_unit).await
+    update(node, app, to, whole_unit).await
 }
 
 /// Whether an update on its own may take this move, as far as the verdict goes: green and

@@ -1,5 +1,9 @@
 """Contains all the data models used in inputs/outputs"""
 
+from .account_change_type_0 import AccountChangeType0
+from .account_change_type_0_kind import AccountChangeType0Kind
+from .account_change_type_1 import AccountChangeType1
+from .account_change_type_1_kind import AccountChangeType1Kind
 from .account_org import AccountOrg
 from .account_passkey import AccountPasskey
 from .account_proof import AccountProof
@@ -133,6 +137,11 @@ from .bytes_egress_switch_type_0 import BytesEgressSwitchType0
 from .capabilities_body import CapabilitiesBody
 from .capability_card import CapabilityCard
 from .capability_card_members_type_0 import CapabilityCardMembersType0
+from .change_cancel_body import ChangeCancelBody
+from .change_cancel_response_200 import ChangeCancelResponse200
+from .change_finish_body import ChangeFinishBody
+from .change_finish_response_200 import ChangeFinishResponse200
+from .change_started import ChangeStarted
 from .cluster_identity import ClusterIdentity
 from .cluster_owner_named import ClusterOwnerNamed
 from .cluster_release import ClusterRelease
@@ -306,6 +315,10 @@ from .deployment_shown_owner_kind import DeploymentShownOwnerKind
 from .deployment_shown_transferred import DeploymentShownTransferred
 from .deployment_shown_transferred_from import DeploymentShownTransferredFrom
 from .deployment_shown_transferred_from_kind import DeploymentShownTransferredFromKind
+from .deployment_sign_up import DeploymentSignUp
+from .deployment_sign_up_body import DeploymentSignUpBody
+from .deployment_sign_up_policy import DeploymentSignUpPolicy
+from .deployment_sign_up_set import DeploymentSignUpSet
 from .deployment_transfer_accept_body import DeploymentTransferAcceptBody
 from .deployment_transfer_cancelled import DeploymentTransferCancelled
 from .deployment_transfer_offer_body import DeploymentTransferOfferBody
@@ -344,6 +357,7 @@ from .grant_type_4_kind import GrantType4Kind
 from .grant_type_5 import GrantType5
 from .grant_type_5_kind import GrantType5Kind
 from .group_status import GroupStatus
+from .handover_body import HandoverBody
 from .health import Health
 from .holder_recovered import HolderRecovered
 from .init_failed import InitFailed
@@ -511,6 +525,7 @@ from .outbound_audit_entry_failure import OutboundAuditEntryFailure
 from .outbound_log import OutboundLog
 from .outbound_selection_type_0 import OutboundSelectionType0
 from .package import Package
+from .package_handover import PackageHandover
 from .package_install_body import PackageInstallBody
 from .package_installed import PackageInstalled
 from .package_installed_services import PackageInstalledServices
@@ -530,13 +545,13 @@ from .passkey_added import PasskeyAdded
 from .passkey_challenge import PasskeyChallenge
 from .passkey_label_body import PasskeyLabelBody
 from .passkey_label_response_200 import PasskeyLabelResponse200
-from .passkey_remove_response_200 import PasskeyRemoveResponse200
 from .pending_approval import PendingApproval
 from .pending_approval_class import PendingApprovalClass
 from .pending_approval_targets import PendingApprovalTargets
 from .pending_approval_targets_additional_property import (
     PendingApprovalTargetsAdditionalProperty,
 )
+from .pending_change import PendingChange
 from .placed_app import PlacedApp
 from .placed_node import PlacedNode
 from .placement import Placement
@@ -577,7 +592,6 @@ from .recovery_files_holder_type_2_kind import RecoveryFilesHolderType2Kind
 from .recovery_finished import RecoveryFinished
 from .recovery_key_body import RecoveryKeyBody
 from .recovery_not_ready import RecoveryNotReady
-from .recovery_remove_response_200 import RecoveryRemoveResponse200
 from .recovery_set_response_200 import RecoverySetResponse200
 from .recovery_start_body import RecoveryStartBody
 from .recovery_started import RecoveryStarted
@@ -708,6 +722,8 @@ from .unit_member import UnitMember
 from .update_reason_type_0 import UpdateReasonType0
 from .update_reason_type_0_code import UpdateReasonType0Code
 from .update_reason_type_1 import UpdateReasonType1
+from .update_reason_type_10 import UpdateReasonType10
+from .update_reason_type_10_code import UpdateReasonType10Code
 from .update_reason_type_1_code import UpdateReasonType1Code
 from .update_reason_type_2 import UpdateReasonType2
 from .update_reason_type_2_code import UpdateReasonType2Code
@@ -773,6 +789,10 @@ from .watch_remove_response_200 import WatchRemoveResponse200
 from .xcalls_report import XcallsReport
 
 __all__ = (
+    "AccountChangeType0",
+    "AccountChangeType0Kind",
+    "AccountChangeType1",
+    "AccountChangeType1Kind",
     "AccountOrg",
     "AccountPasskey",
     "AccountProof",
@@ -904,6 +924,11 @@ __all__ = (
     "CapabilitiesBody",
     "CapabilityCard",
     "CapabilityCardMembersType0",
+    "ChangeCancelBody",
+    "ChangeCancelResponse200",
+    "ChangeFinishBody",
+    "ChangeFinishResponse200",
+    "ChangeStarted",
     "ClusterIdentity",
     "ClusterOwnerNamed",
     "ClusterRelease",
@@ -1053,6 +1078,10 @@ __all__ = (
     "DeploymentShownTransferred",
     "DeploymentShownTransferredFrom",
     "DeploymentShownTransferredFromKind",
+    "DeploymentSignUp",
+    "DeploymentSignUpBody",
+    "DeploymentSignUpPolicy",
+    "DeploymentSignUpSet",
     "DeploymentTransferAcceptBody",
     "DeploymentTransferCancelled",
     "DeploymentTransferOfferBody",
@@ -1091,6 +1120,7 @@ __all__ = (
     "GrantType5",
     "GrantType5Kind",
     "GroupStatus",
+    "HandoverBody",
     "Health",
     "HolderRecovered",
     "InitFailed",
@@ -1244,6 +1274,7 @@ __all__ = (
     "OutboundLog",
     "OutboundSelectionType0",
     "Package",
+    "PackageHandover",
     "PackageInstallBody",
     "PackageInstalled",
     "PackageInstalledServices",
@@ -1263,11 +1294,11 @@ __all__ = (
     "PasskeyChallenge",
     "PasskeyLabelBody",
     "PasskeyLabelResponse200",
-    "PasskeyRemoveResponse200",
     "PendingApproval",
     "PendingApprovalClass",
     "PendingApprovalTargets",
     "PendingApprovalTargetsAdditionalProperty",
+    "PendingChange",
     "PlacedApp",
     "PlacedNode",
     "Placement",
@@ -1308,7 +1339,6 @@ __all__ = (
     "RecoveryFinished",
     "RecoveryKeyBody",
     "RecoveryNotReady",
-    "RecoveryRemoveResponse200",
     "RecoverySetResponse200",
     "RecoveryStartBody",
     "RecoveryStarted",
@@ -1435,6 +1465,8 @@ __all__ = (
     "UpdateReasonType0",
     "UpdateReasonType0Code",
     "UpdateReasonType1",
+    "UpdateReasonType10",
+    "UpdateReasonType10Code",
     "UpdateReasonType1Code",
     "UpdateReasonType2",
     "UpdateReasonType2Code",

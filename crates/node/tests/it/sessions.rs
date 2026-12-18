@@ -404,7 +404,7 @@ async fn a_sign_up_name_past_the_limit_is_refused_and_nothing_is_held() {
     let long = "n".repeat(MAX_ACCOUNT_NAME_CHARS + 1);
     let e = client
         .auth()
-        .register_begin(Some(&long), None, None)
+        .register_begin(Some(&long), None, None, None)
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("NAME_TOO_LONG"), "{e}");
@@ -414,7 +414,7 @@ async fn a_sign_up_name_past_the_limit_is_refused_and_nothing_is_held() {
     let huge = "n".repeat(MAX_PASSKEY_CEREMONY_BYTES);
     let e = client
         .auth()
-        .register_begin(Some(&huge), None, None)
+        .register_begin(Some(&huge), None, None, None)
         .await
         .unwrap_err();
     assert!(e.to_string().starts_with("413"), "{e}");
@@ -423,7 +423,7 @@ async fn a_sign_up_name_past_the_limit_is_refused_and_nothing_is_held() {
     let fits = "é".repeat(MAX_ACCOUNT_NAME_CHARS);
     let _begun = client
         .auth()
-        .register_begin(Some(&fits), None, None)
+        .register_begin(Some(&fits), None, None, None)
         .await
         .expect("a name at the limit begins");
     assert_eq!(held(), 1);

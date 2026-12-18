@@ -205,7 +205,7 @@ if (other) await client.auth.sessionRevoke({ session: other.session }); // that 
 ```
 
 `listActivity()` answers what the account's passkeys did, newest first (the
-last 100): each sign-in, with the package and origin its session is bound to,
+last 100 security entries and the last 100 sign-ins and approvals): each sign-in, with the package and origin its session is bound to,
 and each change a passkey approved, with its method and subject. Gated as
 `listSessions`:
 

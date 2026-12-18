@@ -262,7 +262,7 @@ export function governanceCanonical(g: Governance): Uint8Array {
   if (deployments !== 'open') out.deployments = deployments;
   const deployers = one(g.deployers, ['operator', 'owner'], 'deployers', 'operator');
   if (deployers !== 'operator') out.deployers = deployers;
-  const signUp = one(g.signUp, ['open', 'invite', 'closed'], 'signUp', 'open');
+  const signUp = one(g.signUp, ['open', 'deployments', 'invite', 'closed'], 'signUp', 'open');
   if (signUp !== 'open') out.signUp = signUp;
   return utf8(JSON.stringify(out));
 }

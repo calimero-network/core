@@ -142,15 +142,19 @@ nodes run outside the log ([Compute actions](/protocol/compute-actions/)).
 A component imports this world and nothing else. Its WASI interfaces are
 pinned to 0.2.12 and `calimero:app` is 1.1.0; an import at an older patch of
 the same minor (`wasi:*@0.2.z`, `calimero:app/*@1.1.z`) or of `calimero:app/*@1.0.z` but `rebuild` links as well, so an
-app built before a patch keeps installing and running. Nine WASI interfaces
-that Rust's standard library on `wasm32-wasip2` imports whatever the app does
-are accepted and served by stubs that refuse:
+app built before a patch keeps installing and running. Sixteen WASI interfaces
+a toolchain's libc imports are accepted and served by stubs that refuse:
 `wasi:cli/{stdin, exit, terminal-input, terminal-output, terminal-stdin,
-terminal-stdout, terminal-stderr}` and `wasi:filesystem/{types, preopens}`.
-Stdin is empty, no terminal is present, preopens lists no directory, every
-filesystem function fails and `exit` traps `Fault`. Nothing reaches the node's
-operating system. Any other import, `wasi:sockets` among them, is refused when
-the bundle is uploaded or installed (`400 BAD_BUNDLE`).
+terminal-stdout, terminal-stderr}` and `wasi:filesystem/{types, preopens}`,
+which Rust's standard library on `wasm32-wasip2` imports whatever the app does,
+and `wasi:sockets/{network, instance-network, tcp, tcp-create-socket, udp,
+udp-create-socket, ip-name-lookup}`, which code that can reach for the network
+imports (a dependency's socket or name lookup, or CPython's libc). Stdin is
+empty, no terminal is present, preopens lists no directory, every filesystem
+function fails, creating a TCP or UDP socket fails `access-denied` and a name
+lookup fails, and `exit` traps `Fault`. Nothing reaches the node's operating
+system: the one way out is `wasi:http`, through the host. Any other import is
+refused when the bundle is uploaded or installed (`400 BAD_BUNDLE`).
 
 ## Kinds of run
 

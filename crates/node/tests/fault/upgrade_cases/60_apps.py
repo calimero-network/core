@@ -734,6 +734,9 @@ not_covered("Apps", "A pinned instance (`lineage: pinned`, `AppRecord::lineage`)
             "forward order",
             "no case seeds a pinned instance yet; `tests/it/lineage.rs` covers the refusals end to end and `system/tests/apps.rs` the rule at apply")
 
+not_covered("Packages", "A package's signing key handed to a new key (`POST /packages/{package}/handover`, since 1.0.2) and a pinned instance moved to another package's release (`moveLineage` on `POST /apps/{app}/upgrade`, since 1.0.2)",
+            "both are gated by cluster version 1.0.2, which a cluster rolled from an older release reaches only after the roll, and the case's old build has no pinned instance to seed; `tests/it/lineage.rs` covers both end to end and `system/tests/packages.rs` and `system/tests/apps.rs` the rules at apply, replayed and restored from a snapshot")
+
 not_covered("Apps", "An action's declared wall clock (`#[app::action(wall_secs = N)]`, the ABI's `action.wallSecs`), "
             "its outbound requests' timeout and the runner's caps on running actions (`MAX_RUNNING_PER_OWNER`, `MAX_RUNNING_LONG`, `MAX_ACTION_SECS_PER_OWNER_HOUR`)",
             "the budget is read from the signed ABI at each run, the caps are the leader's in-memory counts, and a "

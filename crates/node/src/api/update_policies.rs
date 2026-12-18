@@ -29,6 +29,9 @@ pub(super) struct UpgradePolicyBody {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct UpgradeApprovalBody {
+    /// The package of the release, for the move of a pinned instance to another package.
+    #[serde(default)]
+    package: Option<String>,
     version: String,
     #[serde(default)]
     unit: bool,
@@ -170,7 +173,8 @@ async fn app_approve_upgrade(
 ) -> ApiResult {
     let (app, _p) = super::upgrades::readable_app(&node, &headers, &app_id).await?;
     let p = holder(&node, &headers).await?;
-    approve_upgrade(&node, &p, &app, &body.version, body.unit, body.confirm).await
+    let to = (body.package.as_deref(), body.version.as_str());
+    approve_upgrade(&node, &p, &app, to, body.unit, body.confirm).await
 }
 
 /// The first approval of `app`'s red update to `version` of the package it runs (with
@@ -180,7 +184,7 @@ pub(crate) async fn approve_upgrade(
     node: &Node,
     p: &Principal,
     app: &crate::types::AppRecord,
-    version: &str,
+    (package, version): (Option<&str>, &str),
     unit: bool,
     confirm: Option<ConfirmBody>,
 ) -> ApiResult {
@@ -195,11 +199,17 @@ pub(crate) async fn approve_upgrade(
         ApiError::conflict("this app runs no package release: nothing to approve")
     })?;
     let target = PackageRef {
-        package: running.package.clone(),
+        package: package.map_or_else(|| running.package.clone(), str::to_owned),
         version: version.to_owned(),
         service: running.service.clone(),
         compute: false,
     };
+    // Another package than the app runs only for a pinned instance's move off its lineage.
+    if target.package != running.package
+        && (unit || !node.sys(|s| s.leaves_lineage(app, Some(&target))))
+    {
+        return Err(ApiError::conflict("the app runs another package"));
+    }
     // Before the passkey: an instance from a deployment names only its offer that still
     // serves; any other a release the approver may use, else answered as a missing one.
     if app.deployment.is_some() {
@@ -225,14 +235,14 @@ pub(crate) async fn approve_upgrade(
     };
     // A side the log no longer holds cannot be classified: approved as red, the reason
     // naming the release that is gone, as apply takes it (`SystemState::check_class`).
-    let class = crate::egress::judged_update(node, app, &target.version, unit)
+    let class = crate::egress::judged_update(node, app, (&target.package, &target.version), unit)
         .await?
         .and_then(super::upgrades::upgrade_class)
         .ok_or_else(|| ApiError::conflict("this update could not be classified"))?;
     if class.is_green() {
         return Err(crate::node::rejected(crate::system::ONE_APPROVAL));
     }
-    let now = now_secs();
+    let now = command_time(node);
     // Another's live approval of this very move waits for its second, as `ApproveUpgrade`
     // refuses it where it applies.
     // The first approval is the `Updates` area's (root); whether its approver still

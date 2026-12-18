@@ -8,6 +8,7 @@ from ..types import UNSET, Unset
 
 from typing import cast
 from typing import cast, Union
+from typing import Union
 
 if TYPE_CHECKING:
     from ..models.deployer_type_1 import DeployerType1
@@ -15,6 +16,7 @@ if TYPE_CHECKING:
     from ..models.deployer_type_0 import DeployerType0
     from ..models.deployment_transfer_type_0 import DeploymentTransferType0
     from ..models.deployment_transferred_type_0 import DeploymentTransferredType0
+    from ..models.deployment_sign_up import DeploymentSignUp
 
 
 T = TypeVar("T", bound="Deployment")
@@ -24,7 +26,10 @@ T = TypeVar("T", bound="Deployment")
 class Deployment:
     """A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are
     RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after
-    `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`.
+    `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`. `signUp`: who may
+    sign up through it, left out until its managers set it (then under the cluster's `deployments` policy it takes no
+    sign-ups, under any other the cluster's policy alone judges them); `signedUp` the accounts made through it so far
+    without an invite, which its total counts. Both are left out by nodes from before sign-up through a deployment.
 
         Attributes:
             id (str):
@@ -36,6 +41,11 @@ class Deployment:
             created_at (str):
             transfer (Union['DeploymentTransferType0', None]):
             transferred (Union['DeploymentTransferredType0', None]):
+            sign_up (Union[Unset, DeploymentSignUp]): A deployment's sign-up setting: its policy, the accounts a minute it
+                takes in the cluster (`perMinute`, whatever its node count) and the accounts it takes in all (`total`). A
+                deployment that never set one has none: under the cluster's `deployments` policy it takes no sign-ups (a
+                deployment opts in), under any other the cluster's policy alone judges sign-ups through it.
+            signed_up (Union[Unset, int]):
     """
 
     id: str
@@ -47,6 +57,8 @@ class Deployment:
     created_at: str
     transfer: Union["DeploymentTransferType0", None]
     transferred: Union["DeploymentTransferredType0", None]
+    sign_up: Union[Unset, "DeploymentSignUp"] = UNSET
+    signed_up: Union[Unset, int] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -55,6 +67,7 @@ class Deployment:
         from ..models.deployer_type_0 import DeployerType0
         from ..models.deployment_transfer_type_0 import DeploymentTransferType0
         from ..models.deployment_transferred_type_0 import DeploymentTransferredType0
+        from ..models.deployment_sign_up import DeploymentSignUp
 
         id = self.id
 
@@ -90,6 +103,12 @@ class Deployment:
         else:
             transferred = self.transferred
 
+        sign_up: Union[Unset, dict[str, Any]] = UNSET
+        if not isinstance(self.sign_up, Unset):
+            sign_up = self.sign_up.to_dict()
+
+        signed_up = self.signed_up
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -105,6 +124,10 @@ class Deployment:
                 "transferred": transferred,
             }
         )
+        if sign_up is not UNSET:
+            field_dict["signUp"] = sign_up
+        if signed_up is not UNSET:
+            field_dict["signedUp"] = signed_up
 
         return field_dict
 
@@ -115,6 +138,7 @@ class Deployment:
         from ..models.deployer_type_0 import DeployerType0
         from ..models.deployment_transfer_type_0 import DeploymentTransferType0
         from ..models.deployment_transferred_type_0 import DeploymentTransferredType0
+        from ..models.deployment_sign_up import DeploymentSignUp
 
         d = dict(src_dict)
         id = d.pop("id")
@@ -188,6 +212,15 @@ class Deployment:
 
         transferred = _parse_transferred(d.pop("transferred"))
 
+        _sign_up = d.pop("signUp", UNSET)
+        sign_up: Union[Unset, DeploymentSignUp]
+        if isinstance(_sign_up, Unset):
+            sign_up = UNSET
+        else:
+            sign_up = DeploymentSignUp.from_dict(_sign_up)
+
+        signed_up = d.pop("signedUp", UNSET)
+
         deployment = cls(
             id=id,
             host=host,
@@ -198,6 +231,8 @@ class Deployment:
             created_at=created_at,
             transfer=transfer,
             transferred=transferred,
+            sign_up=sign_up,
+            signed_up=signed_up,
         )
 
         deployment.additional_properties = d

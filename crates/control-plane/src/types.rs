@@ -14,6 +14,9 @@ pub type OrgId = String;
 /// A team id: 16 random bytes, base64url.
 pub type TeamId = String;
 
+/// How long a passkey removal or code change waits, and a passkey counts as new (24 hours).
+pub const ACCOUNT_CHANGE_DELAY_SECS: u64 = 24 * 60 * 60;
+
 /// Who made a call.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -872,13 +875,19 @@ pub struct Account {
     /// `origin:..`, `deployment:..` or `package:..` (`api::AppOrigin`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub passkey_sites: std::collections::BTreeMap<String, String>,
+    /// The deployment the account signed up through (`register/* { deployment }`), whose
+    /// sign-up setting admitted it. The new passkey signs it with the account
+    /// (`system::account_args`), so no node names another. Absent for an account that
+    /// named none, and for every account made before it was kept: it works everywhere alike.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment: Option<String>,
 }
 
 impl Account {
     /// What a tenant group keeps of a member's account: what its rules read (the passkeys,
     /// which judge a member's consent, the name and when it was made) and what its backup
     /// carries (`passkey_sites`), without what only root serves the account holder (passkey
-    /// labels and times, aliases). Every account a tenant holds is this view, so its replica
+    /// labels and times, aliases) or judges (the deployment it signed up through). Every account a tenant holds is this view, so its replica
     /// of root's directory is smaller and a change to those fields costs it no sync
     /// ([`tenant_sync::root_diff`](crate::system::tenant_sync::root_diff)).
     /// Design: [Cross-family flows are recorded, and fewer](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-code.md#4-cross-family-flows-are-recorded-and-fewer).
@@ -893,13 +902,15 @@ impl Account {
             aliases: std::collections::BTreeMap::new(),
             passkey_times: std::collections::BTreeMap::new(),
             passkey_sites: self.passkey_sites.clone(),
+            deployment: None,
         }
     }
 }
 
-/// How many activity entries (`system::Accounts::activity`) an account keeps: the oldest goes
-/// first.
-pub const ACTIVITY_KEPT: usize = 100;
+/// How many security entries (`system::Accounts::activity`) an account keeps: the oldest goes first.
+pub const SECURITY_KEPT: usize = 100;
+/// How many sign-ins and approvals an account keeps, apart from the security entries.
+pub const ROUTINE_KEPT: usize = 100;
 
 /// The longest method or subject an [`Activity::Approval`] keeps, in
 /// characters (they are names the node makes: ids and `__` methods).
@@ -934,12 +945,37 @@ pub enum Activity {
     /// its consent states (`proof::Statement`), never its arguments.
     #[serde(rename_all = "camelCase")]
     Approval { method: String, subject: String },
+    /// A passkey added to the account.
+    #[serde(rename_all = "camelCase")]
+    PasskeyAdded { credential_id: String },
+    /// A change that waits started and may finish from `ready_at` (`ChangeWaits`).
+    #[serde(rename_all = "camelCase")]
+    ChangeStarted {
+        change: AccountChange,
+        ready_at: u64,
+    },
+    /// A change under way was cancelled.
+    ChangeCancelled { change: AccountChange },
+    /// A change took effect, after its wait or at once for a newly added passkey's removal.
+    ChangeApplied { change: AccountChange },
+    /// An account recovery started with the code, adding `passkey` from `ready_at`.
+    #[serde(rename_all = "camelCase")]
+    RecoveryStarted { ready_at: u64 },
 }
 
-/// Records `entry` in an account's activity `log`, dropping the oldest past
-/// [`ACTIVITY_KEPT`]. A sign-in that repeats the newest entry's passkey, app
-/// and origin only moves its time, so signing in again to one app keeps the
-/// rest. An entry with no time (0) records nothing.
+/// Whether `entry` is a sign-in or an approval, not a change to the account's security.
+fn is_routine(entry: &ActivityEntry) -> bool {
+    matches!(
+        entry.what,
+        Activity::SignIn { .. } | Activity::Approval { .. }
+    )
+}
+
+/// Records `entry` in an account's activity `log`, which keeps at most [`SECURITY_KEPT`]
+/// security entries and [`ROUTINE_KEPT`] others: past its bound a kind drops its own oldest, so
+/// sign-ins never push out a change to the account's security nor the reverse. A sign-in that
+/// repeats the newest entry's passkey, app and origin only moves its time, so signing in again
+/// to one app keeps the rest. An entry with no time (0) records nothing.
 pub fn record_activity(log: &mut std::collections::VecDeque<ActivityEntry>, entry: ActivityEntry) {
     if entry.at == 0 {
         return;
@@ -953,10 +989,24 @@ pub fn record_activity(log: &mut std::collections::VecDeque<ActivityEntry>, entr
             return;
         }
     }
-    log.push_back(entry);
-    while log.len() > ACTIVITY_KEPT {
-        let _oldest = log.pop_front();
+    let routine = is_routine(&entry);
+    let (kept, count) = if routine {
+        (
+            ROUTINE_KEPT,
+            log.iter().filter(|e| is_routine(e)).count() + 1,
+        )
+    } else {
+        (
+            SECURITY_KEPT,
+            log.iter().filter(|e| !is_routine(e)).count() + 1,
+        )
+    };
+    if count > kept {
+        if let Some(oldest) = log.iter().position(|e| is_routine(e) == routine) {
+            let _dropped = log.remove(oldest);
+        }
     }
+    log.push_back(entry);
 }
 
 /// When one passkey was added and last signed in (Unix seconds, as the node
@@ -1709,6 +1759,33 @@ pub struct AccountRecoveryPending {
     pub credential_id: String,
     pub started_at: u64,
     pub ready_at: u64,
+}
+
+/// A change to an account that waits ([`ACCOUNT_CHANGE_DELAY_SECS`]): what a cancel or a finish
+/// names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum AccountChange {
+    /// Removing one passkey.
+    #[serde(rename_all = "camelCase")]
+    RemovePasskey { credential_id: String },
+    /// Replacing or removing the recovery code.
+    RecoveryCode,
+}
+
+/// A change of an account under way, as `/auth/me` answers it, with the times its entries carry
+/// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingChange {
+    pub change: AccountChange,
+    /// The credential id of the passkey whose consent started it.
+    pub by: String,
+    pub started_at: u64,
+    pub ready_at: u64,
+    /// A code replacement's public key; none for a removal and for a passkey's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_key: Option<String>,
 }
 
 /// The most bytes of JSON one metadata value holds (org, member, team, app).

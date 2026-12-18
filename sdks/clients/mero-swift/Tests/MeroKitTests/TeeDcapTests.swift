@@ -217,23 +217,37 @@ final class TeeDcapTests: XCTestCase {
         { _, _, _ in DcapVerifiedReport(status: status, report: report) }
     }
 
-    func testAcceptsOnlyUpToDatePlatformsByDefaultAndNeverARevokedOne() async throws {
+    func testAcceptsUpToDateAndOutOfDatePlatformsByDefaultAndNothingElse() async throws {
         let td = try sample()
         let args = try TeeFixture.args(collateral: try TeeFixture.current)
-        let outOfDate = try createQuoteVerifier(
-            QuoteVerifierOptions(dcapVerify: fixed("OutOfDate", .td10(td)), allowedMeasurements: [TeeFixture.image]))
-        assertTeeRefusal(await verifierRefusal(outOfDate, args), "TCB status is OutOfDate")
-        let allowed = try createQuoteVerifier(
-            QuoteVerifierOptions(
-                dcapVerify: fixed("OutOfDate", .td10(td)), allowedMeasurements: [TeeFixture.image],
-                allowedTcbStatuses: ["UpToDate", "OutOfDate"]))
-        let accepted = try await allowed.verify(args)
-        XCTAssertTrue(accepted)
-        let revoked = try createQuoteVerifier(
-            QuoteVerifierOptions(
-                dcapVerify: fixed("Revoked", .td10(td)), allowedMeasurements: [TeeFixture.image],
-                allowedTcbStatuses: ["Revoked"]))
-        assertTeeRefusal(await verifierRefusal(revoked, args), "Revoked")
+        func verifier(_ status: String, _ statuses: [String]? = nil) throws -> QuoteVerifier {
+            try createQuoteVerifier(
+                QuoteVerifierOptions(
+                    dcapVerify: fixed(status, .td10(td)), allowedMeasurements: [TeeFixture.image],
+                    allowedTcbStatuses: statuses))
+        }
+        let upToDate = try await verifier("UpToDate").verify(args)
+        XCTAssertTrue(upToDate)
+        let outOfDate = try await verifier("OutOfDate").verify(args)
+        XCTAssertTrue(outOfDate)
+        assertTeeRefusal(await verifierRefusal(try verifier("SWHardeningNeeded"), args), "SWHardeningNeeded")
+        assertTeeRefusal(await verifierRefusal(try verifier("Revoked"), args), "Revoked")
+        assertTeeRefusal(
+            await verifierRefusal(try verifier("OutOfDate", ["UpToDate"]), args), "TCB status is OutOfDate")
+        assertTeeRefusal(await verifierRefusal(try verifier("Revoked", ["Revoked"]), args), "Revoked")
+    }
+
+    func testTakesUptodateAndOutofdateFromAReleaseThatListsNone() throws {
+        let image = TeeFixture.image
+        let bare = PublishedMrtds(
+            role: "node", tag: "2.3.78",
+            profiles: [
+                "locked-read-only": PublishedProfile(
+                    mrtd: image.mrtd, rtmr0: image.rtmr0, rtmr1: image.rtmr1, rtmr2: image.rtmr2,
+                    rtmr3: TeeFixture.rtmr3)
+            ])
+        let options = try trustedMeasurementsFromReleases([bare], profile: "locked-read-only")
+        XCTAssertEqual(options.allowedTcbStatuses, ["UpToDate", "OutOfDate"])
     }
 
     // Whatever dcapVerify was given: a debug TD's memory and registers are
@@ -397,6 +411,24 @@ final class TeeDcapTests: XCTestCase {
             ])
     }
 
+    func testAcceptsAReleaseThatAllowsUptodateAloneOrWithOutofdate() throws {
+        let only = try trustedMeasurementsFromReleases(
+            [release("2.3.78", TeeFixture.rtmr3, ["uptodate"])], profile: "locked-read-only")
+        XCTAssertEqual(only.allowedTcbStatuses, ["UpToDate"])
+        let both = try trustedMeasurementsFromReleases(
+            [release("2.3.78", TeeFixture.rtmr3, ["uptodate", "outofdate"])], profile: "locked-read-only")
+        XCTAssertEqual(both.allowedTcbStatuses, ["UpToDate", "OutOfDate"])
+    }
+
+    func testRefusesAReleaseThatAllowsAnotherStatusOrNoUptodate() throws {
+        for list in [["uptodate", "outofdate", "revoked"], ["uptodate", "swhardeningneeded"], ["outofdate"]] {
+            let r = release("2.3.78", TeeFixture.rtmr3, list)
+            assertTeeRefusal(
+                teeThrownMessage { _ = try trustedMeasurementsFromReleases([r], profile: "locked-read-only") },
+                "only [\"uptodate\"]")
+        }
+    }
+
     func testTrustsEachReleasesImageOfOneProfileByAllOfItsMeasurements() throws {
         let aa = String(repeating: "aa", count: 48)
         let options = try trustedMeasurementsFromReleases(
@@ -462,13 +494,14 @@ final class TeeDcapTests: XCTestCase {
             "not of a node image")
         let unknown = release("2.3.78", TeeFixture.rtmr3, ["sometimes"])
         assertTeeRefusal(
-            teeThrownMessage { _ = try trustedMeasurementsFromReleases([unknown], profile: profile) }, "does not know")
+            teeThrownMessage { _ = try trustedMeasurementsFromReleases([unknown], profile: profile) },
+            "only [\"uptodate\"]")
         let disjoint = [
             release("2.3.76", TeeFixture.rtmr3, ["uptodate"]), release("2.3.78", TeeFixture.rtmr3, ["outofdate"]),
         ]
         assertTeeRefusal(
             teeThrownMessage { _ = try trustedMeasurementsFromReleases(disjoint, profile: profile) },
-            "no TCB status in common")
+            "only [\"uptodate\"]")
     }
 }
 

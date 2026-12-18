@@ -54,7 +54,7 @@ fn governance(value: Value) -> Governance {
     serde_json::from_value(value).unwrap()
 }
 
-fn governances() -> [Governance; 3] {
+fn governances() -> [Governance; 4] {
     [
         governance(json!({"releases": "owner", "appUpgrades": "owner", "outbound": "owner"})),
         governance(json!({
@@ -63,6 +63,10 @@ fn governances() -> [Governance; 3] {
         })),
         governance(json!({
             "releases": "owner", "appUpgrades": "operator", "outbound": "owner", "signUp": "closed"
+        })),
+        governance(json!({
+            "releases": "owner", "appUpgrades": "owner", "outbound": "owner",
+            "deployers": "owner", "signUp": "deployments"
         })),
     ]
 }

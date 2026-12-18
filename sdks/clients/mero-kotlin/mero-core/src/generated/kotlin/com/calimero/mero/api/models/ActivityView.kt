@@ -29,7 +29,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * One activity entry: a sign-in (its package and origin) or an approval (its method and subject), every key present, those its kind does not have `null`.
+ * One activity entry: a sign-in (its package and origin), an approval (its method and subject) or, from cluster version 1.0.2, a change to the account's security: `passkeyAdded` (`credentialId`, the passkey added; `passkey` approved it), `changeStarted` (`change`, `readyAt`), `changeCancelled` and `changeApplied` (`change`; for one that waited, `passkey` is the one that started it), `recoveryStarted` (`readyAt`; `passkey` is the one it would add). Every key present, those its kind does not have `null`.
  *
  * @param at 
  * @param passkey 
@@ -38,6 +38,9 @@ import kotlinx.serialization.Contextual
  * @param origin 
  * @param method 
  * @param subject 
+ * @param credentialId 
+ * @param change A change of the account that waits: removing a passkey, or replacing or removing the recovery code.
+ * @param readyAt 
  */
 @Serializable
 
@@ -62,19 +65,34 @@ data class ActivityView (
     val method: kotlin.String?,
 
     @SerialName(value = "subject")
-    val subject: kotlin.String?
+    val subject: kotlin.String?,
+
+    @SerialName(value = "credentialId")
+    val credentialId: kotlin.String?,
+
+    /* A change of the account that waits: removing a passkey, or replacing or removing the recovery code. */
+    @Contextual @SerialName(value = "change")
+    val change: kotlinx.serialization.json.JsonElement?,
+
+    @SerialName(value = "readyAt")
+    val readyAt: kotlin.Long?
 
 ) {
 
     /**
      * 
      *
-     * Values: SIGN_IN,APPROVAL
+     * Values: SIGN_IN,APPROVAL,PASSKEY_ADDED,CHANGE_STARTED,CHANGE_CANCELLED,CHANGE_APPLIED,RECOVERY_STARTED
      */
     @Serializable
     enum class Kind(val value: kotlin.String) {
         @SerialName(value = "signIn") SIGN_IN("signIn"),
-        @SerialName(value = "approval") APPROVAL("approval");
+        @SerialName(value = "approval") APPROVAL("approval"),
+        @SerialName(value = "passkeyAdded") PASSKEY_ADDED("passkeyAdded"),
+        @SerialName(value = "changeStarted") CHANGE_STARTED("changeStarted"),
+        @SerialName(value = "changeCancelled") CHANGE_CANCELLED("changeCancelled"),
+        @SerialName(value = "changeApplied") CHANGE_APPLIED("changeApplied"),
+        @SerialName(value = "recoveryStarted") RECOVERY_STARTED("recoveryStarted");
     }
 
 }

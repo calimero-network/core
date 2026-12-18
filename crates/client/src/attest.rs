@@ -547,7 +547,8 @@ pub struct Policy {
     pub app_hash: Option<[u8; 32]>,
     /// Which TD images a real quote may come from.
     pub measurements: Measurements,
-    /// Accepted TCB statuses of a real quote; empty means `UpToDate` only.
+    /// Accepted TCB statuses of a real quote, spelled as DCAP does; empty takes
+    /// the list the quote's release signs, else `UpToDate` and `OutOfDate`.
     pub allowed_tcb_statuses: Vec<String>,
     /// Trust a release's debug profiles (a debuggable image: the host can read
     /// its memory). Off unless a caller asks; they are never trusted silently.
@@ -1104,13 +1105,39 @@ async fn judge(
         }
         _ => eyre::bail!("real quote refused: no measurement policy"),
     };
+    let statuses = effective_tcb_statuses(&policy.allowed_tcb_statuses, &profile)?;
     result
-        .policy_valid(&verifier_policy(&profile, &policy.allowed_tcb_statuses))
+        .policy_valid(&verifier_policy(&profile, &statuses))
         .map_err(|r| eyre::eyre!("quote refused: {r:?}"))?;
     Ok(VerifiedQuote {
         measurements: QuoteMeasurements::of(b),
         profile: matched,
     })
+}
+
+/// The TCB statuses a quote is held to: the policy's own, else the profile's
+/// signed list, else `UpToDate` and `OutOfDate` (clouds lag Intel's TCB
+/// recovery). `Revoked` is refused whatever the list says.
+fn effective_tcb_statuses(
+    policy: &[String],
+    profile: &calimero_tee_release::ProfileMeasurements,
+) -> eyre::Result<Vec<String>> {
+    if !policy.is_empty() {
+        return Ok(policy.to_vec());
+    }
+    let signed = &profile.allowed_tcb_statuses;
+    if !signed.is_empty() && !calimero_tee_release::is_accepted_tcb_list(signed) {
+        eyre::bail!(
+            "release allows TCB statuses {signed:?}; only [\"uptodate\"] or \
+             [\"uptodate\", \"outofdate\"] is accepted"
+        );
+    }
+    let outofdate = signed.is_empty() || signed.iter().any(|s| s == "outofdate");
+    let mut statuses = vec!["UpToDate".to_owned()];
+    if outofdate {
+        statuses.push("OutOfDate".to_owned());
+    }
+    Ok(statuses)
 }
 
 /// Attests a node's transport key over HTTP, for the sealed client. Asks for
@@ -1769,6 +1796,7 @@ mod tests {
             allowed_rtmr1: vec![reg('1')],
             allowed_rtmr2: vec![reg('2')],
             allowed_rtmr3: vec![reg(rtmr3)],
+            ..Default::default()
         };
         let release = calimero_tee_release::NodeRelease {
             version: "2.4.0".into(),
@@ -1865,6 +1893,11 @@ mod tests {
     }
 
     fn pinned(mrtd: &str) -> Policy {
+        pinned_listing(mrtd, &[])
+    }
+
+    /// `pinned` whose profile states `tcb` as its signed TCB list.
+    fn pinned_listing(mrtd: &str, tcb: &[&str]) -> Policy {
         let zero = "00".repeat(48);
         Policy {
             measurements: Measurements::Pinned(calimero_tee_release::ProfileMeasurements {
@@ -1873,6 +1906,7 @@ mod tests {
                 allowed_rtmr1: vec![zero.clone()],
                 allowed_rtmr2: vec![zero.clone()],
                 allowed_rtmr3: vec![zero],
+                allowed_tcb_statuses: tcb.iter().map(|s| (*s).to_owned()).collect(),
             }),
             ..Policy::default()
         }
@@ -1912,6 +1946,56 @@ mod tests {
                 err.to_string().contains("TcbEvaluationDataTooOld"),
                 "{number:?}: {err}"
             );
+        }
+    }
+
+    async fn judged(status: &str, listed: Option<&[&str]>) -> eyre::Result<VerifiedQuote> {
+        let mut result = checked_quote();
+        result.tcb_status = Some(status.into());
+        let policy = pinned_listing(&"00".repeat(48), listed.unwrap_or(&[]));
+        judge(&result, &policy, None).await
+    }
+
+    /// Peers, clients and job attestation all reach `judge`: with no list from
+    /// a release, `UpToDate` and `OutOfDate` pass and nothing else does.
+    #[tokio::test]
+    async fn a_quote_without_a_release_list_is_judged_by_the_default_list() {
+        assert!(judged("UpToDate", None).await.is_ok());
+        assert!(judged("OutOfDate", None).await.is_ok());
+        for status in ["Revoked", "SWHardeningNeeded", "ConfigurationNeeded"] {
+            let err = judged(status, None).await.unwrap_err();
+            assert!(err.to_string().contains("Tcb"), "{status}: {err}");
+        }
+    }
+
+    /// A release's signed list is the rule its verifiers hold the quote to.
+    #[tokio::test]
+    async fn a_quote_is_judged_by_the_list_its_release_signs() {
+        let both = Some(&["uptodate", "outofdate"][..]);
+        assert!(judged("OutOfDate", both).await.is_ok());
+        assert!(judged("UpToDate", both).await.is_ok());
+        let strict = Some(&["uptodate"][..]);
+        assert!(judged("UpToDate", strict).await.is_ok());
+        let err = judged("OutOfDate", strict).await.unwrap_err();
+        assert!(err.to_string().contains("TcbNotAllowed"), "{err}");
+        for listed in [both, strict, None] {
+            let err = judged("Revoked", listed).await.unwrap_err();
+            assert!(err.to_string().contains("TcbRevoked"), "{err}");
+        }
+    }
+
+    /// A list that is not `["uptodate"]` or `["uptodate","outofdate"]` admits
+    /// nothing, whatever the quote says.
+    #[tokio::test]
+    async fn a_release_list_of_another_shape_is_refused() {
+        for listed in [
+            &["outofdate"][..],
+            &["uptodate", "revoked"],
+            &["uptodate", "swhardeningneeded"],
+            &["OutOfDate", "UpToDate"],
+        ] {
+            let err = judged("UpToDate", Some(listed)).await.unwrap_err();
+            assert!(err.to_string().contains("only"), "{listed:?}: {err}");
         }
     }
 
@@ -2052,10 +2136,11 @@ mod tests {
             allowed_rtmr1: vec!["b1".into()],
             allowed_rtmr2: vec!["b2".into()],
             allowed_rtmr3: vec!["b3".into()],
+            ..Default::default()
         };
         let p = verifier_policy(&m, &[]);
         assert_eq!(p.allowed_mrtd, vec!["aa".to_owned()]);
-        assert!(p.allowed_tcb_statuses.is_empty()); // UpToDate only
+        assert!(p.allowed_tcb_statuses.is_empty()); // the caller (`judge`) decides the list
         assert!(!p.accept_mock);
         assert!(p.require_app_hash);
     }

@@ -68,6 +68,9 @@ SetReleaseApproval { scope, version, actor, … }
 BindPublisher { signer_id, org, cluster, proof, actor, … }
   → refused unless actor holds APPROVE_RELEASES in org and proof is the
     key's signature over (cluster, org, key, the key's generation)
+HandOverPackage { package, from, to, cluster, proof, to_proof, actor }
+  → refused unless from is the package's current key, to is another key, actor holds APPROVE_RELEASES in
+    the org governing the package (if any), and proof and to_proof are from's and to's signatures over (cluster, package, from, to, the package's handover generation)
 InstallPackage { package, signer_id, release }
   → refused if the package is pinned to another signer, or the same
     version is installed with other contents, or the uploader's quota is spent
@@ -347,7 +350,7 @@ the long HTTP timeout instead of the short bounded forward app calls use.
 
 `Quotas` live in the system state and are set by the operator
 (`POST /ops/quotas`, operator-signed); `POST /ops/quotas` with `org` sets one
-payer's compute and file overrides (`SetOrgQuotas`, `org_quotas`). They are checked inside `apply`, so every node refuses the
+payer's overrides (`SetOrgQuotas`, `org_quotas`: compute, file bytes and, for an `account:{id}` payer, `maxOrgs`). They are checked inside `apply`, so every node refuses the
 same command for the same reason:
 
 | Quota | Default | Checked by |
@@ -355,7 +358,7 @@ same command for the same reason:
 | `maxAppsPerAccount` | 100 | `CreateApp` |
 | `maxBundleBytesPerAccount` | 1 GiB | `PutBundle`, `InstallPackage` (operator installs count against no account) |
 | `maxApiKeysPerAccount` | 50 | `CreateApiKey` |
-| `maxOrgsPerAccount` | 20 (organizations owned; one deleted in the last 60 seconds still counts, while every node drops its tenant group) | `CreateOrg` |
+| `maxOrgsPerAccount` | 20 (organizations owned, one made for a standalone instance included; one deleted in the last 60 seconds still counts, while every node drops its tenant group; an `account:{id}` payer's `maxOrgs` override goes first) | `CreateOrg` |
 | `maxAccounts` | 100 000 | `CreateAccount` (where sign-up is `open`, this bounds the cluster) |
 | `maxFileBytesPerOrg` | 50 000 000 000 | `ChargeFileBytes` (plaintext bytes of the files of an organization's apps) |
 | `maxConcurrentRunsPerOrg` | 4 | `AcquireRun`, `ReleaseRun` (compute runs of an organization's apps granted to job nodes at once; the rest wait, the payer served longest ago first) |
@@ -396,6 +399,7 @@ An org run is consented once (`StartUpgradeRun { consent }`: `__upgrade_org`, it
 publisher's `__upgrade_published` over every instance of its package); its per-app `UpgradeApp { run
 }` is judged by the run, found in whichever organization keeps it.
 `BindPublisher` carries a passkey consent over the key's current binding generation;
+`UpgradeApp` that moves a pinned instance to another package carries the owner's passkey consent whose `moveLineage` names the target package, version and signer ([Pinned instances](/protocol/upgrades/#pinned-instances));
 `SetReleaseDeadline` the operator's signature (`cluster / __release_deadline / { version, after }`;
 `after: null` lifts it).
 Credentials and memberships carry the person's consent too (`account:<a>`: `__add_passkey {

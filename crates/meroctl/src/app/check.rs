@@ -510,6 +510,16 @@ fn say(r: &Reason) -> String {
             "{} is pinned to {package} and its publisher from now on: only their newer releases follow",
             who(member.as_ref())
         ),
+        Reason::MovesLineage {
+            member,
+            from_package,
+            from_signer,
+            to_package,
+            to_signer,
+        } => format!(
+            "{} leaves {from_package} ({from_signer}) for {to_package} ({to_signer}): the owner's move off a pinned lineage, after which it stays on {to_package}",
+            who(member.as_ref())
+        ),
         Reason::Unclassified {
             member,
             package,

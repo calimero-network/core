@@ -164,7 +164,7 @@ use {
     backup_keys::{BackupKeyBody, OpsBackupKeyBody},
     calls::{EventsQuery, IntentBody, MethodBody, PresenceBody, ViewBody},
     deployments::{
-        ClusterOwnerBody, DeployerBody, DeploymentBody, DeploymentSecretBody,
+        ClusterOwnerBody, DeployerBody, DeploymentBody, DeploymentSecretBody, DeploymentSignUpBody,
         DeploymentTransferBody, OfferBody,
     },
     ops::{
@@ -177,7 +177,10 @@ use {
         TeamUpdateBody,
     },
     packages::{AccountInstallBody, InstallBody, PublisherBody, UploadQuery},
-    recovery::{RecoveryBegin, RecoveryFinish, RecoveryKeyBody, RecoveryStart, RecoveryStartBody},
+    recovery::{
+        ChangeBody, ChangeFinishBody, RecoveryBegin, RecoveryFinish, RecoveryKeyBody,
+        RecoveryStart, RecoveryStartBody,
+    },
     sign_up::{OpsSignUpInviteBody, SignUpBody, SignUpInviteBody},
     update_policies::{UpgradeApprovalBody, UpgradePolicyBody},
     upgrades::{OpsUpgradeBody, OrgUpgradeBody, PublisherUpgradeBody},
@@ -683,6 +686,8 @@ pub(crate) struct AppOrigin {
     pub(crate) registration: String,
     /// The site a passkey made here is held to ([`crate::types::Account::passkey_sites`]).
     pub(crate) site: String,
+    /// The names the site had under the keys its package was handed over from.
+    pub(crate) earlier_sites: Vec<String>,
 }
 
 impl AppOrigin {
@@ -699,11 +704,16 @@ pub(crate) fn app_origin(node: &Node, origin: &str) -> Option<AppOrigin> {
     // One snapshot: the host's unit and the name of its site read together.
     let served = node.sys(|s| {
         let site = node.app_origin_site_in(s, origin)?;
-        Some((s.served_site(&site), site.package))
+        Some((
+            s.served_site(&site),
+            s.served_sites_before(&site),
+            site.package,
+        ))
     });
-    if let Some((site, package)) = served {
+    if let Some((site, earlier_sites, package)) = served {
         return Some(AppOrigin {
             site: site?,
+            earlier_sites,
             package,
             origin: origin.to_owned(),
             rp_id: None,
@@ -716,6 +726,7 @@ pub(crate) fn app_origin(node: &Node, origin: &str) -> Option<AppOrigin> {
     }
     Some(AppOrigin {
         site: crate::origins::origin_site(origin, &held.registration),
+        earlier_sites: Vec::new(),
         package: held.package,
         origin: origin.to_owned(),
         rp_id: Some(held.rp_id),
@@ -752,7 +763,9 @@ async fn claimed_app(node: &Node, client_data_json: &str) -> Option<AppOrigin> {
 /// site's on its own site alone, whose code may hold its key; the cluster's off registered origins.
 fn site_admits(site: Option<&str>, app: Option<&AppOrigin>) -> bool {
     match site {
-        Some(site) => app.is_some_and(|a| a.site == site),
+        Some(site) => {
+            app.is_some_and(|a| a.site == site || a.earlier_sites.iter().any(|e| e == site))
+        }
         None => app.is_none_or(|a| a.rp_id.is_none()),
     }
 }
@@ -2367,7 +2380,7 @@ async fn step_up(
         },
         assertion: confirm.assertion,
         // When it was given: the account's activity entry for it.
-        at: now_secs(),
+        at: command_time(node),
     };
     Ok(Consented {
         consent: consent_value(&consent)?,
@@ -2552,9 +2565,9 @@ async fn org_consent(
 
 // ---------------------------------------------------------------- recovery
 
-/// The time a recovery command carries: this node's clock (moved only by
-/// tests, `Node::advance_clock`), stamped once and replicated with it.
-fn recovery_now(node: &Node) -> u64 {
+/// The single source of a logged command's time: this node's clock (tests move it with
+/// `Node::advance_clock`), stamped once and replicated with the command.
+pub(crate) fn command_time(node: &Node) -> u64 {
     node.app_clock().now_ms() / 1000
 }
 
@@ -3617,6 +3630,7 @@ mod tests {
             rp_id: rp_id.map(Into::into),
             registration: "r".into(),
             site: site.into(),
+            earlier_sites: Vec::new(),
         };
         let mine = at("deployment:d:1:p:s", None);
         assert!(site_admits(Some("deployment:d:1:p:s"), Some(&mine)));
@@ -3628,6 +3642,48 @@ mod tests {
         assert!(!site_admits(
             None,
             Some(&at("origin:r:https://a.example.com", Some("a.example.com")))
+        ));
+    }
+
+    /// A passkey made on a package's host before a handover answers on the same host after it:
+    /// the site it was made for is one the package had under a key that handed it on.
+    #[test]
+    fn a_passkey_made_before_a_handover_answers_on_the_same_site() {
+        let key = |n: u8| {
+            let k = ed25519_dalek::SigningKey::from_bytes(&[n; 32]);
+            calimero_bundle::derive_signer_id_did_key(&k.verifying_key().to_bytes())
+        };
+        let mut s = SystemState::default();
+        let record = serde_json::from_value(serde_json::json!({
+            "name": "p", "signerId": key(2), "owner": "a", "versions": {},
+            "previousSigners": [key(1)], "handovers": 1 }))
+        .unwrap();
+        let _prev = s.packages.records.insert("p".into(), record);
+        let site = crate::app_host::Site {
+            package: "p".into(),
+            deployment: None,
+        };
+        let before = format!("package:p:{}", key(1));
+        let now = AppOrigin {
+            package: "p".into(),
+            origin: "https://p.example.com".into(),
+            rp_id: None,
+            registration: String::new(),
+            site: s.served_site(&site).unwrap(),
+            earlier_sites: s.served_sites_before(&site),
+        };
+        assert!(site_admits(Some(&before), Some(&now)));
+        assert!(site_admits(
+            Some(&format!("package:p:{}", key(2))),
+            Some(&now)
+        ));
+        assert!(!site_admits(
+            Some(&format!("package:p:{}", key(3))),
+            Some(&now)
+        ));
+        assert!(!site_admits(
+            Some(&format!("package:q:{}", key(1))),
+            Some(&now)
         ));
     }
 

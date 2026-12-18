@@ -5,6 +5,9 @@
 //!   no terminals, stdout and stderr captured into the app log, `exit` traps) and
 //!   `filesystem/{types, preopens}` with no preopened directory, so no descriptor ever
 //!   exists and nothing reaches the node's file system.
+//! - wasmtime-wasi: `sockets/*` with TCP, UDP and name lookups denied (`StoreData::new`), so
+//!   creating a socket fails `access-denied` before the host opens one and a lookup fails;
+//!   nothing reaches the node's network.
 //! - this module: `clocks/wall-clock` and `clocks/monotonic-clock` (fixed per invocation;
 //!   a sleep is ready at once and never blocks a node thread), `random/random` and
 //!   `random/insecure-seed` (the host core's RNG).
@@ -12,8 +15,7 @@
 //!   requests sent only from actions, calls, timers and deliveries. wasmtime-wasi-http is not
 //!   linked: its body streams can block a node thread past the epoch deadline.
 //!
-//! `wasi:sockets` and `wasi:random/insecure` are never linked, and `prepare` refuses any
-//! component importing them.
+//! `wasi:random/insecure` is never linked, and `prepare` refuses any component importing it.
 //!
 //! Spec: [Time and randomness](https://calimero-network.github.io/core/protocol/execution/#time-and-randomness).
 
@@ -44,11 +46,13 @@ use wasmtime_wasi::p2::bindings::clocks::monotonic_clock;
 use wasmtime_wasi::p2::bindings::clocks::wall_clock;
 use wasmtime_wasi::p2::bindings::random::{insecure_seed, random};
 use wasmtime_wasi::p2::bindings::sync as wasi_sync;
-use wasmtime_wasi::p2::bindings::{cli, filesystem};
+use wasmtime_wasi::p2::bindings::{cli, filesystem, sockets};
 use wasmtime_wasi::p2::DynPollable;
 use wasmtime_wasi::p2::OutputStream;
 use wasmtime_wasi::p2::Pollable;
 use wasmtime_wasi::p2::StreamResult;
+use wasmtime_wasi::sockets::WasiSockets;
+use wasmtime_wasi::sockets::WasiSocketsView;
 
 use crate::errors::denied;
 use crate::store::StoreData;
@@ -90,6 +94,23 @@ pub(crate) fn add_to_linker(linker: &mut Linker<StoreData>) -> Result<()> {
         StoreData::filesystem,
     )?;
     filesystem::preopens::add_to_linker::<StoreData, WasiFilesystem>(l, StoreData::filesystem)?;
+    sockets::network::add_to_linker::<StoreData, WasiSockets>(
+        l,
+        &sockets::network::LinkOptions::default(),
+        StoreData::sockets,
+    )?;
+    sockets::instance_network::add_to_linker::<StoreData, WasiSockets>(l, StoreData::sockets)?;
+    sockets::tcp_create_socket::add_to_linker::<StoreData, WasiSockets>(l, StoreData::sockets)?;
+    wasi_sync::sockets::tcp::add_to_linker::<StoreData, WasiSockets>(l, StoreData::sockets)?;
+    wasi_sync::sockets::udp::add_to_linker::<StoreData, WasiSockets>(l, StoreData::sockets)?;
+    wasi_sync::sockets::udp_create_socket::add_to_linker::<StoreData, WasiSockets>(
+        l,
+        StoreData::sockets,
+    )?;
+    wasi_sync::sockets::ip_name_lookup::add_to_linker::<StoreData, WasiSockets>(
+        l,
+        StoreData::sockets,
+    )?;
 
     Ok(())
 }

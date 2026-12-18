@@ -259,8 +259,9 @@ world app {
 
   // WASI 0.2.12, what wasmtime 50 and componentize-js 0.23 ship, each served by the host
   // (https://calimero-network.github.io/core/protocol/execution/#what-the-host-offers-a-cloud-run).
-  // Nine more WASI interfaces Rust's std imports are accepted at install and served by stubs
-  // that refuse; they are not part of the world.
+  // Sixteen more WASI interfaces a toolchain's libc imports (wasi:cli's stdin, exit and
+  // terminals, wasi:filesystem, wasi:sockets) are accepted at install and served by stubs that
+  // refuse; they are not part of the world.
   import wasi:io/error@0.2.12;
   import wasi:io/poll@0.2.12;
   import wasi:io/streams@0.2.12;

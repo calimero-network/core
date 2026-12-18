@@ -205,7 +205,7 @@ final class ReceiptTests: XCTestCase {
                 node: UInt64(b["node"]?.doubleValue ?? 0))
             XCTAssertEqual(Hex.encode(binding), b["binding"]?.stringValue)
         }
-        XCTAssertEqual(v["bindings"]?.arrayValue?.count, 12)
+        XCTAssertEqual(v["bindings"]?.arrayValue?.count, 16)
     }
 
     func testGovernanceCanonicalDropsDefaultsAndKeepsFieldOrder() throws {

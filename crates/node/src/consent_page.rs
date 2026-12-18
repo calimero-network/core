@@ -393,6 +393,10 @@ pub struct UpgradeSubject {
     /// deployment offers, which is what leaving it out means; any other instance names it.
     #[serde(default)]
     to_version: Option<String>,
+    /// Another package to move a pinned instance to (its owner's move off a lineage whose key
+    /// is lost): the page is red and names both signers. Absent: the app's own package.
+    #[serde(default)]
+    to_package: Option<String>,
 }
 
 /// The version an upgrade request moves `app` (running `package`, service `service`) to
@@ -572,6 +576,8 @@ enum Action {
         service: Option<String>,
         /// The target release's `.mpk` (its manifest included).
         mpk: String,
+        /// The owner's move of a pinned instance to `package`, another one than it runs.
+        move_lineage: bool,
     },
     Outbound {
         scope: ReleaseScope,
@@ -609,6 +615,8 @@ enum Action {
     /// with `unit` its members too.
     ApproveFirst {
         app: String,
+        /// The package of the release: another than the app runs where a pinned instance is moved.
+        package: Option<String>,
         version: String,
         unit: bool,
         /// Each app's bundle when the page was made.
@@ -1673,11 +1681,11 @@ fn attention(flag: &str, text: String, items: Vec<String>) -> Value {
     json!({ "flag": flag, "text": text, "items": items })
 }
 
-/// The organization `signer` is bound to on this cluster (`BindPublisher`,
-/// approved there with a passkey), as `{ id, name }`; `null` while unbound.
-fn publisher_org(node: &Node, signer: &str) -> Value {
+/// The organization that governs `package` signed by `signer` on this cluster (the key's
+/// `BindPublisher`, or the one a handover kept), as `{ id, name }`; `null` while none does.
+fn publisher_org(node: &Node, package: &str, signer: &str) -> Value {
     node.sys(|s| {
-        let org = s.publisher_of_signer(signer)?;
+        let org = s.publisher_for_package(package, signer)?;
         Some(json!({ "id": org, "name": s.orgs.records.get(org)?.name }))
     })
     .unwrap_or(Value::Null)
@@ -2237,7 +2245,18 @@ async fn upgrade_request(
             "this app runs a development bundle, not a signed release; upgrade it directly",
         )
     })?;
-    let package = current.at.package.clone();
+    let from_package = current.at.package.clone();
+    let package = subject
+        .to_package
+        .clone()
+        .unwrap_or_else(|| from_package.clone());
+    let moves = package != from_package;
+    if moves && (app.lineage.is_none() || member_of_unit) {
+        return Err(ApiError::bad_request(
+            "NOT_PINNED",
+            "only a pinned instance moves to another package; name a version of its own",
+        ));
+    }
     let service = current.at.service.clone();
     let (to_version, bundle) = requested_release(
         node,
@@ -2292,7 +2311,7 @@ async fn upgrade_request(
                 .cloned()
         })
         .ok_or_else(|| ApiError::not_found("no such release"))?;
-    let from = release_facts(node, &package, &current.version).await?;
+    let from = release_facts(node, &from_package, &current.version).await?;
     let to = release_facts(node, &package, &target).await?;
     let key = service.clone().unwrap_or_default();
     let (from_abi, to_abi) = (
@@ -2301,7 +2320,7 @@ async fn upgrade_request(
     );
     let sheet = capability_sheet(
         &Side {
-            package: &package,
+            package: &from_package,
             version: &current.version.version,
             service: service.as_deref(),
             bundle: &app.bundle,
@@ -2335,6 +2354,12 @@ async fn upgrade_request(
         .map_or_else(|| package.clone(), |m| m.name.clone());
     let (old, new) = (&current.version.version, &target.version);
     let mut notes = Vec::new();
+    if moves {
+        notes.push(format!(
+            "This moves the app off {from_package}, signed by {}, to {package}, signed by {}. It stays pinned to {package} and never moves back.",
+            from.signer, to.signer
+        ));
+    }
     let origins = sheet["frontend"]["newLoginOrigins"]
         .as_array()
         .cloned()
@@ -2366,13 +2391,20 @@ async fn upgrade_request(
     let unit = if member_of_unit {
         None
     } else {
-        crate::egress::judged_update(node, &app, &target.version, false).await?
+        crate::egress::judged_update(node, &app, (&package, &target.version), false).await?
     };
     let mut points = vec![
-        json!(format!(
-            "{} moves from version {old} to {new}, for everyone who uses it.",
-            app.name
-        )),
+        json!(if moves {
+            format!(
+                "{} moves from {from_package} {old} to {package} {new}, for everyone who uses it.",
+                app.name
+            )
+        } else {
+            format!(
+                "{} moves from version {old} to {new}, for everyone who uses it.",
+                app.name
+            )
+        }),
         json!(format!(
             "Until you approve, nothing changes: it keeps running {old}."
         )),
@@ -2407,7 +2439,11 @@ async fn upgrade_request(
             "name": app.name,
             "org": app.org,
         },
-        "headline": format!("Upgrade {name} from {old} to {new}"),
+        "headline": if moves {
+            format!("Move {name} from {from_package} {old} to {package} {new}")
+        } else {
+            format!("Upgrade {name} from {old} to {new}")
+        },
         "title": format!("Update {} to version {new}", app.name),
         "points": points,
         "attention": attention,
@@ -2419,7 +2455,7 @@ async fn upgrade_request(
             "name": author,
             "signer": to.signer,
             "keyChanged": from.signer != to.signer,
-            "org": publisher_org(node, &to.signer),
+            "org": publisher_org(node, &package, &to.signer),
         },
         "before": format!(
             "Until you approve, the app keeps running {old}: only that code reads and changes its data."
@@ -2438,6 +2474,7 @@ async fn upgrade_request(
         Action::ApproveFirst {
             from: BTreeMap::from([(app_id.clone(), app.bundle.clone())]),
             app: app_id,
+            package: Some(package.clone()),
             version: target.version.clone(),
             unit: false,
         }
@@ -2449,6 +2486,7 @@ async fn upgrade_request(
             version: target.version.clone(),
             service,
             mpk: target.mpk.clone(),
+            move_lineage: moves,
         }
     };
     Ok((action, model))
@@ -2473,6 +2511,7 @@ async fn unit_upgrade_request(
         UpgradeSubject {
             app: app_id.clone(),
             to_version: subject.to_version.clone(),
+            to_package: None,
         },
         Part::Instance,
     )
@@ -2495,6 +2534,7 @@ async fn unit_upgrade_request(
             UpgradeSubject {
                 app: member.app_id.clone(),
                 to_version: Some(t.version.clone()),
+                to_package: None,
             },
             Part::Member,
         )
@@ -2530,7 +2570,9 @@ async fn unit_upgrade_request(
         .flat_map(|m| m["notes"].as_array().cloned().unwrap_or_default())
         .collect();
     // The whole unit moves: its egress after is the members' targets', classified once.
-    let unit = crate::egress::judged_update(node, &plan.app, &version, true).await?;
+    let unit =
+        crate::egress::judged_update(node, &plan.app, (&plan.target.package, &version), true)
+            .await?;
     if let Some(c) = &unit {
         points.insert(points.len() - 1, json!(destinations_point(c, true)));
     }
@@ -2609,6 +2651,7 @@ async fn unit_upgrade_request(
     let action = if step == updates::ApprovalStep::First {
         Action::ApproveFirst {
             app: app_id,
+            package: None,
             version,
             unit: true,
             from,
@@ -2801,7 +2844,7 @@ async fn outbound_request(
             "name": meta.and_then(|m| m.author.clone()),
             "signer": facts.signer,
             "keyChanged": false,
-            "org": publisher_org(node, &facts.signer),
+            "org": publisher_org(node, &package, &facts.signer),
         },
         "before": format!(
             "Until you approve, apps of {package} in {whose} cannot send anything to these addresses."
@@ -3924,10 +3967,16 @@ async fn act(
             crate::api::set_upgrade_policy(node, &p, org, app.as_deref(), *policy, confirm).await?
         }
         Action::ApproveFirst {
-            app, version, unit, ..
+            app,
+            package,
+            version,
+            unit,
+            ..
         } => {
             let record = node.app(app).await?;
-            crate::api::approve_upgrade(node, &p, &record, version, *unit, confirm).await?
+            let package = package.as_deref();
+            crate::api::approve_upgrade(node, &p, &record, (package, version), *unit, confirm)
+                .await?
         }
         Action::CreateOrg {
             name,
@@ -4058,6 +4107,7 @@ async fn act(
             package,
             version,
             service,
+            move_lineage,
             ..
         } => {
             upgrade_app(
@@ -4068,6 +4118,7 @@ async fn act(
                     package: Some(package.clone()),
                     version: Some(version.clone()),
                     service: service.clone(),
+                    move_lineage: *move_lineage,
                     confirm,
                     ..UpgradeBody::default()
                 },
@@ -4484,6 +4535,7 @@ mod tests {
                 allowed_rtmr1: vec!["bb".into()],
                 allowed_rtmr2: vec!["cc".into()],
                 allowed_rtmr3: vec!["dd".into()],
+                allowed_tcb_statuses: vec![],
             },
         );
         let r = calimero_tee_release::NodeRelease {

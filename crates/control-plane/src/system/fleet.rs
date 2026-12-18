@@ -413,6 +413,14 @@ fn set_org_quotas(
     if payer.is_empty() || payer.len() > MAX_PAYER_BYTES {
         return Err(BAD_PAYER);
     }
+    // Only an existing `account:{id}` payer's `max_orgs` is ever read.
+    if quotas.max_orgs.is_some()
+        && !payer
+            .strip_prefix("account:")
+            .is_some_and(|id| state.accounts.records.contains_key(id))
+    {
+        return Err(UNKNOWN_ACCOUNT);
+    }
     if !state.fleet.org_quotas.contains_key(&payer)
         && state.fleet.org_quotas.len() >= MAX_ORG_QUOTAS
     {

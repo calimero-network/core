@@ -501,7 +501,7 @@ public protocol APIProtocol: Sendable {
     func appUpdate(_ input: Operations.AppUpdate.Input) async throws -> Operations.AppUpdate.Output
     /// Upgrade an app instance
     ///
-    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up.
+    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -609,7 +609,7 @@ public protocol APIProtocol: Sendable {
     func accountProofProve(_ input: Operations.AccountProofProve.Input) async throws -> Operations.AccountProofProve.Output
     /// What the account's passkeys did
     ///
-    /// Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.
+    /// Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. `next` is the `cursor` of the next page.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -676,6 +676,24 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /auth/apps`.
     /// - Remark: Generated from `#/paths//auth/apps/get(account_apps)`.
     func accountApps(_ input: Operations.AccountApps.Input) async throws -> Operations.AccountApps.Output
+    /// Cancel a change that waits
+    ///
+    /// With a passkey of the account other than one the change removes; `412` first. `403 PASSKEY_TOO_NEW` for a passkey added within the last 24 hours or after the change started; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /auth/changes/cancel`.
+    /// - Remark: Generated from `#/paths//auth/changes/cancel/post(change_cancel)`.
+    func changeCancel(_ input: Operations.ChangeCancel.Input) async throws -> Operations.ChangeCancel.Output
+    /// Finish a change that waited
+    ///
+    /// Once its `readyAt` passed, with no passkey: the passkey goes with its sessions, or the code is replaced or removed. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// - Remark: HTTP `POST /auth/changes/finish`.
+    /// - Remark: Generated from `#/paths//auth/changes/finish/post(change_finish)`.
+    func changeFinish(_ input: Operations.ChangeFinish.Input) async throws -> Operations.ChangeFinish.Output
     /// End this session
     ///
     /// **Who:** a passkey session (an API key is refused).
@@ -719,7 +737,7 @@ public protocol APIProtocol: Sendable {
     func loginFinish(_ input: Operations.LoginFinish.Input) async throws -> Operations.LoginFinish.Output
     /// Start a sign-up
     ///
-    /// Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up; `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+    /// Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `deployment` the deployment the person signs up through (a frontend on its host names it), whose sign-up setting is judged too unless `invite` admits it (an invite admits on its own and is not counted against the deployment): `403 SIGN_UP_REFUSED` for one that takes no new accounts, does not exist or, under the `deployments` policy, never set its sign-up, `429 QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
     ///
     /// **Who:** anyone.
     ///
@@ -728,7 +746,7 @@ public protocol APIProtocol: Sendable {
     func registerBegin(_ input: Operations.RegisterBegin.Input) async throws -> Operations.RegisterBegin.Output
     /// Finish a sign-up
     ///
-    /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
+    /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates, the `deployment` it is created through among it; the retry with `confirm` (and the same `invite` and `deployment`: `400 WRONG_DEPLOYMENT` for another) opens a session, and redeems `invite` for the new account. The deployment's sign-up setting is judged on both halves, as on `register/begin`, and again where the account applies, which records the deployment. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
     ///
     /// **Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -762,7 +780,7 @@ public protocol APIProtocol: Sendable {
     func passkeyLabel(_ input: Operations.PasskeyLabel.Input) async throws -> Operations.PasskeyLabel.Output
     /// Remove a passkey
     ///
-    /// Its sessions end. `412` first; the retry's JSON body is `{ confirm }`.
+    /// Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2 the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (`{}`); `409 CHANGE_PENDING` while its removal is under way.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -771,7 +789,7 @@ public protocol APIProtocol: Sendable {
     func passkeyRemove(_ input: Operations.PasskeyRemove.Input) async throws -> Operations.PasskeyRemove.Output
     /// Make a recovery code
     ///
-    /// Shown once, replacing any; `412` first.
+    /// Shown once, replacing any; `412` first. From cluster version 1.0.2 replacing a code waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -779,6 +797,8 @@ public protocol APIProtocol: Sendable {
     /// - Remark: Generated from `#/paths//auth/recovery/post(recovery_create)`.
     func recoveryCreate(_ input: Operations.RecoveryCreate.Input) async throws -> Operations.RecoveryCreate.Output
     /// Remove the recovery code
+    ///
+    /// From cluster version 1.0.2 it waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -993,6 +1013,15 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `DELETE /deployments/{id}/secrets/{name}`.
     /// - Remark: Generated from `#/paths//deployments/{id}/secrets/{name}/delete(deployment_secret_clear)`.
     func deploymentSecretClear(_ input: Operations.DeploymentSecretClear.Input) async throws -> Operations.DeploymentSecretClear.Output
+    /// Set who may sign up through a deployment
+    ///
+    /// A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the whole setting): its policy (`open` or `none`), the accounts a minute it takes in the cluster (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where each sign-up through it without an invite applies (`register/begin { deployment }`), so a leader cannot let anyone else in; until it is set, the deployment takes no sign-ups under the cluster's `deployments` policy. The accounts made through it so far still count against a new total. `400 REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `PUT /deployments/{id}/sign-up`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/sign-up/put(deployment_sign_up_setting_set)`.
+    func deploymentSignUpSettingSet(_ input: Operations.DeploymentSignUpSettingSet.Input) async throws -> Operations.DeploymentSignUpSettingSet.Output
     /// Offer a deployment to another owner
     ///
     /// The deployment's owner account, or an owner or admin of its organization (managing it, `MANAGE_PACKAGE`, is not enough: `403`), offers it to `to`, another account or organization, with a step-up over `deployment:{id} / __offer_deployment / { to }`. It changes hands only when a manager of `to` accepts within 7 days. One offer waits at a time: `409 TRANSFER_PENDING` until it is cancelled or lapses. `400 SAME_OWNER` for its own owner, `404` for an unknown receiver.
@@ -1532,6 +1561,24 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `DELETE /packages/{package}`.
     /// - Remark: Generated from `#/paths//packages/{package}/delete(package_uninstall)`.
     func packageUninstall(_ input: Operations.PackageUninstall.Input) async throws -> Operations.PackageUninstall.Output
+    /// Who signs a package and what its next handover signs
+    ///
+    /// For anyone who sees the package: the cluster's name, the package's current signing key (`did:key`) and the handover generation. The current key signs `calimero-package-handover/v1`, the cluster, the package, the current key, the new key and the generation, each on its own line.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `GET /packages/{package}/handover`.
+    /// - Remark: Generated from `#/paths//packages/{package}/handover/get(package_handover_state)`.
+    func packageHandoverState(_ input: Operations.PackageHandoverState.Input) async throws -> Operations.PackageHandoverState.Output
+    /// Hand a package to a new signing key
+    ///
+    /// The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`: it holds the key it takes), carried by anyone who may install packages, or by an `APPROVE_RELEASES` holder of the organization that governs the package when one does (refused otherwise, like binding a key). Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances keep taking its updates (crossing from the old key's releases to the new key's is red and needs the owner). Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or the development key. The old key's organization keeps governing the package until it binds the new key, and no other organization may, whatever the old key is bound to later; refused `409` for a key bound to an organization other than the one governing the package (an ungoverned package included) and for a package the operator manages. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `POST /packages/{package}/handover`.
+    /// - Remark: Generated from `#/paths//packages/{package}/handover/post(package_handover)`.
+    func packageHandover(_ input: Operations.PackageHandover.Input) async throws -> Operations.PackageHandover.Output
     /// Uninstall one version
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
@@ -2622,7 +2669,7 @@ extension APIProtocol {
     }
     /// Upgrade an app instance
     ///
-    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up.
+    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -2840,7 +2887,7 @@ extension APIProtocol {
     }
     /// What the account's passkeys did
     ///
-    /// Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.
+    /// Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. `next` is the `cursor` of the next page.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -2983,6 +3030,40 @@ extension APIProtocol {
             headers: headers
         ))
     }
+    /// Cancel a change that waits
+    ///
+    /// With a passkey of the account other than one the change removes; `412` first. `403 PASSKEY_TOO_NEW` for a passkey added within the last 24 hours or after the change started; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /auth/changes/cancel`.
+    /// - Remark: Generated from `#/paths//auth/changes/cancel/post(change_cancel)`.
+    public func changeCancel(
+        headers: Operations.ChangeCancel.Input.Headers = .init(),
+        body: Operations.ChangeCancel.Input.Body
+    ) async throws -> Operations.ChangeCancel.Output {
+        try await changeCancel(Operations.ChangeCancel.Input(
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Finish a change that waited
+    ///
+    /// Once its `readyAt` passed, with no passkey: the passkey goes with its sessions, or the code is replaced or removed. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// - Remark: HTTP `POST /auth/changes/finish`.
+    /// - Remark: Generated from `#/paths//auth/changes/finish/post(change_finish)`.
+    public func changeFinish(
+        headers: Operations.ChangeFinish.Input.Headers = .init(),
+        body: Operations.ChangeFinish.Input.Body
+    ) async throws -> Operations.ChangeFinish.Output {
+        try await changeFinish(Operations.ChangeFinish.Input(
+            headers: headers,
+            body: body
+        ))
+    }
     /// End this session
     ///
     /// **Who:** a passkey session (an API key is refused).
@@ -3048,7 +3129,7 @@ extension APIProtocol {
     }
     /// Start a sign-up
     ///
-    /// Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up; `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+    /// Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `deployment` the deployment the person signs up through (a frontend on its host names it), whose sign-up setting is judged too unless `invite` admits it (an invite admits on its own and is not counted against the deployment): `403 SIGN_UP_REFUSED` for one that takes no new accounts, does not exist or, under the `deployments` policy, never set its sign-up, `429 QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
     ///
     /// **Who:** anyone.
     ///
@@ -3065,7 +3146,7 @@ extension APIProtocol {
     }
     /// Finish a sign-up
     ///
-    /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
+    /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates, the `deployment` it is created through among it; the retry with `confirm` (and the same `invite` and `deployment`: `400 WRONG_DEPLOYMENT` for another) opens a session, and redeems `invite` for the new account. The deployment's sign-up setting is judged on both halves, as on `register/begin`, and again where the account applies, which records the deployment. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
     ///
     /// **Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -3127,7 +3208,7 @@ extension APIProtocol {
     }
     /// Remove a passkey
     ///
-    /// Its sessions end. `412` first; the retry's JSON body is `{ confirm }`.
+    /// Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2 the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (`{}`); `409 CHANGE_PENDING` while its removal is under way.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -3146,7 +3227,7 @@ extension APIProtocol {
     }
     /// Make a recovery code
     ///
-    /// Shown once, replacing any; `412` first.
+    /// Shown once, replacing any; `412` first. From cluster version 1.0.2 replacing a code waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -3162,6 +3243,8 @@ extension APIProtocol {
         ))
     }
     /// Remove the recovery code
+    ///
+    /// From cluster version 1.0.2 it waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -3579,6 +3662,25 @@ extension APIProtocol {
         body: Operations.DeploymentSecretClear.Input.Body? = nil
     ) async throws -> Operations.DeploymentSecretClear.Output {
         try await deploymentSecretClear(Operations.DeploymentSecretClear.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Set who may sign up through a deployment
+    ///
+    /// A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the whole setting): its policy (`open` or `none`), the accounts a minute it takes in the cluster (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where each sign-up through it without an invite applies (`register/begin { deployment }`), so a leader cannot let anyone else in; until it is set, the deployment takes no sign-ups under the cluster's `deployments` policy. The accounts made through it so far still count against a new total. `400 REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `PUT /deployments/{id}/sign-up`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/sign-up/put(deployment_sign_up_setting_set)`.
+    public func deploymentSignUpSettingSet(
+        path: Operations.DeploymentSignUpSettingSet.Input.Path,
+        headers: Operations.DeploymentSignUpSettingSet.Input.Headers = .init(),
+        body: Operations.DeploymentSignUpSettingSet.Input.Body
+    ) async throws -> Operations.DeploymentSignUpSettingSet.Output {
+        try await deploymentSignUpSettingSet(Operations.DeploymentSignUpSettingSet.Input(
             path: path,
             headers: headers,
             body: body
@@ -4703,6 +4805,42 @@ extension APIProtocol {
             headers: headers
         ))
     }
+    /// Who signs a package and what its next handover signs
+    ///
+    /// For anyone who sees the package: the cluster's name, the package's current signing key (`did:key`) and the handover generation. The current key signs `calimero-package-handover/v1`, the cluster, the package, the current key, the new key and the generation, each on its own line.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `GET /packages/{package}/handover`.
+    /// - Remark: Generated from `#/paths//packages/{package}/handover/get(package_handover_state)`.
+    public func packageHandoverState(
+        path: Operations.PackageHandoverState.Input.Path,
+        headers: Operations.PackageHandoverState.Input.Headers = .init()
+    ) async throws -> Operations.PackageHandoverState.Output {
+        try await packageHandoverState(Operations.PackageHandoverState.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Hand a package to a new signing key
+    ///
+    /// The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`: it holds the key it takes), carried by anyone who may install packages, or by an `APPROVE_RELEASES` holder of the organization that governs the package when one does (refused otherwise, like binding a key). Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances keep taking its updates (crossing from the old key's releases to the new key's is red and needs the owner). Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or the development key. The old key's organization keeps governing the package until it binds the new key, and no other organization may, whatever the old key is bound to later; refused `409` for a key bound to an organization other than the one governing the package (an ungoverned package included) and for a package the operator manages. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `POST /packages/{package}/handover`.
+    /// - Remark: Generated from `#/paths//packages/{package}/handover/post(package_handover)`.
+    public func packageHandover(
+        path: Operations.PackageHandover.Input.Path,
+        headers: Operations.PackageHandover.Input.Headers = .init(),
+        body: Operations.PackageHandover.Input.Body
+    ) async throws -> Operations.PackageHandover.Output {
+        try await packageHandover(Operations.PackageHandover.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
     /// Uninstall one version
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
@@ -5218,6 +5356,68 @@ public enum Components {
                 ])
             }
         }
+        /// The request body of `PUT /deployments/{id}/sign-up`: `perMinute` and `total` are their defaults (10 and 10,000) when left out.
+        ///
+        /// - Remark: Generated from `#/components/schemas/DeploymentSignUpBody`.
+        public struct DeploymentSignUpBody: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/DeploymentSignUpBody/policy`.
+            public var policy: Components.Schemas.DeploymentSignUpPolicy
+            /// - Remark: Generated from `#/components/schemas/DeploymentSignUpBody/perMinute`.
+            public var perMinute: Swift.Int64?
+            /// - Remark: Generated from `#/components/schemas/DeploymentSignUpBody/total`.
+            public var total: Swift.Int64?
+            /// - Remark: Generated from `#/components/schemas/DeploymentSignUpBody/confirm`.
+            public var confirm: Components.Schemas.Confirm?
+            /// Creates a new `DeploymentSignUpBody`.
+            ///
+            /// - Parameters:
+            ///   - policy:
+            ///   - perMinute:
+            ///   - total:
+            ///   - confirm:
+            public init(
+                policy: Components.Schemas.DeploymentSignUpPolicy,
+                perMinute: Swift.Int64? = nil,
+                total: Swift.Int64? = nil,
+                confirm: Components.Schemas.Confirm? = nil
+            ) {
+                self.policy = policy
+                self.perMinute = perMinute
+                self.total = total
+                self.confirm = confirm
+            }
+            public enum CodingKeys: String, CodingKey {
+                case policy
+                case perMinute
+                case total
+                case confirm
+            }
+            public init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.policy = try container.decode(
+                    Components.Schemas.DeploymentSignUpPolicy.self,
+                    forKey: .policy
+                )
+                self.perMinute = try container.decodeIfPresent(
+                    Swift.Int64.self,
+                    forKey: .perMinute
+                )
+                self.total = try container.decodeIfPresent(
+                    Swift.Int64.self,
+                    forKey: .total
+                )
+                self.confirm = try container.decodeIfPresent(
+                    Components.Schemas.Confirm.self,
+                    forKey: .confirm
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "policy",
+                    "perMinute",
+                    "total",
+                    "confirm"
+                ])
+            }
+        }
         /// The request body of `POST /orgs/{org}/invites`.
         ///
         /// - Remark: Generated from `#/components/schemas/InviteBody`.
@@ -5601,6 +5801,79 @@ public enum Components {
                     "publicKey",
                     "signature",
                     "confirm"
+                ])
+            }
+        }
+        /// The request body of `POST /packages/{package}/handover`.
+        ///
+        /// - Remark: Generated from `#/components/schemas/HandoverBody`.
+        public struct HandoverBody: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/HandoverBody/to`.
+            public var to: Swift.String
+            /// - Remark: Generated from `#/components/schemas/HandoverBody/publicKey`.
+            public var publicKey: Swift.String
+            /// - Remark: Generated from `#/components/schemas/HandoverBody/signature`.
+            public var signature: Swift.String
+            /// - Remark: Generated from `#/components/schemas/HandoverBody/toPublicKey`.
+            public var toPublicKey: Swift.String
+            /// - Remark: Generated from `#/components/schemas/HandoverBody/toSignature`.
+            public var toSignature: Swift.String
+            /// Creates a new `HandoverBody`.
+            ///
+            /// - Parameters:
+            ///   - to:
+            ///   - publicKey:
+            ///   - signature:
+            ///   - toPublicKey:
+            ///   - toSignature:
+            public init(
+                to: Swift.String,
+                publicKey: Swift.String,
+                signature: Swift.String,
+                toPublicKey: Swift.String,
+                toSignature: Swift.String
+            ) {
+                self.to = to
+                self.publicKey = publicKey
+                self.signature = signature
+                self.toPublicKey = toPublicKey
+                self.toSignature = toSignature
+            }
+            public enum CodingKeys: String, CodingKey {
+                case to
+                case publicKey
+                case signature
+                case toPublicKey
+                case toSignature
+            }
+            public init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.to = try container.decode(
+                    Swift.String.self,
+                    forKey: .to
+                )
+                self.publicKey = try container.decode(
+                    Swift.String.self,
+                    forKey: .publicKey
+                )
+                self.signature = try container.decode(
+                    Swift.String.self,
+                    forKey: .signature
+                )
+                self.toPublicKey = try container.decode(
+                    Swift.String.self,
+                    forKey: .toPublicKey
+                )
+                self.toSignature = try container.decode(
+                    Swift.String.self,
+                    forKey: .toSignature
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "to",
+                    "publicKey",
+                    "signature",
+                    "toPublicKey",
+                    "toSignature"
                 ])
             }
         }
@@ -9212,6 +9485,43 @@ public enum Components {
                 case next
             }
         }
+        /// Who signs a package now and the generation the next handover signs.
+        ///
+        /// - Remark: Generated from `#/components/schemas/PackageHandover`.
+        public struct PackageHandover: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PackageHandover/package`.
+            public var package: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PackageHandover/cluster`.
+            public var cluster: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PackageHandover/signerId`.
+            public var signerId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PackageHandover/generation`.
+            public var generation: Swift.Int64
+            /// Creates a new `PackageHandover`.
+            ///
+            /// - Parameters:
+            ///   - package:
+            ///   - cluster:
+            ///   - signerId:
+            ///   - generation:
+            public init(
+                package: Swift.String,
+                cluster: Swift.String,
+                signerId: Swift.String,
+                generation: Swift.Int64
+            ) {
+                self.package = package
+                self.cluster = cluster
+                self.signerId = signerId
+                self.generation = generation
+            }
+            public enum CodingKeys: String, CodingKey {
+                case package
+                case cluster
+                case signerId
+                case generation
+            }
+        }
         /// Which organization publishes the packages a signing key signs.
         ///
         /// - Remark: Generated from `#/components/schemas/PublisherBinding`.
@@ -9432,6 +9742,8 @@ public enum Components {
             public var signUpInvites: Swift.Bool
             /// - Remark: Generated from `#/components/schemas/SignUpPublic/inviteRequired`.
             public var inviteRequired: Swift.Bool
+            /// - Remark: Generated from `#/components/schemas/SignUpPublic/deploymentRequired`.
+            public var deploymentRequired: Swift.Bool?
             /// - Remark: Generated from `#/components/schemas/SignUpPublic/cluster`.
             public var cluster: Swift.String
             /// - Remark: Generated from `#/components/schemas/SignUpPublic/passkeyTag`.
@@ -9443,6 +9755,7 @@ public enum Components {
             ///   - orgInvites:
             ///   - signUpInvites:
             ///   - inviteRequired:
+            ///   - deploymentRequired:
             ///   - cluster:
             ///   - passkeyTag:
             public init(
@@ -9450,6 +9763,7 @@ public enum Components {
                 orgInvites: Swift.Bool,
                 signUpInvites: Swift.Bool,
                 inviteRequired: Swift.Bool,
+                deploymentRequired: Swift.Bool? = nil,
                 cluster: Swift.String,
                 passkeyTag: Swift.String
             ) {
@@ -9457,6 +9771,7 @@ public enum Components {
                 self.orgInvites = orgInvites
                 self.signUpInvites = signUpInvites
                 self.inviteRequired = inviteRequired
+                self.deploymentRequired = deploymentRequired
                 self.cluster = cluster
                 self.passkeyTag = passkeyTag
             }
@@ -9465,6 +9780,7 @@ public enum Components {
                 case orgInvites
                 case signUpInvites
                 case inviteRequired
+                case deploymentRequired
                 case cluster
                 case passkeyTag
             }
@@ -9700,6 +10016,8 @@ public enum Components {
             public var recoveryCode: Swift.Bool
             /// - Remark: Generated from `#/components/schemas/AccountView/recoveryPending`.
             public var recoveryPending: Components.Schemas.AccountRecoveryPending?
+            /// - Remark: Generated from `#/components/schemas/AccountView/pendingChanges`.
+            public var pendingChanges: [Components.Schemas.PendingChange]?
             /// Creates a new `AccountView`.
             ///
             /// - Parameters:
@@ -9713,6 +10031,7 @@ public enum Components {
             ///   - origin:
             ///   - recoveryCode:
             ///   - recoveryPending:
+            ///   - pendingChanges:
             public init(
                 accountId: Swift.String,
                 name: Swift.String,
@@ -9723,7 +10042,8 @@ public enum Components {
                 app: Swift.String? = nil,
                 origin: Swift.String? = nil,
                 recoveryCode: Swift.Bool,
-                recoveryPending: Components.Schemas.AccountRecoveryPending? = nil
+                recoveryPending: Components.Schemas.AccountRecoveryPending? = nil,
+                pendingChanges: [Components.Schemas.PendingChange]? = nil
             ) {
                 self.accountId = accountId
                 self.name = name
@@ -9735,6 +10055,7 @@ public enum Components {
                 self.origin = origin
                 self.recoveryCode = recoveryCode
                 self.recoveryPending = recoveryPending
+                self.pendingChanges = pendingChanges
             }
             public enum CodingKeys: String, CodingKey {
                 case accountId
@@ -9747,6 +10068,100 @@ public enum Components {
                 case origin
                 case recoveryCode
                 case recoveryPending
+                case pendingChanges
+            }
+        }
+        /// A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `change` names it (`removePasskey` with `credentialId`, or `recoveryCode`, replaced or removed); `by` is the passkey that started it; times are Unix seconds.
+        ///
+        /// - Remark: Generated from `#/components/schemas/PendingChange`.
+        public struct PendingChange: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PendingChange/change`.
+            public var change: Components.Schemas.AccountChange
+            /// - Remark: Generated from `#/components/schemas/PendingChange/by`.
+            public var by: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PendingChange/startedAt`.
+            public var startedAt: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/PendingChange/readyAt`.
+            public var readyAt: Swift.Int64
+            /// Creates a new `PendingChange`.
+            ///
+            /// - Parameters:
+            ///   - change:
+            ///   - by:
+            ///   - startedAt:
+            ///   - readyAt:
+            public init(
+                change: Components.Schemas.AccountChange,
+                by: Swift.String,
+                startedAt: Swift.Int64,
+                readyAt: Swift.Int64
+            ) {
+                self.change = change
+                self.by = by
+                self.startedAt = startedAt
+                self.readyAt = readyAt
+            }
+            public enum CodingKeys: String, CodingKey {
+                case change
+                case by
+                case startedAt
+                case readyAt
+            }
+        }
+        /// A change of the account that waits: removing a passkey, or replacing or removing the recovery code.
+        ///
+        /// - Remark: Generated from `#/components/schemas/AccountChange`.
+        @frozen public enum AccountChange: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AccountChange/AccountChangeRecoveryCode`.
+            case recoveryCode(Components.Schemas.AccountChangeRecoveryCode)
+            /// - Remark: Generated from `#/components/schemas/AccountChange/AccountChangeRemovePasskey`.
+            case removePasskey(Components.Schemas.AccountChangeRemovePasskey)
+            public enum CodingKeys: String, CodingKey {
+                case kind
+            }
+            public init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                let discriminator = try container.decode(
+                    Swift.String.self,
+                    forKey: .kind
+                )
+                switch discriminator {
+                case "recoveryCode":
+                    self = .recoveryCode(try .init(from: decoder))
+                case "removePasskey":
+                    self = .removePasskey(try .init(from: decoder))
+                default:
+                    throw Swift.DecodingError.unknownOneOfDiscriminator(
+                        discriminatorKey: CodingKeys.kind,
+                        discriminatorValue: discriminator,
+                        codingPath: decoder.codingPath
+                    )
+                }
+            }
+            public func encode(to encoder: any Encoder) throws {
+                switch self {
+                case let .recoveryCode(value):
+                    try value.encode(to: encoder)
+                case let .removePasskey(value):
+                    try value.encode(to: encoder)
+                }
+            }
+        }
+        /// What a change that may wait answers: the change under way, left out when it applied at once (`{}`).
+        ///
+        /// - Remark: Generated from `#/components/schemas/ChangeStarted`.
+        public struct ChangeStarted: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/ChangeStarted/pending`.
+            public var pending: Components.Schemas.PendingChange?
+            /// Creates a new `ChangeStarted`.
+            ///
+            /// - Parameters:
+            ///   - pending:
+            public init(pending: Components.Schemas.PendingChange? = nil) {
+                self.pending = pending
+            }
+            public enum CodingKeys: String, CodingKey {
+                case pending
             }
         }
         /// `GET /auth/activity`: what the account's passkeys did, newest first.
@@ -9774,7 +10189,7 @@ public enum Components {
                 case next
             }
         }
-        /// One activity entry: a sign-in (its package and origin) or an approval (its method and subject), every key present, those its kind does not have `null`.
+        /// One activity entry: a sign-in (its package and origin), an approval (its method and subject) or, from cluster version 1.0.2, a change to the account's security: `passkeyAdded` (`credentialId`, the passkey added; `passkey` approved it), `changeStarted` (`change`, `readyAt`), `changeCancelled` and `changeApplied` (`change`; for one that waited, `passkey` is the one that started it), `recoveryStarted` (`readyAt`; `passkey` is the one it would add). Every key present, those its kind does not have `null`.
         ///
         /// - Remark: Generated from `#/components/schemas/ActivityView`.
         public struct ActivityView: Codable, Hashable, Sendable {
@@ -9786,6 +10201,11 @@ public enum Components {
             @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
                 case signIn = "signIn"
                 case approval = "approval"
+                case passkeyAdded = "passkeyAdded"
+                case changeStarted = "changeStarted"
+                case changeCancelled = "changeCancelled"
+                case changeApplied = "changeApplied"
+                case recoveryStarted = "recoveryStarted"
             }
             /// - Remark: Generated from `#/components/schemas/ActivityView/kind`.
             public var kind: Components.Schemas.ActivityView.KindPayload
@@ -9797,6 +10217,12 @@ public enum Components {
             public var method: Swift.String?
             /// - Remark: Generated from `#/components/schemas/ActivityView/subject`.
             public var subject: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/ActivityView/credentialId`.
+            public var credentialId: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/ActivityView/change`.
+            public var change: Components.Schemas.AccountChange?
+            /// - Remark: Generated from `#/components/schemas/ActivityView/readyAt`.
+            public var readyAt: Swift.Int64?
             /// Creates a new `ActivityView`.
             ///
             /// - Parameters:
@@ -9807,6 +10233,9 @@ public enum Components {
             ///   - origin:
             ///   - method:
             ///   - subject:
+            ///   - credentialId:
+            ///   - change:
+            ///   - readyAt:
             public init(
                 at: Swift.Int64,
                 passkey: Swift.String,
@@ -9814,7 +10243,10 @@ public enum Components {
                 app: Swift.String? = nil,
                 origin: Swift.String? = nil,
                 method: Swift.String? = nil,
-                subject: Swift.String? = nil
+                subject: Swift.String? = nil,
+                credentialId: Swift.String? = nil,
+                change: Components.Schemas.AccountChange? = nil,
+                readyAt: Swift.Int64? = nil
             ) {
                 self.at = at
                 self.passkey = passkey
@@ -9823,6 +10255,9 @@ public enum Components {
                 self.origin = origin
                 self.method = method
                 self.subject = subject
+                self.credentialId = credentialId
+                self.change = change
+                self.readyAt = readyAt
             }
             public enum CodingKeys: String, CodingKey {
                 case at
@@ -9832,6 +10267,9 @@ public enum Components {
                 case origin
                 case method
                 case subject
+                case credentialId
+                case change
+                case readyAt
             }
         }
         /// `GET /auth/aliases`: the account's names for apps.
@@ -10017,21 +10455,29 @@ public enum Components {
                 case options
             }
         }
-        /// `POST /auth/recovery`: the account's recovery code, shown once.
+        /// `POST /auth/recovery`: the account's recovery code, shown once; `pending` is the replacement under way when it waits (the code works once it finishes), left out when the code works now.
         ///
         /// - Remark: Generated from `#/components/schemas/RecoveryCode`.
         public struct RecoveryCode: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/RecoveryCode/code`.
             public var code: Swift.String
+            /// - Remark: Generated from `#/components/schemas/RecoveryCode/pending`.
+            public var pending: Components.Schemas.PendingChange?
             /// Creates a new `RecoveryCode`.
             ///
             /// - Parameters:
             ///   - code:
-            public init(code: Swift.String) {
+            ///   - pending:
+            public init(
+                code: Swift.String,
+                pending: Components.Schemas.PendingChange? = nil
+            ) {
                 self.code = code
+                self.pending = pending
             }
             public enum CodingKeys: String, CodingKey {
                 case code
+                case pending
             }
         }
         /// `GET /auth/sessions`: the account's live sessions, newest opened first.
@@ -11074,7 +11520,7 @@ public enum Components {
                 case quotas
             }
         }
-        /// `GET /deployments/{id}`, public: its name, whose it is, and what it offers.
+        /// `GET /deployments/{id}`, public: its name, whose it is, what it offers, and who may sign up through it (`signUp`: its setting's policy; `none` under the cluster's `deployments` policy when it set none; left out when the cluster's policy alone judges sign-ups through it, and by nodes from before sign-up through a deployment).
         ///
         /// - Remark: Generated from `#/components/schemas/PublicDeployment`.
         public struct PublicDeployment: Codable, Hashable, Sendable {
@@ -11088,6 +11534,8 @@ public enum Components {
             public var owner: Components.Schemas.DeploymentOwner
             /// - Remark: Generated from `#/components/schemas/PublicDeployment/apps`.
             public var apps: [Components.Schemas.PublicDeploymentApp]
+            /// - Remark: Generated from `#/components/schemas/PublicDeployment/signUp`.
+            public var signUp: Components.Schemas.DeploymentSignUpPolicy?
             /// Creates a new `PublicDeployment`.
             ///
             /// - Parameters:
@@ -11096,18 +11544,21 @@ public enum Components {
             ///   - name:
             ///   - owner:
             ///   - apps:
+            ///   - signUp:
             public init(
                 id: Swift.String,
                 host: Swift.String? = nil,
                 name: Swift.String,
                 owner: Components.Schemas.DeploymentOwner,
-                apps: [Components.Schemas.PublicDeploymentApp]
+                apps: [Components.Schemas.PublicDeploymentApp],
+                signUp: Components.Schemas.DeploymentSignUpPolicy? = nil
             ) {
                 self.id = id
                 self.host = host
                 self.name = name
                 self.owner = owner
                 self.apps = apps
+                self.signUp = signUp
             }
             public enum CodingKeys: String, CodingKey {
                 case id
@@ -11115,6 +11566,7 @@ public enum Components {
                 case name
                 case owner
                 case apps
+                case signUp
             }
         }
         /// What `BindPublisher` answers: the key's binding generation now.
@@ -12408,13 +12860,77 @@ public enum Components {
                 }
             }
         }
-        /// The cluster's sign-up policy.
+        /// The cluster's sign-up policy. `deployments`: a sign-up through a deployment whose own setting admits it, or with an invite.
         ///
         /// - Remark: Generated from `#/components/schemas/SignUp`.
         @frozen public enum SignUp: String, Codable, Hashable, Sendable, CaseIterable {
             case open = "open"
+            case deployments = "deployments"
             case invite = "invite"
             case closed = "closed"
+        }
+        /// Who may sign up through a deployment: `open` anyone, within its allowance and total; `none` no one, existing accounts only.
+        ///
+        /// - Remark: Generated from `#/components/schemas/DeploymentSignUpPolicy`.
+        @frozen public enum DeploymentSignUpPolicy: String, Codable, Hashable, Sendable, CaseIterable {
+            case open = "open"
+            case none = "none"
+        }
+        /// A deployment's sign-up setting: its policy, the accounts a minute it takes in the cluster (`perMinute`, whatever its node count) and the accounts it takes in all (`total`). A deployment that never set one has none: under the cluster's `deployments` policy it takes no sign-ups (a deployment opts in), under any other the cluster's policy alone judges sign-ups through it.
+        ///
+        /// - Remark: Generated from `#/components/schemas/DeploymentSignUp`.
+        public struct DeploymentSignUp: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/DeploymentSignUp/policy`.
+            public var policy: Components.Schemas.DeploymentSignUpPolicy
+            /// - Remark: Generated from `#/components/schemas/DeploymentSignUp/perMinute`.
+            public var perMinute: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/DeploymentSignUp/total`.
+            public var total: Swift.Int64
+            /// Creates a new `DeploymentSignUp`.
+            ///
+            /// - Parameters:
+            ///   - policy:
+            ///   - perMinute:
+            ///   - total:
+            public init(
+                policy: Components.Schemas.DeploymentSignUpPolicy,
+                perMinute: Swift.Int64,
+                total: Swift.Int64
+            ) {
+                self.policy = policy
+                self.perMinute = perMinute
+                self.total = total
+            }
+            public enum CodingKeys: String, CodingKey {
+                case policy
+                case perMinute
+                case total
+            }
+        }
+        /// What `SetDeploymentSignUp` answers: the setting now in force.
+        ///
+        /// - Remark: Generated from `#/components/schemas/DeploymentSignUpSet`.
+        public struct DeploymentSignUpSet: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/DeploymentSignUpSet/deployment`.
+            public var deployment: Swift.String
+            /// - Remark: Generated from `#/components/schemas/DeploymentSignUpSet/signUp`.
+            public var signUp: Components.Schemas.DeploymentSignUp
+            /// Creates a new `DeploymentSignUpSet`.
+            ///
+            /// - Parameters:
+            ///   - deployment:
+            ///   - signUp:
+            public init(
+                deployment: Swift.String,
+                signUp: Components.Schemas.DeploymentSignUp
+            ) {
+                self.deployment = deployment
+                self.signUp = signUp
+            }
+            public enum CodingKeys: String, CodingKey {
+                case deployment
+                case signUp
+            }
         }
         /// A mero-tee release.
         ///
@@ -13140,7 +13656,7 @@ public enum Components {
                 case destinations
             }
         }
-        /// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on.
+        /// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `movesLineage`: a pinned part moves to a release of another package (`toPackage`, signed by `toSigner`) from `fromPackage` (signed by `fromSigner`), so its pin follows the new package from then on. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on.
         ///
         /// - Remark: Generated from `#/components/schemas/UpdateReason`.
         @frozen public enum UpdateReason: Codable, Hashable, Sendable {
@@ -13464,22 +13980,75 @@ public enum Components {
             public struct Case9Payload: Codable, Hashable, Sendable {
                 /// - Remark: Generated from `#/components/schemas/UpdateReason/case9/code`.
                 @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
-                    case bytesEgress = "bytesEgress"
+                    case movesLineage = "movesLineage"
                 }
                 /// - Remark: Generated from `#/components/schemas/UpdateReason/case9/code`.
                 public var code: Components.Schemas.UpdateReason.Case9Payload.CodePayload
                 /// - Remark: Generated from `#/components/schemas/UpdateReason/case9/member`.
                 public var member: Swift.String?
-                /// - Remark: Generated from `#/components/schemas/UpdateReason/case9/package`.
-                public var package: Swift.String
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case9/fromPackage`.
+                public var fromPackage: Swift.String
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case9/fromSigner`.
+                public var fromSigner: Swift.String
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case9/toPackage`.
+                public var toPackage: Swift.String
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case9/toSigner`.
+                public var toSigner: Swift.String
                 /// Creates a new `Case9Payload`.
+                ///
+                /// - Parameters:
+                ///   - code:
+                ///   - member:
+                ///   - fromPackage:
+                ///   - fromSigner:
+                ///   - toPackage:
+                ///   - toSigner:
+                public init(
+                    code: Components.Schemas.UpdateReason.Case9Payload.CodePayload,
+                    member: Swift.String? = nil,
+                    fromPackage: Swift.String,
+                    fromSigner: Swift.String,
+                    toPackage: Swift.String,
+                    toSigner: Swift.String
+                ) {
+                    self.code = code
+                    self.member = member
+                    self.fromPackage = fromPackage
+                    self.fromSigner = fromSigner
+                    self.toPackage = toPackage
+                    self.toSigner = toSigner
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case code
+                    case member
+                    case fromPackage
+                    case fromSigner
+                    case toPackage
+                    case toSigner
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/UpdateReason/case9`.
+            case case9(Components.Schemas.UpdateReason.Case9Payload)
+            /// - Remark: Generated from `#/components/schemas/UpdateReason/case10`.
+            public struct Case10Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case10/code`.
+                @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case bytesEgress = "bytesEgress"
+                }
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case10/code`.
+                public var code: Components.Schemas.UpdateReason.Case10Payload.CodePayload
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case10/member`.
+                public var member: Swift.String?
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case10/package`.
+                public var package: Swift.String
+                /// Creates a new `Case10Payload`.
                 ///
                 /// - Parameters:
                 ///   - code:
                 ///   - member:
                 ///   - package:
                 public init(
-                    code: Components.Schemas.UpdateReason.Case9Payload.CodePayload,
+                    code: Components.Schemas.UpdateReason.Case10Payload.CodePayload,
                     member: Swift.String? = nil,
                     package: Swift.String
                 ) {
@@ -13493,23 +14062,23 @@ public enum Components {
                     case package
                 }
             }
-            /// - Remark: Generated from `#/components/schemas/UpdateReason/case9`.
-            case case9(Components.Schemas.UpdateReason.Case9Payload)
             /// - Remark: Generated from `#/components/schemas/UpdateReason/case10`.
-            public struct Case10Payload: Codable, Hashable, Sendable {
-                /// - Remark: Generated from `#/components/schemas/UpdateReason/case10/code`.
+            case case10(Components.Schemas.UpdateReason.Case10Payload)
+            /// - Remark: Generated from `#/components/schemas/UpdateReason/case11`.
+            public struct Case11Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case11/code`.
                 @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
                     case unclassified = "unclassified"
                 }
-                /// - Remark: Generated from `#/components/schemas/UpdateReason/case10/code`.
-                public var code: Components.Schemas.UpdateReason.Case10Payload.CodePayload
-                /// - Remark: Generated from `#/components/schemas/UpdateReason/case10/member`.
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case11/code`.
+                public var code: Components.Schemas.UpdateReason.Case11Payload.CodePayload
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case11/member`.
                 public var member: Swift.String?
-                /// - Remark: Generated from `#/components/schemas/UpdateReason/case10/package`.
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case11/package`.
                 public var package: Swift.String
-                /// - Remark: Generated from `#/components/schemas/UpdateReason/case10/version`.
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case11/version`.
                 public var version: Swift.String
-                /// Creates a new `Case10Payload`.
+                /// Creates a new `Case11Payload`.
                 ///
                 /// - Parameters:
                 ///   - code:
@@ -13517,7 +14086,7 @@ public enum Components {
                 ///   - package:
                 ///   - version:
                 public init(
-                    code: Components.Schemas.UpdateReason.Case10Payload.CodePayload,
+                    code: Components.Schemas.UpdateReason.Case11Payload.CodePayload,
                     member: Swift.String? = nil,
                     package: Swift.String,
                     version: Swift.String
@@ -13534,8 +14103,8 @@ public enum Components {
                     case version
                 }
             }
-            /// - Remark: Generated from `#/components/schemas/UpdateReason/case10`.
-            case case10(Components.Schemas.UpdateReason.Case10Payload)
+            /// - Remark: Generated from `#/components/schemas/UpdateReason/case11`.
+            case case11(Components.Schemas.UpdateReason.Case11Payload)
             public init(from decoder: any Decoder) throws {
                 var errors: [any Error] = []
                 do {
@@ -13598,6 +14167,12 @@ public enum Components {
                 } catch {
                     errors.append(error)
                 }
+                do {
+                    self = .case11(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
                 throw Swift.DecodingError.failedToDecodeOneOfSchema(
                     type: Self.self,
                     codingPath: decoder.codingPath,
@@ -13625,6 +14200,8 @@ public enum Components {
                 case let .case9(value):
                     try value.encode(to: encoder)
                 case let .case10(value):
+                    try value.encode(to: encoder)
+                case let .case11(value):
                     try value.encode(to: encoder)
                 }
             }
@@ -14610,7 +15187,7 @@ public enum Components {
                 case app
             }
         }
-        /// The sign-up policy and what it implies: whether organization invites and cluster sign-up invites admit a new account, and whether one is required.
+        /// The sign-up policy and what it implies: whether organization invites and cluster sign-up invites admit a new account, and whether one is required. `deploymentRequired` (`deployments` only, left out otherwise): a sign-up names a deployment whose sign-up setting admits it (`register/begin { deployment }`), or carries an invite.
         ///
         /// - Remark: Generated from `#/components/schemas/SignUpState`.
         public struct SignUpState: Codable, Hashable, Sendable {
@@ -14622,6 +15199,8 @@ public enum Components {
             public var signUpInvites: Swift.Bool
             /// - Remark: Generated from `#/components/schemas/SignUpState/inviteRequired`.
             public var inviteRequired: Swift.Bool
+            /// - Remark: Generated from `#/components/schemas/SignUpState/deploymentRequired`.
+            public var deploymentRequired: Swift.Bool?
             /// Creates a new `SignUpState`.
             ///
             /// - Parameters:
@@ -14629,22 +15208,26 @@ public enum Components {
             ///   - orgInvites:
             ///   - signUpInvites:
             ///   - inviteRequired:
+            ///   - deploymentRequired:
             public init(
                 policy: Components.Schemas.SignUp,
                 orgInvites: Swift.Bool,
                 signUpInvites: Swift.Bool,
-                inviteRequired: Swift.Bool
+                inviteRequired: Swift.Bool,
+                deploymentRequired: Swift.Bool? = nil
             ) {
                 self.policy = policy
                 self.orgInvites = orgInvites
                 self.signUpInvites = signUpInvites
                 self.inviteRequired = inviteRequired
+                self.deploymentRequired = deploymentRequired
             }
             public enum CodingKeys: String, CodingKey {
                 case policy
                 case orgInvites
                 case signUpInvites
                 case inviteRequired
+                case deploymentRequired
             }
         }
         /// The mero-tee releases the scope approves now, after the change.
@@ -16674,7 +17257,7 @@ public enum Components {
                 case member
             }
         }
-        /// A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`.
+        /// A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`. `signUp`: who may sign up through it, left out until its managers set it (then under the cluster's `deployments` policy it takes no sign-ups, under any other the cluster's policy alone judges them); `signedUp` the accounts made through it so far without an invite, which its total counts. Both are left out by nodes from before sign-up through a deployment.
         ///
         /// - Remark: Generated from `#/components/schemas/Deployment`.
         public struct Deployment: Codable, Hashable, Sendable {
@@ -16754,6 +17337,10 @@ public enum Components {
             }
             /// - Remark: Generated from `#/components/schemas/Deployment/transferred`.
             public var transferred: Components.Schemas.Deployment.TransferredPayload?
+            /// - Remark: Generated from `#/components/schemas/Deployment/signUp`.
+            public var signUp: Components.Schemas.DeploymentSignUp?
+            /// - Remark: Generated from `#/components/schemas/Deployment/signedUp`.
+            public var signedUp: Swift.Int64?
             /// Creates a new `Deployment`.
             ///
             /// - Parameters:
@@ -16766,6 +17353,8 @@ public enum Components {
             ///   - createdAt:
             ///   - transfer:
             ///   - transferred:
+            ///   - signUp:
+            ///   - signedUp:
             public init(
                 id: Swift.String,
                 host: Swift.String? = nil,
@@ -16775,7 +17364,9 @@ public enum Components {
                 createdBy: Swift.String,
                 createdAt: Swift.String,
                 transfer: Components.Schemas.Deployment.TransferPayload? = nil,
-                transferred: Components.Schemas.Deployment.TransferredPayload? = nil
+                transferred: Components.Schemas.Deployment.TransferredPayload? = nil,
+                signUp: Components.Schemas.DeploymentSignUp? = nil,
+                signedUp: Swift.Int64? = nil
             ) {
                 self.id = id
                 self.host = host
@@ -16786,6 +17377,8 @@ public enum Components {
                 self.createdAt = createdAt
                 self.transfer = transfer
                 self.transferred = transferred
+                self.signUp = signUp
+                self.signedUp = signedUp
             }
             public enum CodingKeys: String, CodingKey {
                 case id
@@ -16797,6 +17390,8 @@ public enum Components {
                 case createdAt
                 case transfer
                 case transferred
+                case signUp
+                case signedUp
             }
         }
         /// The deployment an instance comes from, as its customers are shown it: names are not unique, so always with its id and its owner's kind and name (`null` once the owner is gone); once it changed hands, whom it came from and when (`transferred`, RFC 3339).
@@ -17008,6 +17603,7 @@ public enum Components {
                 case invite = "invite"
                 case closed = "closed"
                 case open = "open"
+                case deployments = "deployments"
             }
             /// - Remark: Generated from `#/components/schemas/Governance/signUp`.
             public var signUp: Components.Schemas.Governance.SignUpPayload?
@@ -17611,7 +18207,7 @@ public enum Components {
                 case latestBlocked
             }
         }
-        /// A deployment as the directory records it: the release it offers by app name (`addedAt` Unix seconds), who created it and when (Unix seconds).
+        /// A deployment as the directory records it: the release it offers by app name (`addedAt` Unix seconds), who created it and when (Unix seconds), and its sign-up setting once its managers set one (`signUp`).
         ///
         /// - Remark: Generated from `#/components/schemas/DeploymentRecord`.
         public struct DeploymentRecord: Codable, Hashable, Sendable {
@@ -17736,6 +18332,8 @@ public enum Components {
             }
             /// - Remark: Generated from `#/components/schemas/DeploymentRecord/transferred`.
             public var transferred: Components.Schemas.DeploymentRecord.TransferredPayload?
+            /// - Remark: Generated from `#/components/schemas/DeploymentRecord/signUp`.
+            public var signUp: Components.Schemas.DeploymentSignUp?
             /// Creates a new `DeploymentRecord`.
             ///
             /// - Parameters:
@@ -17747,6 +18345,7 @@ public enum Components {
             ///   - createdAt:
             ///   - transfer:
             ///   - transferred:
+            ///   - signUp:
             public init(
                 id: Swift.String,
                 name: Swift.String,
@@ -17755,7 +18354,8 @@ public enum Components {
                 createdBy: Swift.String,
                 createdAt: Swift.Int64,
                 transfer: Components.Schemas.DeploymentRecord.TransferPayload? = nil,
-                transferred: Components.Schemas.DeploymentRecord.TransferredPayload? = nil
+                transferred: Components.Schemas.DeploymentRecord.TransferredPayload? = nil,
+                signUp: Components.Schemas.DeploymentSignUp? = nil
             ) {
                 self.id = id
                 self.name = name
@@ -17765,6 +18365,7 @@ public enum Components {
                 self.createdAt = createdAt
                 self.transfer = transfer
                 self.transferred = transferred
+                self.signUp = signUp
             }
             public enum CodingKeys: String, CodingKey {
                 case id
@@ -17775,6 +18376,7 @@ public enum Components {
                 case createdAt
                 case transfer
                 case transferred
+                case signUp
             }
         }
         /// A grant to install where deployments are granted: until when (Unix seconds; absent: it does not end), when and by whom it was granted.
@@ -17899,6 +18501,52 @@ public enum Components {
             }
             public enum CodingKeys: String, CodingKey {
                 case confirm
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/AccountChangeRemovePasskey`.
+        public struct AccountChangeRemovePasskey: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AccountChangeRemovePasskey/kind`.
+            @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case removePasskey = "removePasskey"
+            }
+            /// - Remark: Generated from `#/components/schemas/AccountChangeRemovePasskey/kind`.
+            public var kind: Components.Schemas.AccountChangeRemovePasskey.KindPayload
+            /// - Remark: Generated from `#/components/schemas/AccountChangeRemovePasskey/credentialId`.
+            public var credentialId: Swift.String
+            /// Creates a new `AccountChangeRemovePasskey`.
+            ///
+            /// - Parameters:
+            ///   - kind:
+            ///   - credentialId:
+            public init(
+                kind: Components.Schemas.AccountChangeRemovePasskey.KindPayload,
+                credentialId: Swift.String
+            ) {
+                self.kind = kind
+                self.credentialId = credentialId
+            }
+            public enum CodingKeys: String, CodingKey {
+                case kind
+                case credentialId
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/AccountChangeRecoveryCode`.
+        public struct AccountChangeRecoveryCode: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AccountChangeRecoveryCode/kind`.
+            @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case recoveryCode = "recoveryCode"
+            }
+            /// - Remark: Generated from `#/components/schemas/AccountChangeRecoveryCode/kind`.
+            public var kind: Components.Schemas.AccountChangeRecoveryCode.KindPayload
+            /// Creates a new `AccountChangeRecoveryCode`.
+            ///
+            /// - Parameters:
+            ///   - kind:
+            public init(kind: Components.Schemas.AccountChangeRecoveryCode.KindPayload) {
+                self.kind = kind
+            }
+            public enum CodingKeys: String, CodingKey {
+                case kind
             }
         }
         /// - Remark: Generated from `#/components/schemas/GrantOrg`.
@@ -28951,7 +29599,7 @@ public enum Operations {
     }
     /// Upgrade an app instance
     ///
-    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up.
+    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -29001,6 +29649,8 @@ public enum Operations {
                     public var confirm: Components.Schemas.Confirm?
                     /// - Remark: Generated from `#/paths/apps/{app}/upgrade/POST/requestBody/json/migrate`.
                     public var migrate: Swift.String?
+                    /// - Remark: Generated from `#/paths/apps/{app}/upgrade/POST/requestBody/json/moveLineage`.
+                    public var moveLineage: Swift.Bool?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
@@ -29010,13 +29660,15 @@ public enum Operations {
                     ///   - service:
                     ///   - confirm:
                     ///   - migrate:
+                    ///   - moveLineage:
                     public init(
                         bundle: Swift.String? = nil,
                         package: Swift.String? = nil,
                         version: Swift.String? = nil,
                         service: Swift.String? = nil,
                         confirm: Components.Schemas.Confirm? = nil,
-                        migrate: Swift.String? = nil
+                        migrate: Swift.String? = nil,
+                        moveLineage: Swift.Bool? = nil
                     ) {
                         self.bundle = bundle
                         self.package = package
@@ -29024,6 +29676,7 @@ public enum Operations {
                         self.service = service
                         self.confirm = confirm
                         self.migrate = migrate
+                        self.moveLineage = moveLineage
                     }
                     public enum CodingKeys: String, CodingKey {
                         case bundle
@@ -29032,6 +29685,7 @@ public enum Operations {
                         case service
                         case confirm
                         case migrate
+                        case moveLineage
                     }
                 }
                 /// - Remark: Generated from `#/paths/apps/{app}/upgrade/POST/requestBody/content/application\/json`.
@@ -29177,6 +29831,8 @@ public enum Operations {
             @frozen public enum Body: Sendable, Hashable {
                 /// - Remark: Generated from `#/paths/apps/{app}/upgrade-approvals/POST/requestBody/json`.
                 public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/upgrade-approvals/POST/requestBody/json/package`.
+                    public var package: Swift.String?
                     /// - Remark: Generated from `#/paths/apps/{app}/upgrade-approvals/POST/requestBody/json/version`.
                     public var version: Swift.String
                     /// - Remark: Generated from `#/paths/apps/{app}/upgrade-approvals/POST/requestBody/json/unit`.
@@ -29186,25 +29842,33 @@ public enum Operations {
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
+                    ///   - package:
                     ///   - version:
                     ///   - unit:
                     ///   - confirm:
                     public init(
+                        package: Swift.String? = nil,
                         version: Swift.String,
                         unit: Swift.Bool? = nil,
                         confirm: Components.Schemas.Confirm? = nil
                     ) {
+                        self.package = package
                         self.version = version
                         self.unit = unit
                         self.confirm = confirm
                     }
                     public enum CodingKeys: String, CodingKey {
+                        case package
                         case version
                         case unit
                         case confirm
                     }
                     public init(from decoder: any Decoder) throws {
                         let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.package = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .package
+                        )
                         self.version = try container.decode(
                             Swift.String.self,
                             forKey: .version
@@ -29218,6 +29882,7 @@ public enum Operations {
                             forKey: .confirm
                         )
                         try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "package",
                             "version",
                             "unit",
                             "confirm"
@@ -30957,7 +31622,7 @@ public enum Operations {
     }
     /// What the account's passkeys did
     ///
-    /// Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.
+    /// Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. `next` is the `cursor` of the next page.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -32356,6 +33021,319 @@ public enum Operations {
             }
         }
     }
+    /// Cancel a change that waits
+    ///
+    /// With a passkey of the account other than one the change removes; `412` first. `403 PASSKEY_TOO_NEW` for a passkey added within the last 24 hours or after the change started; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /auth/changes/cancel`.
+    /// - Remark: Generated from `#/paths//auth/changes/cancel/post(change_cancel)`.
+    public enum ChangeCancel {
+        public static let id: Swift.String = "change_cancel"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/auth/changes/cancel/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ChangeCancel.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ChangeCancel.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ChangeCancel.Input.Headers
+            /// - Remark: Generated from `#/paths/auth/changes/cancel/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/auth/changes/cancel/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/auth/changes/cancel/POST/requestBody/json/change`.
+                    public var change: Components.Schemas.AccountChange
+                    /// - Remark: Generated from `#/paths/auth/changes/cancel/POST/requestBody/json/confirm`.
+                    public var confirm: Components.Schemas.Confirm?
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - change:
+                    ///   - confirm:
+                    public init(
+                        change: Components.Schemas.AccountChange,
+                        confirm: Components.Schemas.Confirm? = nil
+                    ) {
+                        self.change = change
+                        self.confirm = confirm
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case change
+                        case confirm
+                    }
+                    public init(from decoder: any Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.change = try container.decode(
+                            Components.Schemas.AccountChange.self,
+                            forKey: .change
+                        )
+                        self.confirm = try container.decodeIfPresent(
+                            Components.Schemas.Confirm.self,
+                            forKey: .confirm
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "change",
+                            "confirm"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/paths/auth/changes/cancel/POST/requestBody/content/application\/json`.
+                case json(Operations.ChangeCancel.Input.Body.JsonPayload)
+            }
+            public var body: Operations.ChangeCancel.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - headers:
+            ///   - body:
+            public init(
+                headers: Operations.ChangeCancel.Input.Headers = .init(),
+                body: Operations.ChangeCancel.Input.Body
+            ) {
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/auth/changes/cancel/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/auth/changes/cancel/POST/responses/200/content/application\/json`.
+                    case json(OpenAPIRuntime.OpenAPIObjectContainer)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: OpenAPIRuntime.OpenAPIObjectContainer {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ChangeCancel.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ChangeCancel.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//auth/changes/cancel/post(change_cancel)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.ChangeCancel.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.ChangeCancel.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Finish a change that waited
+    ///
+    /// Once its `readyAt` passed, with no passkey: the passkey goes with its sessions, or the code is replaced or removed. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// - Remark: HTTP `POST /auth/changes/finish`.
+    /// - Remark: Generated from `#/paths//auth/changes/finish/post(change_finish)`.
+    public enum ChangeFinish {
+        public static let id: Swift.String = "change_finish"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/auth/changes/finish/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ChangeFinish.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ChangeFinish.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ChangeFinish.Input.Headers
+            /// - Remark: Generated from `#/paths/auth/changes/finish/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/auth/changes/finish/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/auth/changes/finish/POST/requestBody/json/change`.
+                    public var change: Components.Schemas.AccountChange
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - change:
+                    public init(change: Components.Schemas.AccountChange) {
+                        self.change = change
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case change
+                    }
+                    public init(from decoder: any Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.change = try container.decode(
+                            Components.Schemas.AccountChange.self,
+                            forKey: .change
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "change"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/paths/auth/changes/finish/POST/requestBody/content/application\/json`.
+                case json(Operations.ChangeFinish.Input.Body.JsonPayload)
+            }
+            public var body: Operations.ChangeFinish.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - headers:
+            ///   - body:
+            public init(
+                headers: Operations.ChangeFinish.Input.Headers = .init(),
+                body: Operations.ChangeFinish.Input.Body
+            ) {
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/auth/changes/finish/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/auth/changes/finish/POST/responses/200/content/application\/json`.
+                    case json(OpenAPIRuntime.OpenAPIObjectContainer)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: OpenAPIRuntime.OpenAPIObjectContainer {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ChangeFinish.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ChangeFinish.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//auth/changes/finish/post(change_finish)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.ChangeFinish.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.ChangeFinish.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
     /// End this session
     ///
     /// **Who:** a passkey session (an API key is refused).
@@ -33056,7 +34034,7 @@ public enum Operations {
     }
     /// Start a sign-up
     ///
-    /// Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up; `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+    /// Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `deployment` the deployment the person signs up through (a frontend on its host names it), whose sign-up setting is judged too unless `invite` admits it (an invite admits on its own and is not counted against the deployment): `403 SIGN_UP_REFUSED` for one that takes no new accounts, does not exist or, under the `deployments` policy, never set its sign-up, `429 QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
     ///
     /// **Who:** anyone.
     ///
@@ -33087,25 +34065,31 @@ public enum Operations {
                     public var origin: Swift.String?
                     /// - Remark: Generated from `#/paths/auth/passkey/register/begin/POST/requestBody/json/invite`.
                     public var invite: Swift.String?
+                    /// - Remark: Generated from `#/paths/auth/passkey/register/begin/POST/requestBody/json/deployment`.
+                    public var deployment: Swift.String?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
                     ///   - name:
                     ///   - origin:
                     ///   - invite:
+                    ///   - deployment:
                     public init(
                         name: Swift.String? = nil,
                         origin: Swift.String? = nil,
-                        invite: Swift.String? = nil
+                        invite: Swift.String? = nil,
+                        deployment: Swift.String? = nil
                     ) {
                         self.name = name
                         self.origin = origin
                         self.invite = invite
+                        self.deployment = deployment
                     }
                     public enum CodingKeys: String, CodingKey {
                         case name
                         case origin
                         case invite
+                        case deployment
                     }
                 }
                 /// - Remark: Generated from `#/paths/auth/passkey/register/begin/POST/requestBody/content/application\/json`.
@@ -33210,7 +34194,7 @@ public enum Operations {
     }
     /// Finish a sign-up
     ///
-    /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
+    /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates, the `deployment` it is created through among it; the retry with `confirm` (and the same `invite` and `deployment`: `400 WRONG_DEPLOYMENT` for another) opens a session, and redeems `invite` for the new account. The deployment's sign-up setting is judged on both halves, as on `register/begin`, and again where the account applies, which records the deployment. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
     ///
     /// **Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -33241,6 +34225,8 @@ public enum Operations {
                     public var registration: Components.Schemas.Registration
                     /// - Remark: Generated from `#/paths/auth/passkey/register/finish/POST/requestBody/json/invite`.
                     public var invite: Swift.String?
+                    /// - Remark: Generated from `#/paths/auth/passkey/register/finish/POST/requestBody/json/deployment`.
+                    public var deployment: Swift.String?
                     /// - Remark: Generated from `#/paths/auth/passkey/register/finish/POST/requestBody/json/confirm`.
                     public var confirm: Components.Schemas.Confirm?
                     /// - Remark: Generated from `#/paths/auth/passkey/register/finish/POST/requestBody/json/holderKey`.
@@ -33251,18 +34237,21 @@ public enum Operations {
                     ///   - challengeId:
                     ///   - registration:
                     ///   - invite:
+                    ///   - deployment:
                     ///   - confirm:
                     ///   - holderKey:
                     public init(
                         challengeId: Swift.String,
                         registration: Components.Schemas.Registration,
                         invite: Swift.String? = nil,
+                        deployment: Swift.String? = nil,
                         confirm: Components.Schemas.Confirm? = nil,
                         holderKey: Swift.String? = nil
                     ) {
                         self.challengeId = challengeId
                         self.registration = registration
                         self.invite = invite
+                        self.deployment = deployment
                         self.confirm = confirm
                         self.holderKey = holderKey
                     }
@@ -33270,6 +34259,7 @@ public enum Operations {
                         case challengeId
                         case registration
                         case invite
+                        case deployment
                         case confirm
                         case holderKey
                     }
@@ -33798,7 +34788,7 @@ public enum Operations {
     }
     /// Remove a passkey
     ///
-    /// Its sessions end. `412` first; the retry's JSON body is `{ confirm }`.
+    /// Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2 the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (`{}`); `409 CHANGE_PENDING` while its removal is under way.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -33859,12 +34849,12 @@ public enum Operations {
                 /// - Remark: Generated from `#/paths/auth/passkeys/{cred}/DELETE/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
                     /// - Remark: Generated from `#/paths/auth/passkeys/{cred}/DELETE/responses/200/content/application\/json`.
-                    case json(OpenAPIRuntime.OpenAPIObjectContainer)
+                    case json(Components.Schemas.ChangeStarted)
                     /// The associated value of the enum case if `self` is `.json`.
                     ///
                     /// - Throws: An error if `self` is not `.json`.
                     /// - SeeAlso: `.json`.
-                    public var json: OpenAPIRuntime.OpenAPIObjectContainer {
+                    public var json: Components.Schemas.ChangeStarted {
                         get throws {
                             switch self {
                             case let .json(body):
@@ -33939,7 +34929,7 @@ public enum Operations {
     }
     /// Make a recovery code
     ///
-    /// Shown once, replacing any; `412` first.
+    /// Shown once, replacing any; `412` first. From cluster version 1.0.2 replacing a code waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -34064,6 +35054,8 @@ public enum Operations {
     }
     /// Remove the recovery code
     ///
+    /// From cluster version 1.0.2 it waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
+    ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
     /// - Remark: HTTP `DELETE /auth/recovery`.
@@ -34107,12 +35099,12 @@ public enum Operations {
                 /// - Remark: Generated from `#/paths/auth/recovery/DELETE/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
                     /// - Remark: Generated from `#/paths/auth/recovery/DELETE/responses/200/content/application\/json`.
-                    case json(OpenAPIRuntime.OpenAPIObjectContainer)
+                    case json(Components.Schemas.ChangeStarted)
                     /// The associated value of the enum case if `self` is `.json`.
                     ///
                     /// - Throws: An error if `self` is not `.json`.
                     /// - SeeAlso: `.json`.
-                    public var json: OpenAPIRuntime.OpenAPIObjectContainer {
+                    public var json: Components.Schemas.ChangeStarted {
                         get throws {
                             switch self {
                             case let .json(body):
@@ -37673,6 +38665,147 @@ public enum Operations {
             /// - Throws: An error if `self` is not `.ok`.
             /// - SeeAlso: `.ok`.
             public var ok: Operations.DeploymentSecretClear.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Set who may sign up through a deployment
+    ///
+    /// A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the whole setting): its policy (`open` or `none`), the accounts a minute it takes in the cluster (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where each sign-up through it without an invite applies (`register/begin { deployment }`), so a leader cannot let anyone else in; until it is set, the deployment takes no sign-ups under the cluster's `deployments` policy. The accounts made through it so far still count against a new total. `400 REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `PUT /deployments/{id}/sign-up`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/sign-up/put(deployment_sign_up_setting_set)`.
+    public enum DeploymentSignUpSettingSet {
+        public static let id: Swift.String = "deployment_sign_up_setting_set"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/deployments/{id}/sign-up/PUT/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/deployments/{id}/sign-up/PUT/path/id`.
+                public var id: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - id:
+                public init(id: Swift.String) {
+                    self.id = id
+                }
+            }
+            public var path: Operations.DeploymentSignUpSettingSet.Input.Path
+            /// - Remark: Generated from `#/paths/deployments/{id}/sign-up/PUT/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.DeploymentSignUpSettingSet.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.DeploymentSignUpSettingSet.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.DeploymentSignUpSettingSet.Input.Headers
+            /// - Remark: Generated from `#/paths/deployments/{id}/sign-up/PUT/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/deployments/{id}/sign-up/PUT/requestBody/content/application\/json`.
+                case json(Components.Schemas.DeploymentSignUpBody)
+            }
+            public var body: Operations.DeploymentSignUpSettingSet.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.DeploymentSignUpSettingSet.Input.Path,
+                headers: Operations.DeploymentSignUpSettingSet.Input.Headers = .init(),
+                body: Operations.DeploymentSignUpSettingSet.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/deployments/{id}/sign-up/PUT/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/deployments/{id}/sign-up/PUT/responses/200/content/application\/json`.
+                    case json(Components.Schemas.DeploymentSignUpSet)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.DeploymentSignUpSet {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.DeploymentSignUpSettingSet.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.DeploymentSignUpSettingSet.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//deployments/{id}/sign-up/put(deployment_sign_up_setting_set)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.DeploymentSignUpSettingSet.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.DeploymentSignUpSettingSet.Output.Ok {
                 get throws {
                     switch self {
                     case let .ok(response):
@@ -46742,6 +47875,279 @@ public enum Operations {
             /// - Throws: An error if `self` is not `.ok`.
             /// - SeeAlso: `.ok`.
             public var ok: Operations.PackageUninstall.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Who signs a package and what its next handover signs
+    ///
+    /// For anyone who sees the package: the cluster's name, the package's current signing key (`did:key`) and the handover generation. The current key signs `calimero-package-handover/v1`, the cluster, the package, the current key, the new key and the generation, each on its own line.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `GET /packages/{package}/handover`.
+    /// - Remark: Generated from `#/paths//packages/{package}/handover/get(package_handover_state)`.
+    public enum PackageHandoverState {
+        public static let id: Swift.String = "package_handover_state"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/packages/{package}/handover/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/packages/{package}/handover/GET/path/package`.
+                public var package: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - package:
+                public init(package: Swift.String) {
+                    self.package = package
+                }
+            }
+            public var path: Operations.PackageHandoverState.Input.Path
+            /// - Remark: Generated from `#/paths/packages/{package}/handover/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PackageHandoverState.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PackageHandoverState.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.PackageHandoverState.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.PackageHandoverState.Input.Path,
+                headers: Operations.PackageHandoverState.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/packages/{package}/handover/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/packages/{package}/handover/GET/responses/200/content/application\/json`.
+                    case json(Components.Schemas.PackageHandover)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.PackageHandover {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.PackageHandoverState.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.PackageHandoverState.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//packages/{package}/handover/get(package_handover_state)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.PackageHandoverState.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.PackageHandoverState.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Hand a package to a new signing key
+    ///
+    /// The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`: it holds the key it takes), carried by anyone who may install packages, or by an `APPROVE_RELEASES` holder of the organization that governs the package when one does (refused otherwise, like binding a key). Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances keep taking its updates (crossing from the old key's releases to the new key's is red and needs the owner). Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or the development key. The old key's organization keeps governing the package until it binds the new key, and no other organization may, whatever the old key is bound to later; refused `409` for a key bound to an organization other than the one governing the package (an ungoverned package included) and for a package the operator manages. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `POST /packages/{package}/handover`.
+    /// - Remark: Generated from `#/paths//packages/{package}/handover/post(package_handover)`.
+    public enum PackageHandover {
+        public static let id: Swift.String = "package_handover"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/packages/{package}/handover/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/packages/{package}/handover/POST/path/package`.
+                public var package: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - package:
+                public init(package: Swift.String) {
+                    self.package = package
+                }
+            }
+            public var path: Operations.PackageHandover.Input.Path
+            /// - Remark: Generated from `#/paths/packages/{package}/handover/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PackageHandover.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PackageHandover.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.PackageHandover.Input.Headers
+            /// - Remark: Generated from `#/paths/packages/{package}/handover/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/packages/{package}/handover/POST/requestBody/content/application\/json`.
+                case json(Components.Schemas.HandoverBody)
+            }
+            public var body: Operations.PackageHandover.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.PackageHandover.Input.Path,
+                headers: Operations.PackageHandover.Input.Headers = .init(),
+                body: Operations.PackageHandover.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/packages/{package}/handover/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/packages/{package}/handover/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.PackageHandover)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.PackageHandover {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.PackageHandover.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.PackageHandover.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//packages/{package}/handover/post(package_handover)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.PackageHandover.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.PackageHandover.Output.Ok {
                 get throws {
                     switch self {
                     case let .ok(response):

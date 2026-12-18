@@ -99,3 +99,42 @@ fn a_measurement_that_is_not_48_bytes_fails_the_parse() {
     .to_string();
     assert!(NodeRelease::from_published_mrtds(&json, "2.3.72").is_err());
 }
+
+#[test]
+fn a_profile_keeps_the_tcb_list_it_signs_and_a_missing_one_stays_empty() {
+    let json = json!({
+        "tag": "2.3.72",
+        "profiles": {
+            "gcp": {
+                "mrtd": hex('a'), "rtmr1": hex('1'), "rtmr2": hex('2'), "rtmr3": hex('3'),
+                "allowed_tcb_statuses": ["uptodate", "outofdate"]
+            },
+            "plain": { "mrtd": hex('a'), "rtmr1": hex('1'), "rtmr2": hex('2'), "rtmr3": hex('4') }
+        }
+    })
+    .to_string();
+    let release = NodeRelease::from_published_mrtds(&json, "2.3.72").unwrap();
+    assert_eq!(
+        release.profiles["gcp"].allowed_tcb_statuses,
+        ["uptodate", "outofdate"]
+    );
+    assert!(release.profiles["plain"].allowed_tcb_statuses.is_empty());
+}
+
+#[test]
+fn only_uptodate_with_or_without_outofdate_is_an_accepted_tcb_list() {
+    let list = |s: &[&str]| s.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+    assert!(super::is_accepted_tcb_list(&list(&["uptodate"])));
+    assert!(super::is_accepted_tcb_list(&list(&[
+        "uptodate",
+        "outofdate"
+    ])));
+    for bad in [
+        &["outofdate"][..],
+        &["uptodate", "revoked"],
+        &["UpToDate"],
+        &[],
+    ] {
+        assert!(!super::is_accepted_tcb_list(&list(bad)), "{bad:?}");
+    }
+}

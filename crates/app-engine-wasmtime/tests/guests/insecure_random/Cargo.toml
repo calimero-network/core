@@ -1,5 +1,5 @@
 [package]
-name = "fs-importer-guest"
+name = "insecure-random-guest"
 version = "0.0.0"
 edition = "2021"
 publish = false

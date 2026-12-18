@@ -143,6 +143,7 @@ public func agentQuoteVerifier(
     now: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }
 ) throws -> QuoteVerifier {
     try policy.checkLists()
+    try TeeTrust.requireTcbList(policy.allowedTcbStatuses, source: "The agent policy")
     let statuses = try policy.allowedTcbStatuses.map { value -> String in
         guard let status = TeeTrust.tcbStatus(value.trimmingCharacters(in: .whitespacesAndNewlines)) else {
             throw TeeTrustError("The agent policy allows an unknown TCB status \(CanonicalJSON.quote(value))")

@@ -282,12 +282,68 @@ impl SystemState {
     #[must_use]
     pub fn served_site(&self, site: &Site) -> Option<String> {
         let signer = &self.packages.records.get(&site.package)?.signer_id;
+        self.site_signed_by(site, signer)
+    }
+
+    /// The names `site` had under the keys the package was handed over from: a passkey made
+    /// under one is the same site's, as the log shows that key handed the package on.
+    #[must_use]
+    pub fn served_sites_before(&self, site: &Site) -> Vec<String> {
+        let Some(p) = self.packages.records.get(&site.package) else {
+            return Vec::new();
+        };
+        p.previous_signers
+            .iter()
+            .filter_map(|signer| self.site_signed_by(site, signer))
+            .collect()
+    }
+
+    fn site_signed_by(&self, site: &Site, signer: &str) -> Option<String> {
         Some(match &site.deployment {
             None => format!("package:{}:{signer}", site.package),
             Some(id) => {
                 let created = self.deployments.records.get(id)?.created_at;
                 format!("deployment:{id}:{created}:{}:{signer}", site.package)
             }
+        })
+    }
+
+    /// Whether a sign-up whose passkey is held to `site` may name `deployment`: the
+    /// deployment offers the package that site serves. The sites that qualify are each
+    /// offered package's own host, a registered origin of that package (its own or one of
+    /// its instances'), and this deployment's own host; another deployment's host does not,
+    /// even of the same package, so one deployment never spends another's sign-up allowance.
+    /// Read from the state alone, so the API and `apply` judge it the same.
+    ///
+    /// Spec: [Sign-up through a deployment](https://calimero-network.github.io/core/protocol/governance/#sign-up-through-a-deployment)
+    #[must_use]
+    pub fn deployment_offers_site(&self, deployment: &str, site: &str) -> bool {
+        let Some(d) = self.deployments.records.get(deployment) else {
+            return false;
+        };
+        let own_host = deployment_package(d).and_then(|package| {
+            self.served_site(&Site {
+                package: package.to_owned(),
+                deployment: Some(d.id.clone()),
+            })
+        });
+        if own_host.as_deref() == Some(site) {
+            return true;
+        }
+        d.apps.values().any(|offer| {
+            let package = offer.package.as_str();
+            self.served_site(&Site {
+                package: package.to_owned(),
+                deployment: None,
+            })
+            .as_deref()
+                == Some(site)
+                || self
+                    .packages
+                    .package_origins
+                    .iter()
+                    .filter(|(_, o)| o.package == package)
+                    .any(|(origin, o)| origin_site(origin, &o.registration) == site)
         })
     }
 
@@ -303,11 +359,15 @@ impl SystemState {
                 let package = deployment_package(d)?;
                 Some((package.to_owned(), Some(d.id.clone())))
             }))
-            .filter_map(|(package, deployment)| {
-                self.served_site(&Site {
+            .flat_map(|(package, deployment)| {
+                let site = Site {
                     package,
                     deployment,
-                })
+                };
+                self.served_site(&site)
+                    .into_iter()
+                    .chain(self.served_sites_before(&site))
+                    .collect::<Vec<_>>()
             });
         self.packages
             .package_origins
@@ -329,7 +389,7 @@ impl SystemState {
         let Some(p) = self.packages.records.get(package) else {
             return false;
         };
-        match self.publisher_of_signer(&p.signer_id) {
+        match self.publisher_for_package(package, &p.signer_id) {
             Some(org) => self.manages_apps_self(org, account, None),
             // A first installer, only while a release of it is theirs to use.
             None => {
@@ -345,7 +405,7 @@ impl SystemState {
         self.packages
             .records
             .get(package)
-            .is_some_and(|p| self.publisher_of_signer(&p.signer_id).is_some())
+            .is_some_and(|p| self.publisher_for_package(package, &p.signer_id).is_some())
     }
 
     /// The origins registered for `package` by its manager, by origin.

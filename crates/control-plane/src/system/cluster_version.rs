@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
-use super::{compare_versions, SystemCmd, SystemState, MAX_RELEASE_VERSION_BYTES};
+use super::{compare_versions, PackageRecord, SystemCmd, SystemState, MAX_RELEASE_VERSION_BYTES};
 
 /// An entry shape a node on an earlier release cannot apply as this one does.
 /// A new command, or a new field with new meaning, adds one here with the
@@ -57,6 +57,12 @@ pub enum Feature {
     /// A page session's idempotency key (`page:`) takes the retention class of the key it wraps,
     /// for an entry the leader marked (`CallEntry::page_key`): an older node gives it its own.
     PageKeyRetention,
+    /// `HandOverPackage`: a package's signing key hands it to another, and its pinned instances
+    /// follow.
+    PackageHandover,
+    /// An `UpgradeApp` carrying `Reason::MovesLineage`: the owner moves a pinned instance to
+    /// another lineage.
+    LineageMove,
     /// A release's record keeps the methods it calls as the person (`ReleaseUse::methods`), and
     /// an outbox row whether its sender's release lists its method (`XcallOut::declared`): an
     /// older node drops both.
@@ -65,6 +71,13 @@ pub enum Feature {
     /// at its own limit inside the pool, which is the sum of its customers' limits unless the
     /// operator overrides it (`quota_payer`, `payer_quotas`). An apply rule.
     DeploymentQuotaPayer,
+    /// Passkey removals and code changes wait and older passkeys outrank newer ones; an older
+    /// node applies them at once
+    /// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
+    ChangeWaits,
+    /// Sign-up through a deployment: the `deployments` policy, a deployment's sign-up setting and
+    /// the deployment an account came through. An older node applies such an account as one naming none.
+    DeploymentSignUp,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -79,8 +92,12 @@ pub const FEATURES: &[Feature] = &[
     Feature::DeploymentGrants,
     Feature::CallEgressRows,
     Feature::PageKeyRetention,
+    Feature::PackageHandover,
+    Feature::LineageMove,
     Feature::DeclaredXcalls,
     Feature::DeploymentQuotaPayer,
+    Feature::ChangeWaits,
+    Feature::DeploymentSignUp,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -101,8 +118,12 @@ impl Feature {
             Self::DeploymentGrants => "deploymentGrants",
             Self::CallEgressRows => "callEgressRows",
             Self::PageKeyRetention => "pageKeyRetention",
+            Self::PackageHandover => "packageHandover",
+            Self::LineageMove => "lineageMove",
             Self::DeclaredXcalls => "declaredXcalls",
             Self::DeploymentQuotaPayer => "deploymentQuotaPayer",
+            Self::ChangeWaits => "changeWaits",
+            Self::DeploymentSignUp => "deploymentSignUp",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -120,9 +141,13 @@ impl Feature {
             | Self::DeploymentGrants => "1.0.0",
             // Above 1.0.0, which every build before them advertises (`supported`).
             Self::CallEgressRows | Self::PageKeyRetention => "1.0.1",
-            Self::DeclaredXcalls => "1.0.2",
             // Above 1.0.1, which rc.45 and rc.46 already advertise.
+            Self::PackageHandover | Self::LineageMove => "1.0.2",
+            Self::DeclaredXcalls => "1.0.2",
             Self::DeploymentQuotaPayer => "1.0.2",
+            // Above 1.0.1, the newest release shipped.
+            Self::ChangeWaits => "1.0.2",
+            Self::DeploymentSignUp => "1.0.2",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -348,6 +373,26 @@ impl SystemCmd {
             }
             Self::NoteOperatorSecretUse { .. } => vec![Feature::OperatorSecretLimits],
             Self::SetManagedPackage { .. } => vec![Feature::ManagedPackages],
+            Self::HandOverPackage { .. } => vec![Feature::PackageHandover],
+            Self::ImportHolder { slice, .. }
+                if slice
+                    .packages
+                    .values()
+                    .any(PackageRecord::has_handover_state) =>
+            {
+                vec![Feature::PackageHandover]
+            }
+            Self::UpgradeApp {
+                class: Some(class), ..
+            }
+            | Self::ApproveUpgrade { class, .. }
+                if class
+                    .reasons
+                    .iter()
+                    .any(|r| matches!(r, calimero_bundle::update::Reason::MovesLineage { .. })) =>
+            {
+                vec![Feature::LineageMove]
+            }
             Self::GrantOperatorSecret {
                 grantee: super::Grantee::Deployment(_),
                 ..
@@ -360,6 +405,17 @@ impl SystemCmd {
                 if release.uses.values().any(|u| u.methods.is_some()) =>
             {
                 vec![Feature::DeclaredXcalls]
+            }
+            Self::CancelAccountChange { .. } | Self::FinishAccountChange { .. } => {
+                vec![Feature::ChangeWaits]
+            }
+            Self::SetSignUp {
+                policy: calimero_primitives::governance::SignUp::Deployments,
+                ..
+            }
+            | Self::SetDeploymentSignUp { .. } => vec![Feature::DeploymentSignUp],
+            Self::CreateAccount { account, .. } if account.deployment.is_some() => {
+                vec![Feature::DeploymentSignUp]
             }
             _ => Vec::new(),
         }
@@ -391,6 +447,15 @@ mod tests {
     // The newest cluster version a published release advertises, and the features it knows.
     const NEWEST_SHIPPED: &str = "1.0.1";
     const KNOWN_TO_IT: usize = 7;
+
+    /// `cmd` uses exactly `feature`: refused `409 FEATURE_NOT_ACTIVE` naming it at the newest
+    /// shipped cluster version, and let through at the one this build supports.
+    fn assert_gated(cmd: &SystemCmd, feature: Feature) {
+        assert_eq!(cmd.features(), vec![feature], "{cmd:?}");
+        let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
+        assert_eq!(refused.details()["feature"], feature.name());
+        assert!(check(Some(supported()), &cmd.features()).is_ok());
+    }
 
     /// A machine with nodes 1..=`nodes` registered.
     fn registered(nodes: u64) -> SystemMachine {
@@ -467,6 +532,48 @@ mod tests {
         assert_eq!(install(with).features(), vec![Feature::DeclaredXcalls]);
         assert!(install(without).features().is_empty());
         assert!(install(json!({})).features().is_empty());
+    }
+
+    /// Each sign-up-through-a-deployment entry is refused `409 FEATURE_NOT_ACTIVE` below its version;
+    /// a sign-up through no deployment, or another policy, needs nothing.
+    #[test]
+    fn sign_up_through_a_deployment_needs_its_cluster_version() {
+        use calimero_primitives::governance::SignUp;
+        let account = |deployment: Option<&str>| SystemCmd::CreateAccount {
+            account: serde_json::from_value(json!({
+                "accountId": "a", "name": "a", "createdAt": 0, "passkeys": [],
+                "deployment": deployment,
+            }))
+            .unwrap(),
+            invite: None,
+            refresh: None,
+            consent: Value::Null,
+            at: 0,
+        };
+        let policy = |policy| SystemCmd::SetSignUp {
+            policy,
+            actor: "operator".into(),
+            proof: None,
+            consent: None,
+        };
+        let setting = SystemCmd::SetDeploymentSignUp {
+            deployment: "d".into(),
+            sign_up: crate::system::DeploymentSignUp::default(),
+            actor: "alice".into(),
+            consent: Value::Null,
+            standings: Vec::new(),
+        };
+        let gated = [account(Some("d")), policy(SignUp::Deployments), setting];
+        for cmd in &gated {
+            assert_gated(cmd, Feature::DeploymentSignUp);
+            assert!(matches!(
+                admit(Some(NEWEST_SHIPPED), Some(NEWEST_SHIPPED), &cmd.features()),
+                Admission::Refused(_)
+            ));
+        }
+        assert!(account(None).features().is_empty());
+        assert!(policy(SignUp::Invite).features().is_empty());
+        assert!(policy(SignUp::Open).features().is_empty());
     }
 
     /// A later feature's entry is proposed only after the version that brings it
@@ -652,8 +759,8 @@ mod tests {
         assert_eq!(advertised(&json!({ "release": "x".repeat(65) })), None);
     }
 
-    /// A node of the last release candidate advertises 1.0.0 (`supported`): the features after it
-    /// are above that, so such a node holds them back, and a build that has them does not.
+    /// A build before them advertises 1.0.0 (`supported`): the features after it are above that,
+    /// so such a node holds them back, and a build that has them does not.
     #[test]
     fn the_features_after_the_last_release_candidate_need_more_than_it_advertises() {
         for f in [Feature::CallEgressRows, Feature::PageKeyRetention] {
@@ -668,6 +775,31 @@ mod tests {
             compare_versions(supported(), V1_0),
             std::cmp::Ordering::Greater
         );
+    }
+
+    /// What the newest shipped release (`git show <tag>:` this file) advertises: any other feature
+    /// must need more, or a node of that release passes the gate and stops on an entry it cannot decode.
+    #[test]
+    fn features_outside_the_shipped_list_need_more_than_it_advertises() {
+        const SHIPPED_ADVERTISES: &str = "1.0.1";
+        const SHIPPED: [&str; 7] = [
+            "clusterVersion",
+            "foundingUntilVoters",
+            "operatorSecretLimits",
+            "managedPackages",
+            "deploymentGrants",
+            "callEgressRows",
+            "pageKeyRetention",
+        ];
+        for &f in FEATURES.iter().filter(|f| !SHIPPED.contains(&f.name())) {
+            assert_eq!(
+                compare_versions(f.since(), SHIPPED_ADVERTISES),
+                std::cmp::Ordering::Greater,
+                "{f:?} needs {} and a shipped node advertises {SHIPPED_ADVERTISES}",
+                f.since()
+            );
+            assert!(check(Some(SHIPPED_ADVERTISES), &[f]).is_err(), "{f:?}");
+        }
     }
 
     /// This build supports every feature it knows and its own release.
@@ -788,6 +920,7 @@ mod tests {
             max_concurrent_runs: Some(1),
             compute_fuel: Some(5),
             max_file_bytes: Some(10),
+            max_orgs: None,
         };
         let _prev = m.state.fleet.org_quotas.insert("c2".into(), c2);
         let dev_own = OrgQuotas {
