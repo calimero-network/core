@@ -295,7 +295,7 @@ def test_admins_see_their_members_lockout_risk(cluster):
     )
     bob_id = bob.json.auth.me()["accountId"]
     try:
-        members = alice.json.orgs.members(org=org, detail="security")["members"]
+        members = alice.json.orgs.members(org=org, detail="security")["items"]
     except CloudError as e:
         # A node without it: no `GET /orgs/{org}/members` (a bare
         # `404`, or `405` beside the existing POST).
@@ -326,12 +326,12 @@ def test_admins_see_their_members_lockout_risk(cluster):
         ), m
     # A member is refused; removed, bob is gone from the listing.
     with pytest.raises(CloudError) as e:
-        bob.json.orgs.members(org=org, detail="security")["members"]
+        bob.json.orgs.members(org=org, detail="security")["items"]
     assert e.value.args[1] == 403, e.value
     alice.json.orgs.remove_member(org=org, account=bob_id, confirm=pk)
     assert bob_id not in [
         m["account"]
-        for m in alice.json.orgs.members(org=org, detail="security")["members"]
+        for m in alice.json.orgs.members(org=org, detail="security")["items"]
     ]
 
 
@@ -351,9 +351,14 @@ def test_activity_lists_sign_ins_and_approvals(cluster):
 
     laptop.json.auth.apikey_create(label="ci", confirm=pk)
     listed = laptop.json.auth.activity_list()["items"]
-    assert [(a["kind"], a["method"]) for a in listed] == [
+    # Newest first by `at`, which counts seconds: a sign-in and an approval in
+    # the same second come in no set order.
+    assert [a["at"] for a in listed] == sorted(
+        (a["at"] for a in listed), reverse=True
+    ), listed
+    assert sorted((a["kind"], a["method"] or "") for a in listed) == [
         ("approval", "__create_api_key"),
-        ("signIn", None),
+        ("signIn", ""),
     ], listed
     assert all(a["passkey"] == me["passkeyId"] for a in listed), listed
     first = laptop.json.auth.activity_list(limit=1)
@@ -684,7 +689,7 @@ def test_a_packages_manager_registers_and_removes_its_web_origin(
     )
     assert (added["origin"], added["rpId"]) == (SITE, SITE_RP), added
     listed = alice.json.packages.origins_list(package=NOTES)
-    assert [o["origin"] for o in listed["origins"]] == [SITE], listed
+    assert [o["origin"] for o in listed["items"]] == [SITE], listed
     # Another package cannot take it.
     with pytest.raises(CloudError) as e:
         bob.json.packages.origins_add(package=OTHER, origin=SITE, confirm=bob_pk)
@@ -712,7 +717,7 @@ def test_a_packages_manager_registers_and_removes_its_web_origin(
     with pytest.raises(CloudError) as e:
         cluster.client(0).sign_in(carol_pk, origin=SITE)
     assert code(e.value) == "ORIGIN_NOT_REGISTERED"
-    assert alice.json.packages.origins_list(package=NOTES)["origins"] == []
+    assert alice.json.packages.origins_list(package=NOTES)["items"] == []
     with pytest.raises(CloudError) as e:
         alice.json.packages.origins_remove(package=NOTES, origin=SITE, confirm=alice_pk)
     assert e.value.args[1] == 404, e.value
@@ -724,7 +729,11 @@ def test_an_admin_closes_and_opens_one_app_team(cluster, wasm):
     package = "com.test.appteams"
     alice.json.packages.upload(body=mpk(package, "1.0.0", wasm))
     org = alice.json.orgs.create(name="Appteams")["orgId"]
-    assert alice.json.orgs.app_team_list(org=org) == {"mode": "legacy", "appTeams": []}
+    assert alice.json.orgs.app_team_list(org=org) == {
+        "mode": "legacy",
+        "items": [],
+        "next": None,
+    }
 
     made = alice.json.orgs.app_teams_scope(
         org=org, confirm=pk, apps=[{"package": package, "instances": []}]
@@ -734,7 +743,7 @@ def test_an_admin_closes_and_opens_one_app_team(cluster, wasm):
         org=org, confirm=pk, apps=[{"package": package, "join": "invite", "keep": []}]
     )
     assert closed["mode"] == "shared" and closed["teams"][0]["join"] == "invite"
-    assert alice.json.orgs.app_team_list(org=org)["appTeams"][0]["join"] == "invite"
+    assert alice.json.orgs.app_team_list(org=org)["items"][0]["join"] == "invite"
     opened = alice.json.orgs.app_teams_scope(
         org=org, confirm=pk, apps=[{"package": package, "join": "everyone"}]
     )

@@ -321,7 +321,7 @@ describe('Calimero 1.0 cluster', () => {
       code: 'CONFIRM_REQUIRED',
     });
     let run = await tab.orgs.upgrade({ org, package: 'com.mero-js.console', version: '1.0.1' }, { confirm: passkeyConfirm(pk) });
-    expect(run).toMatchObject({ package: 'com.mero-js.console', version: '1.0.1', apps: [app] });
+    expect(run).toMatchObject({ package: 'com.mero-js.console', version: '1.0.1', items: [{ app }] });
     for (let i = 0; i < 50 && !run.finished; i++) {
       await new Promise((r) => setTimeout(r, 200));
       run = await tab.orgs.upgradeStatus({ org, run: run.runId });
@@ -446,10 +446,16 @@ describe('Calimero 1.0 cluster', () => {
 
     await laptop.auth.apikeyCreate({ label: 'ci' }, { confirm: passkeyConfirm(pk) });
     activity = await (await laptop.auth.activityList({})).items;
-    expect(activity.map((a) => [a.kind, a.method, a.passkey])).toEqual([
-      ['approval', '__create_api_key', me.passkeyId],
-      ['signIn', null, me.passkeyId],
-    ]);
+    // Newest first by `at`, which counts seconds: a sign-in and an approval in
+    // the same second come in no set order.
+    expect(activity.map((a) => a.at)).toEqual(activity.map((a) => a.at).sort((x, y) => y - x));
+    expect(activity.map((a) => [a.kind, a.method, a.passkey])).toEqual(
+      expect.arrayContaining([
+        ['approval', '__create_api_key', me.passkeyId],
+        ['signIn', null, me.passkeyId],
+      ]),
+    );
+    expect(activity).toHaveLength(2);
     // `after` keeps only what came later.
     const firstPage = await laptop.auth.activityList({ limit: 1 });
     expect(firstPage.items).toHaveLength(1);
