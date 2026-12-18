@@ -415,3 +415,14 @@ not_covered("Accounts", "An account proof naming an organization its owner or an
             "(`POST /auth/account-proof { org }`, a statement with `org`)",
             "a proof is signed on request and never stored or logged, so an upgrade has nothing to carry; "
             "`tests/it/account_proofs.rs` covers it on one build")
+
+not_covered("Accounts", "Signing up or in on the node's account page (`POST /account/requests`, `/account/{id}`): a passkey "
+            "held to no site and a session bound to the asking package and its holder key, sealed to the app's key",
+            "the page's ceremony takes a WebAuthn registration made by a new P-256 passkey on the node's origin and the "
+            "app's P-256 holder and seal keys, which the suite's standard-library Python cannot make; a request lives in "
+            "one node's memory for minutes, and what the page writes is a sign-up's `CreateAccount` or a sign-in's "
+            "`CreateRefresh`, and after a sign-up the recovery code's and second passkey's existing entries, whose stored "
+            "shapes the `account-sessions` case covers. "
+            "`a_passkey_made_on_the_account_page_approves_on_the_consent_page` and "
+            "`the_account_page_offers_a_recovery_code_and_a_second_passkey_after_sign_up` (`consent_page/account_page.rs`) "
+            "cover it on one build")

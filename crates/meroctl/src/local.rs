@@ -7,7 +7,7 @@
 //! `compute run` runs one compute method alone, as a job node would.
 
 use std::io::Write as _;
-use std::net::TcpStream;
+use std::net::{Ipv4Addr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
@@ -40,7 +40,7 @@ pub struct ClusterArgs {
     /// the count the cluster in `--dir` was made with. Core's own tests run 3.
     #[arg(long)]
     pub nodes: Option<u16>,
-    /// Node i listens on base-port + i (127.0.0.1 only).
+    /// Node i listens on base-port + i (localhost only).
     #[arg(long, default_value_t = 2500)]
     pub base_port: u16,
     /// Where the cluster keeps its state, kept across restarts (default:
@@ -311,14 +311,17 @@ impl Drop for Started {
 
 fn urls(nodes: u16, base_port: u16) -> Vec<String> {
     (1..=nodes)
-        .map(|i| format!("http://127.0.0.1:{}/", base_port + i))
+        .map(|i| format!("http://localhost:{}/", base_port + i))
         .collect()
 }
 
+/// Whether a node of this cluster answers on its port; nodes listen on the loopback address.
 fn listening(url: &str) -> bool {
-    let addr = url.trim_start_matches("http://").trim_end_matches('/');
+    let Some(port) = url::Url::parse(url).ok().and_then(|u| u.port()) else {
+        return false;
+    };
     TcpStream::connect_timeout(
-        &addr.parse().expect("127.0.0.1:port"),
+        &(Ipv4Addr::LOCALHOST, port).into(),
         Duration::from_millis(300),
     )
     .is_ok()

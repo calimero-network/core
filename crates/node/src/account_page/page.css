@@ -1,0 +1,9 @@
+.lede { color: var(--muted); margin-top: .25rem; overflow-wrap: anywhere; }
+.field { margin-top: 1.1rem; display: flex; flex-direction: column; gap: .35rem; }
+.field label { font-size: .85rem; font-weight: 600; color: var(--fg); }
+.field input { font: inherit; min-height: 2.9rem; padding: .55rem .75rem; border: 1px solid var(--line); border-radius: .9rem; background: var(--card); color: var(--fg); }
+.field input:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.meta span { min-width: 0; overflow-wrap: anywhere; }
+#setup .fact button { margin-top: .55rem; min-height: 2.6rem; }
+#recovery-code { margin-top: .5rem; font: 600 .95rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; user-select: all; overflow-wrap: anywhere; color: var(--ink); }
+.fact.ok .fact-t::after { content: " · done"; color: var(--ok); font-weight: 550; }

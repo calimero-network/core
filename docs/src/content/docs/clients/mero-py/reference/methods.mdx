@@ -139,6 +139,7 @@ Generated from core's `docs/public/openapi.json`.
 
 | Method | Route | What it does |
 | --- | --- | --- |
+| `account_page_create(package, return_to, holder_key, seal_key, mode, invite=…, name=…)` | `POST /account/requests` | Send a person to the account page. *Refusals:* `400 BAD_HOLDER_KEY`, `400 BAD_SEAL_KEY`, `400 NAME_TOO_LONG`, `400 RETURN_TO_NOT_ALLOWED`, `403 SIGN_UP_REFUSED` |
 | `create(name, owner, confirm=None)` | `POST /deployments` | Create a deployment. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 RECOVERY_KEY_REQUIRED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `delete(id, confirm=None)` | `DELETE /deployments/{id}` | Delete a deployment. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `deployer_grant(deployer, until=…, confirm=None)` | `POST /deployers` | Grant a deployer. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |

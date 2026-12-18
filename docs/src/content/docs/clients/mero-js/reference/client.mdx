@@ -113,6 +113,7 @@ The hand-written methods: each is more than one route, or a stream.
 | `appsReportAll(org)`, `pendingApprovals(org?)` | `GET orgs/{org}/apps` or `auth/apps` (every page), `GET releases` |
 | `packageCapabilities(package, version, { service? })` → `PackageCapabilities` (manifest facts and the app's ABI; a multi-service release needs `service`, else `400 NO_SUCH_SERVICE`) | `GET packages/{package}/{version}/capabilities` |
 | `openConsentPage(request, navigate \| { navigate?, confirm? })`, `waitForConsent(requestId, { intervalMs?, signal?, expiresAt? })`, `resumeConsent({ requestId?, href? })` | `POST consent/requests`, `GET consent/{request}/result` |
+| `openAccountPage({ package, returnTo, mode, name?, invite? }, navigate \| { navigate? })`, `finishAccountPage({ href? })`: sign up or in on the node's [account page](/protocol/consent-page/#the-account-page) (needs a `holder`); the session comes back sealed to a one-time key and is used as `signUp` uses one | `POST account/requests` |
 
 ## The generated methods
 

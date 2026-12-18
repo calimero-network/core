@@ -25,7 +25,9 @@ underneath (see [Transport](#transport)).
 
 - **In the clear:** `GET /health`, `GET /attestation` and the consent page
   (`GET /consent/{id}`, `GET /consent/{id}/model`, `POST /consent/{id}/approve`,
-  `POST /consent/{id}/decline`), which a person opens in a browser on the
+  `POST /consent/{id}/decline`) and the account page (`GET /account/{id}`,
+  `GET /account/{id}/model`, `POST /account/{id}/begin`, `POST /account/{id}/finish`,
+  `POST /account/{id}/cancel`, `POST /account/{id}/setup/*`), which a person opens in a browser on the
   node's own origin, and a public view (`GET /apps/{app}/public/{method}`); app frontends under `--apps-domain` (below) and a job
   node's `/job/*` routes are served by their own layers.
 - **Sealed:** everything else travels inside the sealed channel
@@ -323,6 +325,19 @@ passkey.
 | `GET /consent/{request}/result` | session (the asking account) | `{ decidedAt, ... , outcome? }`: `decidedAt` `null` while pending; `outcome` what the approval made (`{ orgId }`, `{ token }`, `{ org }`, `{ orgId, name }`, `{ apps }`) | |
 | `GET /consent/{id}`, `GET /consent/{id}/model` | anyone, in the clear | The page (static HTML, hash-only CSP, no framing) and the frozen model it shows; with `--attestation-verifier-url`, `verifier` links to the independent verifier | |
 | `POST /consent/{id}/approve`, `POST /consent/{id}/decline` | the page, same origin | Approve with the person's passkey (`412` first, over the frozen arguments; `409 CONSENT_STALE` when the facts changed), or decline | |
+
+## The account page
+
+How an app's page sends a person to the node to sign up or in with a passkey
+that belongs to the account rather than to the app's site
+([The account page](/protocol/consent-page/#the-account-page)).
+
+| Route | Who | What | meroctl |
+| --- | --- | --- | --- |
+| `POST /account/requests` | anyone (sealed) | `{ package, returnTo, holderKey, sealKey, mode: signUp \| signIn, invite?, name? }` → `{ requestId, url, expiresAt }`. `returnTo` must be an origin the cluster serves the package on (package or deployment host, served custom domain) or registered for it (`400 RETURN_TO_NOT_ALLOWED`); a sign-up meets the sign-up policy and this node's pace first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`). Held 10 minutes on this node, used once | |
+| `GET /account/{id}`, `GET /account/{id}/model` | anyone, in the clear | The page (static HTML, the consent page's headers) and what it shows: the app that sent the person (`app`: package, display name, publisher, return origin), the cluster, `mode` | |
+| `POST /account/{id}/begin`, `POST /account/{id}/finish`, `POST /account/{id}/cancel` | the page, same origin | The passkey ceremony under the cluster's rp-id with no origin (a sign-up's `finish` answers `412` first, confirmed on the same page), then `{ redirect }`: `returnTo#state={id}&box={sealed}`, the session bound to the package and `holderKey`, sealed to `sealKey`; `cancel` answers `returnTo#state={id}&cancelled=1`. A sign-up's `finish` also answers `setup: { key, expiresAt }`, to the page alone | |
+| `POST /account/{id}/setup/recovery`, `/setup/passkey/begin`, `/setup/passkey/finish`, `/setup/done` | the page, same origin, `setupKey` | Right after a sign-up: a recovery code (`412`, then `{ code }` once) and a second passkey (`412`, then `{ credentialId }`), each approved with the new passkey; `done` ends the request (`{ redirect }`). A wrong key is `403`, an ended request `404` | |
 
 ## Deployments and deployers
 

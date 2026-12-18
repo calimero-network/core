@@ -506,7 +506,7 @@ pub fn group(route: &str) -> &'static str {
         }
         // A holder's recovery is admitted by the operator: an ops question.
         _ if route.starts_with("/ops") || route.starts_with("/recover/") => "ops",
-        _ if route.starts_with("/consent") => "consent",
+        _ if route.starts_with("/consent") || route.starts_with("/account/") => "consent",
         _ if route.starts_with("/internal") => "internal",
         _ => "other",
     }

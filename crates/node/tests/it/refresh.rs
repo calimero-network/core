@@ -217,13 +217,13 @@ async fn an_old_refresh_token_is_exchanged_and_its_reuse_revokes_the_session() {
 
 /// A device key for the holder tests: a P-256 key as a browser's non-extractable
 /// WebCrypto key is, its raw public point as the session names it.
-struct Holder {
+pub(crate) struct Holder {
     pair: ring::signature::EcdsaKeyPair,
-    public: String,
+    pub(crate) public: String,
 }
 
 impl Holder {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
         let rng = ring::rand::SystemRandom::new();
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
@@ -234,7 +234,7 @@ impl Holder {
     }
 
     /// Its proof for `token`, made at `at`.
-    fn proof(&self, token: &str, at: u64) -> serde_json::Value {
+    pub(crate) fn proof(&self, token: &str, at: u64) -> serde_json::Value {
         let message = calimero_node::proof::refresh_holder_message(&refresh_hash(token), at);
         let rng = ring::rand::SystemRandom::new();
         let signature = self.pair.sign(&rng, &message).unwrap();
@@ -242,7 +242,7 @@ impl Holder {
     }
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()

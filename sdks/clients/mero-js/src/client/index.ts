@@ -189,3 +189,19 @@ export type {
 } from './approvals.js';
 export { DEFAULT_ORG_CAPABILITIES, ORG_CAPABILITIES, orgCapabilities } from './capabilities.js';
 export type { OrgCapability } from './capabilities.js';
+export {
+  ACCOUNT_PAGE_SEAL_INFO,
+  ACCOUNT_PAGE_SEALED_VERSION,
+  ACCOUNT_PAGE_STORAGE_KEY,
+  accountPageReturn,
+  newSealKey,
+  openAccountPageBox,
+  withoutAccountPageReturn,
+} from './account-page.js';
+export type {
+  AccountPageRequest,
+  AccountPageReturn,
+  AccountPageSession,
+  AccountPageStarted,
+  OpenAccountPageOptions,
+} from './account-page.js';

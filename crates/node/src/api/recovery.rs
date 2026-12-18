@@ -19,18 +19,30 @@ async fn recovery_create(
     body: Option<Json<ConfirmOnlyBody>>,
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
+    set_recovery_code(&node, &p, body.and_then(|Json(b)| b.confirm))
+        .await
+        .map(Json)
+}
+
+/// [`recovery_create`] for `p`: the consent page's principal on the account page, right
+/// after a sign-up ([`crate::account_page`]), or a session's holder.
+pub(crate) async fn set_recovery_code(
+    node: &Node,
+    p: &Principal,
+    confirm: Option<ConfirmBody>,
+) -> Result<Value, ApiError> {
     let account = p.account()?;
     let code = calimero_identity::new_recovery_code();
     let key =
         recovery_key_of(&code).ok_or_else(|| ApiError::internal("a malformed recovery code"))?;
     let c = consent_minted(
-        &node,
-        &p,
+        node,
+        p,
         &format!("account:{account}"),
         "__set_recovery",
         &json!({ "recoveryKey": key }),
         Some(json!(code)),
-        body.and_then(|Json(b)| b.confirm),
+        confirm,
     )
     .await?;
     // The retry logs the code the approval names, made by the first request.
@@ -50,12 +62,12 @@ async fn recovery_create(
             account,
             recovery_key,
             consent: c.consent,
-            at: command_time(&node),
+            at: command_time(node),
         })
         .await?;
     // A replacement that waits: the code works once the change finishes.
     let pending = super::auth::ChangeStarted::from_answer(&out).pending;
-    Ok(Json(json!(RecoveryCode { code, pending })))
+    Ok(json!(RecoveryCode { code, pending }))
 }
 
 /// Remove the account's recovery code, approved with a passkey (412 first); where
