@@ -214,7 +214,7 @@ state a bad release or a bad write corrupted, or one whose replicas were lost.
    release reads its format (`409 UNKNOWN_BACKUP_FORMAT`), a `merod` no newer
    than this node's wrote it (`409 BACKUP_FROM_NEWER_RELEASE`), the bundle its
    state runs is still installed (`409 BUNDLE_GONE`: install that release
-   again), and every node runs this release (`409 UPGRADE_PENDING`).
+   again).
 
 4. The node puts every segment the backup's files list in its own store,
    from the nodes hosting the app now, so any node that holds the backup can
@@ -491,32 +491,6 @@ caps the fuel a developer's apps burn per UTC day. The developer is the identity
 usage is billed to: the owner of the deployment an app was created from, or for an
 app made from a release directly, its organization or owner. It is checked where a
 call runs, not at apply ([Limits](/protocol/limits/#quotas)).
-
-A node of an earlier release does not know `maxFuelPerDeveloperPerDay`: it would
-drop the field, and its snapshots would bring the cap back to 0. So a non-zero cap is
-written only once every node runs a release that knows it (see `UPGRADE_PENDING`
-below).
-
-After setting the fuel cap, don't add nodes on an earlier release than the cluster's. A node
-that old, added later and then sent a quota change itself, writes the quotas without
-the cap, and every node then applies 0, no limit (#4809).
-
-### `409 UPGRADE_PENDING`
-
-**What refuses with it:** a write that only the receiving node's release, or a newer
-one, understands, while a registered node runs an older release or could not be
-attested. Today that is `set-quotas` with a non-zero `maxFuelPerDeveloperPerDay`; a
-quota change that leaves the cap at `"0"` is written as before. The gate comes
-before the operator is asked to sign.
-
-**Why:** a node on an older release would drop what it does not understand from the
-system state it applies, and its snapshots would carry that loss to the other nodes.
-
-**What to do:** read `details.release` (the receiving node's release) and
-`details.nodes` (each node behind it, with the release its attestation named, or
-`null` if it could not be attested). Upgrade those nodes to that release or newer,
-or retire them ([Upgrade the cluster's release](#upgrade-the-clusters-release),
-[Remove a node](#remove-a-node)), then send the same request again.
 
 ### `409 FEATURE_NOT_ACTIVE`
 

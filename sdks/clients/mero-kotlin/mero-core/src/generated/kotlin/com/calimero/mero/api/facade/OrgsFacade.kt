@@ -875,12 +875,11 @@ class OrgsFacade internal constructor(
         org: kotlin.String,
         team: kotlin.String,
         account: kotlin.String,
-        lead: kotlin.Boolean? = null,
         role: TeamRole? = null,
         capabilities: kotlin.Long? = null,
         passkey: PasskeyProvider? = null,
     ): kotlinx.serialization.json.JsonObject =
-        api(passkey, null, emptySet()).organizations.teamSetMember(org = org, team = team, teamMemberBody = TeamMemberBody(account = account, lead = lead, role = role, capabilities = capabilities))
+        api(passkey, null, emptySet()).organizations.teamSetMember(org = org, team = team, teamMemberBody = TeamMemberBody(account = account, role = role, capabilities = capabilities))
 
     /**
      * Update a team

@@ -151,7 +151,7 @@ pub fn refresh_prefix(shard: u32) -> String {
 }
 
 /// The session shard a refresh token names ([`refresh_prefix`]); `None` for a
-/// token of an unsharded session (`rt_<random>`), which lives on root.
+/// token without one, which no session was given and root is asked of.
 #[must_use]
 pub fn refresh_shard(token: &str) -> Option<u32> {
     let rest = token.strip_prefix("rt_s")?;

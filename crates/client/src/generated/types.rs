@@ -300,10 +300,9 @@ pub struct TeamIdsBody {
 
 /// The request body of `POST /orgs/{org}/teams/{team}/members`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TeamMemberBody {
     pub account: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lead: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<TeamRole>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4122,19 +4121,6 @@ pub struct ReleaseDeadline {
     pub after_secs: u64,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct UpgradePendingNodesItem {
-    pub node: u64,
-    pub release: Option<String>,
-}
-
-/// `details` of a `409 UPGRADE_PENDING`: the release every node must run first, and the nodes that run an older one (`release` `null`: one this node could not attest).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct UpgradePending {
-    pub release: String,
-    pub nodes: Vec<UpgradePendingNodesItem>,
-}
-
 /// `details` of a `422 APP_ERROR`: the app's error code, its fields (the app's own value, free-form: the object its ABI declares for the error, or the app's message as a string when that is not JSON), and the log index of the call (absent when the node refused it before it ran: `UnknownMethod`, `WrongKind`, `Forbidden`, `ConfirmNotAView`, `NotAView`, `ConfirmRequired`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppError {
@@ -4620,7 +4606,7 @@ pub struct NodeRecord {
     pub extra: Map<String, Value>,
 }
 
-/// The per-account limits, and the compute and file limits of each organization that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default).
+/// The per-account limits, and the compute and file limits of each organization that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Quotas {
     #[serde(rename = "maxAppsPerAccount")]
@@ -8524,18 +8510,6 @@ impl<'de> Deserialize<'de> for OrgMembersDetail {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MemberSetTeamsRequestTeamsItem {
     pub team: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role: Option<TeamRole>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub capabilities: Option<u64>,
-}
-
-/// The request body of `POST /orgs/{org}/teams/{team}/members`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct TeamSetMemberRequest {
-    pub account: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lead: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<TeamRole>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

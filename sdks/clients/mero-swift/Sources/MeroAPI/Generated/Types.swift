@@ -6099,8 +6099,6 @@ public enum Components {
         public struct TeamMemberBody: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/TeamMemberBody/account`.
             public var account: Swift.String
-            /// - Remark: Generated from `#/components/schemas/TeamMemberBody/lead`.
-            public var lead: Swift.Bool?
             /// - Remark: Generated from `#/components/schemas/TeamMemberBody/role`.
             public var role: Components.Schemas.TeamRole?
             /// - Remark: Generated from `#/components/schemas/TeamMemberBody/capabilities`.
@@ -6111,29 +6109,50 @@ public enum Components {
             ///
             /// - Parameters:
             ///   - account:
-            ///   - lead:
             ///   - role:
             ///   - capabilities:
             ///   - confirm:
             public init(
                 account: Swift.String,
-                lead: Swift.Bool? = nil,
                 role: Components.Schemas.TeamRole? = nil,
                 capabilities: Swift.Int64? = nil,
                 confirm: Components.Schemas.Confirm? = nil
             ) {
                 self.account = account
-                self.lead = lead
                 self.role = role
                 self.capabilities = capabilities
                 self.confirm = confirm
             }
             public enum CodingKeys: String, CodingKey {
                 case account
-                case lead
                 case role
                 case capabilities
                 case confirm
+            }
+            public init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.account = try container.decode(
+                    Swift.String.self,
+                    forKey: .account
+                )
+                self.role = try container.decodeIfPresent(
+                    Components.Schemas.TeamRole.self,
+                    forKey: .role
+                )
+                self.capabilities = try container.decodeIfPresent(
+                    Swift.Int64.self,
+                    forKey: .capabilities
+                )
+                self.confirm = try container.decodeIfPresent(
+                    Components.Schemas.Confirm.self,
+                    forKey: .confirm
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "account",
+                    "role",
+                    "capabilities",
+                    "confirm"
+                ])
             }
         }
         /// The request body of `POST /orgs/{org}/members/{account}/teams`.
@@ -12910,7 +12929,7 @@ public enum Components {
                 case learners
             }
         }
-        /// The per-account limits, and the compute and file limits of each organization that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default).
+        /// The per-account limits, and the compute and file limits of each organization that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream.
         ///
         /// - Remark: Generated from `#/components/schemas/Quotas`.
         public struct Quotas: Codable, Hashable, Sendable {

@@ -738,8 +738,6 @@ from .upgrade import Upgrade
 from .upgrade_applied import UpgradeApplied
 from .upgrade_applied_status import UpgradeAppliedStatus
 from .upgrade_class import UpgradeClass
-from .upgrade_pending import UpgradePending
-from .upgrade_pending_nodes_item import UpgradePendingNodesItem
 from .upgrade_policy import UpgradePolicy
 from .upgrade_policy_auto_apply import UpgradePolicyAutoApply
 from .upgrade_policy_body import UpgradePolicyBody
@@ -1464,8 +1462,6 @@ __all__ = (
     "UpgradeApplied",
     "UpgradeAppliedStatus",
     "UpgradeClass",
-    "UpgradePending",
-    "UpgradePendingNodesItem",
     "UpgradePolicy",
     "UpgradePolicyAutoApply",
     "UpgradePolicyBody",

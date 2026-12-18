@@ -35,7 +35,7 @@ class Teams(DeepCase):
         def add(t, p, **kw):
             tom.raw("post", f"orgs/{org}/teams/{teams[t]}/members", {"account": p.id, **kw})
 
-        add("closed", sue, lead=True)
+        add("closed", sue, role="lead")
         add("closed", rod, role="readOnly")
         add("closed", ray)
         add("closed", cid)

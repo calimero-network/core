@@ -371,7 +371,9 @@ async fn a_read_only_members_emit_only_call_is_refused() {
         .team_set_member(
             &org,
             &team,
-            typed(json!({ "account": bob_id, "role": "readOnly" })),
+            &bob_id,
+            Some(TeamRole::ReadOnly),
+            None,
             Some(&mut a),
         )
         .await
@@ -533,7 +535,9 @@ async fn a_read_only_members_call_is_refused_before_it_runs() {
         .team_set_member(
             &org,
             &team,
-            typed(json!({ "account": bob_id, "role": "readOnly" })),
+            &bob_id,
+            Some(TeamRole::ReadOnly),
+            None,
             Some(&mut a),
         )
         .await

@@ -5848,15 +5848,7 @@ class Orgs(Group):
         )
 
     def team_set_member(
-        self,
-        *,
-        org,
-        team,
-        account,
-        lead=UNSET,
-        role=UNSET,
-        capabilities=UNSET,
-        confirm=None,
+        self, *, org, team, account, role=UNSET, capabilities=UNSET, confirm=None
     ):
         """Add or change a team member (`POST /orgs/{org}/teams/{team}/members`, `team_set_member`).
 
@@ -5868,7 +5860,6 @@ class Orgs(Group):
             org: path
             team: path
             account: body `account`
-            lead: body `lead`
             role: body `role`
             capabilities: body `capabilities`
             confirm: a passkey for the step-up, a ready `confirm`, or False
@@ -5882,12 +5873,7 @@ class Orgs(Group):
                 team,
             ),
             {},
-            {
-                "account": account,
-                "lead": lead,
-                "role": role,
-                "capabilities": capabilities,
-            },
+            {"account": account, "role": role, "capabilities": capabilities},
             confirm=confirm,
         )
 

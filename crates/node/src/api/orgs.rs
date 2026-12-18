@@ -715,10 +715,9 @@ async fn team_create(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct TeamMemberBody {
     account: String,
-    #[serde(default)]
-    lead: bool,
     #[serde(default)]
     role: Option<crate::types::TeamRole>,
     #[serde(default)]
@@ -737,7 +736,7 @@ async fn team_set_member(
     p.within_team(&node, &org, &team, OwnTeam::AppTeamOrBelow)?;
     let actor = p.account()?;
     let args = json!({
-        "team": team, "account": body.account, "lead": body.lead,
+        "team": team, "account": body.account,
         "role": body.role, "capabilities": body.capabilities,
     });
     let consent = org_consent(&node, &p, &org, "__set_team_member", &args, body.confirm).await?;
@@ -746,7 +745,6 @@ async fn team_set_member(
             org,
             team,
             account: body.account,
-            lead: body.lead,
             role: body.role,
             capabilities: body.capabilities,
             actor,

@@ -415,7 +415,6 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             org,
             team,
             account,
-            lead,
             role,
             capabilities,
             actor,
@@ -427,7 +426,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             org,
             "__set_team_member",
             &json!({
-                "team": team, "account": account, "lead": lead,
+                "team": team, "account": account,
                 "role": role, "capabilities": capabilities,
             }),
         ),
@@ -1627,7 +1626,6 @@ fn set_team_member(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rej
         org,
         team,
         account,
-        lead,
         role,
         capabilities,
         actor,
@@ -1638,11 +1636,7 @@ fn set_team_member(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rej
         unreachable!("set_team_member applies a SetTeamMember")
     };
     let organization = state.orgs.records.get_mut(&org).ok_or(NO_SUCH_ORG)?;
-    let role = role.unwrap_or(if lead {
-        TeamRole::Lead
-    } else {
-        TeamRole::Member
-    });
+    let role = role.unwrap_or(TeamRole::Member);
     set_team_row(organization, &team, &account, role, capabilities, &actor)?;
     Ok(Value::Null)
 }

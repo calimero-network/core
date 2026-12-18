@@ -1219,22 +1219,6 @@ pub fn stalled(stall: &crate::system::Stall) -> ApiError {
     }))
 }
 
-/// `409 UPGRADE_PENDING`: `what` needs every node on `release`, and the nodes `behind` run
-/// an older one (`None`: a release this node could not attest).
-#[must_use]
-pub fn upgrade_pending(what: &str, release: &str, behind: &[(NodeId, Option<String>)]) -> ApiError {
-    let nodes: Vec<Value> = behind
-        .iter()
-        .map(|(id, release)| json!({ "node": id, "release": release }))
-        .collect();
-    ApiError::new(
-        409,
-        crate::api::UPGRADE_PENDING,
-        &format!("{what} needs every node on this node's release or newer"),
-    )
-    .with_details(json!({ "release": release, "nodes": nodes }))
-}
-
 /// An install refused for want of a deployer grant: `403 DEPLOY_NOT_GRANTED`.
 pub fn not_a_deployer() -> ApiError {
     rejected(crate::system::NOT_A_DEPLOYER)
@@ -1860,7 +1844,7 @@ impl Node {
     }
 
     /// Read the state that holds the session refresh token `token` names
-    /// (`shard::refresh_shard`; root for an unsharded token).
+    /// (`shard::refresh_shard`; root for a token naming no shard).
     pub fn refresh_sys<R>(&self, token: &str, f: impl FnOnce(&SystemState) -> R) -> R {
         let group = crate::system::shard::refresh_shard(token).and_then(|k| self.hosted_session(k));
         match group {
@@ -3427,46 +3411,6 @@ impl Node {
             }
             Err(_) => None,
         }
-    }
-
-    /// The registered nodes whose attested release is older than this node's own,
-    /// or that could not be attested, with what each named (`None`): until there are
-    /// none, a setting only this release knows is not written, as `base_seq` is
-    /// gated on the replicas' releases. An older node would drop the setting
-    /// from what it applies, and its snapshots would bring it back to its default.
-    pub async fn nodes_behind_release(&self) -> Vec<(NodeId, Option<String>)> {
-        let own = self.own_release();
-        let ids: Vec<NodeId> = self.sys(|s| {
-            s.fleet
-                .nodes
-                .keys()
-                .filter(|id| !s.fleet.removed_nodes.contains(id))
-                .copied()
-                .collect()
-        });
-        let releases = futures_util::future::join_all(
-            ids.iter()
-                .map(|id| async move { (*id, self.release_of_node(*id).await) }),
-        )
-        .await;
-        releases
-            .into_iter()
-            .filter(|(_, r)| {
-                r.as_deref().is_none_or(|r| {
-                    crate::system::compare_versions(r, &own) == std::cmp::Ordering::Less
-                })
-            })
-            .collect()
-    }
-
-    /// `409 UPGRADE_PENDING` while a registered node runs an older release: the gate for a
-    /// cluster-wide write (`what`) that only this release understands.
-    pub async fn require_current_release(&self, what: &str) -> Result<(), ApiError> {
-        let behind = self.nodes_behind_release().await;
-        if behind.is_empty() {
-            return Ok(());
-        }
-        Err(upgrade_pending(what, &self.own_release(), &behind))
     }
 
     /// The release node `id` runs, as its verified attestation names it (this

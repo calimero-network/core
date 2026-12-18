@@ -2178,8 +2178,8 @@ extension CalimeroClient {
         ///
         /// **Who:** a passkey session (an API key is refused). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func teamSetMember(org: Swift.String, team: Swift.String, account: Swift.String, lead: Swift.Bool? = nil, role: Components.Schemas.TeamRole? = nil, capabilities: Swift.Int64? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
-            let input = Operations.TeamSetMember.Input(path: .init(org: org, team: team), body: .json(.init(account: account, lead: lead, role: role, capabilities: capabilities)))
+        public func teamSetMember(org: Swift.String, team: Swift.String, account: Swift.String, role: Components.Schemas.TeamRole? = nil, capabilities: Swift.Int64? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
+            let input = Operations.TeamSetMember.Input(path: .init(org: org, team: team), body: .json(.init(account: account, role: role, capabilities: capabilities)))
             return try await client.perform(passkey: passkey) { api in
                 try await api.teamSetMember(input).ok.body.json
             }

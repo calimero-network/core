@@ -352,8 +352,7 @@ Code: `node/restore.rs`, `api/restore.rs`, `POST /ops/apps/{app}/restore`.
 
 Operator-signed (`<app> / __restore_app / { backup, sha256 }`, and for a pinned instance
 `bundle` and `computeBundle` too, `SystemState::restore_args`), judged before the signature
-(`backup::find`, `Found::check_release`, the bundle the backup's head names still installed,
-`require_current_release`).
+(`backup::find`, `Found::check_release`, the bundle the backup's head names still installed).
 Before it is logged, the receiving node fetches every segment the backup's files list
 (`Node::fetch_backup_segments`) from the nodes hosting the app's current group, which serve a
 segment only while a group they host lists it: after, none does but the seed's, which a node

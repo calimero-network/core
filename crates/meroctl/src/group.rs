@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use calimero_client::types::{OrgUpgradeRequest, Team, TeamSetMemberRequest};
+use calimero_client::types::{OrgUpgradeRequest, Team};
 use clap::{Subcommand, ValueEnum};
 use serde_json::{json, Value};
 
@@ -267,15 +267,16 @@ pub async fn run(cmd: GroupCmd, env: &Env) -> eyre::Result<Value> {
             capabilities,
             dev_passkey,
         }) => {
-            let body = TeamSetMemberRequest {
-                account,
-                role: Some(role.wire()),
-                capabilities: capabilities.map(u64::from),
-                ..TeamSetMemberRequest::default()
-            };
             let mut pk = DevPasskey::load(dev_passkey.as_deref())?;
             let out = orgs
-                .team_set_member(&namespace, &group, body, pk.get())
+                .team_set_member(
+                    &namespace,
+                    &group,
+                    &account,
+                    Some(role.wire()),
+                    capabilities.map(u64::from),
+                    pk.get(),
+                )
                 .await;
             pk.save()?;
             to_json(&out?)?

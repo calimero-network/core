@@ -1777,7 +1777,7 @@ impl<'a> Runner<'a> {
                     .post_approved(
                         step,
                         &format!("{base}/members"),
-                        json!({ "account": me_id, "lead": false }),
+                        json!({ "account": me_id }),
                     )
                     .await?;
             }
@@ -2200,7 +2200,6 @@ impl<'a> Runner<'a> {
                 for m in step["members"].as_array().cloned().unwrap_or_default() {
                     let mut body = Map::new();
                     let _p = body.insert("account".into(), json!(self.account_id(&py::str_of(&m))));
-                    let _p = body.insert("lead".into(), json!(truthy(step.get("lead"))));
                     if truthy(step.get("role")) {
                         let _p = body.insert("role".into(), step["role"].clone());
                     }
@@ -3087,12 +3086,7 @@ impl<'a> AppRunner<'a> {
                     .map_or_else(|| owner.id.clone(), |p: &Person| p.id.clone());
                 let _r = o
                     .orgs()
-                    .team_set_member(
-                        &org,
-                        &id,
-                        typed(json!({ "account": account, "lead": false })),
-                        Some(&mut owner.pk),
-                    )
+                    .team_set_member(&org, &id, account, None, None, Some(&mut owner.pk))
                     .await
                     .map(wire)
                     .map_err(|e| format!("add {m} to {team}: {e}"))?;

@@ -498,3 +498,8 @@ why = "an upgrade run's `targets` map is each item's `target` in its paged `item
 field = "outsideOrgs"
 pr = 6133
 why = "every instance is in an organization, so the count was always 0; clients reading it from GET /deployments/{id}/orgs must drop it"
+
+[[cutover]]
+field = "lead"
+pr = 6133
+why = "POST /orgs/{org}/teams/{team}/members takes the row's role only: a body naming lead is refused, and an earlier client that sent lead without role sets role instead"

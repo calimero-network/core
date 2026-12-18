@@ -765,7 +765,6 @@ A replica that is compromised can therefore set another job node's slots between
 A payer's limits (`SystemState::payer_quotas`) are its override in `Fleet::org_quotas`, else the cluster's.
 `POST /ops/quotas` with `org` sets an override (`cluster / __set_org_quotas / { payer, quotas }`); a field set to `null` clears it.
 Lowering an override never revokes a granted run.
-These three operator routes answer `409 UPGRADE_PENDING` while a node is behind (`Node::require_current_release`).
 
 ### Driving compute runs
 

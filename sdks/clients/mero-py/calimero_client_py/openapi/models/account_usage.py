@@ -34,8 +34,7 @@ class AccountUsage:
                 `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file
                 exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams,
                 export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and
-                a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a
-                cap is not its default).
+                a change applies to the next body or stream.
             developer_fuel_today (str): an unsigned 64-bit integer as a decimal string, exact past 2^53
             developer_writes_today (str): an unsigned 64-bit integer as a decimal string, exact past 2^53
     """

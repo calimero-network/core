@@ -23,7 +23,6 @@ class TeamMemberBody:
 
     Attributes:
         account (str):
-        lead (Union[Unset, bool]):
         role (Union[Unset, TeamRole]): A member's standing in one team.
         capabilities (Union[Unset, int]):
         confirm (Union[Unset, Confirm]): A passkey assertion over the challenge a `412 CONFIRM_REQUIRED` named: the same
@@ -31,18 +30,14 @@ class TeamMemberBody:
     """
 
     account: str
-    lead: Union[Unset, bool] = UNSET
     role: Union[Unset, TeamRole] = UNSET
     capabilities: Union[Unset, int] = UNSET
     confirm: Union[Unset, "Confirm"] = UNSET
-    additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.confirm import Confirm
 
         account = self.account
-
-        lead = self.lead
 
         role: Union[Unset, str] = UNSET
         if not isinstance(self.role, Unset):
@@ -55,14 +50,12 @@ class TeamMemberBody:
             confirm = self.confirm.to_dict()
 
         field_dict: dict[str, Any] = {}
-        field_dict.update(self.additional_properties)
+
         field_dict.update(
             {
                 "account": account,
             }
         )
-        if lead is not UNSET:
-            field_dict["lead"] = lead
         if role is not UNSET:
             field_dict["role"] = role
         if capabilities is not UNSET:
@@ -78,8 +71,6 @@ class TeamMemberBody:
 
         d = dict(src_dict)
         account = d.pop("account")
-
-        lead = d.pop("lead", UNSET)
 
         _role = d.pop("role", UNSET)
         role: Union[Unset, TeamRole]
@@ -99,27 +90,9 @@ class TeamMemberBody:
 
         team_member_body = cls(
             account=account,
-            lead=lead,
             role=role,
             capabilities=capabilities,
             confirm=confirm,
         )
 
-        team_member_body.additional_properties = d
         return team_member_body
-
-    @property
-    def additional_keys(self) -> list[str]:
-        return list(self.additional_properties.keys())
-
-    def __getitem__(self, key: str) -> Any:
-        return self.additional_properties[key]
-
-    def __setitem__(self, key: str, value: Any) -> None:
-        self.additional_properties[key] = value
-
-    def __delitem__(self, key: str) -> None:
-        del self.additional_properties[key]
-
-    def __contains__(self, key: str) -> bool:
-        return key in self.additional_properties

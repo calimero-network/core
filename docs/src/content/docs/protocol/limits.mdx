@@ -247,8 +247,6 @@ A lowered cap never cuts a body or stream already admitted.
 A share of streams is at most the node's, the single-file export cap is at most the whole-export one, and the shares of callers without an account are at
 most the whole node's of them; a change that breaks that, or a cap outside its range, is refused
 `400 BAD_REQUEST` naming the field.
-A change from the defaults is written only once every node runs a release that knows it
-(`409 UPGRADE_PENDING`).
 
 The fuel cap is approximate by at most one refresh interval (5 s). A call never
 asks a peer: the node reads the apps it replicates from its own replicas, and the
@@ -259,8 +257,7 @@ peer has reported yet counts as nothing, so the cap fails open rather than close
 refusing every call to all of a developer's apps whenever one replica of one of them
 is unreachable would be worse than a developer briefly exceeding a daily cap. The cap is a
 decimal string in JSON, as every 64-bit integer is
-([Types](/build/app-abi/#types)); a node writes a non-zero cap only once every node runs
-its release or newer (`409 UPGRADE_PENDING`).
+([Types](/build/app-abi/#types)).
 
 ## Roles and capabilities
 
@@ -307,14 +304,6 @@ attempts are never refused, and they still count toward the developer's day, as 
 or tick burned before it timed out (`componentUnloggedRun`;
 [The usage book](/protocol/execution/#the-usage-book)).
 The quota is fuel; wall time is information only (D76).
-A non-zero cap is written only once every registered node's attested release is this node's or newer
-(`Node::nodes_behind_release`, as D71 gates `base_seq`), else `409 UPGRADE_PENDING`
-(`api::UPGRADE_PENDING`, one code for every such release gate), judged before the operator is asked
-to sign (`__set_quotas`, #4791): an older node would drop the field and its snapshots would reset
-the cap.
-Accepted gap (#4809): an older node added after the cap is set, then sent a quota change itself,
-writes the quotas without the cap; the runbook says not to add nodes on an earlier release than the cluster's then,
-and the W19 minimum-release gate closes it.
 The bounds on the system state are `system::state_caps`: `SystemState::check_state_caps` judges
 `CreateTeam`, `SetOrgMetadata`, `SetMemberMetadata` and `UpdateTeam` with metadata, in
 `Node::sys_write` before a write is proposed and in `system/orgs.rs` at apply. An organization's metadata bytes

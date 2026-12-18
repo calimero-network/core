@@ -1496,9 +1496,8 @@ pub struct NewSession {
     holder: Option<String>,
 }
 
-/// A new refresh token for session `session`: once sessions shard, it names
-/// the session's group (`shard::refresh_prefix`), so its exchange routes from
-/// the token alone; opaque to clients either way.
+/// A new refresh token for session `session`: it names the session's group
+/// (`shard::refresh_prefix`), so its exchange routes from the token alone; opaque to clients.
 pub(crate) fn refresh_token_for(session: &str) -> String {
     let random = b64url(&random::<32>());
     let k = crate::system::shard::session_shard(session);
@@ -3116,12 +3115,6 @@ pub(crate) enum AppScope {
     /// The account's own apps, wherever they are.
     Account,
 }
-
-/// `409`: a write that only this release, or a newer one, understands, refused while
-/// a registered node runs an older release or could not be attested
-/// (`Node::nodes_behind_release`). Today: a non-zero `maxFuelPerDeveloperPerDay`. One
-/// code for every such gate, so the version gate on new entry shapes can share it.
-pub const UPGRADE_PENDING: &str = "UPGRADE_PENDING";
 
 /// `409`: a command (or a field of one) that a node of the cluster does not
 /// support yet, refused before it is proposed, so no node skips an entry the

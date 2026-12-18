@@ -440,7 +440,6 @@ async fn ops_restore_recovery(
             )));
         }
     }
-    node.require_current_release("restoring an app").await?;
     let source = RestoreSource {
         name: r.file.clone(),
         sha256: h.body_sha256.clone(),
@@ -594,8 +593,6 @@ pub(super) async fn ops_restore(
             )));
         }
     }
-    // Nodes of an earlier release would not know the restore's entries.
-    node.require_current_release("restoring an app").await?;
     let source = RestoreSource {
         name: found.name.clone(),
         sha256: found.sha256.clone(),

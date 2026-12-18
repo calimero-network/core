@@ -18,7 +18,7 @@ class Quotas:
     shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most
     `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and
     starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the
-    next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default).
+    next body or stream.
 
         Attributes:
             max_apps_per_account (int):

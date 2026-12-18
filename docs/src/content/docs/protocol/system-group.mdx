@@ -363,7 +363,7 @@ same command for the same reason:
 | `maxFileBytesPerOrg` | 50 000 000 000 | `ChargeFileBytes` (plaintext bytes of the files of an organization's apps) |
 | `maxConcurrentRunsPerOrg` | 4 | `AcquireRun`, `ReleaseRun` (compute runs of an organization's apps granted to job nodes at once; the rest wait, the payer served longest ago first) |
 | `computeFuelPerOrg` | 10 000 000 000 000 | `AcquireRun`, `ReleaseRun` (the declared fuel of an organization's granted runs, summed) |
-| `maxFuelPerDeveloperPerDay` | `"0"` (a decimal string; no limit) | not at apply: a client's call or an xcall delivery to any app of the developer, where it runs, against the developer's fuel today in its apps' usage books, refreshed from the peers every 5 s (Q20, D76). The developer is `usage::developer`'s, the identity usage is billed to: a deployment's owner for its instances, else the app's organization or owner (D78); `init`, timer ticks, event handlers and action attempts still run, and count, as does a timed-out call's or tick's fuel (from `meteredRuns`). Written only once every node runs a release that knows it (`409 UPGRADE_PENDING`) |
+| `maxFuelPerDeveloperPerDay` | `"0"` (a decimal string; no limit) | not at apply: a client's call or an xcall delivery to any app of the developer, where it runs, against the developer's fuel today in its apps' usage books, refreshed from the peers every 5 s (Q20, D76). The developer is `usage::developer`'s, the identity usage is billed to: a deployment's owner for its instances, else the app's organization or owner (D78); `init`, timer ticks, event handlers and action attempts still run, and count, as does a timed-out call's or tick's fuel (from `meteredRuns`). |
 
 `GET /auth/usage` shows an account what it uses against them.
 
@@ -406,7 +406,7 @@ Credentials and memberships carry the person's consent too (`account:<a>`: `__ad
 credentialId, publicKey }`, signed by a passkey the account already has; `__remove_passkey {
 credentialId }`; `__create_api_key`, `system::api_key_args`, the key's hash included; `org:<org>`:
 `__set_org_role { account, role }`, `__remove_member { account }`, `__set_team_member { team,
-account, lead, role, capabilities }`, `__remove_team_member { team, account }` (it takes the rows
+account, role, capabilities }`, `__remove_team_member { team, account }` (it takes the rows
 below the team too), `__set_team_members { account, teams }` and
 `__remove_team_members { account, teams }` (one account's rows in up to `MAX_TEAM_BATCH` teams, each
 judged by the single command's rule, all or nothing: `SetTeamMembers`, `RemoveTeamMembers`,

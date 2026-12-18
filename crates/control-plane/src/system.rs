@@ -133,8 +133,7 @@ pub struct Quotas {
     /// runs (`429 QUOTA_EXCEEDED`); `init` and timer ticks still run, and still
     /// count. Checked where the call runs, against the apps' usage books, not at
     /// apply: those live in the app groups. A decimal string in JSON, so a JavaScript
-    /// client never rounds it; a number is refused. Written only once every node runs a release that knows it
-    /// (`UPGRADE_PENDING`, `Node::nodes_behind_release`).
+    /// client never rounds it; a number is refused.
     #[serde(with = "decimal_u64")]
     pub max_fuel_per_developer_per_day: u64,
     /// Teams one organization holds, app teams included
@@ -8387,8 +8386,7 @@ pub enum SystemCmd {
         org: OrgId,
         team: TeamId,
         account: AccountId,
-        lead: bool,
-        /// The row's role; `lead` alone answers for rows written before roles.
+        /// The row's role; a member when left out.
         #[serde(default)]
         role: Option<TeamRole>,
         /// The row's capabilities; a new row takes the organization's default.

@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use super::rows::MemGroup;
 use super::tests::{account_with, all, consent, operator_signer, p, signed};
 use super::{api_key_args, Authority, SystemCmd, SystemMachine};
-use crate::types::{ApiKeyRecord, NodeRecord, NodeRole, OrgRole, TeamJoin};
+use crate::types::{ApiKeyRecord, NodeRecord, NodeRole, OrgRole, TeamJoin, TeamRole};
 
 /// The cluster's name, as the machines of every replica know it.
 const CLUSTER: &str = "test";
@@ -327,9 +327,10 @@ impl Log {
                 proof,
             } => {
                 let org = org_of(org, actor);
+                let role = lead.then_some(TeamRole::Lead);
                 let args = json!({
-                    "team": TEAMS[team], "account": PEOPLE[account], "lead": lead,
-                    "role": null, "capabilities": null,
+                    "team": TEAMS[team], "account": PEOPLE[account],
+                    "role": role, "capabilities": null,
                 });
                 let consent = self.consent(
                     proof,
@@ -342,8 +343,7 @@ impl Log {
                     org,
                     team: TEAMS[team].into(),
                     account: PEOPLE[account].into(),
-                    lead,
-                    role: None,
+                    role,
                     capabilities: None,
                     actor: PEOPLE[actor].into(),
                     consent,

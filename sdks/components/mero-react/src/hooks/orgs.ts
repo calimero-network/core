@@ -219,7 +219,7 @@ export function useSetTeamMember(options?: MutationOptions) {
       orgId: string,
       teamId: string,
       account: string,
-      row: { role?: TeamRole; lead?: boolean; capabilities?: number } = {},
+      row: { role?: TeamRole; capabilities?: number } = {},
     ) =>
       withClient(async (c) => {
         await c.orgs.teamSetMember({ org: orgId, team: teamId, account, ...row }, confirmWith(passkey));

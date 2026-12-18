@@ -99,4 +99,4 @@ breaks:
   - since: "1.0.0-rc.47"
     kind: hard-cutover
     ref: "core#6133"
-    why: "calimero:app 1.2.0 drops the search interface; the node API drops personal, pipelines, executor and confirmMethods, UNSUPPORTED_ENGINE and ACCESS_REMOVED; the SDKs drop the 0.x names, MANAGE_APPLICATION and the 0.x invite keys."
+    why: "calimero:app 1.2.0 drops the search interface; the node API drops personal, pipelines, executor, confirmMethods and the team member lead flag (role only), UNSUPPORTED_ENGINE and ACCESS_REMOVED; the SDKs drop the 0.x names, MANAGE_APPLICATION and the 0.x invite keys."

@@ -7,7 +7,9 @@ use crate::common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use calimero_client::types::{AppCreateRequest, OrgRole, TeamJoin, ViewsRequestConsistency};
+use calimero_client::types::{
+    AppCreateRequest, OrgRole, TeamJoin, TeamRole, ViewsRequestConsistency,
+};
 use calimero_client::{Client, Policy, Request};
 use calimero_identity::testing::SoftAuthenticator;
 use common::{home_org, signed_up, typed, wire, Cluster, ORIGIN};

@@ -14,7 +14,7 @@
     reason = "the helpers pass on calimero_client::Error as the client returns it"
 )]
 use calimero_client::types::{
-    AppCreateRequest, Grant, MemberSetTeamsRequestTeamsItem, OrgRole, TeamJoin,
+    AppCreateRequest, Grant, MemberSetTeamsRequestTeamsItem, OrgRole, TeamJoin, TeamRole,
 };
 use calimero_client::{Client, Error};
 use calimero_identity::testing::SoftAuthenticator;
@@ -304,7 +304,9 @@ async fn an_admin_and_the_apps_team_manager_change_its_access_not_only_its_owner
         .team_set_member(
             &org,
             &t1,
-            typed(json!({ "account": carol_id, "lead": true })),
+            &carol_id,
+            Some(TeamRole::Lead),
+            None,
             Some(&mut a),
         )
         .await
@@ -327,7 +329,9 @@ async fn an_admin_and_the_apps_team_manager_change_its_access_not_only_its_owner
         .team_set_member(
             &org,
             &t2,
-            typed(json!({ "account": carol_id, "lead": true })),
+            &carol_id,
+            Some(TeamRole::Lead),
+            None,
             Some(&mut a),
         )
         .await
@@ -346,7 +350,9 @@ async fn an_admin_and_the_apps_team_manager_change_its_access_not_only_its_owner
         .team_set_member(
             &org,
             &t2,
-            typed(json!({ "account": bob_id, "role": "member" })),
+            &bob_id,
+            Some(TeamRole::Member),
+            None,
             Some(&mut a),
         )
         .await
@@ -450,7 +456,9 @@ async fn invites_are_listed_and_revoked_by_whoever_may_see_them() {
         .team_set_member(
             &org,
             &team,
-            typed(json!({ "account": bob_id, "lead": true })),
+            &bob_id,
+            Some(TeamRole::Lead),
+            None,
             Some(&mut a),
         )
         .await
@@ -650,7 +658,9 @@ async fn scoping_apps_keeps_everyone_in_and_separates_the_apps() {
         .team_set_member(
             &org,
             &chat_team,
-            typed(json!({ "account": bob_id, "lead": true })),
+            &bob_id,
+            Some(TeamRole::Lead),
+            None,
             Some(&mut a),
         )
         .await
@@ -1012,7 +1022,9 @@ async fn a_dm_is_reached_only_by_those_in_its_apps_team() {
         .team_set_member(
             &org,
             &chat_team,
-            typed(json!({ "account": carol_id, "role": "member" })),
+            &carol_id,
+            Some(TeamRole::Member),
+            None,
             Some(&mut a),
         )
         .await
@@ -1073,7 +1085,9 @@ async fn members_of_an_app_team_make_private_channels_below_it() {
         .team_set_member(
             &org,
             &private,
-            typed(json!({ "account": dave_id, "role": "member" })),
+            &dave_id,
+            Some(TeamRole::Member),
+            None,
             Some(&mut cpk),
         )
         .await
@@ -1204,7 +1218,9 @@ async fn an_admin_closes_one_app_team_keeping_whom_they_name() {
         .team_set_member(
             &org,
             &channel,
-            typed(json!({ "account": carol_id, "lead": true })),
+            &carol_id,
+            Some(TeamRole::Lead),
+            None,
             Some(&mut a),
         )
         .await
@@ -1503,7 +1519,9 @@ async fn closing_an_app_team_takes_the_channels_of_whoever_loses_it() {
         .team_set_member(
             &org,
             &channel,
-            typed(json!({ "account": bob_id, "role": "member" })),
+            &bob_id,
+            Some(TeamRole::Member),
+            None,
             Some(&mut d),
         )
         .await
@@ -1691,7 +1709,9 @@ async fn an_admin_gives_a_member_every_app_in_one_step() {
         .team_set_member(
             &org,
             &teams[0],
-            typed(json!({ "account": bob_id, "role": "lead" })),
+            &bob_id,
+            Some(TeamRole::Lead),
+            None,
             Some(&mut a),
         )
         .await
@@ -1806,12 +1826,7 @@ async fn a_frontend_session_manages_its_own_packages_channels() {
         .unwrap();
     let _ok = site
         .orgs()
-        .team_set_member(
-            &org,
-            &channel,
-            typed(json!({ "account": bob_id })),
-            Some(&mut site_key),
-        )
+        .team_set_member(&org, &channel, &bob_id, None, None, Some(&mut site_key))
         .await
         .map(wire)
         .unwrap();
@@ -1913,12 +1928,7 @@ async fn a_frontend_session_manages_its_own_packages_channels() {
     forbidden(
         "add a member to an org-wide team",
         site.orgs()
-            .team_set_member(
-                &org,
-                &org_wide,
-                typed(json!({ "account": bob_id })),
-                Some(&mut site_key),
-            )
+            .team_set_member(&org, &org_wide, &bob_id, None, None, Some(&mut site_key))
             .await
             .map(wire),
     );

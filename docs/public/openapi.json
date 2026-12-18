@@ -130,9 +130,6 @@
     "UPGRADE_FAILED": {
       "$ref": "#/components/schemas/Applied"
     },
-    "UPGRADE_PENDING": {
-      "$ref": "#/components/schemas/UpgradePending"
-    },
     "UPLOAD_INCOMPLETE": {
       "$ref": "#/components/schemas/UploadPosition"
     },
@@ -8081,7 +8078,7 @@
             ]
           },
           "409": {
-            "description": "`FEATURE_NOT_ACTIVE`; `NO_RESTORE_POINT`; `OUTSIDE_LINEAGE`; `RESTORE_POINT_UNAVAILABLE`; `UNDO_NOT_AS_NAMED`; `UNDO_RELEASE_GONE`; `UNDO_STALE`; `UNDO_WINDOW_PASSED`; `UPGRADE_PENDING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `UPGRADE_PENDING`: a `UpgradePending`.",
+            "description": "`FEATURE_NOT_ACTIVE`; `NO_RESTORE_POINT`; `OUTSIDE_LINEAGE`; `RESTORE_POINT_UNAVAILABLE`; `UNDO_NOT_AS_NAMED`; `UNDO_RELEASE_GONE`; `UNDO_STALE`; `UNDO_WINDOW_PASSED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8097,15 +8094,11 @@
               "UNDO_NOT_AS_NAMED",
               "UNDO_RELEASE_GONE",
               "UNDO_STALE",
-              "UNDO_WINDOW_PASSED",
-              "UPGRADE_PENDING"
+              "UNDO_WINDOW_PASSED"
             ],
             "x-calimero-details": {
               "FEATURE_NOT_ACTIVE": {
                 "$ref": "#/components/schemas/FeatureNotActive"
-              },
-              "UPGRADE_PENDING": {
-                "$ref": "#/components/schemas/UpgradePending"
               }
             }
           },
@@ -18336,7 +18329,7 @@
             ]
           },
           "409": {
-            "description": "`BACKUP_FROM_NEWER_RELEASE`; `BUNDLE_GONE`; `LINEAGE_OLDER_RELEASE`; `MOVE_IN_PROGRESS`; `NO_BACKUP_DIR`; `OUTSIDE_LINEAGE`; `RECOVERY_SEGMENTS_MISSING`; `UNKNOWN_BACKUP_FORMAT`; `UPGRADE_PENDING`. `details` of `UPGRADE_PENDING`: a `UpgradePending`.",
+            "description": "`BACKUP_FROM_NEWER_RELEASE`; `BUNDLE_GONE`; `LINEAGE_OLDER_RELEASE`; `MOVE_IN_PROGRESS`; `NO_BACKUP_DIR`; `OUTSIDE_LINEAGE`; `RECOVERY_SEGMENTS_MISSING`; `UNKNOWN_BACKUP_FORMAT`",
             "content": {
               "application/json": {
                 "schema": {
@@ -18352,14 +18345,8 @@
               "NO_BACKUP_DIR",
               "OUTSIDE_LINEAGE",
               "RECOVERY_SEGMENTS_MISSING",
-              "UNKNOWN_BACKUP_FORMAT",
-              "UPGRADE_PENDING"
-            ],
-            "x-calimero-details": {
-              "UPGRADE_PENDING": {
-                "$ref": "#/components/schemas/UpgradePending"
-              }
-            }
+              "UNKNOWN_BACKUP_FORMAT"
+            ]
           },
           "413": {
             "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
@@ -21918,7 +21905,7 @@
             ]
           },
           "409": {
-            "description": "`POOL_IN_USE`; `UPGRADE_PENDING`. `details` of `UPGRADE_PENDING`: a `UpgradePending`.",
+            "description": "`POOL_IN_USE`",
             "content": {
               "application/json": {
                 "schema": {
@@ -21927,14 +21914,8 @@
               }
             },
             "x-calimero-codes": [
-              "POOL_IN_USE",
-              "UPGRADE_PENDING"
-            ],
-            "x-calimero-details": {
-              "UPGRADE_PENDING": {
-                "$ref": "#/components/schemas/UpgradePending"
-              }
-            }
+              "POOL_IN_USE"
+            ]
           },
           "413": {
             "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
@@ -22174,7 +22155,7 @@
             ]
           },
           "409": {
-            "description": "`PRICE_VERSION`; `UPGRADE_PENDING`. `details` of `UPGRADE_PENDING`: a `UpgradePending`.",
+            "description": "`PRICE_VERSION`",
             "content": {
               "application/json": {
                 "schema": {
@@ -22183,14 +22164,8 @@
               }
             },
             "x-calimero-codes": [
-              "PRICE_VERSION",
-              "UPGRADE_PENDING"
-            ],
-            "x-calimero-details": {
-              "UPGRADE_PENDING": {
-                "$ref": "#/components/schemas/UpgradePending"
-              }
-            }
+              "PRICE_VERSION"
+            ]
           },
           "413": {
             "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
@@ -22371,24 +22346,6 @@
               "BAD_OPERATOR_SIGNATURE",
               "FORBIDDEN"
             ]
-          },
-          "409": {
-            "description": "`UPGRADE_PENDING`. `details` of `UPGRADE_PENDING`: a `UpgradePending`.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-calimero-codes": [
-              "UPGRADE_PENDING"
-            ],
-            "x-calimero-details": {
-              "UPGRADE_PENDING": {
-                "$ref": "#/components/schemas/UpgradePending"
-              }
-            }
           },
           "413": {
             "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
@@ -34995,9 +34952,6 @@
           "account": {
             "type": "string"
           },
-          "lead": {
-            "type": "boolean"
-          },
           "role": {
             "$ref": "#/components/schemas/TeamRole"
           },
@@ -35013,7 +34967,8 @@
         "required": [
           "account"
         ],
-        "description": "The request body of `POST /orgs/{org}/teams/{team}/members`."
+        "description": "The request body of `POST /orgs/{org}/teams/{team}/members`.",
+        "additionalProperties": false
       },
       "TeamRowsBody": {
         "type": "object",
@@ -40885,42 +40840,6 @@
         ],
         "description": "`details` of a `409 RELEASE_DEADLINE`: the mero-tee release whose deadline passed, and the deadline (`after` RFC 3339, `afterSecs` Unix seconds). Approving that release (or a newer one) lifts it."
       },
-      "UpgradePending": {
-        "type": "object",
-        "properties": {
-          "release": {
-            "type": "string"
-          },
-          "nodes": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "node": {
-                  "type": "integer",
-                  "format": "int64",
-                  "minimum": 0
-                },
-                "release": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                }
-              },
-              "required": [
-                "node",
-                "release"
-              ]
-            }
-          }
-        },
-        "required": [
-          "release",
-          "nodes"
-        ],
-        "description": "`details` of a `409 UPGRADE_PENDING`: the release every node must run first, and the nodes that run an older one (`release` `null`: one this node could not attest)."
-      },
       "AppError": {
         "type": "object",
         "properties": {
@@ -41762,7 +41681,7 @@
           "maxExportStreamsPerNode",
           "maxRefExportStreamsPerNode"
         ],
-        "description": "The per-account limits, and the compute and file limits of each organization that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default)."
+        "description": "The per-account limits, and the compute and file limits of each organization that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream."
       },
       "OrgQuotas": {
         "type": "object",

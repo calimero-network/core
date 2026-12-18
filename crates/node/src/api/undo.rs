@@ -311,7 +311,6 @@ async fn app_undo(
         };
         let _prev = apps.insert(a.app_id.clone(), replicas);
     }
-    node.require_current_release("undoing an upgrade").await?;
     let args = node.sys(|s| s.undo_args(apps.keys()));
     let consent = consent(
         &node,
