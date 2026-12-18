@@ -171,7 +171,9 @@ pub fn effect_of(cmd: &SystemCmd) -> SysEffect {
         | C::GrantOperatorSecret { .. }
         | C::RevokeOperatorSecret { .. }
         // What runs spent with a limited secret: read by the outbound gate, never a view.
-        | C::NoteOperatorSecretUse { .. } => SysEffect::Quiet,
+        | C::NoteOperatorSecretUse { .. }
+        // Who may sign up through a deployment: read by sign-up alone, never a view.
+        | C::SetDeploymentSignUp { .. } => SysEffect::Quiet,
         C::RevokeSession { .. }
         | C::RevokeAllSessions { .. }
         | C::RevokeShardSessions { .. }

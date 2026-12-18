@@ -358,7 +358,7 @@ pub async fn create(
     let (return_to, from) =
         crate::consent_page::package_return_to(&node, &body.package, &body.return_to).await?;
     if body.mode == Mode::SignUp {
-        crate::api::refuse_sign_up(&node, body.invite.as_deref()).await?;
+        crate::api::refuse_sign_up(&node, body.invite.as_deref(), None).await?;
     }
     let (app_name, publisher) =
         crate::consent_page::package_names(&node, None, &body.package).await;

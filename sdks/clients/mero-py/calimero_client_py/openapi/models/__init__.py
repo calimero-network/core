@@ -318,6 +318,10 @@ from .deployment_shown_owner_kind import DeploymentShownOwnerKind
 from .deployment_shown_transferred import DeploymentShownTransferred
 from .deployment_shown_transferred_from import DeploymentShownTransferredFrom
 from .deployment_shown_transferred_from_kind import DeploymentShownTransferredFromKind
+from .deployment_sign_up import DeploymentSignUp
+from .deployment_sign_up_body import DeploymentSignUpBody
+from .deployment_sign_up_policy import DeploymentSignUpPolicy
+from .deployment_sign_up_set import DeploymentSignUpSet
 from .deployment_transfer_accept_body import DeploymentTransferAcceptBody
 from .deployment_transfer_cancelled import DeploymentTransferCancelled
 from .deployment_transfer_offer_body import DeploymentTransferOfferBody
@@ -1080,6 +1084,10 @@ __all__ = (
     "DeploymentShownTransferred",
     "DeploymentShownTransferredFrom",
     "DeploymentShownTransferredFromKind",
+    "DeploymentSignUp",
+    "DeploymentSignUpBody",
+    "DeploymentSignUpPolicy",
+    "DeploymentSignUpSet",
     "DeploymentTransferAcceptBody",
     "DeploymentTransferCancelled",
     "DeploymentTransferOfferBody",

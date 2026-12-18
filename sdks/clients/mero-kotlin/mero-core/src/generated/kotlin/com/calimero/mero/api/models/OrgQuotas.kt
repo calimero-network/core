@@ -29,11 +29,12 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * One payer's limits in place of the cluster's; a limit left out is the cluster's.
+ * One payer's limits in place of the cluster's; a limit left out is the cluster's. `maxOrgs`, read for an `account:{id}` payer, is the organizations that account owns, in place of `maxOrgsPerAccount`.
  *
  * @param maxConcurrentRuns 
  * @param computeFuel an unsigned 64-bit integer as a decimal string, exact past 2^53
  * @param maxFileBytes 
+ * @param maxOrgs 
  */
 @Serializable
 
@@ -47,7 +48,10 @@ data class OrgQuotas (
     val computeFuel: kotlin.String? = null,
 
     @SerialName(value = "maxFileBytes")
-    val maxFileBytes: kotlin.Long? = null
+    val maxFileBytes: kotlin.Long? = null,
+
+    @SerialName(value = "maxOrgs")
+    val maxOrgs: kotlin.Long? = null
 
 ) {
 

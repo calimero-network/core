@@ -81,6 +81,20 @@ pub struct DeploymentSecretBody {
     pub confirm: Option<Confirm>,
 }
 
+/// The request body of `PUT /deployments/{id}/sign-up`: `perMinute` and `total` are their defaults (10 and 10,000) when left out.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeploymentSignUpBody {
+    pub policy: DeploymentSignUpPolicy,
+    #[serde(rename = "perMinute")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_minute: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<Confirm>,
+}
+
 /// The request body of `POST /orgs/{org}/invites`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct InviteBody {
@@ -2703,6 +2717,9 @@ pub struct SignUpPublic {
     pub sign_up_invites: bool,
     #[serde(rename = "inviteRequired")]
     pub invite_required: bool,
+    #[serde(rename = "deploymentRequired")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment_required: Option<bool>,
     pub cluster: String,
     #[serde(rename = "passkeyTag")]
     pub passkey_tag: String,
@@ -3635,7 +3652,7 @@ pub struct OrgUsage {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /deployments/{id}`, public: its name, whose it is, and what it offers.
+/// `GET /deployments/{id}`, public: its name, whose it is, what it offers, and who may sign up through it (`signUp`: its setting's policy; `none` under the cluster's `deployments` policy when it set none; left out when the cluster's policy alone judges sign-ups through it, and by nodes from before sign-up through a deployment).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PublicDeployment {
     pub id: String,
@@ -3643,6 +3660,9 @@ pub struct PublicDeployment {
     pub name: String,
     pub owner: DeploymentOwner,
     pub apps: Vec<PublicDeploymentApp>,
+    #[serde(rename = "signUp")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_up: Option<DeploymentSignUpPolicy>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -4542,11 +4562,13 @@ pub enum Deployer {
     Org { org: String },
 }
 
-/// The cluster's sign-up policy.
+/// The cluster's sign-up policy. `deployments`: a sign-up through a deployment whose own setting admits it, or with an invite.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SignUp {
     /// `open`.
     Open,
+    /// `deployments`.
+    Deployments,
     /// `invite`.
     Invite,
     /// `closed`.
@@ -4561,6 +4583,7 @@ impl SignUp {
     pub fn as_str(&self) -> &str {
         match self {
             Self::Open => "open",
+            Self::Deployments => "deployments",
             Self::Invite => "invite",
             Self::Closed => "closed",
             Self::Other(s) => s,
@@ -4578,11 +4601,74 @@ impl<'de> Deserialize<'de> for SignUp {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         Ok(match String::deserialize(d)?.as_str() {
             "open" => Self::Open,
+            "deployments" => Self::Deployments,
             "invite" => Self::Invite,
             "closed" => Self::Closed,
             other => Self::Other(other.to_owned()),
         })
     }
+}
+
+/// Who may sign up through a deployment: `open` anyone, within its allowance and total; `none` no one, existing accounts only.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum DeploymentSignUpPolicy {
+    /// `open`.
+    Open,
+    /// `none`.
+    None,
+    /// A value this client does not know yet.
+    Other(String),
+}
+
+impl DeploymentSignUpPolicy {
+    /// The value on the wire.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Open => "open",
+            Self::None => "none",
+            Self::Other(s) => s,
+        }
+    }
+}
+
+impl Serialize for DeploymentSignUpPolicy {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for DeploymentSignUpPolicy {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(d)?.as_str() {
+            "open" => Self::Open,
+            "none" => Self::None,
+            other => Self::Other(other.to_owned()),
+        })
+    }
+}
+
+/// A deployment's sign-up setting: its policy, the accounts a minute it takes in the cluster (`perMinute`, whatever its node count) and the accounts it takes in all (`total`). A deployment that never set one has none: under the cluster's `deployments` policy it takes no sign-ups (a deployment opts in), under any other the cluster's policy alone judges sign-ups through it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DeploymentSignUp {
+    pub policy: DeploymentSignUpPolicy,
+    #[serde(rename = "perMinute")]
+    pub per_minute: u64,
+    pub total: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// What `SetDeploymentSignUp` answers: the setting now in force.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DeploymentSignUpSet {
+    pub deployment: String,
+    #[serde(rename = "signUp")]
+    pub sign_up: DeploymentSignUp,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 /// A page of a list: `next` is the `cursor` of the next page, `null` on the last.
@@ -4766,7 +4852,7 @@ pub struct Quotas {
     pub extra: Map<String, Value>,
 }
 
-/// One payer's limits in place of the cluster's; a limit left out is the cluster's.
+/// One payer's limits in place of the cluster's; a limit left out is the cluster's. `maxOrgs`, read for an `account:{id}` payer, is the organizations that account owns, in place of `maxOrgsPerAccount`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OrgQuotas {
     #[serde(rename = "maxConcurrentRuns")]
@@ -4779,6 +4865,9 @@ pub struct OrgQuotas {
     #[serde(rename = "maxFileBytes")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_file_bytes: Option<u64>,
+    #[serde(rename = "maxOrgs")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_orgs: Option<u64>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -5703,7 +5792,7 @@ pub struct PackageOrigin {
     pub extra: Map<String, Value>,
 }
 
-/// The sign-up policy and what it implies: whether organization invites and cluster sign-up invites admit a new account, and whether one is required.
+/// The sign-up policy and what it implies: whether organization invites and cluster sign-up invites admit a new account, and whether one is required. `deploymentRequired` (`deployments` only, left out otherwise): a sign-up names a deployment whose sign-up setting admits it (`register/begin { deployment }`), or carries an invite.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SignUpState {
     pub policy: SignUp,
@@ -5713,6 +5802,9 @@ pub struct SignUpState {
     pub sign_up_invites: bool,
     #[serde(rename = "inviteRequired")]
     pub invite_required: bool,
+    #[serde(rename = "deploymentRequired")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment_required: Option<bool>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -6732,7 +6824,7 @@ pub struct DeploymentTransferred {
     pub extra: Map<String, Value>,
 }
 
-/// A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`.
+/// A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`. `signUp`: who may sign up through it, left out until its managers set it (then under the cluster's `deployments` policy it takes no sign-ups, under any other the cluster's policy alone judges them); `signedUp` the accounts made through it so far without an invite, which its total counts. Both are left out by nodes from before sign-up through a deployment.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Deployment {
     pub id: String,
@@ -6746,6 +6838,12 @@ pub struct Deployment {
     pub created_at: String,
     pub transfer: Option<DeploymentTransfer>,
     pub transferred: Option<DeploymentTransferred>,
+    #[serde(rename = "signUp")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_up: Option<DeploymentSignUp>,
+    #[serde(rename = "signedUp")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_up: Option<u64>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -7312,7 +7410,7 @@ pub struct DeploymentRecordTransferred {
     pub extra: Map<String, Value>,
 }
 
-/// A deployment as the directory records it: the release it offers by app name (`addedAt` Unix seconds), who created it and when (Unix seconds).
+/// A deployment as the directory records it: the release it offers by app name (`addedAt` Unix seconds), who created it and when (Unix seconds), and its sign-up setting once its managers set one (`signUp`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeploymentRecord {
     pub id: String,
@@ -7327,6 +7425,9 @@ pub struct DeploymentRecord {
     pub transfer: Option<DeploymentRecordTransfer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transferred: Option<DeploymentRecordTransferred>,
+    #[serde(rename = "signUp")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_up: Option<DeploymentSignUp>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -7392,7 +7493,7 @@ pub struct ConfirmOnly {
     pub confirm: Option<Confirm>,
 }
 
-/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QuotaChanges {
@@ -7494,6 +7595,13 @@ pub struct QuotaChanges {
         with = "crate::route::present"
     )]
     pub max_file_bytes: Option<Option<u64>>,
+    #[serde(rename = "maxOrgs")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::route::present"
+    )]
+    pub max_orgs: Option<Option<u64>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -8542,19 +8650,19 @@ pub struct OpsPricesSetRequestTable {
     pub egress_gib: u64,
 }
 
-/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpsQuotasSetRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub org: Option<String>,
-    #[serde(rename = "maxFileBytes")]
+    #[serde(rename = "maxOrgs")]
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         with = "crate::route::present"
     )]
-    pub max_file_bytes: Option<Option<u64>>,
+    pub max_orgs: Option<Option<u64>>,
     /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
     #[serde(
         default,
@@ -8641,6 +8749,13 @@ pub struct OpsQuotasSetRequest {
         with = "crate::route::present"
     )]
     pub compute_fuel: Option<Option<String>>,
+    #[serde(rename = "maxFileBytes")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::route::present"
+    )]
+    pub max_file_bytes: Option<Option<u64>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

@@ -875,13 +875,19 @@ pub struct Account {
     /// `origin:..`, `deployment:..` or `package:..` (`api::AppOrigin`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub passkey_sites: std::collections::BTreeMap<String, String>,
+    /// The deployment the account signed up through (`register/* { deployment }`), whose
+    /// sign-up setting admitted it. The new passkey signs it with the account
+    /// (`system::account_args`), so no node names another. Absent for an account that
+    /// named none, and for every account made before it was kept: it works everywhere alike.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment: Option<String>,
 }
 
 impl Account {
     /// What a tenant group keeps of a member's account: what its rules read (the passkeys,
     /// which judge a member's consent, the name and when it was made) and what its backup
     /// carries (`passkey_sites`), without what only root serves the account holder (passkey
-    /// labels and times, aliases). Every account a tenant holds is this view, so its replica
+    /// labels and times, aliases) or judges (the deployment it signed up through). Every account a tenant holds is this view, so its replica
     /// of root's directory is smaller and a change to those fields costs it no sync
     /// ([`tenant_sync::root_diff`](crate::system::tenant_sync::root_diff)).
     /// Design: [Cross-family flows are recorded, and fewer](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-code.md#4-cross-family-flows-are-recorded-and-fewer).
@@ -896,6 +902,7 @@ impl Account {
             aliases: std::collections::BTreeMap::new(),
             passkey_times: std::collections::BTreeMap::new(),
             passkey_sites: self.passkey_sites.clone(),
+            deployment: None,
         }
     }
 }

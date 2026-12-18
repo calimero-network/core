@@ -151,7 +151,7 @@ async fn an_invite_only_cluster_takes_invited_people() {
     let e = c
         .client(0)
         .auth()
-        .register_begin(Some("eve"), None, None)
+        .register_begin(Some("eve"), None, None, None)
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("SIGN_UP_REFUSED"), "{e}");
@@ -185,7 +185,7 @@ async fn an_invite_only_cluster_takes_invited_people() {
     let client = c.client(0);
     let begin = client
         .auth()
-        .register_begin(Some("eve"), None, Some("sup_carol_000000000"))
+        .register_begin(Some("eve"), None, Some("sup_carol_000000000"), None)
         .await
         .map(wire)
         .unwrap();
@@ -196,6 +196,7 @@ async fn an_invite_only_cluster_takes_invited_people() {
         .register_finish(
             begin["challengeId"].as_str().unwrap(),
             registration,
+            None,
             None,
             None,
             None,
@@ -445,7 +446,7 @@ async fn a_passkey_from_another_cluster_is_named_for_its_own_and_refused_here() 
     let begin = home
         .client(0)
         .auth()
-        .register_begin(Some("alice"), None, None)
+        .register_begin(Some("alice"), None, None, None)
         .await
         .map(wire)
         .unwrap();

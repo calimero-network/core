@@ -24,6 +24,7 @@ class RegisterFinishBody:
         challenge_id (str):
         registration (Registration): The browser's answer to `navigator.credentials.create`, each field base64url.
         invite (Union[Unset, str]):
+        deployment (Union[Unset, str]):
         confirm (Union[Unset, Confirm]): A passkey assertion over the challenge a `412 CONFIRM_REQUIRED` named: the same
             request sent again with it approves exactly that request.
         holder_key (Union[Unset, str]):
@@ -32,6 +33,7 @@ class RegisterFinishBody:
     challenge_id: str
     registration: "Registration"
     invite: Union[Unset, str] = UNSET
+    deployment: Union[Unset, str] = UNSET
     confirm: Union[Unset, "Confirm"] = UNSET
     holder_key: Union[Unset, str] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
@@ -45,6 +47,8 @@ class RegisterFinishBody:
         registration = self.registration.to_dict()
 
         invite = self.invite
+
+        deployment = self.deployment
 
         confirm: Union[Unset, dict[str, Any]] = UNSET
         if not isinstance(self.confirm, Unset):
@@ -62,6 +66,8 @@ class RegisterFinishBody:
         )
         if invite is not UNSET:
             field_dict["invite"] = invite
+        if deployment is not UNSET:
+            field_dict["deployment"] = deployment
         if confirm is not UNSET:
             field_dict["confirm"] = confirm
         if holder_key is not UNSET:
@@ -81,6 +87,8 @@ class RegisterFinishBody:
 
         invite = d.pop("invite", UNSET)
 
+        deployment = d.pop("deployment", UNSET)
+
         _confirm = d.pop("confirm", UNSET)
         confirm: Union[Unset, Confirm]
         if isinstance(_confirm, Unset):
@@ -94,6 +102,7 @@ class RegisterFinishBody:
             challenge_id=challenge_id,
             registration=registration,
             invite=invite,
+            deployment=deployment,
             confirm=confirm,
             holder_key=holder_key,
         )
