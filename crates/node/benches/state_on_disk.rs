@@ -74,7 +74,7 @@ fn listing(dir: &Path) -> Vec<String> {
         }
     }
     walk(dir, &mut files);
-    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.sort_by_key(|a| std::cmp::Reverse(a.0));
     files
         .iter()
         .map(|(b, n)| format!("{:.2} MB {n}", *b as f64 / 1e6))

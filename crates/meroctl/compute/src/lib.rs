@@ -332,35 +332,6 @@ fn report(ran: &Ran) {
     );
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn output(size: u64, hash: u8) -> Produced {
-        Produced {
-            path: PathBuf::new(),
-            size,
-            sha256: vec![hash; 32],
-        }
-    }
-
-    #[test]
-    fn identical_runs_differ_in_nothing() {
-        let outputs = [output(3, 1), output(4, 2)];
-        assert!(differences((b"r", &outputs), (b"r", &outputs)).is_empty());
-    }
-
-    #[test]
-    fn differing_runs_are_told_apart_by_what_differs() {
-        let (a, b) = ([output(3, 1), output(4, 2)], [output(3, 1), output(4, 9)]);
-        assert_eq!(differences((b"r", &a), (b"r", &b)), ["output-1 differs"]);
-        assert_eq!(
-            differences((b"r", &a), (b"x", &a[..1])),
-            ["the result differs", "2 outputs against 1"]
-        );
-    }
-}
-
 /// Local benchmark only: prepares `component` once, then for each count in `slots` keeps that
 /// many runs of `method` going on their own threads for `secs`, as a job node with that many
 /// slots would, and prints runs per second and each run's CPU, wall time and peak memory.
@@ -415,7 +386,10 @@ pub fn bench_slots(
                     })
                 })
                 .collect();
-            handles.into_iter().map(|h| h.join().unwrap()).collect()
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("a bench thread panicked"))
+                .collect()
         });
         let elapsed = start.elapsed().as_secs_f64();
         let all: Vec<_> = results.into_iter().flatten().collect();
@@ -435,4 +409,33 @@ pub fn bench_slots(
     }
     let _ = std::fs::remove_dir_all(&scratch);
     Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn output(size: u64, hash: u8) -> Produced {
+        Produced {
+            path: PathBuf::new(),
+            size,
+            sha256: vec![hash; 32],
+        }
+    }
+
+    #[test]
+    fn identical_runs_differ_in_nothing() {
+        let outputs = [output(3, 1), output(4, 2)];
+        assert!(differences((b"r", &outputs), (b"r", &outputs)).is_empty());
+    }
+
+    #[test]
+    fn differing_runs_are_told_apart_by_what_differs() {
+        let (a, b) = ([output(3, 1), output(4, 2)], [output(3, 1), output(4, 9)]);
+        assert_eq!(differences((b"r", &a), (b"r", &b)), ["output-1 differs"]);
+        assert_eq!(
+            differences((b"r", &a), (b"x", &a[..1])),
+            ["the result differs", "2 outputs against 1"]
+        );
+    }
 }
