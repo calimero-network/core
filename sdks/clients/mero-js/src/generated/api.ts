@@ -1015,7 +1015,7 @@ export interface paths {
         put?: never;
         /**
          * Upgrade an app instance
-         * @description To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
+         * @description To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -12416,7 +12416,7 @@ export interface operations {
                     "application/json": components["schemas"]["UpgradeApplied"];
                 };
             };
-            /** @description `AMBIGUOUS_COMPUTE`; `BAD_BUNDLE`; `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`; `VERSION_REQUIRED`. `details` of `BAD_BUNDLE`: a `ServiceRefused`, `VERSION_REQUIRED`: a `VersionRequired`. */
+            /** @description `AMBIGUOUS_COMPUTE`; `BAD_BUNDLE`; `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNIT_TOO_DEEP`; `UNKNOWN_CHALLENGE`; `VERSION_REQUIRED`. `details` of `BAD_BUNDLE`: a `ServiceRefused`, `VERSION_REQUIRED`: a `VersionRequired`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12452,7 +12452,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `CONFLICT`: the state does not allow it now; `FEATURE_NOT_ACTIVE`; `LINEAGE_OLDER_RELEASE`; `OUTSIDE_DEPLOYMENT`; `OUTSIDE_LINEAGE`; `OUTSIDE_UNIT_RANGE`; `RELEASE_DEADLINE`; `RUNTIME_TOO_OLD`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `RELEASE_DEADLINE`: a `ReleaseDeadline`, `RUNTIME_TOO_OLD`: a `RuntimeTooOld`. */
+            /** @description `CONFLICT`: the state does not allow it now; `FEATURE_NOT_ACTIVE`; `LINEAGE_OLDER_RELEASE`; `OUTSIDE_DEPLOYMENT`; `OUTSIDE_LINEAGE`; `OUTSIDE_UNIT_RANGE`; `RELEASE_DEADLINE`; `RUNTIME_TOO_OLD`; `USES_NOT_INSTALLED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `RELEASE_DEADLINE`: a `ReleaseDeadline`, `RUNTIME_TOO_OLD`: a `RuntimeTooOld`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12497,8 +12497,26 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `UPGRADE_FAILED`. `details` of `UPGRADE_FAILED`: a `Applied`. */
+            /** @description `INIT_FAILED`; `UPGRADE_FAILED`. `details` of `INIT_FAILED`: a `InitFailed`, `UPGRADE_FAILED`: a `Applied`. */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `QUOTA_EXCEEDED` */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAVAILABLE`: the cluster cannot answer now */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
