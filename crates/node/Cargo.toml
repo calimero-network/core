@@ -126,6 +126,11 @@ harness = false
 name = "live_views"
 harness = false
 
+# Not criterion: bytes on disk per billed byte of app state on a 3-node cluster.
+[[bench]]
+name = "state_on_disk"
+harness = false
+
 [features]
 # DEV/TEST ONLY: accept `[outbound.testing]` in the settings file (answers
 # `.test` hosts in-process, literal secrets). A release build refuses it.

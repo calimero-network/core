@@ -360,3 +360,76 @@ mod tests {
         );
     }
 }
+
+/// Local benchmark only: prepares `component` once, then for each count in `slots` keeps that
+/// many runs of `method` going on their own threads for `secs`, as a job node with that many
+/// slots would, and prints runs per second and each run's CPU, wall time and peak memory.
+#[doc(hidden)]
+pub fn bench_slots(
+    component: &Path,
+    method: &str,
+    inputs: &[PathBuf],
+    slots: &[usize],
+    secs: f64,
+) -> Result<Vec<serde_json::Value>> {
+    use std::time::{Duration, Instant};
+    let engine = WasmtimeEngine::for_compute()?;
+    let prepared = prepare(&engine, component)?;
+    let caps = caps_of(&prepared, method)?;
+    let setup = Arc::new(Setup {
+        engine,
+        prepared,
+        method: method.to_owned(),
+        caps,
+        args: b"{}".to_vec(),
+        seed: DEFAULT_SEED,
+        inputs: inputs.iter().map(|p| Input::read(p)).collect::<Result<_>>()?,
+    });
+    let scratch = std::env::temp_dir().join("bench-slots");
+    // Warm-up: one run, so instance pools and page caches are hot.
+    let _ = setup.run(&scratch.join("warm"), false)?;
+    let mut rows = Vec::new();
+    for &n in slots {
+        let deadline = Instant::now() + Duration::from_secs_f64(secs);
+        let start = Instant::now();
+        let results: Vec<Vec<(f64, f64, u64)>> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..n)
+                .map(|t| {
+                    let setup = Arc::clone(&setup);
+                    let dir = scratch.join(format!("s{n}-t{t}"));
+                    s.spawn(move || {
+                        let mut out = Vec::new();
+                        while Instant::now() < deadline {
+                            let _ = std::fs::remove_dir_all(&dir);
+                            let ran = setup.run(&dir, false).expect("run");
+                            out.push((
+                                ran.measured.cpu.as_secs_f64(),
+                                ran.measured.wall.as_secs_f64(),
+                                ran.outcome.usage.peak_memory,
+                            ));
+                        }
+                        out
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let elapsed = start.elapsed().as_secs_f64();
+        let all: Vec<_> = results.into_iter().flatten().collect();
+        let runs = all.len() as f64;
+        let mean = |f: &dyn Fn(&(f64, f64, u64)) -> f64| all.iter().map(f).sum::<f64>() / runs;
+        let cpu = mean(&|r| r.0);
+        let wall = mean(&|r| r.1);
+        let peak = all.iter().map(|r| r.2).max().unwrap_or(0);
+        println!(
+            "slots {n:>2}: {runs:>5} runs in {elapsed:.1} s = {:>7.2} runs/s; per run cpu {:.3} s, wall {:.3} s, peak memory {:.1} MiB",
+            runs / elapsed, cpu, wall, peak as f64 / 1048576.0
+        );
+        rows.push(serde_json::json!({
+            "slots": n, "runs": runs, "seconds": elapsed, "runsPerSecond": runs / elapsed,
+            "cpuPerRun": cpu, "wallPerRun": wall, "peakMemoryBytes": peak,
+        }));
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+    Ok(rows)
+}
