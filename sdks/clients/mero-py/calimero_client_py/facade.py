@@ -28,6 +28,8 @@ from .openapi.api.accounts import alias_set as _alias_set
 from .openapi.api.accounts import apikey_create as _apikey_create
 from .openapi.api.accounts import apikey_list as _apikey_list
 from .openapi.api.accounts import apikey_revoke as _apikey_revoke
+from .openapi.api.accounts import change_cancel as _change_cancel
+from .openapi.api.accounts import change_finish as _change_finish
 from .openapi.api.accounts import login_begin as _login_begin
 from .openapi.api.accounts import login_finish as _login_finish
 from .openapi.api.accounts import logout as _logout
@@ -309,6 +311,8 @@ from .openapi.models import AttestationPurpose
 from .openapi.models import BackupKeyBody
 from .openapi.models import BytesEgressSetBody
 from .openapi.models import CapabilitiesBody
+from .openapi.models import ChangeCancelBody
+from .openapi.models import ChangeFinishBody
 from .openapi.models import ConfirmOnly
 from .openapi.models import ConsentPageCreateBodyType0
 from .openapi.models import ConsentPageCreateBodyType1
@@ -2116,6 +2120,15 @@ _APIKEY_LIST = Operation(
 _APIKEY_REVOKE = Operation(
     _apikey_revoke, "apikey_revoke", body=ConfirmOnly, answer="json", confirm=True
 )
+_CHANGE_CANCEL = Operation(
+    _change_cancel, "change_cancel", body=ChangeCancelBody, answer="json", confirm=True
+)
+_CHANGE_FINISH = Operation(
+    _change_finish,
+    "change_finish",
+    body=ChangeFinishBody,
+    answer="json",
+)
 _LOGIN_BEGIN = Operation(
     _login_begin, "login_begin", body=LoginBeginBody, answer="json", once=True
 )
@@ -2315,7 +2328,7 @@ class Auth(Group):
     def activity_list(self, *, cursor=UNSET, limit=UNSET):
         """What the account's passkeys did (`GET /auth/activity`, `activity_list`).
 
-        Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.
+        Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. `next` is the `cursor` of the next page.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -2452,6 +2465,35 @@ class Auth(Group):
         """
         return self._run(_APIKEY_REVOKE, (key,), {}, {}, confirm=confirm)
 
+    def change_cancel(self, *, change, confirm=None):
+        """Cancel a change that waits (`POST /auth/changes/cancel`, `change_cancel`).
+
+        With a passkey of the account other than one the change removes; `412` first. `403 PASSKEY_TOO_NEW` for a passkey added within the last 24 hours or after the change started; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            change: body `change`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: ChangeCancelResponse200
+        """
+        return self._run(_CHANGE_CANCEL, (), {}, {"change": change}, confirm=confirm)
+
+    def change_finish(self, *, change):
+        """Finish a change that waited (`POST /auth/changes/finish`, `change_finish`).
+
+        Once its `readyAt` passed, with no passkey: the passkey goes with its sessions, or the code is replaced or removed. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend).
+
+        Args:
+            change: body `change`
+
+        Returns: ChangeFinishResponse200
+        """
+        return self._run(_CHANGE_FINISH, (), {}, {"change": change})
+
     def login_begin(self, *, origin=UNSET, holder_key=UNSET, then=UNSET):
         """Start a sign-in (`POST /auth/passkey/login/begin`, `login_begin`).
 
@@ -2568,7 +2610,7 @@ class Auth(Group):
     def passkey_remove(self, *, cred, confirm=None):
         """Remove a passkey (`DELETE /auth/passkeys/{cred}`, `passkey_remove`).
 
-        Its sessions end. `412` first; the retry's JSON body is `{ confirm }`.
+        Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2 the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (`{}`); `409 CHANGE_PENDING` while its removal is under way.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -2576,14 +2618,14 @@ class Auth(Group):
             cred: path
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
-        Returns: PasskeyRemoveResponse200
+        Returns: ChangeStarted
         """
         return self._run(_PASSKEY_REMOVE, (cred,), {}, {}, confirm=confirm)
 
     def recovery_create(self, *, confirm=None):
         """Make a recovery code (`POST /auth/recovery`, `recovery_create`).
 
-        Shown once, replacing any; `412` first.
+        Shown once, replacing any; `412` first. From cluster version 1.0.2 replacing a code waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -2597,12 +2639,14 @@ class Auth(Group):
     def recovery_remove(self, *, confirm=None):
         """Remove the recovery code (`DELETE /auth/recovery`, `recovery_remove`).
 
+        From cluster version 1.0.2 it waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
+
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
         Args:
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
-        Returns: RecoveryRemoveResponse200
+        Returns: ChangeStarted
         """
         return self._run(_RECOVERY_REMOVE, (), {}, {}, confirm=confirm)
 

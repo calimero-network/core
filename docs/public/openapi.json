@@ -106,6 +106,9 @@
     "RATE_LIMITED": {
       "$ref": "#/components/schemas/RetryAfter"
     },
+    "CHANGE_NOT_READY": {
+      "$ref": "#/components/schemas/RecoveryNotReady"
+    },
     "RECOVERY_NOT_READY": {
       "$ref": "#/components/schemas/RecoveryNotReady"
     },
@@ -10260,7 +10263,7 @@
         ],
         "x-calimero-group": "auth",
         "summary": "What the account's passkeys did",
-        "description": "Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend).",
+        "description": "Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. `next` is the `cursor` of the next page.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend).",
         "security": [
           {
             "session": []
@@ -11348,6 +11351,354 @@
             },
             "x-calimero-codes": [
               "UNAUTHENTICATED"
+            ]
+          },
+          "421": {
+            "description": "`WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "WRONG_NODE"
+            ]
+          }
+        }
+      }
+    },
+    "/auth/changes/cancel": {
+      "post": {
+        "operationId": "change_cancel",
+        "tags": [
+          "Accounts"
+        ],
+        "x-calimero-group": "auth",
+        "summary": "Cancel a change that waits",
+        "description": "With a passkey of the account other than one the change removes; `412` first. `403 PASSKEY_TOO_NEW` for a passkey added within the last 24 hours or after the change started; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "x-calimero-who": "an account holder (a passkey session not bound to an app's frontend)",
+        "x-calimero-sealed": true,
+        "x-calimero-step-up": true,
+        "x-calimero-user-verification": "required",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "change": {
+                    "$ref": "#/components/schemas/AccountChange"
+                  },
+                  "confirm": {
+                    "$ref": "#/components/schemas/Confirm"
+                  }
+                },
+                "required": [
+                  "change"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_REQUEST",
+              "EXPIRED_CHALLENGE",
+              "UNKNOWN_CHALLENGE"
+            ]
+          },
+          "401": {
+            "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNAUTHENTICATED"
+            ]
+          },
+          "403": {
+            "description": "`ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `PASSKEY_TOO_NEW`; `SIGN_COUNT_REPLAYED`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "ASSERTION_REFUSED",
+              "FORBIDDEN",
+              "PASSKEY_TOO_NEW",
+              "SIGN_COUNT_REPLAYED"
+            ]
+          },
+          "404": {
+            "description": "`NOT_FOUND`: no such object, or one the caller may not see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "NOT_FOUND"
+            ]
+          },
+          "409": {
+            "description": "`FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "FEATURE_NOT_ACTIVE"
+            ],
+            "x-calimero-details": {
+              "FEATURE_NOT_ACTIVE": {
+                "$ref": "#/components/schemas/FeatureNotActive"
+              }
+            }
+          },
+          "412": {
+            "description": "`CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "CONFIRM_REQUIRED"
+            ],
+            "x-calimero-details": {
+              "CONFIRM_REQUIRED": {
+                "$ref": "#/components/schemas/ConfirmRequired"
+              }
+            }
+          },
+          "413": {
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "TOO_LARGE"
+            ]
+          },
+          "415": {
+            "description": "`UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNSUPPORTED_MEDIA_TYPE"
+            ]
+          },
+          "421": {
+            "description": "`WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "WRONG_NODE"
+            ]
+          }
+        }
+      }
+    },
+    "/auth/changes/finish": {
+      "post": {
+        "operationId": "change_finish",
+        "tags": [
+          "Accounts"
+        ],
+        "x-calimero-group": "auth",
+        "summary": "Finish a change that waited",
+        "description": "Once its `readyAt` passed, with no passkey: the passkey goes with its sessions, or the code is replaced or removed. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend).",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "x-calimero-who": "an account holder (a passkey session not bound to an app's frontend)",
+        "x-calimero-sealed": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "change": {
+                    "$ref": "#/components/schemas/AccountChange"
+                  }
+                },
+                "required": [
+                  "change"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`BAD_REQUEST`: the request is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_REQUEST"
+            ]
+          },
+          "401": {
+            "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNAUTHENTICATED"
+            ]
+          },
+          "403": {
+            "description": "`FORBIDDEN`: the credential may not do this (scope, role, governance, read-only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "FORBIDDEN"
+            ]
+          },
+          "404": {
+            "description": "`NOT_FOUND`: no such object, or one the caller may not see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "NOT_FOUND"
+            ]
+          },
+          "409": {
+            "description": "`CHANGE_NOT_READY`; `FEATURE_NOT_ACTIVE`. `details` of `CHANGE_NOT_READY`: a `RecoveryNotReady`, `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "CHANGE_NOT_READY",
+              "FEATURE_NOT_ACTIVE"
+            ],
+            "x-calimero-details": {
+              "CHANGE_NOT_READY": {
+                "$ref": "#/components/schemas/RecoveryNotReady"
+              },
+              "FEATURE_NOT_ACTIVE": {
+                "$ref": "#/components/schemas/FeatureNotActive"
+              }
+            }
+          },
+          "413": {
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "TOO_LARGE"
+            ]
+          },
+          "415": {
+            "description": "`UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNSUPPORTED_MEDIA_TYPE"
             ]
           },
           "421": {
@@ -12551,7 +12902,7 @@
         ],
         "x-calimero-group": "auth",
         "summary": "Remove a passkey",
-        "description": "Its sessions end. `412` first; the retry's JSON body is `{ confirm }`.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
+        "description": "Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2 the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (`{}`); `409 CHANGE_PENDING` while its removal is under way.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
         "security": [
           {
             "session": []
@@ -12588,7 +12939,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/ChangeStarted"
                 }
               }
             }
@@ -12634,6 +12985,19 @@
               "ASSERTION_REFUSED",
               "FORBIDDEN",
               "SIGN_COUNT_REPLAYED"
+            ]
+          },
+          "409": {
+            "description": "`CHANGE_PENDING`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "CHANGE_PENDING"
             ]
           },
           "412": {
@@ -12704,7 +13068,7 @@
         ],
         "x-calimero-group": "auth",
         "summary": "Make a recovery code",
-        "description": "Shown once, replacing any; `412` first.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
+        "description": "Shown once, replacing any; `412` first. From cluster version 1.0.2 replacing a code waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
         "security": [
           {
             "session": []
@@ -12846,7 +13210,7 @@
         ],
         "x-calimero-group": "auth",
         "summary": "Remove the recovery code",
-        "description": "**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
+        "description": "From cluster version 1.0.2 it waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
         "security": [
           {
             "session": []
@@ -12873,7 +13237,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/ChangeStarted"
                 }
               }
             }
@@ -12919,6 +13283,19 @@
               "ASSERTION_REFUSED",
               "FORBIDDEN",
               "SIGN_COUNT_REPLAYED"
+            ]
+          },
+          "409": {
+            "description": "`CHANGE_PENDING`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "CHANGE_PENDING"
             ]
           },
           "412": {
@@ -38772,6 +39149,12 @@
                 "type": "null"
               }
             ]
+          },
+          "pendingChanges": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PendingChange"
+            }
           }
         },
         "required": [
@@ -38787,6 +39170,83 @@
           "recoveryPending"
         ],
         "description": "`GET /auth/me`: the caller's account, its passkeys and organizations, how the caller came and its recovery state."
+      },
+      "PendingChange": {
+        "type": "object",
+        "properties": {
+          "change": {
+            "$ref": "#/components/schemas/AccountChange"
+          },
+          "by": {
+            "type": "string"
+          },
+          "startedAt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "readyAt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "change",
+          "by",
+          "startedAt",
+          "readyAt"
+        ],
+        "description": "A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `change` names it (`removePasskey` with `credentialId`, or `recoveryCode`, replaced or removed); `by` is the passkey that started it; times are Unix seconds."
+      },
+      "AccountChange": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "removePasskey"
+                ]
+              },
+              "credentialId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "credentialId"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "recoveryCode"
+                ]
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind"
+        },
+        "description": "A change of the account that waits: removing a passkey, or replacing or removing the recovery code."
+      },
+      "ChangeStarted": {
+        "type": "object",
+        "properties": {
+          "pending": {
+            "$ref": "#/components/schemas/PendingChange"
+          }
+        },
+        "description": "What a change that may wait answers: the change under way, left out when it applied at once (`{}`)."
       },
       "ActivityList": {
         "type": "object",
@@ -38825,7 +39285,12 @@
             "type": "string",
             "enum": [
               "signIn",
-              "approval"
+              "approval",
+              "passkeyAdded",
+              "changeStarted",
+              "changeCancelled",
+              "changeApplied",
+              "recoveryStarted"
             ]
           },
           "app": {
@@ -38851,6 +39316,30 @@
               "string",
               "null"
             ]
+          },
+          "credentialId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "change": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AccountChange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "readyAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
           }
         },
         "required": [
@@ -38860,9 +39349,12 @@
           "app",
           "origin",
           "method",
-          "subject"
+          "subject",
+          "credentialId",
+          "change",
+          "readyAt"
         ],
-        "description": "One activity entry: a sign-in (its package and origin) or an approval (its method and subject), every key present, those its kind does not have `null`."
+        "description": "One activity entry: a sign-in (its package and origin), an approval (its method and subject) or, from cluster version 1.0.2, a change to the account's security: `passkeyAdded` (`credentialId`, the passkey added; `passkey` approved it), `changeStarted` (`change`, `readyAt`), `changeCancelled` and `changeApplied` (`change`; for one that waited, `passkey` is the one that started it), `recoveryStarted` (`readyAt`; `passkey` is the one it would add). Every key present, those its kind does not have `null`."
       },
       "AliasList": {
         "type": "object",
@@ -38998,12 +39490,15 @@
         "properties": {
           "code": {
             "type": "string"
+          },
+          "pending": {
+            "$ref": "#/components/schemas/PendingChange"
           }
         },
         "required": [
           "code"
         ],
-        "description": "`POST /auth/recovery`: the account's recovery code, shown once."
+        "description": "`POST /auth/recovery`: the account's recovery code, shown once; `pending` is the replacement under way when it waits (the code works once it finishes), left out when the code works now."
       },
       "SessionList": {
         "type": "object",
@@ -41047,7 +41542,7 @@
         "required": [
           "readyAt"
         ],
-        "description": "`details` of a `409 RECOVERY_NOT_READY`: when the recovery may finish (Unix seconds)."
+        "description": "`details` of a `409 RECOVERY_NOT_READY` or `409 CHANGE_NOT_READY`: when the recovery or the change may finish (Unix seconds)."
       },
       "UploadPosition": {
         "type": "object",

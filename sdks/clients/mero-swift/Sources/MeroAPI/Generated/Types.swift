@@ -609,7 +609,7 @@ public protocol APIProtocol: Sendable {
     func accountProofProve(_ input: Operations.AccountProofProve.Input) async throws -> Operations.AccountProofProve.Output
     /// What the account's passkeys did
     ///
-    /// Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.
+    /// Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. `next` is the `cursor` of the next page.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -676,6 +676,24 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /auth/apps`.
     /// - Remark: Generated from `#/paths//auth/apps/get(account_apps)`.
     func accountApps(_ input: Operations.AccountApps.Input) async throws -> Operations.AccountApps.Output
+    /// Cancel a change that waits
+    ///
+    /// With a passkey of the account other than one the change removes; `412` first. `403 PASSKEY_TOO_NEW` for a passkey added within the last 24 hours or after the change started; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /auth/changes/cancel`.
+    /// - Remark: Generated from `#/paths//auth/changes/cancel/post(change_cancel)`.
+    func changeCancel(_ input: Operations.ChangeCancel.Input) async throws -> Operations.ChangeCancel.Output
+    /// Finish a change that waited
+    ///
+    /// Once its `readyAt` passed, with no passkey: the passkey goes with its sessions, or the code is replaced or removed. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// - Remark: HTTP `POST /auth/changes/finish`.
+    /// - Remark: Generated from `#/paths//auth/changes/finish/post(change_finish)`.
+    func changeFinish(_ input: Operations.ChangeFinish.Input) async throws -> Operations.ChangeFinish.Output
     /// End this session
     ///
     /// **Who:** a passkey session (an API key is refused).
@@ -762,7 +780,7 @@ public protocol APIProtocol: Sendable {
     func passkeyLabel(_ input: Operations.PasskeyLabel.Input) async throws -> Operations.PasskeyLabel.Output
     /// Remove a passkey
     ///
-    /// Its sessions end. `412` first; the retry's JSON body is `{ confirm }`.
+    /// Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2 the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (`{}`); `409 CHANGE_PENDING` while its removal is under way.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -771,7 +789,7 @@ public protocol APIProtocol: Sendable {
     func passkeyRemove(_ input: Operations.PasskeyRemove.Input) async throws -> Operations.PasskeyRemove.Output
     /// Make a recovery code
     ///
-    /// Shown once, replacing any; `412` first.
+    /// Shown once, replacing any; `412` first. From cluster version 1.0.2 replacing a code waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -779,6 +797,8 @@ public protocol APIProtocol: Sendable {
     /// - Remark: Generated from `#/paths//auth/recovery/post(recovery_create)`.
     func recoveryCreate(_ input: Operations.RecoveryCreate.Input) async throws -> Operations.RecoveryCreate.Output
     /// Remove the recovery code
+    ///
+    /// From cluster version 1.0.2 it waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -2858,7 +2878,7 @@ extension APIProtocol {
     }
     /// What the account's passkeys did
     ///
-    /// Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.
+    /// Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. `next` is the `cursor` of the next page.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -2999,6 +3019,40 @@ extension APIProtocol {
         try await accountApps(Operations.AccountApps.Input(
             query: query,
             headers: headers
+        ))
+    }
+    /// Cancel a change that waits
+    ///
+    /// With a passkey of the account other than one the change removes; `412` first. `403 PASSKEY_TOO_NEW` for a passkey added within the last 24 hours or after the change started; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /auth/changes/cancel`.
+    /// - Remark: Generated from `#/paths//auth/changes/cancel/post(change_cancel)`.
+    public func changeCancel(
+        headers: Operations.ChangeCancel.Input.Headers = .init(),
+        body: Operations.ChangeCancel.Input.Body
+    ) async throws -> Operations.ChangeCancel.Output {
+        try await changeCancel(Operations.ChangeCancel.Input(
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Finish a change that waited
+    ///
+    /// Once its `readyAt` passed, with no passkey: the passkey goes with its sessions, or the code is replaced or removed. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// - Remark: HTTP `POST /auth/changes/finish`.
+    /// - Remark: Generated from `#/paths//auth/changes/finish/post(change_finish)`.
+    public func changeFinish(
+        headers: Operations.ChangeFinish.Input.Headers = .init(),
+        body: Operations.ChangeFinish.Input.Body
+    ) async throws -> Operations.ChangeFinish.Output {
+        try await changeFinish(Operations.ChangeFinish.Input(
+            headers: headers,
+            body: body
         ))
     }
     /// End this session
@@ -3145,7 +3199,7 @@ extension APIProtocol {
     }
     /// Remove a passkey
     ///
-    /// Its sessions end. `412` first; the retry's JSON body is `{ confirm }`.
+    /// Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2 the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (`{}`); `409 CHANGE_PENDING` while its removal is under way.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -3164,7 +3218,7 @@ extension APIProtocol {
     }
     /// Make a recovery code
     ///
-    /// Shown once, replacing any; `412` first.
+    /// Shown once, replacing any; `412` first. From cluster version 1.0.2 replacing a code waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -3180,6 +3234,8 @@ extension APIProtocol {
         ))
     }
     /// Remove the recovery code
+    ///
+    /// From cluster version 1.0.2 it waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -9864,6 +9920,8 @@ public enum Components {
             public var recoveryCode: Swift.Bool
             /// - Remark: Generated from `#/components/schemas/AccountView/recoveryPending`.
             public var recoveryPending: Components.Schemas.AccountRecoveryPending?
+            /// - Remark: Generated from `#/components/schemas/AccountView/pendingChanges`.
+            public var pendingChanges: [Components.Schemas.PendingChange]?
             /// Creates a new `AccountView`.
             ///
             /// - Parameters:
@@ -9877,6 +9935,7 @@ public enum Components {
             ///   - origin:
             ///   - recoveryCode:
             ///   - recoveryPending:
+            ///   - pendingChanges:
             public init(
                 accountId: Swift.String,
                 name: Swift.String,
@@ -9887,7 +9946,8 @@ public enum Components {
                 app: Swift.String? = nil,
                 origin: Swift.String? = nil,
                 recoveryCode: Swift.Bool,
-                recoveryPending: Components.Schemas.AccountRecoveryPending? = nil
+                recoveryPending: Components.Schemas.AccountRecoveryPending? = nil,
+                pendingChanges: [Components.Schemas.PendingChange]? = nil
             ) {
                 self.accountId = accountId
                 self.name = name
@@ -9899,6 +9959,7 @@ public enum Components {
                 self.origin = origin
                 self.recoveryCode = recoveryCode
                 self.recoveryPending = recoveryPending
+                self.pendingChanges = pendingChanges
             }
             public enum CodingKeys: String, CodingKey {
                 case accountId
@@ -9911,6 +9972,100 @@ public enum Components {
                 case origin
                 case recoveryCode
                 case recoveryPending
+                case pendingChanges
+            }
+        }
+        /// A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `change` names it (`removePasskey` with `credentialId`, or `recoveryCode`, replaced or removed); `by` is the passkey that started it; times are Unix seconds.
+        ///
+        /// - Remark: Generated from `#/components/schemas/PendingChange`.
+        public struct PendingChange: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PendingChange/change`.
+            public var change: Components.Schemas.AccountChange
+            /// - Remark: Generated from `#/components/schemas/PendingChange/by`.
+            public var by: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PendingChange/startedAt`.
+            public var startedAt: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/PendingChange/readyAt`.
+            public var readyAt: Swift.Int64
+            /// Creates a new `PendingChange`.
+            ///
+            /// - Parameters:
+            ///   - change:
+            ///   - by:
+            ///   - startedAt:
+            ///   - readyAt:
+            public init(
+                change: Components.Schemas.AccountChange,
+                by: Swift.String,
+                startedAt: Swift.Int64,
+                readyAt: Swift.Int64
+            ) {
+                self.change = change
+                self.by = by
+                self.startedAt = startedAt
+                self.readyAt = readyAt
+            }
+            public enum CodingKeys: String, CodingKey {
+                case change
+                case by
+                case startedAt
+                case readyAt
+            }
+        }
+        /// A change of the account that waits: removing a passkey, or replacing or removing the recovery code.
+        ///
+        /// - Remark: Generated from `#/components/schemas/AccountChange`.
+        @frozen public enum AccountChange: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AccountChange/AccountChangeRecoveryCode`.
+            case recoveryCode(Components.Schemas.AccountChangeRecoveryCode)
+            /// - Remark: Generated from `#/components/schemas/AccountChange/AccountChangeRemovePasskey`.
+            case removePasskey(Components.Schemas.AccountChangeRemovePasskey)
+            public enum CodingKeys: String, CodingKey {
+                case kind
+            }
+            public init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                let discriminator = try container.decode(
+                    Swift.String.self,
+                    forKey: .kind
+                )
+                switch discriminator {
+                case "recoveryCode":
+                    self = .recoveryCode(try .init(from: decoder))
+                case "removePasskey":
+                    self = .removePasskey(try .init(from: decoder))
+                default:
+                    throw Swift.DecodingError.unknownOneOfDiscriminator(
+                        discriminatorKey: CodingKeys.kind,
+                        discriminatorValue: discriminator,
+                        codingPath: decoder.codingPath
+                    )
+                }
+            }
+            public func encode(to encoder: any Encoder) throws {
+                switch self {
+                case let .recoveryCode(value):
+                    try value.encode(to: encoder)
+                case let .removePasskey(value):
+                    try value.encode(to: encoder)
+                }
+            }
+        }
+        /// What a change that may wait answers: the change under way, left out when it applied at once (`{}`).
+        ///
+        /// - Remark: Generated from `#/components/schemas/ChangeStarted`.
+        public struct ChangeStarted: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/ChangeStarted/pending`.
+            public var pending: Components.Schemas.PendingChange?
+            /// Creates a new `ChangeStarted`.
+            ///
+            /// - Parameters:
+            ///   - pending:
+            public init(pending: Components.Schemas.PendingChange? = nil) {
+                self.pending = pending
+            }
+            public enum CodingKeys: String, CodingKey {
+                case pending
             }
         }
         /// `GET /auth/activity`: what the account's passkeys did, newest first.
@@ -9938,7 +10093,7 @@ public enum Components {
                 case next
             }
         }
-        /// One activity entry: a sign-in (its package and origin) or an approval (its method and subject), every key present, those its kind does not have `null`.
+        /// One activity entry: a sign-in (its package and origin), an approval (its method and subject) or, from cluster version 1.0.2, a change to the account's security: `passkeyAdded` (`credentialId`, the passkey added; `passkey` approved it), `changeStarted` (`change`, `readyAt`), `changeCancelled` and `changeApplied` (`change`; for one that waited, `passkey` is the one that started it), `recoveryStarted` (`readyAt`; `passkey` is the one it would add). Every key present, those its kind does not have `null`.
         ///
         /// - Remark: Generated from `#/components/schemas/ActivityView`.
         public struct ActivityView: Codable, Hashable, Sendable {
@@ -9950,6 +10105,11 @@ public enum Components {
             @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
                 case signIn = "signIn"
                 case approval = "approval"
+                case passkeyAdded = "passkeyAdded"
+                case changeStarted = "changeStarted"
+                case changeCancelled = "changeCancelled"
+                case changeApplied = "changeApplied"
+                case recoveryStarted = "recoveryStarted"
             }
             /// - Remark: Generated from `#/components/schemas/ActivityView/kind`.
             public var kind: Components.Schemas.ActivityView.KindPayload
@@ -9961,6 +10121,12 @@ public enum Components {
             public var method: Swift.String?
             /// - Remark: Generated from `#/components/schemas/ActivityView/subject`.
             public var subject: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/ActivityView/credentialId`.
+            public var credentialId: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/ActivityView/change`.
+            public var change: Components.Schemas.AccountChange?
+            /// - Remark: Generated from `#/components/schemas/ActivityView/readyAt`.
+            public var readyAt: Swift.Int64?
             /// Creates a new `ActivityView`.
             ///
             /// - Parameters:
@@ -9971,6 +10137,9 @@ public enum Components {
             ///   - origin:
             ///   - method:
             ///   - subject:
+            ///   - credentialId:
+            ///   - change:
+            ///   - readyAt:
             public init(
                 at: Swift.Int64,
                 passkey: Swift.String,
@@ -9978,7 +10147,10 @@ public enum Components {
                 app: Swift.String? = nil,
                 origin: Swift.String? = nil,
                 method: Swift.String? = nil,
-                subject: Swift.String? = nil
+                subject: Swift.String? = nil,
+                credentialId: Swift.String? = nil,
+                change: Components.Schemas.AccountChange? = nil,
+                readyAt: Swift.Int64? = nil
             ) {
                 self.at = at
                 self.passkey = passkey
@@ -9987,6 +10159,9 @@ public enum Components {
                 self.origin = origin
                 self.method = method
                 self.subject = subject
+                self.credentialId = credentialId
+                self.change = change
+                self.readyAt = readyAt
             }
             public enum CodingKeys: String, CodingKey {
                 case at
@@ -9996,6 +10171,9 @@ public enum Components {
                 case origin
                 case method
                 case subject
+                case credentialId
+                case change
+                case readyAt
             }
         }
         /// `GET /auth/aliases`: the account's names for apps.
@@ -10181,21 +10359,29 @@ public enum Components {
                 case options
             }
         }
-        /// `POST /auth/recovery`: the account's recovery code, shown once.
+        /// `POST /auth/recovery`: the account's recovery code, shown once; `pending` is the replacement under way when it waits (the code works once it finishes), left out when the code works now.
         ///
         /// - Remark: Generated from `#/components/schemas/RecoveryCode`.
         public struct RecoveryCode: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/RecoveryCode/code`.
             public var code: Swift.String
+            /// - Remark: Generated from `#/components/schemas/RecoveryCode/pending`.
+            public var pending: Components.Schemas.PendingChange?
             /// Creates a new `RecoveryCode`.
             ///
             /// - Parameters:
             ///   - code:
-            public init(code: Swift.String) {
+            ///   - pending:
+            public init(
+                code: Swift.String,
+                pending: Components.Schemas.PendingChange? = nil
+            ) {
                 self.code = code
+                self.pending = pending
             }
             public enum CodingKeys: String, CodingKey {
                 case code
+                case pending
             }
         }
         /// `GET /auth/sessions`: the account's live sessions, newest opened first.
@@ -18124,6 +18310,52 @@ public enum Components {
             }
             public enum CodingKeys: String, CodingKey {
                 case confirm
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/AccountChangeRemovePasskey`.
+        public struct AccountChangeRemovePasskey: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AccountChangeRemovePasskey/kind`.
+            @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case removePasskey = "removePasskey"
+            }
+            /// - Remark: Generated from `#/components/schemas/AccountChangeRemovePasskey/kind`.
+            public var kind: Components.Schemas.AccountChangeRemovePasskey.KindPayload
+            /// - Remark: Generated from `#/components/schemas/AccountChangeRemovePasskey/credentialId`.
+            public var credentialId: Swift.String
+            /// Creates a new `AccountChangeRemovePasskey`.
+            ///
+            /// - Parameters:
+            ///   - kind:
+            ///   - credentialId:
+            public init(
+                kind: Components.Schemas.AccountChangeRemovePasskey.KindPayload,
+                credentialId: Swift.String
+            ) {
+                self.kind = kind
+                self.credentialId = credentialId
+            }
+            public enum CodingKeys: String, CodingKey {
+                case kind
+                case credentialId
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/AccountChangeRecoveryCode`.
+        public struct AccountChangeRecoveryCode: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AccountChangeRecoveryCode/kind`.
+            @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case recoveryCode = "recoveryCode"
+            }
+            /// - Remark: Generated from `#/components/schemas/AccountChangeRecoveryCode/kind`.
+            public var kind: Components.Schemas.AccountChangeRecoveryCode.KindPayload
+            /// Creates a new `AccountChangeRecoveryCode`.
+            ///
+            /// - Parameters:
+            ///   - kind:
+            public init(kind: Components.Schemas.AccountChangeRecoveryCode.KindPayload) {
+                self.kind = kind
+            }
+            public enum CodingKeys: String, CodingKey {
+                case kind
             }
         }
         /// - Remark: Generated from `#/components/schemas/GrantOrg`.
@@ -31199,7 +31431,7 @@ public enum Operations {
     }
     /// What the account's passkeys did
     ///
-    /// Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.
+    /// Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. `next` is the `cursor` of the next page.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -32555,6 +32787,319 @@ public enum Operations {
             /// - Throws: An error if `self` is not `.ok`.
             /// - SeeAlso: `.ok`.
             public var ok: Operations.AccountApps.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Cancel a change that waits
+    ///
+    /// With a passkey of the account other than one the change removes; `412` first. `403 PASSKEY_TOO_NEW` for a passkey added within the last 24 hours or after the change started; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /auth/changes/cancel`.
+    /// - Remark: Generated from `#/paths//auth/changes/cancel/post(change_cancel)`.
+    public enum ChangeCancel {
+        public static let id: Swift.String = "change_cancel"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/auth/changes/cancel/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ChangeCancel.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ChangeCancel.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ChangeCancel.Input.Headers
+            /// - Remark: Generated from `#/paths/auth/changes/cancel/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/auth/changes/cancel/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/auth/changes/cancel/POST/requestBody/json/change`.
+                    public var change: Components.Schemas.AccountChange
+                    /// - Remark: Generated from `#/paths/auth/changes/cancel/POST/requestBody/json/confirm`.
+                    public var confirm: Components.Schemas.Confirm?
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - change:
+                    ///   - confirm:
+                    public init(
+                        change: Components.Schemas.AccountChange,
+                        confirm: Components.Schemas.Confirm? = nil
+                    ) {
+                        self.change = change
+                        self.confirm = confirm
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case change
+                        case confirm
+                    }
+                    public init(from decoder: any Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.change = try container.decode(
+                            Components.Schemas.AccountChange.self,
+                            forKey: .change
+                        )
+                        self.confirm = try container.decodeIfPresent(
+                            Components.Schemas.Confirm.self,
+                            forKey: .confirm
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "change",
+                            "confirm"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/paths/auth/changes/cancel/POST/requestBody/content/application\/json`.
+                case json(Operations.ChangeCancel.Input.Body.JsonPayload)
+            }
+            public var body: Operations.ChangeCancel.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - headers:
+            ///   - body:
+            public init(
+                headers: Operations.ChangeCancel.Input.Headers = .init(),
+                body: Operations.ChangeCancel.Input.Body
+            ) {
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/auth/changes/cancel/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/auth/changes/cancel/POST/responses/200/content/application\/json`.
+                    case json(OpenAPIRuntime.OpenAPIObjectContainer)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: OpenAPIRuntime.OpenAPIObjectContainer {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ChangeCancel.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ChangeCancel.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//auth/changes/cancel/post(change_cancel)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.ChangeCancel.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.ChangeCancel.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Finish a change that waited
+    ///
+    /// Once its `readyAt` passed, with no passkey: the passkey goes with its sessions, or the code is replaced or removed. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// - Remark: HTTP `POST /auth/changes/finish`.
+    /// - Remark: Generated from `#/paths//auth/changes/finish/post(change_finish)`.
+    public enum ChangeFinish {
+        public static let id: Swift.String = "change_finish"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/auth/changes/finish/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ChangeFinish.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ChangeFinish.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ChangeFinish.Input.Headers
+            /// - Remark: Generated from `#/paths/auth/changes/finish/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/auth/changes/finish/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/auth/changes/finish/POST/requestBody/json/change`.
+                    public var change: Components.Schemas.AccountChange
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - change:
+                    public init(change: Components.Schemas.AccountChange) {
+                        self.change = change
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case change
+                    }
+                    public init(from decoder: any Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.change = try container.decode(
+                            Components.Schemas.AccountChange.self,
+                            forKey: .change
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "change"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/paths/auth/changes/finish/POST/requestBody/content/application\/json`.
+                case json(Operations.ChangeFinish.Input.Body.JsonPayload)
+            }
+            public var body: Operations.ChangeFinish.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - headers:
+            ///   - body:
+            public init(
+                headers: Operations.ChangeFinish.Input.Headers = .init(),
+                body: Operations.ChangeFinish.Input.Body
+            ) {
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/auth/changes/finish/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/auth/changes/finish/POST/responses/200/content/application\/json`.
+                    case json(OpenAPIRuntime.OpenAPIObjectContainer)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: OpenAPIRuntime.OpenAPIObjectContainer {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ChangeFinish.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ChangeFinish.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//auth/changes/finish/post(change_finish)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.ChangeFinish.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.ChangeFinish.Output.Ok {
                 get throws {
                     switch self {
                     case let .ok(response):
@@ -34040,7 +34585,7 @@ public enum Operations {
     }
     /// Remove a passkey
     ///
-    /// Its sessions end. `412` first; the retry's JSON body is `{ confirm }`.
+    /// Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2 the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (`{}`); `409 CHANGE_PENDING` while its removal is under way.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -34101,12 +34646,12 @@ public enum Operations {
                 /// - Remark: Generated from `#/paths/auth/passkeys/{cred}/DELETE/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
                     /// - Remark: Generated from `#/paths/auth/passkeys/{cred}/DELETE/responses/200/content/application\/json`.
-                    case json(OpenAPIRuntime.OpenAPIObjectContainer)
+                    case json(Components.Schemas.ChangeStarted)
                     /// The associated value of the enum case if `self` is `.json`.
                     ///
                     /// - Throws: An error if `self` is not `.json`.
                     /// - SeeAlso: `.json`.
-                    public var json: OpenAPIRuntime.OpenAPIObjectContainer {
+                    public var json: Components.Schemas.ChangeStarted {
                         get throws {
                             switch self {
                             case let .json(body):
@@ -34181,7 +34726,7 @@ public enum Operations {
     }
     /// Make a recovery code
     ///
-    /// Shown once, replacing any; `412` first.
+    /// Shown once, replacing any; `412` first. From cluster version 1.0.2 replacing a code waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -34306,6 +34851,8 @@ public enum Operations {
     }
     /// Remove the recovery code
     ///
+    /// From cluster version 1.0.2 it waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
+    ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
     /// - Remark: HTTP `DELETE /auth/recovery`.
@@ -34349,12 +34896,12 @@ public enum Operations {
                 /// - Remark: Generated from `#/paths/auth/recovery/DELETE/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
                     /// - Remark: Generated from `#/paths/auth/recovery/DELETE/responses/200/content/application\/json`.
-                    case json(OpenAPIRuntime.OpenAPIObjectContainer)
+                    case json(Components.Schemas.ChangeStarted)
                     /// The associated value of the enum case if `self` is `.json`.
                     ///
                     /// - Throws: An error if `self` is not `.json`.
                     /// - SeeAlso: `.json`.
-                    public var json: OpenAPIRuntime.OpenAPIObjectContainer {
+                    public var json: Components.Schemas.ChangeStarted {
                         get throws {
                             switch self {
                             case let .json(body):

@@ -5,6 +5,7 @@
     reason = "the handlers moved here from `api.rs` read its items"
 )]
 use super::*;
+use crate::types::AccountChange;
 
 /// Create (or replace) the account's recovery code: approved with a passkey
 /// over the code's public key (412 first), as an API key is over its hash.
@@ -44,22 +45,26 @@ async fn recovery_create(
         .ok_or_else(|| {
             ApiError::bad_request("WRONG_CHALLENGE", "the approval was for a different call")
         })?;
-    let _ok = node
+    let out = node
         .sys_write(&SystemCmd::SetAccountRecoveryKey {
             account,
             recovery_key,
             consent: c.consent,
+            at: command_time(&node),
         })
         .await?;
-    Ok(Json(json!(RecoveryCode { code })))
+    // A replacement that waits: the code works once the change finishes.
+    let pending = super::auth::ChangeStarted::from_answer(&out).pending;
+    Ok(Json(json!(RecoveryCode { code, pending })))
 }
 
-/// Remove the account's recovery code, approved with a passkey (412 first).
+/// Remove the account's recovery code, approved with a passkey (412 first); where
+/// `ChangeWaits` is active it waits, and the answer names the change.
 async fn recovery_remove(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     body: Option<Json<ConfirmOnlyBody>>,
-) -> ApiResult {
+) -> ApiResult<Json<super::auth::ChangeStarted>> {
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     let consent = consent(
@@ -71,10 +76,14 @@ async fn recovery_remove(
         body.and_then(|Json(b)| b.confirm),
     )
     .await?;
-    let _ok = node
-        .sys_write(&SystemCmd::RemoveAccountRecoveryKey { account, consent })
+    let out = node
+        .sys_write(&SystemCmd::RemoveAccountRecoveryKey {
+            account,
+            consent,
+            at: command_time(&node),
+        })
         .await?;
-    Ok(Json(json!({})))
+    Ok(Json(super::auth::ChangeStarted::from_answer(&out)))
 }
 
 /// A recovery code's public key, from the code as typed; `None` for what
@@ -270,6 +279,7 @@ async fn account_recovery_cancel(
             account,
             credential_id,
             consent,
+            at: command_time(&node),
         })
         .await?;
     Ok(Json(json!({})))
@@ -472,6 +482,88 @@ async fn recovery_set(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ChangeBody {
+    change: AccountChange,
+    #[serde(default)]
+    confirm: Option<ConfirmBody>,
+}
+
+/// Cancel a change of the caller's account under way with another passkey (412 first);
+/// `403 PASSKEY_TOO_NEW` for one too new ([Older passkeys outrank newer ones](https://calimero-network.github.io/core/protocol/identities/#older-passkeys-outrank-newer-ones)).
+async fn change_cancel(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Json(body): Json<ChangeBody>,
+) -> ApiResult {
+    let p = holder(&node, &headers).await?;
+    let account = p.account()?;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    let consent = consent(
+        &node,
+        &p,
+        &format!("account:{account}"),
+        "__cancel_change",
+        &json!({ "change": body.change }),
+        body.confirm,
+    )
+    .await?;
+    let _ok = node
+        .sys_write(&SystemCmd::CancelAccountChange {
+            account,
+            change: body.change,
+            consent,
+            at: command_time(&node),
+        })
+        .await?;
+    Ok(Json(json!({})))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ChangeFinishBody {
+    change: AccountChange,
+}
+
+/// Finish a change of the caller's account once its wait passed, with no passkey;
+/// `409 CHANGE_NOT_READY` with `details.readyAt` before then.
+async fn change_finish(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Json(body): Json<ChangeFinishBody>,
+) -> ApiResult {
+    let p = holder(&node, &headers).await?;
+    let account = p.account()?;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    let ready_at = node
+        .sys(|s| s.pending_change(&account, &body.change))
+        .map(|c| c.ready_at)
+        .ok_or_else(|| crate::node::rejected(crate::system::NO_CHANGE_PENDING))?;
+    let at = command_time(&node);
+    if at < ready_at {
+        return Err(change_not_ready(ready_at));
+    }
+    let _ok = node
+        .sys_write(&SystemCmd::FinishAccountChange {
+            account: account.clone(),
+            change: body.change.clone(),
+            at,
+        })
+        .await?;
+    if let AccountChange::RemovePasskey { credential_id } = &body.change {
+        let _revoked = node
+            .revoke_sessions_everywhere(&account, at, Some(credential_id))
+            .await?;
+    }
+    Ok(Json(json!({})))
+}
+
+pub(super) fn change_not_ready(ready_at: u64) -> ApiError {
+    crate::node::rejected(crate::system::CHANGE_NOT_READY)
+        .with_details(json!({ "readyAt": ready_at }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct RecoveryStartBody {
     nonce: String,
     signature: String,
@@ -611,10 +703,15 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/orgs/{org}/recovery/start", post(recovery_start))
         .route("/orgs/{org}/recovery/cancel", post(recovery_cancel))
         .route("/orgs/{org}/recovery/finish", post(recovery_finish))
+        .route("/auth/changes/cancel", post(change_cancel))
+        .route("/auth/changes/finish", post(change_finish))
 }
 
 /// `POST /auth/recovery`: the account's recovery code, shown once.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct RecoveryCode {
     code: String,
+    /// The replacement under way, when it waits; left out when the code works now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending: Option<super::auth::PendingChangeView>,
 }

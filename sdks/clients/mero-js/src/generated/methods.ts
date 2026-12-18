@@ -648,6 +648,23 @@ export function createRoutes(api: RouteClient) {
       apikeyRevoke: (args: operations['apikey_revoke']['parameters']['path'] & Partial<NonNullable<operations['apikey_revoke']['requestBody']>['content']['application/json']>, options?: MethodOptions): Promise<operations['apikey_revoke']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"DELETE","path":"/auth/apikeys/{key}","pathParams":["key"],"query":[],"body":"fields","optionalBody":true,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['apikey_revoke']['responses'][200]['content']['application/json']>,
       /**
+       * Cancel a change that waits.
+       *
+       * `POST /auth/changes/cancel` (`change_cancel`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      changeCancel: (args: operations['change_cancel']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['change_cancel']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/auth/changes/cancel","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['change_cancel']['responses'][200]['content']['application/json']>,
+      /**
+       * Finish a change that waited.
+       *
+       * `POST /auth/changes/finish` (`change_finish`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      changeFinish: (args: operations['change_finish']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['change_finish']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/auth/changes/finish","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['change_finish']['responses'][200]['content']['application/json']>,
+      /**
        * Start a sign-in.
        *
        * `POST /auth/passkey/login/begin` (`login_begin`). **Who:** anyone.

@@ -49,6 +49,7 @@ mod refusals;
 mod shared;
 mod sign_up;
 mod updates;
+mod waits;
 
 fn account(id: &str) -> SystemCmd {
     SystemCmd::CreateAccount {
