@@ -1463,13 +1463,15 @@ fn logging_the_version_counts_a_queued_run_against_the_developer_too() {
     m.run(acquire_as("a2", "r2", "x")).unwrap();
     assert_eq!(granted(&m), pairs(&[("a1", "r1")]));
 
-    // The queued run is the developer's now; x's own cap of one still holds it back.
+    // The queued run is the developer's now; x's own cap of one and the developer's override of
+    // one both still hold it back.
     let _ok = log_version(&mut m, "1.0.2", 4).unwrap();
     assert_eq!(m.state.compute.runs["a2"]["r2"].payer, "dev");
     assert_eq!(granted(&m), pairs(&[("a1", "r1")]));
     set_org(&mut m, "x", runs_cap(2));
-    assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("a2", "r2")]));
+    assert_eq!(granted(&m), pairs(&[("a1", "r1")]));
     set_org(&mut m, "dev", runs_cap(2));
+    assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("a2", "r2")]));
     m.run(acquire_as("b1", "r3", "dev")).unwrap();
     assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("a2", "r2")]));
     m.run(release("a1", "r1")).unwrap();

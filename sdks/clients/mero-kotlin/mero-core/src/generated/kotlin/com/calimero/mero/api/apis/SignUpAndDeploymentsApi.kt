@@ -27,6 +27,8 @@ import java.io.IOException
 import okhttp3.Call
 import okhttp3.HttpUrl
 
+import com.calimero.mero.api.models.AccountPageCreateRequest
+import com.calimero.mero.api.models.AccountRequestMade
 import com.calimero.mero.api.models.AppOffered
 import com.calimero.mero.api.models.AppWithdrawn
 import com.calimero.mero.api.models.ConfirmOnly
@@ -45,6 +47,8 @@ import com.calimero.mero.api.models.DeploymentSecretBody
 import com.calimero.mero.api.models.DeploymentSecretCleared
 import com.calimero.mero.api.models.DeploymentSecretSet
 import com.calimero.mero.api.models.DeploymentSecrets
+import com.calimero.mero.api.models.DeploymentSignUpBody
+import com.calimero.mero.api.models.DeploymentSignUpSet
 import com.calimero.mero.api.models.DeploymentTransferAcceptRequest
 import com.calimero.mero.api.models.DeploymentTransferCancelled
 import com.calimero.mero.api.models.DeploymentTransferOfferRequest
@@ -85,6 +89,80 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
         val defaultBasePath: String by lazy {
             System.getProperties().getProperty(ApiClient.BASE_URL_KEY, "https://localhost:2428")
         }
+    }
+
+    /**
+     * POST /account/requests
+     * Send a person to the account page
+     * An app&#39;s page, with no session, asks the node to sign its user up (&#x60;signUp&#x60;) or in (&#x60;signIn&#x60;) on the node&#39;s own account page (&#x60;url&#x60;, at &#x60;/account/{request}&#x60;), where the passkey is made or used under the cluster&#39;s rp-id and held to no site, so it also approves on the consent page. &#x60;returnTo&#x60; must be an origin the cluster serves &#x60;package&#x60; on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (&#x60;400 RETURN_TO_NOT_ALLOWED&#x60;). &#x60;holderKey&#x60; (base64url of an uncompressed P-256 point, the app&#39;s non-extractable key) binds the session the page opens, which is bound to &#x60;package&#x60; (and to &#x60;returnTo&#x60;&#39;s origin when it is a registered one), as a sign-in on the app&#39;s own page is. &#x60;sealKey&#x60; (the same shape, a one-time key) is what the page seals the answer to: it sends the person to &#x60;returnTo#state&#x3D;{requestId}&amp;box&#x3D;{sealed}&#x60;, where &#x60;sealed&#x60; is &#x60;base64url(epk ‖ iv ‖ ciphertext)&#x60; of &#x60;{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }&#x60;, ECDH P-256, HKDF-SHA256 (empty salt, info &#x60;calimero.account-page.v1&#x60;), AES-256-GCM with the request id as additional data; a cancel sends &#x60;returnTo#state&#x3D;{requestId}&amp;cancelled&#x3D;1&#x60;. A sign-up is judged by the cluster&#39;s sign-up policy (with &#x60;invite&#x60;) and this node&#39;s pace of sign-ups first (&#x60;403 SIGN_UP_REFUSED&#x60;, &#x60;429 RATE_LIMITED&#x60;); &#x60;name&#x60; is the account&#39;s name the page starts with. The request lives 10 minutes in this node&#39;s memory and is used once. 64 KiB at most.  **Who:** anyone.
+     * @param accountPageCreateRequest 
+     * @return AccountRequestMade
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun accountPageCreate(accountPageCreateRequest: AccountPageCreateRequest) : AccountRequestMade = withContext(Dispatchers.IO) {
+        val localVarResponse = accountPageCreateWithHttpInfo(accountPageCreateRequest = accountPageCreateRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as AccountRequestMade
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /account/requests
+     * Send a person to the account page
+     * An app&#39;s page, with no session, asks the node to sign its user up (&#x60;signUp&#x60;) or in (&#x60;signIn&#x60;) on the node&#39;s own account page (&#x60;url&#x60;, at &#x60;/account/{request}&#x60;), where the passkey is made or used under the cluster&#39;s rp-id and held to no site, so it also approves on the consent page. &#x60;returnTo&#x60; must be an origin the cluster serves &#x60;package&#x60; on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (&#x60;400 RETURN_TO_NOT_ALLOWED&#x60;). &#x60;holderKey&#x60; (base64url of an uncompressed P-256 point, the app&#39;s non-extractable key) binds the session the page opens, which is bound to &#x60;package&#x60; (and to &#x60;returnTo&#x60;&#39;s origin when it is a registered one), as a sign-in on the app&#39;s own page is. &#x60;sealKey&#x60; (the same shape, a one-time key) is what the page seals the answer to: it sends the person to &#x60;returnTo#state&#x3D;{requestId}&amp;box&#x3D;{sealed}&#x60;, where &#x60;sealed&#x60; is &#x60;base64url(epk ‖ iv ‖ ciphertext)&#x60; of &#x60;{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }&#x60;, ECDH P-256, HKDF-SHA256 (empty salt, info &#x60;calimero.account-page.v1&#x60;), AES-256-GCM with the request id as additional data; a cancel sends &#x60;returnTo#state&#x3D;{requestId}&amp;cancelled&#x3D;1&#x60;. A sign-up is judged by the cluster&#39;s sign-up policy (with &#x60;invite&#x60;) and this node&#39;s pace of sign-ups first (&#x60;403 SIGN_UP_REFUSED&#x60;, &#x60;429 RATE_LIMITED&#x60;); &#x60;name&#x60; is the account&#39;s name the page starts with. The request lives 10 minutes in this node&#39;s memory and is used once. 64 KiB at most.  **Who:** anyone.
+     * @param accountPageCreateRequest 
+     * @return ApiResponse<AccountRequestMade?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun accountPageCreateWithHttpInfo(accountPageCreateRequest: AccountPageCreateRequest) : ApiResponse<AccountRequestMade?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = accountPageCreateRequestConfig(accountPageCreateRequest = accountPageCreateRequest)
+
+        return@withContext request<AccountPageCreateRequest, AccountRequestMade>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation accountPageCreate
+     *
+     * @param accountPageCreateRequest 
+     * @return RequestConfig
+     */
+    fun accountPageCreateRequestConfig(accountPageCreateRequest: AccountPageCreateRequest) : RequestConfig<AccountPageCreateRequest> {
+        val localVariableBody = accountPageCreateRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/account/requests",
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = false,
+            body = localVariableBody
+        )
     }
 
     /**
@@ -1020,6 +1098,83 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
         return RequestConfig(
             method = RequestMethod.GET,
             path = "/deployments/{id}/secrets".replace("{"+"id"+"}", encodeURIComponent(id.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * PUT /deployments/{id}/sign-up
+     * Set who may sign up through a deployment
+     * A manager of the deployment, with a step-up over &#x60;deployment:{id} / __set_sign_up / { signUp }&#x60; (the whole setting): its policy (&#x60;open&#x60; or &#x60;none&#x60;), the accounts a minute it takes in the cluster (&#x60;perMinute&#x60;, 1 to 600, default 10) and in all (&#x60;total&#x60;, at least 1, default 10,000). Judged where each sign-up through it without an invite applies (&#x60;register/begin { deployment }&#x60;), so a leader cannot let anyone else in; until it is set, the deployment takes no sign-ups under the cluster&#39;s &#x60;deployments&#x60; policy. The accounts made through it so far still count against a new total. &#x60;400 REJECTED&#x60; out of bounds; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below the cluster version that brings it.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param id 
+     * @param deploymentSignUpBody 
+     * @return DeploymentSignUpSet
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun deploymentSignUpSettingSet(id: kotlin.String, deploymentSignUpBody: DeploymentSignUpBody) : DeploymentSignUpSet = withContext(Dispatchers.IO) {
+        val localVarResponse = deploymentSignUpSettingSetWithHttpInfo(id = id, deploymentSignUpBody = deploymentSignUpBody)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as DeploymentSignUpSet
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * PUT /deployments/{id}/sign-up
+     * Set who may sign up through a deployment
+     * A manager of the deployment, with a step-up over &#x60;deployment:{id} / __set_sign_up / { signUp }&#x60; (the whole setting): its policy (&#x60;open&#x60; or &#x60;none&#x60;), the accounts a minute it takes in the cluster (&#x60;perMinute&#x60;, 1 to 600, default 10) and in all (&#x60;total&#x60;, at least 1, default 10,000). Judged where each sign-up through it without an invite applies (&#x60;register/begin { deployment }&#x60;), so a leader cannot let anyone else in; until it is set, the deployment takes no sign-ups under the cluster&#39;s &#x60;deployments&#x60; policy. The accounts made through it so far still count against a new total. &#x60;400 REJECTED&#x60; out of bounds; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below the cluster version that brings it.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param id 
+     * @param deploymentSignUpBody 
+     * @return ApiResponse<DeploymentSignUpSet?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun deploymentSignUpSettingSetWithHttpInfo(id: kotlin.String, deploymentSignUpBody: DeploymentSignUpBody) : ApiResponse<DeploymentSignUpSet?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = deploymentSignUpSettingSetRequestConfig(id = id, deploymentSignUpBody = deploymentSignUpBody)
+
+        return@withContext request<DeploymentSignUpBody, DeploymentSignUpSet>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation deploymentSignUpSettingSet
+     *
+     * @param id 
+     * @param deploymentSignUpBody 
+     * @return RequestConfig
+     */
+    fun deploymentSignUpSettingSetRequestConfig(id: kotlin.String, deploymentSignUpBody: DeploymentSignUpBody) : RequestConfig<DeploymentSignUpBody> {
+        val localVariableBody = deploymentSignUpBody
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.PUT,
+            path = "/deployments/{id}/sign-up".replace("{"+"id"+"}", encodeURIComponent(id.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,

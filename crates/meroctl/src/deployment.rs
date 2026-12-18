@@ -559,6 +559,8 @@ mod tests {
             created_at: "2026-11-01T00:00:00Z".to_owned(),
             transfer: None,
             transferred: None,
+            sign_up: None,
+            signed_up: Some(0),
             extra: Map::new(),
         }
     }

@@ -53,7 +53,6 @@ import com.calimero.mero.api.models.AppSecrets
 import com.calimero.mero.api.models.AppSetEgressRequest
 import com.calimero.mero.api.models.AppStorage
 import com.calimero.mero.api.models.AppTransferRequest
-import com.calimero.mero.api.models.AppUnlinkRequest
 import com.calimero.mero.api.models.AppUpgradeRequest
 import com.calimero.mero.api.models.AppUpgradeUnitRequest
 import com.calimero.mero.api.models.AppUsage
@@ -514,7 +513,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps
      * Create an app instance
-     * From a release (&#x60;package&#x60;, &#x60;version&#x60;, &#x60;service&#x60;), a deployment&#39;s offer (&#x60;deployment&#x60;), or an uploaded &#x60;bundle&#x60;. Every app is in an organization, chosen by the release&#39;s signed &#x60;instanceOrg&#x60; (a raw bundle: &#x60;either&#x60;): &#x60;standalone&#x60; makes a new organization with the instance (its name &#x60;newOrg.name&#x60;, else the instance&#39;s), and naming &#x60;org&#x60; is &#x60;400 STANDALONE_INSTANCE&#x60;; &#x60;org&#x60; goes into &#x60;org&#x60;, else the caller&#39;s only organization (&#x60;400 ORG_REQUIRED&#x60; with several, &#x60;409 NO_ORGANIZATION&#x60; with none; &#x60;newOrg&#x60; is &#x60;400 ORG_INSTANCE&#x60;); &#x60;either&#x60; goes into &#x60;org&#x60;, a new one when &#x60;newOrg&#x60; asks, else the caller&#39;s only one, else (none) a new one, &#x60;400 ORG_REQUIRED&#x60; with several. &#x60;grants&#x60; say who reaches it (#Grant; absent: the organization; empty: the owner alone; the single &#x60;access&#x60; mode of earlier releases is &#x60;400 ACCESS_REMOVED&#x60;, never read as no grants). &#x60;initArgs&#x60; go to the app&#39;s &#x60;init&#x60; and &#x60;metadata&#x60; is kept as given (both free-form JSON). Answers once &#x60;init&#x60; committed; &#x60;compute&#x60; says whether the app has a compute component.  **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
+     * From a release (&#x60;package&#x60;, &#x60;version&#x60;, &#x60;service&#x60;), a deployment&#39;s offer (&#x60;deployment&#x60;), or an uploaded &#x60;bundle&#x60;. Every app is in an organization, chosen by the release&#39;s signed &#x60;instanceOrg&#x60; (a raw bundle: &#x60;either&#x60;): &#x60;standalone&#x60; makes a new organization with the instance (its name &#x60;newOrg.name&#x60;, else the instance&#39;s), and naming &#x60;org&#x60; is &#x60;400 STANDALONE_INSTANCE&#x60;; &#x60;org&#x60; goes into &#x60;org&#x60;, else the caller&#39;s only organization (&#x60;400 ORG_REQUIRED&#x60; with several, &#x60;409 NO_ORGANIZATION&#x60; with none; &#x60;newOrg&#x60; is &#x60;400 ORG_INSTANCE&#x60;); &#x60;either&#x60; goes into &#x60;org&#x60;, a new one when &#x60;newOrg&#x60; asks, else the caller&#39;s only one, else (none) a new one, &#x60;400 ORG_REQUIRED&#x60; with several. &#x60;grants&#x60; say who reaches it (#Grant; absent: the organization; empty: the owner alone; the single &#x60;access&#x60; mode of earlier releases is &#x60;400 ACCESS_REMOVED&#x60;, never read as no grants). &#x60;initArgs&#x60; go to the app&#39;s &#x60;init&#x60; and &#x60;metadata&#x60; is kept as given (both free-form JSON; &#x60;unit&#x60; in an instance from a deployment&#39;s &#x60;metadata&#x60; is &#x60;400 BAD_REQUEST&#x60;, the node&#39;s mark on the apps a release creates). An instance from a deployment past the cap the operator set on it is refused &#x60;429 QUOTA_EXCEEDED&#x60; before its organization or any app is made. Answers once &#x60;init&#x60; committed; &#x60;compute&#x60; says whether the app has a compute component.  **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
      * @param appCreateRequest 
      * @return AppCreated
      * @throws IllegalStateException If the request is not correctly configured
@@ -546,7 +545,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps
      * Create an app instance
-     * From a release (&#x60;package&#x60;, &#x60;version&#x60;, &#x60;service&#x60;), a deployment&#39;s offer (&#x60;deployment&#x60;), or an uploaded &#x60;bundle&#x60;. Every app is in an organization, chosen by the release&#39;s signed &#x60;instanceOrg&#x60; (a raw bundle: &#x60;either&#x60;): &#x60;standalone&#x60; makes a new organization with the instance (its name &#x60;newOrg.name&#x60;, else the instance&#39;s), and naming &#x60;org&#x60; is &#x60;400 STANDALONE_INSTANCE&#x60;; &#x60;org&#x60; goes into &#x60;org&#x60;, else the caller&#39;s only organization (&#x60;400 ORG_REQUIRED&#x60; with several, &#x60;409 NO_ORGANIZATION&#x60; with none; &#x60;newOrg&#x60; is &#x60;400 ORG_INSTANCE&#x60;); &#x60;either&#x60; goes into &#x60;org&#x60;, a new one when &#x60;newOrg&#x60; asks, else the caller&#39;s only one, else (none) a new one, &#x60;400 ORG_REQUIRED&#x60; with several. &#x60;grants&#x60; say who reaches it (#Grant; absent: the organization; empty: the owner alone; the single &#x60;access&#x60; mode of earlier releases is &#x60;400 ACCESS_REMOVED&#x60;, never read as no grants). &#x60;initArgs&#x60; go to the app&#39;s &#x60;init&#x60; and &#x60;metadata&#x60; is kept as given (both free-form JSON). Answers once &#x60;init&#x60; committed; &#x60;compute&#x60; says whether the app has a compute component.  **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
+     * From a release (&#x60;package&#x60;, &#x60;version&#x60;, &#x60;service&#x60;), a deployment&#39;s offer (&#x60;deployment&#x60;), or an uploaded &#x60;bundle&#x60;. Every app is in an organization, chosen by the release&#39;s signed &#x60;instanceOrg&#x60; (a raw bundle: &#x60;either&#x60;): &#x60;standalone&#x60; makes a new organization with the instance (its name &#x60;newOrg.name&#x60;, else the instance&#39;s), and naming &#x60;org&#x60; is &#x60;400 STANDALONE_INSTANCE&#x60;; &#x60;org&#x60; goes into &#x60;org&#x60;, else the caller&#39;s only organization (&#x60;400 ORG_REQUIRED&#x60; with several, &#x60;409 NO_ORGANIZATION&#x60; with none; &#x60;newOrg&#x60; is &#x60;400 ORG_INSTANCE&#x60;); &#x60;either&#x60; goes into &#x60;org&#x60;, a new one when &#x60;newOrg&#x60; asks, else the caller&#39;s only one, else (none) a new one, &#x60;400 ORG_REQUIRED&#x60; with several. &#x60;grants&#x60; say who reaches it (#Grant; absent: the organization; empty: the owner alone; the single &#x60;access&#x60; mode of earlier releases is &#x60;400 ACCESS_REMOVED&#x60;, never read as no grants). &#x60;initArgs&#x60; go to the app&#39;s &#x60;init&#x60; and &#x60;metadata&#x60; is kept as given (both free-form JSON; &#x60;unit&#x60; in an instance from a deployment&#39;s &#x60;metadata&#x60; is &#x60;400 BAD_REQUEST&#x60;, the node&#39;s mark on the apps a release creates). An instance from a deployment past the cap the operator set on it is refused &#x60;429 QUOTA_EXCEEDED&#x60; before its organization or any app is made. Answers once &#x60;init&#x60; committed; &#x60;compute&#x60; says whether the app has a compute component.  **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
      * @param appCreateRequest 
      * @return ApiResponse<AppCreated?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -2973,7 +2972,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * Undo an app&#39;s last upgrade
      * An owner or admin of the app&#39;s organization, within a week of the upgrade (judged on the logged times), with a step-up over &#x60;&lt;app&gt; / __undo_upgrade / { apps: { &lt;app&gt;: { to, bundle, from, restorePoint } } }&#x60;. The app, and the members its unit&#39;s upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point&#39;s state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost (&#x60;apps[].lostWrites&#x60;, as &#x60;GET&#x60; showed it). Answers once each group takes calls again, or after a minute with &#x60;restored: false&#x60; (calls answer &#x60;409 APP_RESTORING&#x60; meanwhile; sending the undo again seeds it again). &#x60;409 NO_RESTORE_POINT&#x60;, &#x60;UNDO_WINDOW_PASSED&#x60;, &#x60;UNDO_STALE&#x60; (the app moved on), &#x60;UNDO_RELEASE_GONE&#x60; (the release it would return to is no longer installed), &#x60;UNDO_NOT_AS_NAMED&#x60; (a member its unit&#39;s run moved: undo its instance), &#x60;RESTORE_POINT_UNAVAILABLE&#x60; (its node does not answer), each before the step-up. A pinned instance (its record&#39;s &#x60;lineage&#x60;) goes back only to a release of its own package and publisher, an older one included: &#x60;409 OUTSIDE_LINEAGE&#x60;, before the step-up.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
-     * @param appUnlinkRequest 
+     * @param exportAppRequest 
      * @return UndoDone
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -2983,8 +2982,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun appUndo(app: kotlin.String, appUnlinkRequest: AppUnlinkRequest) : UndoDone = withContext(Dispatchers.IO) {
-        val localVarResponse = appUndoWithHttpInfo(app = app, appUnlinkRequest = appUnlinkRequest)
+    suspend fun appUndo(app: kotlin.String, exportAppRequest: ExportAppRequest) : UndoDone = withContext(Dispatchers.IO) {
+        val localVarResponse = appUndoWithHttpInfo(app = app, exportAppRequest = exportAppRequest)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as UndoDone
@@ -3006,17 +3005,17 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * Undo an app&#39;s last upgrade
      * An owner or admin of the app&#39;s organization, within a week of the upgrade (judged on the logged times), with a step-up over &#x60;&lt;app&gt; / __undo_upgrade / { apps: { &lt;app&gt;: { to, bundle, from, restorePoint } } }&#x60;. The app, and the members its unit&#39;s upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point&#39;s state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost (&#x60;apps[].lostWrites&#x60;, as &#x60;GET&#x60; showed it). Answers once each group takes calls again, or after a minute with &#x60;restored: false&#x60; (calls answer &#x60;409 APP_RESTORING&#x60; meanwhile; sending the undo again seeds it again). &#x60;409 NO_RESTORE_POINT&#x60;, &#x60;UNDO_WINDOW_PASSED&#x60;, &#x60;UNDO_STALE&#x60; (the app moved on), &#x60;UNDO_RELEASE_GONE&#x60; (the release it would return to is no longer installed), &#x60;UNDO_NOT_AS_NAMED&#x60; (a member its unit&#39;s run moved: undo its instance), &#x60;RESTORE_POINT_UNAVAILABLE&#x60; (its node does not answer), each before the step-up. A pinned instance (its record&#39;s &#x60;lineage&#x60;) goes back only to a release of its own package and publisher, an older one included: &#x60;409 OUTSIDE_LINEAGE&#x60;, before the step-up.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
-     * @param appUnlinkRequest 
+     * @param exportAppRequest 
      * @return ApiResponse<UndoDone?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun appUndoWithHttpInfo(app: kotlin.String, appUnlinkRequest: AppUnlinkRequest) : ApiResponse<UndoDone?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = appUndoRequestConfig(app = app, appUnlinkRequest = appUnlinkRequest)
+    suspend fun appUndoWithHttpInfo(app: kotlin.String, exportAppRequest: ExportAppRequest) : ApiResponse<UndoDone?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = appUndoRequestConfig(app = app, exportAppRequest = exportAppRequest)
 
-        return@withContext request<AppUnlinkRequest, UndoDone>(
+        return@withContext request<ExportAppRequest, UndoDone>(
             localVariableConfig
         )
     }
@@ -3025,11 +3024,11 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * To obtain the request config of the operation appUndo
      *
      * @param app 
-     * @param appUnlinkRequest 
+     * @param exportAppRequest 
      * @return RequestConfig
      */
-    fun appUndoRequestConfig(app: kotlin.String, appUnlinkRequest: AppUnlinkRequest) : RequestConfig<AppUnlinkRequest> {
-        val localVariableBody = appUnlinkRequest
+    fun appUndoRequestConfig(app: kotlin.String, exportAppRequest: ExportAppRequest) : RequestConfig<ExportAppRequest> {
+        val localVariableBody = exportAppRequest
         val localVariableQuery: MultiValueMap = mutableMapOf()
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Content-Type"] = "application/json"
@@ -3124,7 +3123,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * Whoever manages the app. A member made with the instance is never detached.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param name 
-     * @param appUnlinkRequest 
+     * @param exportAppRequest 
      * @return kotlinx.serialization.json.JsonObject
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -3134,8 +3133,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun appUnlink(app: kotlin.String, name: kotlin.String, appUnlinkRequest: AppUnlinkRequest) : kotlinx.serialization.json.JsonObject = withContext(Dispatchers.IO) {
-        val localVarResponse = appUnlinkWithHttpInfo(app = app, name = name, appUnlinkRequest = appUnlinkRequest)
+    suspend fun appUnlink(app: kotlin.String, name: kotlin.String, exportAppRequest: ExportAppRequest) : kotlinx.serialization.json.JsonObject = withContext(Dispatchers.IO) {
+        val localVarResponse = appUnlinkWithHttpInfo(app = app, name = name, exportAppRequest = exportAppRequest)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as kotlinx.serialization.json.JsonObject
@@ -3158,17 +3157,17 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * Whoever manages the app. A member made with the instance is never detached.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param name 
-     * @param appUnlinkRequest 
+     * @param exportAppRequest 
      * @return ApiResponse<kotlinx.serialization.json.JsonObject?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun appUnlinkWithHttpInfo(app: kotlin.String, name: kotlin.String, appUnlinkRequest: AppUnlinkRequest) : ApiResponse<kotlinx.serialization.json.JsonObject?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = appUnlinkRequestConfig(app = app, name = name, appUnlinkRequest = appUnlinkRequest)
+    suspend fun appUnlinkWithHttpInfo(app: kotlin.String, name: kotlin.String, exportAppRequest: ExportAppRequest) : ApiResponse<kotlinx.serialization.json.JsonObject?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = appUnlinkRequestConfig(app = app, name = name, exportAppRequest = exportAppRequest)
 
-        return@withContext request<AppUnlinkRequest, kotlinx.serialization.json.JsonObject>(
+        return@withContext request<ExportAppRequest, kotlinx.serialization.json.JsonObject>(
             localVariableConfig
         )
     }
@@ -3178,11 +3177,11 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      *
      * @param app 
      * @param name 
-     * @param appUnlinkRequest 
+     * @param exportAppRequest 
      * @return RequestConfig
      */
-    fun appUnlinkRequestConfig(app: kotlin.String, name: kotlin.String, appUnlinkRequest: AppUnlinkRequest) : RequestConfig<AppUnlinkRequest> {
-        val localVariableBody = appUnlinkRequest
+    fun appUnlinkRequestConfig(app: kotlin.String, name: kotlin.String, exportAppRequest: ExportAppRequest) : RequestConfig<ExportAppRequest> {
+        val localVariableBody = exportAppRequest
         val localVariableQuery: MultiValueMap = mutableMapOf()
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Content-Type"] = "application/json"

@@ -102,11 +102,12 @@ def sync_detailed(
      Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas
     / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET
     /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent
-    back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string) and
-    `maxFileBytes` (`null` clears one, back to the cluster's), and no other limit. A deployment owner's
-    payer id holds one pool for its instances, and each customer organization's own limits cap its share
-    of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400
-    UNKNOWN_QUOTA`.
+    back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string),
+    `maxFileBytes` and `maxOrgs` (the organizations an `account:{id}` payer owns, in place of
+    `maxOrgsPerAccount`) (`null` clears one, back to the cluster's), and no other limit. A deployment
+    owner's payer id holds one pool for its instances, and each customer organization's own limits cap
+    its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is
+    refused `400 UNKNOWN_QUOTA`.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -116,8 +117,8 @@ def sync_detailed(
         body (QuotaChanges): The limits `POST /ops/quotas` changes, each optional: without `org`,
             the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal
             string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one
-            payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null`
-            clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+            payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`;
+            `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -148,11 +149,12 @@ def sync(
      Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas
     / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET
     /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent
-    back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string) and
-    `maxFileBytes` (`null` clears one, back to the cluster's), and no other limit. A deployment owner's
-    payer id holds one pool for its instances, and each customer organization's own limits cap its share
-    of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400
-    UNKNOWN_QUOTA`.
+    back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string),
+    `maxFileBytes` and `maxOrgs` (the organizations an `account:{id}` payer owns, in place of
+    `maxOrgsPerAccount`) (`null` clears one, back to the cluster's), and no other limit. A deployment
+    owner's payer id holds one pool for its instances, and each customer organization's own limits cap
+    its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is
+    refused `400 UNKNOWN_QUOTA`.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -162,8 +164,8 @@ def sync(
         body (QuotaChanges): The limits `POST /ops/quotas` changes, each optional: without `org`,
             the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal
             string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one
-            payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null`
-            clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+            payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`;
+            `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -189,11 +191,12 @@ async def asyncio_detailed(
      Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas
     / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET
     /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent
-    back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string) and
-    `maxFileBytes` (`null` clears one, back to the cluster's), and no other limit. A deployment owner's
-    payer id holds one pool for its instances, and each customer organization's own limits cap its share
-    of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400
-    UNKNOWN_QUOTA`.
+    back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string),
+    `maxFileBytes` and `maxOrgs` (the organizations an `account:{id}` payer owns, in place of
+    `maxOrgsPerAccount`) (`null` clears one, back to the cluster's), and no other limit. A deployment
+    owner's payer id holds one pool for its instances, and each customer organization's own limits cap
+    its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is
+    refused `400 UNKNOWN_QUOTA`.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -203,8 +206,8 @@ async def asyncio_detailed(
         body (QuotaChanges): The limits `POST /ops/quotas` changes, each optional: without `org`,
             the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal
             string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one
-            payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null`
-            clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+            payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`;
+            `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -233,11 +236,12 @@ async def asyncio(
      Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas
     / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET
     /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent
-    back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string) and
-    `maxFileBytes` (`null` clears one, back to the cluster's), and no other limit. A deployment owner's
-    payer id holds one pool for its instances, and each customer organization's own limits cap its share
-    of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400
-    UNKNOWN_QUOTA`.
+    back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string),
+    `maxFileBytes` and `maxOrgs` (the organizations an `account:{id}` payer owns, in place of
+    `maxOrgsPerAccount`) (`null` clears one, back to the cluster's), and no other limit. A deployment
+    owner's payer id holds one pool for its instances, and each customer organization's own limits cap
+    its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is
+    refused `400 UNKNOWN_QUOTA`.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -247,8 +251,8 @@ async def asyncio(
         body (QuotaChanges): The limits `POST /ops/quotas` changes, each optional: without `org`,
             the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal
             string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one
-            payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null`
-            clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+            payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`;
+            `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

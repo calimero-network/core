@@ -19,6 +19,7 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
+pub mod account_page;
 pub mod action_streams;
 pub mod api;
 pub mod app;
@@ -188,6 +189,11 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
     // CORS: no other origin reads it or posts to it from a script.
     let app = tower::Layer::layer(
         &axum::middleware::from_fn_with_state(Arc::clone(&node), consent_page::layer),
+        app,
+    );
+    // The account page, like the consent page, in the clear on the node's own origin and outside CORS.
+    let app = tower::Layer::layer(
+        &axum::middleware::from_fn_with_state(Arc::clone(&node), account_page::layer),
         app,
     );
     // Public views, in the clear and outside CORS: anyone reads one, a browser's `<img>`

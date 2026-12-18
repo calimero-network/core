@@ -4,6 +4,7 @@ import com.calimero.mero.crypto.Hex
 import com.calimero.mero.crypto.concat
 import com.calimero.mero.crypto.sha256
 import com.calimero.mero.http.PlainJsonHttp
+import com.calimero.mero.refusalFields
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -703,9 +704,9 @@ private fun envelopeRefusal(response: Response): IOException =
             // a refusal ever is, so it cannot make the client buffer an unbounded body.
             val source = response.body?.source()
             val text = source?.let { if (it.request(MAX_REFUSAL_BYTES + 1)) null else it.readUtf8() }.orEmpty()
-            val refusal = sealedJson.parseToJsonElement(text) as JsonObject
-            code = refusal.string("error")
-            refusal.string("message")?.let { message = "Sealed request refused: $it" }
+            val refusal = refusalFields(sealedJson.parseToJsonElement(text))
+            code = refusal.code
+            refusal.message?.let { message = "Sealed request refused: $it" }
         }
         // Not the node's JSON refusal — a proxy's page, most likely: the status is all that can
         // honestly be reported.

@@ -533,11 +533,11 @@ CASES = [
         {"orgId": "o1"},
     ),
     (
-        lambda c: c.json.orgs.members(org="o1", detail="security")["members"],
+        lambda c: c.json.orgs.members(org="o1", detail="security")["items"],
         "GET",
         "/orgs/o1/members?detail=security",
         None,
-        {"members": []},
+        {"orgId": "o1", "items": [], "next": None},
         [],
     ),
     (

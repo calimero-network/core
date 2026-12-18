@@ -23,7 +23,8 @@ class DeploymentCreated:
     Attributes:
         id (str):
         deployment (DeploymentRecord): A deployment as the directory records it: the release it offers by app name
-            (`addedAt` Unix seconds), who created it and when (Unix seconds).
+            (`addedAt` Unix seconds), who created it and when (Unix seconds), and its sign-up setting once its managers set
+            one (`signUp`).
         host (Union[None, str]):
     """
 

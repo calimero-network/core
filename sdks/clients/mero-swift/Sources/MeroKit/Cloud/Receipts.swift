@@ -242,7 +242,7 @@ public func governanceCanonical(_ governance: JSONValue) throws -> Data {
     if deployments != "open" { fields.append(("deployments", deployments)) }
     let deployers = try one("deployers", ["operator", "owner"], "operator")
     if deployers != "operator" { fields.append(("deployers", deployers)) }
-    let signUp = try one("signUp", ["open", "invite", "closed"], "open")
+    let signUp = try one("signUp", ["open", "deployments", "invite", "closed"], "open")
     if signUp != "open" { fields.append(("signUp", signUp)) }
     return Data(("{" + fields.map { "\"\($0.0)\":\"\($0.1)\"" }.joined(separator: ",") + "}").utf8)
 }

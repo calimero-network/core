@@ -18,6 +18,7 @@ import type { Middleware } from 'openapi-fetch';
 
 import type { components } from '../generated/api.js';
 import type { ConfirmCallback, ConfirmChallenge } from '../runtime/passkey.js';
+import { refusalFields } from '../runtime/refusal.js';
 
 /** `details` of a `428 OPERATOR_SIGNATURE_REQUIRED`: the statement and its exact bytes (`message`, base64). */
 export type OperatorStatement = components['schemas']['OperatorSignatureRequired'];
@@ -52,11 +53,13 @@ function challengeAnswer<D>(
       const original = sent.get(id);
       sent.delete(id);
       if (response.status !== status || !original) return undefined;
-      const refusal = (await response
-        .clone()
-        .json()
-        .catch(() => undefined)) as { error?: unknown; details?: unknown } | undefined;
-      if (refusal?.error !== code) return undefined;
+      const refusal = refusalFields(
+        await response
+          .clone()
+          .json()
+          .catch(() => undefined),
+      );
+      if (refusal.code !== code) return undefined;
       const fields = await answer((refusal.details ?? {}) as D, original);
       const text = await original.text();
       const body = text ? (JSON.parse(text) as Record<string, unknown>) : {};

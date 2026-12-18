@@ -6,9 +6,9 @@ import json
 import time
 
 from rv2 import items
-from upgrade_deep import (DeepCase, anyone, check, decisions, eq, fixture, install, kv_wasm, people, person,
+from upgrade_deep import (DeepCase, anyone, check, decisions, eq, fixture, install, kv_wasm, ops, people, person,
                           refused, same_decisions)
-from upgrade_deep import not_covered
+from upgrade_deep import not_covered, until
 from upgrade_path import case
 
 
@@ -195,8 +195,54 @@ class RecoveryCode(DeepCase):
                 check(begun.get("challengeId"), f"recovery/begin on node {n}: {begun}")
 
     def exercise(self, w, s):
-        person(w, "rita").raw("delete", "auth/recovery")
-        s["removed"] = True
+        gone = person(w, "rita").raw("delete", "auth/recovery")
+        # From cluster version 1.0.2 a removal waits a day (`pending`): the code works until then.
+        s["removed"] = not (isinstance(gone, dict) and gone.get("pending"))
+        self.check(w, s)
+
+
+def _version(v):
+    return tuple(int(x) for x in v.split("-")[0].split("."))
+
+
+@case
+class ChangesThatWait(DeepCase):
+    name = "account-changes-that-wait"
+    since = "1.0.2"
+    area = "Accounts"
+    seeds = ("once the cluster version 1.0.2 is logged: a passkey added and used to remove the account's first "
+             "one, and the recovery code replaced, both waiting their day")
+    verifies = ("`/auth/me` lists both changes under way and keeps both passkeys and the old code; "
+                "`/auth/activity` lists each change; on the new release the first passkey cancels the code change, "
+                "which leaves the removal alone")
+
+    def populate(self, w):
+        until("the cluster version that brings the waits is logged",
+              lambda: check(_version(ops(w, "GET", "ops/placement")["clusterVersion"] or "0.0.0") >= (1, 0, 2),
+                            "cluster version below 1.0.2"), timeout=120)
+        wes = person(w, "wes")
+        first = wes.get("auth/me")["passkeys"][0]["id"]
+        laptop = wes.home / "waits-laptop.json"
+        wes.cli("account", "device", "add", "--dev-passkey", str(laptop), "--approve-with", str(wes.passkey))
+        wes.cli("account", "device", "revoke", first, "--dev-passkey", str(laptop))
+        wes.raw("post", "auth/recovery", {})
+        replaced = wes.raw("post", "auth/recovery", {})
+        check(replaced.get("pending"), f"the second code waits: {replaced}")
+        return {"first": first, "kinds": ["removePasskey", "recoveryCode"]}
+
+    def check(self, w, s):
+        wes = person(w, "wes")
+        me = wes.get("auth/me")
+        eq(sorted(c["change"]["kind"] for c in me.get("pendingChanges", [])), sorted(s["kinds"]), "the changes under way")
+        check(any(p["id"] == s["first"] for p in me["passkeys"]), "the first passkey stays until the removal finishes")
+        eq(me["recoveryCode"], True, "recoveryCode")
+        kinds = {a["kind"] for a in items(wes.get("auth/activity"), "activity")}
+        check({"passkeyAdded", "changeStarted"} <= kinds, f"activity: {kinds}")
+
+    def exercise(self, w, s):
+        wes = person(w, "wes")
+        wes.raw("post", "auth/changes/cancel", {"change": {"kind": "recoveryCode"}})
+        s["kinds"] = ["removePasskey"]
         self.check(w, s)
 
 
@@ -369,3 +415,14 @@ not_covered("Accounts", "An account proof naming an organization its owner or an
             "(`POST /auth/account-proof { org }`, a statement with `org`)",
             "a proof is signed on request and never stored or logged, so an upgrade has nothing to carry; "
             "`tests/it/account_proofs.rs` covers it on one build")
+
+not_covered("Accounts", "Signing up or in on the node's account page (`POST /account/requests`, `/account/{id}`): a passkey "
+            "held to no site and a session bound to the asking package and its holder key, sealed to the app's key",
+            "the page's ceremony takes a WebAuthn registration made by a new P-256 passkey on the node's origin and the "
+            "app's P-256 holder and seal keys, which the suite's standard-library Python cannot make; a request lives in "
+            "one node's memory for minutes, and what the page writes is a sign-up's `CreateAccount` or a sign-in's "
+            "`CreateRefresh`, and after a sign-up the recovery code's and second passkey's existing entries, whose stored "
+            "shapes the `account-sessions` case covers. "
+            "`a_passkey_made_on_the_account_page_approves_on_the_consent_page` and "
+            "`the_account_page_offers_a_recovery_code_and_a_second_passkey_after_sign_up` (`consent_page/account_page.rs`) "
+            "cover it on one build")

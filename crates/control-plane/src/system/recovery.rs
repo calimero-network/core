@@ -16,6 +16,8 @@
 )]
 use super::*;
 use crate::proof::verify_consent;
+use crate::system::cluster_version::Feature;
+use crate::types::{AccountChange, Activity, PendingChange};
 
 /// The recovery area's tables. [`SystemState`] holds them flattened (`recovery`), so the
 /// state's rows and its JSON are what they were when these were its own fields: each keeps its
@@ -160,6 +162,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             account,
             recovery_key,
             consent,
+            ..
         } => passkey_consent(
             proofs,
             account,
@@ -168,7 +171,9 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             "__set_recovery",
             &json!({ "recoveryKey": recovery_key }),
         ),
-        SystemCmd::RemoveAccountRecoveryKey { account, consent } => passkey_consent(
+        SystemCmd::RemoveAccountRecoveryKey {
+            account, consent, ..
+        } => passkey_consent(
             proofs,
             account,
             consent,
@@ -194,6 +199,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             account,
             credential_id,
             consent,
+            ..
         } => passkey_consent(
             proofs,
             account,
@@ -417,16 +423,14 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
         SystemCmd::SetAccountRecoveryKey {
             account,
             recovery_key,
-            ..
-        } => set_account_recovery_key(state, account, recovery_key),
-        SystemCmd::RemoveAccountRecoveryKey { account, .. } => {
-            let before = state.recovery.codes.len();
-            state.recovery.codes.retain(|_, holder| *holder != account);
-            if state.recovery.codes.len() == before {
-                return Err(NO_CODE_SET);
-            }
-            Ok(Value::Null)
-        }
+            consent,
+            at,
+        } => set_account_recovery_key(state, account, recovery_key, &consent, at),
+        SystemCmd::RemoveAccountRecoveryKey {
+            account,
+            consent,
+            at,
+        } => remove_account_recovery_key(state, &account, &consent, at),
         SystemCmd::StartAccountRecovery {
             recovery_key,
             account,
@@ -437,19 +441,9 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
         SystemCmd::CancelAccountRecovery {
             account,
             credential_id,
-            ..
-        } => {
-            if state
-                .recovery
-                .pending
-                .get(&account)
-                .is_none_or(|pending| pending.credential.id != credential_id)
-            {
-                return Err(NO_ACCOUNT_RECOVERY_PENDING.into());
-            }
-            let _gone = state.recovery.pending.remove(&account);
-            Ok(Value::Null)
-        }
+            consent,
+            at,
+        } => cancel_account_recovery(state, &account, &credential_id, &consent, at),
         SystemCmd::FinishAccountRecovery {
             account,
             at,
@@ -503,21 +497,153 @@ fn set_backup_key(
     Ok(Value::Null)
 }
 
-/// Set an account's recovery code, one per account (a new one replaces the
-/// old), never one another account holds.
+/// Set an account's recovery code, one per account, never one another account holds; with
+/// `ChangeWaits` replacing a code waits ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
 fn set_account_recovery_key(
     state: &mut SystemState,
     account: AccountId,
     recovery_key: String,
+    consent: &Value,
+    at: u64,
 ) -> Result<Value, Rejection> {
     if !state.accounts.records.contains_key(&account) {
         return Err(UNKNOWN_ACCOUNT);
     }
-    if state.recovery.codes.contains_key(&recovery_key) {
+    if state.recovery.codes.contains_key(&recovery_key)
+        || code_pending_anywhere(state, &recovery_key)
+    {
         return Err(CODE_IN_USE);
+    }
+    let has_code = state
+        .recovery
+        .codes
+        .values()
+        .any(|holder| *holder == account);
+    if has_code && state.cluster_brings(Feature::ChangeWaits) {
+        let by = super::accounts::approving_passkey(consent);
+        return start_code_change(state, &account, Some(recovery_key), by, at);
     }
     state.recovery.codes.retain(|_, holder| *holder != account);
     let _prev = state.recovery.codes.insert(recovery_key, account);
+    Ok(Value::Null)
+}
+
+/// Remove an account's recovery code; where `ChangeWaits` is active, once the wait passed.
+fn remove_account_recovery_key(
+    state: &mut SystemState,
+    account: &str,
+    consent: &Value,
+    at: u64,
+) -> Result<Value, Rejection> {
+    if !state
+        .recovery
+        .codes
+        .values()
+        .any(|holder| holder == account)
+    {
+        return Err(NO_CODE_SET);
+    }
+    if state.cluster_brings(Feature::ChangeWaits) {
+        let by = super::accounts::approving_passkey(consent);
+        return start_code_change(state, account, None, by, at);
+    }
+    state.recovery.codes.retain(|_, holder| holder != account);
+    Ok(Value::Null)
+}
+
+/// Whether a code change under way for any account would set `recovery_key`.
+fn code_pending_anywhere(state: &SystemState, recovery_key: &str) -> bool {
+    state
+        .accounts
+        .changes
+        .values()
+        .flatten()
+        .any(|c| c.recovery_key.as_deref() == Some(recovery_key))
+}
+
+/// Start replacing (`Some`) or removing (`None`) an account's code: one change at a time.
+fn start_code_change(
+    state: &mut SystemState,
+    account: &str,
+    recovery_key: Option<String>,
+    by: String,
+    at: u64,
+) -> Result<Value, Rejection> {
+    if state
+        .pending_change(account, &AccountChange::RecoveryCode)
+        .is_some()
+    {
+        return Err(CHANGE_PENDING);
+    }
+    let pending = state.start_change(
+        account,
+        AccountChange::RecoveryCode,
+        by.clone(),
+        at,
+        recovery_key,
+    );
+    let started = Activity::ChangeStarted {
+        change: AccountChange::RecoveryCode,
+        ready_at: pending.ready_at,
+    };
+    state.record_change(account, at, by, started);
+    Ok(json!({ "pending": pending }))
+}
+
+/// Finish a code change whose wait passed (`FinishAccountChange`): the new code replaces the
+/// account's, or none removes it.
+pub(super) fn finish_code_change(
+    state: &mut SystemState,
+    account: &str,
+    pending: PendingChange,
+    at: u64,
+) -> Result<Value, Rejection> {
+    if pending.recovery_key.as_ref().is_some_and(|key| {
+        state
+            .recovery
+            .codes
+            .get(key)
+            .is_some_and(|holder| holder != account)
+    }) {
+        return Err(CODE_IN_USE);
+    }
+    state.forget_changes(account, |c| c.change == AccountChange::RecoveryCode);
+    state.recovery.codes.retain(|_, holder| holder != account);
+    if let Some(key) = pending.recovery_key {
+        let _prev = state.recovery.codes.insert(key, account.to_owned());
+    }
+    let applied = Activity::ChangeApplied {
+        change: AccountChange::RecoveryCode,
+    };
+    state.record_change(account, at, pending.by, applied);
+    Ok(Value::Null)
+}
+
+/// Cancel the recovery under way with a passkey not too new for it ([Older passkeys outrank newer ones](https://calimero-network.github.io/core/protocol/identities/#older-passkeys-outrank-newer-ones)).
+fn cancel_account_recovery(
+    state: &mut SystemState,
+    account: &str,
+    credential_id: &str,
+    consent: &Value,
+    at: u64,
+) -> Result<Value, Rejection> {
+    let Some(pending) = state
+        .recovery
+        .pending
+        .get(account)
+        .filter(|pending| pending.credential.id == credential_id)
+        .cloned()
+    else {
+        return Err(NO_ACCOUNT_RECOVERY_PENDING.into());
+    };
+    let by = super::accounts::approving_passkey(consent);
+    if state.cluster_brings(Feature::ChangeWaits)
+        && (state.newly_added(account, &by, at)
+            || state.passkey_added_at(account, &by) > pending.started_at)
+    {
+        return Err(PASSKEY_TOO_NEW);
+    }
+    let _gone = state.recovery.pending.remove(account);
     Ok(Value::Null)
 }
 
@@ -558,7 +684,12 @@ fn start_account_recovery(
         ready_at: at.saturating_add(crate::types::RECOVERY_DELAY_SECS),
     };
     let out = json!(pending.view(&account));
-    let _prev = state.recovery.pending.insert(account, pending);
+    let by = pending.credential.id.clone();
+    let started = Activity::RecoveryStarted {
+        ready_at: pending.ready_at,
+    };
+    let _prev = state.recovery.pending.insert(account.clone(), pending);
+    state.record_change(&account, at, by, started);
     Ok(out)
 }
 
@@ -625,6 +756,10 @@ fn finish_account_recovery(
         .credentials
         .insert(credential.id, account.clone());
     let _done = state.recovery.pending.remove(&account);
+    // What the lost devices left under way ends with them.
+    if state.cluster_brings(Feature::ChangeWaits) {
+        let _gone = state.accounts.changes.remove(&account);
+    }
     let revoked = state.revoke_account_sessions(&account, at);
     let keys_before = state.accounts.api_keys.len();
     state
@@ -1133,6 +1268,8 @@ fn add_imported_accounts(state: &mut SystemState, incoming: &[&SliceAccount]) {
             aliases: BTreeMap::new(),
             passkey_times: BTreeMap::new(),
             passkey_sites: imported_sites(imported),
+            // A deployment of the cluster it came from names nothing here.
+            deployment: None,
         };
         for credential in &imported.passkeys {
             let _prev = state

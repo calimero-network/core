@@ -410,6 +410,29 @@ class RateLimited(
 
 internal fun JsonObject?.string(key: String): String? = ((this?.get(key)) as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
 
+/** A node's refusal: its code, message and details, each absent when the body does not say. */
+internal data class RefusalFields(
+    val code: String?,
+    val message: String?,
+    val details: JsonObject?,
+)
+
+/**
+ * [body] read as a refusal in either envelope a node answers: the common `{ status, error: CODE, message,
+ * details? }`, or the one nodes released before it refuse with, `{ error: { code, message, details? } }`. A
+ * cluster upgrades a node at a time, so each answer is read by its own shape.
+ */
+internal fun refusalFields(body: JsonElement?): RefusalFields {
+    val outer = body as? JsonObject ?: return RefusalFields(null, null, null)
+    val nested = outer["error"] as? JsonObject
+    val source = nested ?: outer
+    return RefusalFields(
+        code = if (nested != null) nested.string("code") else outer.string("error"),
+        message = source.string("message"),
+        details = source["details"] as? JsonObject,
+    )
+}
+
 private fun retryAfterOf(
     details: JsonObject,
     header: String?,
@@ -420,8 +443,8 @@ private fun retryAfterOf(
 private fun wholeSeconds(header: String?): Long? = header?.toLongOrNull()?.takeIf { it >= 0 }
 
 /**
- * The error for a refusal the node answered with [status] and [body] (its JSON
- * `{ error, message, details }`, or whatever it sent). The one place statuses become typed errors.
+ * The error for a refusal the node answered with [status] and [body] (its JSON refusal in either envelope,
+ * [refusalFields], or whatever it sent). The one place statuses become typed errors.
  */
 @Suppress("CyclomaticComplexMethod")
 fun errorFrom(
@@ -429,10 +452,10 @@ fun errorFrom(
     body: JsonElement?,
     retryAfterHeader: String? = null,
 ): CalimeroError {
-    val value = body as? JsonObject ?: JsonObject(emptyMap())
-    val code = value.string("error") ?: "ERROR"
-    val message = value.string("message").orEmpty()
-    val details = value["details"] as? JsonObject ?: JsonObject(emptyMap())
+    val refusal = refusalFields(body)
+    val code = refusal.code ?: "ERROR"
+    val message = refusal.message.orEmpty()
+    val details = refusal.details ?: JsonObject(emptyMap())
     if (status == 503) return UnavailableError(code, message, details, retryAfterOf(details, retryAfterHeader))
     return when ("$status $code") {
         "401 UNAUTHENTICATED" -> LoginRequired(message, details)

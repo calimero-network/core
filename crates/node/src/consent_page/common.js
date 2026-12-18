@@ -1,0 +1,45 @@
+// What the node's own pages (consent, account) share: passkey and request plumbing.
+"use strict";
+var INSTANT_MS = 1000; // a refusal sooner than this came back with no prompt shown
+var AGAIN = {}; // thrown by `passkeyPrompt` when the browser wants one more tap
+
+function hostOf(u) { try { return new URL(u).host; } catch (e) { return String(u || ""); } }
+function b64urlToBytes(s) {
+  s = s.replace(/-/g, "+").replace(/_/g, "/");
+  while (s.length % 4) s += "=";
+  var bin = atob(s), out = new Uint8Array(bin.length);
+  for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+function bytesToB64url(buf) {
+  var bytes = new Uint8Array(buf), bin = "";
+  for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function postJson(url, body) {
+  return fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body || {}),
+    credentials: "omit",
+  }).then(function (r) { return r.json().then(function (j) { return { status: r.status, body: j }; }); });
+}
+function leave(url) {
+  var u = new URL(url);
+  if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error("bad redirect");
+  location.assign(u.href);
+}
+function assertionOf(cred) {
+  return {
+    credentialId: bytesToB64url(cred.rawId),
+    authenticatorData: bytesToB64url(cred.response.authenticatorData),
+    clientDataJson: bytesToB64url(cred.response.clientDataJSON),
+    signature: bytesToB64url(cred.response.signature),
+  };
+}
+function passkeyPrompt(fn) {
+  var started = Date.now();
+  return fn().catch(function (e) {
+    throw e && e.name === "NotAllowedError" && Date.now() - started < INSTANT_MS ? AGAIN : e;
+  });
+}

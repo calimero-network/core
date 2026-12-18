@@ -18,6 +18,28 @@ class DeploymentsFacade internal constructor(
     private val api: (PasskeyProvider?, DeviceSigner?, Set<String>) -> MeroApi,
 ) {
     /**
+     * Send a person to the account page
+     *
+     * An app's page, with no session, asks the node to sign its user up (`signUp`) or in (`signIn`) on the node's own account page (`url`, at `/account/{request}`), where the passkey is made or used under the cluster's rp-id and held to no site, so it also approves on the consent page. `returnTo` must be an origin the cluster serves `package` on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (`400 RETURN_TO_NOT_ALLOWED`). `holderKey` (base64url of an uncompressed P-256 point, the app's non-extractable key) binds the session the page opens, which is bound to `package` (and to `returnTo`'s origin when it is a registered one), as a sign-in on the app's own page is. `sealKey` (the same shape, a one-time key) is what the page seals the answer to: it sends the person to `returnTo#state={requestId}&box={sealed}`, where `sealed` is `base64url(epk ‖ iv ‖ ciphertext)` of `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }`, ECDH P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. The request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
+     *
+     * **Who:** anyone.
+     *
+     * `POST /account/requests` (`account_page_create`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun accountPageCreate(
+        `package`: kotlin.String,
+        returnTo: kotlin.String,
+        holderKey: kotlin.String,
+        sealKey: kotlin.String,
+        mode: AccountPageCreateRequest.Mode,
+        invite: kotlin.String? = null,
+        name: kotlin.String? = null,
+    ): AccountRequestMade =
+        api(null, null, emptySet()).signUpAndDeployments.accountPageCreate(accountPageCreateRequest = AccountPageCreateRequest(`package` = `package`, returnTo = returnTo, holderKey = holderKey, sealKey = sealKey, mode = mode, invite = invite, name = name))
+
+    /**
      * Grant a deployer
      *
      * The cluster's owner, with a passkey.
@@ -235,6 +257,28 @@ class DeploymentsFacade internal constructor(
         id: kotlin.String,
     ): DeploymentSecrets =
         api(null, null, emptySet()).signUpAndDeployments.deploymentSecrets(id = id)
+
+    /**
+     * Set who may sign up through a deployment
+     *
+     * A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the whole setting): its policy (`open` or `none`), the accounts a minute it takes in the cluster (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where each sign-up through it without an invite applies (`register/begin { deployment }`), so a leader cannot let anyone else in; until it is set, the deployment takes no sign-ups under the cluster's `deployments` policy. The accounts made through it so far still count against a new total. `400 REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+     *
+     * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+     *
+     * `PUT /deployments/{id}/sign-up` (`deployment_sign_up_setting_set`).
+     *
+     * Answers `412 CONFIRM_REQUIRED` first: approved with [passkey], else the client's ([CalimeroClient.passkey]); with neither, [com.calimero.mero.ConfirmRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun signUpSettingSet(
+        id: kotlin.String,
+        policy: DeploymentSignUpPolicy,
+        perMinute: kotlin.Long? = null,
+        total: kotlin.Long? = null,
+        passkey: PasskeyProvider? = null,
+    ): DeploymentSignUpSet =
+        api(passkey, null, emptySet()).signUpAndDeployments.deploymentSignUpSettingSet(id = id, deploymentSignUpBody = DeploymentSignUpBody(policy = policy, perMinute = perMinute, total = total))
 
     /**
      * Accept a deployment offered to an owner

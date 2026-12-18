@@ -83,6 +83,11 @@ mod actions;
 mod approvals;
 pub(crate) mod apps;
 mod auth;
+pub(crate) use auth::{
+    account_name_fits, account_page_add_passkey_begin, account_page_add_passkey_finish,
+    account_page_login_begin, account_page_login_finish, account_page_register_begin,
+    account_page_register_finish, refuse_sign_up, PageBinding,
+};
 pub use auth::{MAX_ACCOUNT_NAME_CHARS, MAX_PASSKEY_CEREMONY_BYTES};
 pub(crate) mod app_export;
 pub(crate) use app_export::clear_leftovers;
@@ -117,6 +122,7 @@ pub(crate) use public_links::{
     revoke_public_link, PublicLinkBody,
 };
 mod recovery;
+pub(crate) use recovery::set_recovery_code;
 pub(crate) mod relay;
 mod restore;
 mod sign_up;
@@ -164,7 +170,7 @@ use {
     backup_keys::{BackupKeyBody, OpsBackupKeyBody},
     calls::{EventsQuery, IntentBody, MethodBody, PresenceBody, ViewBody},
     deployments::{
-        ClusterOwnerBody, DeployerBody, DeploymentBody, DeploymentSecretBody,
+        ClusterOwnerBody, DeployerBody, DeploymentBody, DeploymentSecretBody, DeploymentSignUpBody,
         DeploymentTransferBody, OfferBody,
     },
     ops::{
@@ -177,7 +183,10 @@ use {
         TeamUpdateBody,
     },
     packages::{AccountInstallBody, InstallBody, PublisherBody, UploadQuery},
-    recovery::{RecoveryBegin, RecoveryFinish, RecoveryKeyBody, RecoveryStart, RecoveryStartBody},
+    recovery::{
+        ChangeBody, ChangeFinishBody, RecoveryBegin, RecoveryFinish, RecoveryKeyBody,
+        RecoveryStart, RecoveryStartBody,
+    },
     sign_up::{OpsSignUpInviteBody, SignUpBody, SignUpInviteBody},
     update_policies::{UpgradeApprovalBody, UpgradePolicyBody},
     upgrades::{OpsUpgradeBody, OrgUpgradeBody, PublisherUpgradeBody},
@@ -661,6 +670,12 @@ async fn take_pending(node: &Node, id: &str) -> Result<Pending, ApiError> {
     Ok(p)
 }
 
+/// Forget ceremony `id` if this node holds it: one an account page began and then superseded,
+/// so a page holds one ceremony at a time ([`crate::account_page`]).
+pub(crate) fn drop_pending(node: &Node, id: &str) {
+    let _gone = take_local(node, id);
+}
+
 fn take_local(node: &Node, id: &str) -> Result<Pending, ApiError> {
     node.challenges
         .lock()
@@ -755,6 +770,11 @@ async fn claimed_app(node: &Node, client_data_json: &str) -> Option<AppOrigin> {
     let _fresh = node.sys_fresh().await;
     app_origin(node, &origin)
 }
+
+/// Why a passkey held to an app's site approves nothing on the cluster's own pages
+/// ([Accounts made on the account page](https://calimero-network.github.io/core/protocol/identities/#accounts-made-on-the-account-page)).
+const SITE_PASSKEY_ON_THE_CLUSTER: &str = "this passkey was made inside an app and answers only there; \
+     create an account passkey on the account page (the app's \"Create account\" opens it), then try again";
 
 /// Whether a passkey registered on `site` (none: the cluster's) answers a ceremony on `app`: a
 /// site's on its own site alone, whose code may hold its key; the cluster's off registered origins.
@@ -1874,9 +1894,13 @@ async fn check_assertion_for(
         ));
     }
     if !site_admits(site.as_deref(), app.as_ref()) {
-        return Err(ApiError::unauthenticated(
-            "this passkey was registered for another site",
-        ));
+        // On the cluster's own pages (the consent page, the account page): an account made
+        // inside an app holds only that app's passkey, and needs an account passkey here.
+        return Err(ApiError::unauthenticated(if app.is_none() {
+            SITE_PASSKEY_ON_THE_CLUSTER
+        } else {
+            "this passkey was registered for another site"
+        }));
     }
     let rp = rp_with(base, app.as_ref());
     let count = verify_assertion(&rp, challenge, &cred, assertion).map_err(|e| match e {
@@ -2377,7 +2401,7 @@ async fn step_up(
         },
         assertion: confirm.assertion,
         // When it was given: the account's activity entry for it.
-        at: now_secs(),
+        at: command_time(node),
     };
     Ok(Consented {
         consent: consent_value(&consent)?,
@@ -2562,9 +2586,9 @@ async fn org_consent(
 
 // ---------------------------------------------------------------- recovery
 
-/// The time a recovery command carries: this node's clock (moved only by
-/// tests, `Node::advance_clock`), stamped once and replicated with it.
-fn recovery_now(node: &Node) -> u64 {
+/// The single source of a logged command's time: this node's clock (tests move it with
+/// `Node::advance_clock`), stamped once and replicated with the command.
+pub(crate) fn command_time(node: &Node) -> u64 {
     node.app_clock().now_ms() / 1000
 }
 
@@ -3372,6 +3396,7 @@ pub fn router(node: Arc<Node>) -> Router {
             "/package-origins/{package}",
             get(origins::list).post(origins::add).delete(origins::remove),
         )
+        .route("/account/requests", post(crate::account_page::create))
         .route("/consent/requests", post(crate::consent_page::create))
         .route("/consent/{request}/result", get(crate::consent_page::result))
         .route(

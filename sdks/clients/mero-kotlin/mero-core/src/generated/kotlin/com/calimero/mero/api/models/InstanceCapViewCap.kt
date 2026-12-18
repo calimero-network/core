@@ -23,7 +23,6 @@
 
 package com.calimero.mero.api.models
 
-import com.calimero.mero.api.models.Confirm
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -32,14 +31,18 @@ import kotlinx.serialization.Contextual
 /**
  * 
  *
- * @param confirm 
+ * @param total 
+ * @param perMinute 
  */
 @Serializable
 
-data class AppUnlinkRequest (
+data class InstanceCapViewCap (
 
-    @SerialName(value = "confirm")
-    val confirm: Confirm? = null
+    @SerialName(value = "total")
+    val total: kotlin.Long? = null,
+
+    @SerialName(value = "perMinute")
+    val perMinute: kotlin.Long? = null
 
 ) {
 

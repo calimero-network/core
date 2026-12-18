@@ -654,6 +654,11 @@ pub fn apply_mirror(
                     (_, None) => true,
                     (None, Some(_)) => false,
                 };
+                // An instance root holds now counts itself against its deployment's cap: the
+                // place its install held goes (`ReserveInstance`).
+                if record.is_some() {
+                    let _held = s.deployments.instance_reservations.remove(&id);
+                }
                 put(&mut s.apps.records, id.clone(), record.map(|a| *a));
                 if handed_on {
                     s.forget_app_origins(&id);

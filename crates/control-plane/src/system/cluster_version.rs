@@ -68,8 +68,19 @@ pub enum Feature {
     /// older node drops both.
     DeclaredXcalls,
     /// A deployment's instances count against its owner's per-payer quotas, each customer capped
-    /// at its own limit inside the pool, seeded at the crossing with the sum (`quota_payer`). An apply rule.
+    /// at its own limit inside the pool, which is the sum of its customers' limits unless the
+    /// operator overrides it (`quota_payer`, `payer_quotas`). An apply rule.
     DeploymentQuotaPayer,
+    /// The operator's cap on the instances made from a deployment (`SetInstanceCap`), and
+    /// the place an install holds under it (`ReserveInstance`), judged where it applies.
+    InstanceCaps,
+    /// Passkey removals and code changes wait and older passkeys outrank newer ones; an older
+    /// node applies them at once
+    /// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
+    ChangeWaits,
+    /// Sign-up through a deployment: the `deployments` policy, a deployment's sign-up setting and
+    /// the deployment an account came through. An older node applies such an account as one naming none.
+    DeploymentSignUp,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -88,6 +99,9 @@ pub const FEATURES: &[Feature] = &[
     Feature::LineageMove,
     Feature::DeclaredXcalls,
     Feature::DeploymentQuotaPayer,
+    Feature::InstanceCaps,
+    Feature::ChangeWaits,
+    Feature::DeploymentSignUp,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -112,6 +126,9 @@ impl Feature {
             Self::LineageMove => "lineageMove",
             Self::DeclaredXcalls => "declaredXcalls",
             Self::DeploymentQuotaPayer => "deploymentQuotaPayer",
+            Self::InstanceCaps => "instanceCaps",
+            Self::ChangeWaits => "changeWaits",
+            Self::DeploymentSignUp => "deploymentSignUp",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -133,6 +150,10 @@ impl Feature {
             Self::PackageHandover | Self::LineageMove => "1.0.2",
             Self::DeclaredXcalls => "1.0.2",
             Self::DeploymentQuotaPayer => "1.0.2",
+            Self::InstanceCaps => "1.0.2",
+            // Above 1.0.1, the newest release shipped.
+            Self::ChangeWaits => "1.0.2",
+            Self::DeploymentSignUp => "1.0.2",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -391,6 +412,22 @@ impl SystemCmd {
             {
                 vec![Feature::DeclaredXcalls]
             }
+            Self::SetInstanceCap { .. }
+            | Self::ReserveInstance { .. }
+            | Self::ReleaseInstance { .. } => {
+                vec![Feature::InstanceCaps]
+            }
+            Self::CancelAccountChange { .. } | Self::FinishAccountChange { .. } => {
+                vec![Feature::ChangeWaits]
+            }
+            Self::SetSignUp {
+                policy: calimero_primitives::governance::SignUp::Deployments,
+                ..
+            }
+            | Self::SetDeploymentSignUp { .. } => vec![Feature::DeploymentSignUp],
+            Self::CreateAccount { account, .. } if account.deployment.is_some() => {
+                vec![Feature::DeploymentSignUp]
+            }
             _ => Vec::new(),
         }
     }
@@ -421,6 +458,15 @@ mod tests {
     // The newest cluster version a published release advertises, and the features it knows.
     const NEWEST_SHIPPED: &str = "1.0.1";
     const KNOWN_TO_IT: usize = 7;
+
+    /// `cmd` uses exactly `feature`: refused `409 FEATURE_NOT_ACTIVE` naming it at the newest
+    /// shipped cluster version, and let through at the one this build supports.
+    fn assert_gated(cmd: &SystemCmd, feature: Feature) {
+        assert_eq!(cmd.features(), vec![feature], "{cmd:?}");
+        let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
+        assert_eq!(refused.details()["feature"], feature.name());
+        assert!(check(Some(supported()), &cmd.features()).is_ok());
+    }
 
     /// A machine with nodes 1..=`nodes` registered.
     fn registered(nodes: u64) -> SystemMachine {
@@ -497,6 +543,75 @@ mod tests {
         assert_eq!(install(with).features(), vec![Feature::DeclaredXcalls]);
         assert!(install(without).features().is_empty());
         assert!(install(json!({})).features().is_empty());
+    }
+
+    /// A deployment's instance cap and the place an install holds under it are refused
+    /// `409 FEATURE_NOT_ACTIVE` below the version that brings them.
+    #[test]
+    fn an_instance_cap_and_a_reservation_need_their_cluster_version() {
+        let reserve = SystemCmd::ReserveInstance {
+            deployment: "d".into(),
+            app: "a".into(),
+            at: 0,
+        };
+        let cap = SystemCmd::SetInstanceCap {
+            deployment: "d".into(),
+            cap: crate::system::InstanceCap::default(),
+            proof: Value::Null,
+        };
+        let release = SystemCmd::ReleaseInstance {
+            deployment: "d".into(),
+            app: "a".into(),
+        };
+        for cmd in [reserve, release, cap] {
+            assert_gated(&cmd, Feature::InstanceCaps);
+            assert!(matches!(
+                admit(Some(NEWEST_SHIPPED), Some(NEWEST_SHIPPED), &cmd.features()),
+                Admission::Refused(_)
+            ));
+        }
+    }
+
+    /// Each sign-up-through-a-deployment entry is refused `409 FEATURE_NOT_ACTIVE` below its version;
+    /// a sign-up through no deployment, or another policy, needs nothing.
+    #[test]
+    fn sign_up_through_a_deployment_needs_its_cluster_version() {
+        use calimero_primitives::governance::SignUp;
+        let account = |deployment: Option<&str>| SystemCmd::CreateAccount {
+            account: serde_json::from_value(json!({
+                "accountId": "a", "name": "a", "createdAt": 0, "passkeys": [],
+                "deployment": deployment,
+            }))
+            .unwrap(),
+            invite: None,
+            refresh: None,
+            consent: Value::Null,
+            at: 0,
+        };
+        let policy = |policy| SystemCmd::SetSignUp {
+            policy,
+            actor: "operator".into(),
+            proof: None,
+            consent: None,
+        };
+        let setting = SystemCmd::SetDeploymentSignUp {
+            deployment: "d".into(),
+            sign_up: crate::system::DeploymentSignUp::default(),
+            actor: "alice".into(),
+            consent: Value::Null,
+            standings: Vec::new(),
+        };
+        let gated = [account(Some("d")), policy(SignUp::Deployments), setting];
+        for cmd in &gated {
+            assert_gated(cmd, Feature::DeploymentSignUp);
+            assert!(matches!(
+                admit(Some(NEWEST_SHIPPED), Some(NEWEST_SHIPPED), &cmd.features()),
+                Admission::Refused(_)
+            ));
+        }
+        assert!(account(None).features().is_empty());
+        assert!(policy(SignUp::Invite).features().is_empty());
+        assert!(policy(SignUp::Open).features().is_empty());
     }
 
     /// A later feature's entry is proposed only after the version that brings it
@@ -700,9 +815,8 @@ mod tests {
         );
     }
 
-    /// What the newest shipped release (`git show <tag>:` this file) advertises, and the features
-    /// it lists: any other feature must need more, or a node of that release passes the gate and
-    /// stops on an entry it cannot decode.
+    /// What the newest shipped release (`git show <tag>:` this file) advertises: any other feature
+    /// must need more, or a node of that release passes the gate and stops on an entry it cannot decode.
     #[test]
     fn features_outside_the_shipped_list_need_more_than_it_advertises() {
         const SHIPPED_ADVERTISES: &str = "1.0.1";
@@ -844,6 +958,7 @@ mod tests {
             max_concurrent_runs: Some(1),
             compute_fuel: Some(5),
             max_file_bytes: Some(10),
+            max_orgs: None,
         };
         let _prev = m.state.fleet.org_quotas.insert("c2".into(), c2);
         let dev_own = OrgQuotas {
@@ -854,13 +969,199 @@ mod tests {
 
         let all: Vec<(u64, &str)> = (1..=5).map(|id| (id, "1.0.2")).collect();
         let _ok = m.run_authorized(set("1.0.2", &all)).unwrap();
-        // files 100 + 10 + 100 + its own 30; runs 4 + 1 + 4 + 4; fuel 1000 + 5 + 1000 + 1000.
-        assert_eq!(m.state.payer_quotas("dev"), (13, 3_005, 240));
+        // runs 4 + 1 + 4 + 4 and fuel 1000 + 5 + 1000 + 1000; its override of 30 file bytes stays.
+        assert_eq!(m.state.payer_quotas("dev"), (13, 3_005, 30));
         assert_eq!(m.state.payer_quotas("solo"), (4, 1_000, 100));
         assert_eq!(
             m.state.payer_quotas("c2"),
             (1, 5, 10),
             "a customer's own are kept"
         );
+        // One payer's pool, read alone, is what the pass over every payer reads.
+        let pools = m.state.developer_pools();
+        for payer in ["dev", "solo", "c1", "c2", "nobody"] {
+            assert_eq!(
+                m.state.payer_quotas(payer),
+                m.state.quotas_in(&pools, payer),
+                "{payer}"
+            );
+        }
+    }
+
+    /// A machine on 1.0.0 whose payers may hold 4 runs, 1000 fuel and 100 file bytes each, with
+    /// deployments `d` (owned by `dev`) and `e` (owned by `c1`).
+    fn developers() -> SystemMachine {
+        let mut m = registered(5);
+        *m.state.cluster_version = Some(V1_0.into());
+        m.state.fleet.quotas.max_file_bytes_per_org = 100;
+        m.state.fleet.quotas.max_concurrent_runs_per_org = 4;
+        m.state.fleet.quotas.compute_fuel_per_org = 1_000;
+        for (id, owner) in [("d", "dev"), ("e", "c1")] {
+            let _prev = m.state.deployments.records.insert(
+                id.into(),
+                serde_json::from_value(json!({
+                    "id": id, "name": id, "owner": { "org": owner }, "apps": {},
+                    "createdBy": "alice", "createdAt": 0
+                }))
+                .unwrap(),
+            );
+        }
+        m
+    }
+
+    /// Instance `id` of `deployment` in organization `org`.
+    fn instance(m: &mut SystemMachine, id: &str, org: &str, deployment: &str) {
+        let app = serde_json::from_value(json!({
+            "appId": id, "name": id, "group": 2, "bundle": "b", "owner": "alice",
+            "org": org, "replicas": [1], "createdAt": 0, "deployment": deployment,
+        }))
+        .unwrap();
+        let _prev = m.state.apps.records.insert(id.into(), app);
+    }
+
+    fn charge(m: &mut SystemMachine, app: &str, delta: i64) -> Result<Value, String> {
+        m.run_unproven(SystemCmd::ChargeFileBytes {
+            app_id: app.into(),
+            delta,
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    fn cross(m: &mut SystemMachine) {
+        let all: Vec<(u64, &str)> = (1..=5).map(|id| (id, "1.0.2")).collect();
+        let _ok = m.run_authorized(set("1.0.2", &all)).unwrap();
+    }
+
+    /// After the crossing a developer's pool follows its customers: one that arrives adds its share, and
+    /// one whose last instance goes takes it back.
+    #[test]
+    fn a_developers_pool_follows_its_customers_after_the_crossing() {
+        let mut m = developers();
+        instance(&mut m, "i1", "c1", "d");
+        instance(&mut m, "i2", "c2", "d");
+        assert_eq!(
+            m.state.payer_quotas("dev"),
+            (4, 1_000, 100),
+            "before, its own"
+        );
+        cross(&mut m);
+        assert_eq!(m.state.payer_quotas("dev"), (8, 2_000, 200));
+        for app in ["i1", "i2"] {
+            let _ok = charge(&mut m, app, 100).unwrap();
+        }
+
+        // A new customer's instance, and a second instance of one it has already.
+        instance(&mut m, "i3", "c3", "d");
+        instance(&mut m, "i4", "c1", "d");
+        assert_eq!(m.state.payer_quotas("dev"), (12, 3_000, 300));
+        let _ok = charge(&mut m, "i3", 100).unwrap();
+        assert_eq!(m.state.file_bytes("dev"), 300);
+
+        // c3 leaves: its share goes, and what c1 and c2 hold stays.
+        m.state.remove_app("i3");
+        assert_eq!(m.state.payer_quotas("dev"), (8, 2_000, 200));
+        assert_eq!(m.state.file_bytes("dev"), 200);
+        assert!(charge(&mut m, "i2", 1).is_err(), "the pool is full");
+    }
+
+    /// The operator's override for a developer caps its pool however many customers come; a
+    /// limit it leaves unset still follows them.
+    #[test]
+    fn an_override_for_a_developer_caps_its_pool() {
+        let mut m = developers();
+        instance(&mut m, "i1", "c1", "d");
+        cross(&mut m);
+        let cap = crate::system::OrgQuotas {
+            max_file_bytes: Some(150),
+            ..crate::system::OrgQuotas::default()
+        };
+        let _prev = m.state.fleet.org_quotas.insert("dev".into(), cap);
+        for (id, org) in [("i2", "c2"), ("i3", "c3")] {
+            instance(&mut m, id, org, "d");
+        }
+        assert_eq!(m.state.payer_quotas("dev"), (12, 3_000, 150));
+        let _ok = charge(&mut m, "i1", 100).unwrap();
+        let _ok = charge(&mut m, "i2", 50).unwrap();
+        assert!(charge(&mut m, "i3", 1).is_err(), "the override is the pool");
+    }
+
+    /// A developer's explicit override is the same before the crossing, at it and after it: the
+    /// crossing raises none of its set limits, and an unset one follows the customers.
+    #[test]
+    fn the_crossing_keeps_a_developers_override() {
+        let mut m = developers();
+        instance(&mut m, "i1", "c1", "d");
+        instance(&mut m, "i2", "c2", "d");
+        let cap = crate::system::OrgQuotas {
+            max_file_bytes: Some(150),
+            ..crate::system::OrgQuotas::default()
+        };
+        let _prev = m.state.fleet.org_quotas.insert("dev".into(), cap.clone());
+        assert_eq!(m.state.payer_quotas("dev"), (4, 1_000, 150), "before");
+        cross(&mut m);
+        assert_eq!(m.state.payer_quotas("dev"), (8, 2_000, 150), "after");
+        assert_eq!(m.state.fleet.org_quotas.get("dev"), Some(&cap));
+    }
+
+    /// An override already below what its customers hold at the crossing stays: nothing is removed,
+    /// new bytes are refused `429 QUOTA_EXCEEDED`, and raising it lets them in.
+    #[test]
+    fn an_override_below_its_customers_usage_refuses_new_bytes_until_raised() {
+        let mut m = developers();
+        instance(&mut m, "i1", "c1", "d");
+        instance(&mut m, "i2", "c2", "d");
+        instance(&mut m, "i3", "c3", "d");
+        for app in ["i1", "i2"] {
+            let _ok = charge(&mut m, app, 100).unwrap();
+        }
+        let set_cap = |m: &mut SystemMachine, bytes| {
+            let quotas = crate::system::OrgQuotas {
+                max_file_bytes: Some(bytes),
+                ..crate::system::OrgQuotas::default()
+            };
+            m.run_authorized(SystemCmd::SetOrgQuotas {
+                payer: "dev".into(),
+                quotas,
+                proof: Value::Null,
+            })
+            .unwrap()
+        };
+        let _ok = set_cap(&mut m, 150);
+        cross(&mut m);
+        assert_eq!(m.state.payer_quotas("dev").2, 150, "the override is kept");
+        assert_eq!(m.state.file_bytes("dev"), 200, "nothing is removed");
+        assert!(m.state.apps.records.contains_key("i1") && m.state.apps.records.contains_key("i2"));
+
+        let refused = m
+            .run_unproven(SystemCmd::ChargeFileBytes {
+                app_id: "i3".into(),
+                delta: 1,
+            })
+            .unwrap_err();
+        let api = crate::system::output(&crate::system::err(&refused))
+            .unwrap_err()
+            .answered();
+        assert_eq!((api.status, api.code), (429, "QUOTA_EXCEEDED".to_owned()));
+
+        let _ok = set_cap(&mut m, 300);
+        let _ok = charge(&mut m, "i3", 1).unwrap();
+        assert_eq!(m.state.file_bytes("dev"), 201);
+    }
+
+    /// A customer that is a developer itself is capped at its own limit inside another's pool,
+    /// not at its own pool.
+    #[test]
+    fn a_customer_with_customers_of_its_own_is_capped_at_its_own_limit() {
+        let mut m = developers();
+        instance(&mut m, "i1", "c1", "d");
+        for (id, org) in [("x1", "x1"), ("x2", "x2")] {
+            instance(&mut m, id, org, "e");
+        }
+        cross(&mut m);
+        assert_eq!(m.state.payer_quotas("c1"), (8, 2_000, 200), "c1's own pool");
+        let i1 = m.state.apps.records.get("i1").cloned().unwrap();
+        assert_eq!(m.state.file_room(&i1).2, 100, "its share of dev's pool");
+        let _ok = charge(&mut m, "i1", 100).unwrap();
+        assert!(charge(&mut m, "i1", 1).is_err());
     }
 }

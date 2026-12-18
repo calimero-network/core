@@ -81,7 +81,7 @@ extension CalimeroClient {
 
         /// Create an app instance: `POST /apps` (`app_create`).
         ///
-        /// From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed; `compute` says whether the app has a compute component.
+        /// From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON; `unit` in an instance from a deployment's `metadata` is `400 BAD_REQUEST`, the node's mark on the apps a release creates). An instance from a deployment past the cap the operator set on it is refused `429 QUOTA_EXCEEDED` before its organization or any app is made. Answers once `init` committed; `compute` says whether the app has a compute component.
         ///
         /// **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
         @discardableResult
@@ -937,7 +937,7 @@ extension CalimeroClient {
 
         /// What the account's passkeys did: `GET /auth/activity` (`activity_list`).
         ///
-        /// Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.
+        /// Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. `next` is the `cursor` of the next page.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend).
         @discardableResult
@@ -1024,6 +1024,32 @@ extension CalimeroClient {
             let input = Operations.ApikeyRevoke.Input(path: .init(key: key))
             return try await client.perform(passkey: passkey) { api in
                 try await api.apikeyRevoke(input).ok.body.json
+            }
+        }
+
+        /// Cancel a change that waits: `POST /auth/changes/cancel` (`change_cancel`).
+        ///
+        /// With a passkey of the account other than one the change removes; `412` first. `403 PASSKEY_TOO_NEW` for a passkey added within the last 24 hours or after the change started; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+        ///
+        /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+        @discardableResult
+        public func changeCancel(change: Components.Schemas.AccountChange, passkey: (any PasskeyProvider)? = nil) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
+            let input = Operations.ChangeCancel.Input(body: .json(.init(change: change)))
+            return try await client.perform(passkey: passkey) { api in
+                try await api.changeCancel(input).ok.body.json
+            }
+        }
+
+        /// Finish a change that waited: `POST /auth/changes/finish` (`change_finish`).
+        ///
+        /// Once its `readyAt` passed, with no passkey: the passkey goes with its sessions, or the code is replaced or removed. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.
+        ///
+        /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+        @discardableResult
+        public func changeFinish(change: Components.Schemas.AccountChange) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
+            let input = Operations.ChangeFinish.Input(body: .json(.init(change: change)))
+            return try await client.perform { api in
+                try await api.changeFinish(input).ok.body.json
             }
         }
 
@@ -1127,11 +1153,11 @@ extension CalimeroClient {
 
         /// Remove a passkey: `DELETE /auth/passkeys/{cred}` (`passkey_remove`).
         ///
-        /// Its sessions end. `412` first; the retry's JSON body is `{ confirm }`.
+        /// Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2 the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (`{}`); `409 CHANGE_PENDING` while its removal is under way.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func passkeyRemove(cred: Swift.String, passkey: (any PasskeyProvider)? = nil) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
+        public func passkeyRemove(cred: Swift.String, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.ChangeStarted {
             let input = Operations.PasskeyRemove.Input(path: .init(cred: cred))
             return try await client.perform(passkey: passkey) { api in
                 try await api.passkeyRemove(input).ok.body.json
@@ -1140,7 +1166,7 @@ extension CalimeroClient {
 
         /// Make a recovery code: `POST /auth/recovery` (`recovery_create`).
         ///
-        /// Shown once, replacing any; `412` first.
+        /// Shown once, replacing any; `412` first. From cluster version 1.0.2 replacing a code waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
@@ -1153,9 +1179,11 @@ extension CalimeroClient {
 
         /// Remove the recovery code: `DELETE /auth/recovery` (`recovery_remove`).
         ///
+        /// From cluster version 1.0.2 it waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
+        ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func recoveryRemove(passkey: (any PasskeyProvider)? = nil) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
+        public func recoveryRemove(passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.ChangeStarted {
             let input = Operations.RecoveryRemove.Input()
             return try await client.perform(passkey: passkey) { api in
                 try await api.recoveryRemove(input).ok.body.json
@@ -1177,12 +1205,12 @@ extension CalimeroClient {
 
         /// Start a sign-up: `POST /auth/passkey/register/begin` (`register_begin`).
         ///
-        /// Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up; `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+        /// Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `deployment` the deployment the person signs up through (a frontend on its host names it), whose sign-up setting is judged too unless `invite` admits it (an invite admits on its own and is not counted against the deployment): `403 SIGN_UP_REFUSED` for one that takes no new accounts, does not exist or, under the `deployments` policy, never set its sign-up, `429 QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
         ///
         /// **Who:** anyone.
         @discardableResult
-        public func registerBegin(name: Swift.String? = nil, origin: Swift.String? = nil, invite: Swift.String? = nil) async throws -> Components.Schemas.PasskeyChallenge {
-            let input = Operations.RegisterBegin.Input(body: .json(.init(name: name, origin: origin, invite: invite)))
+        public func registerBegin(name: Swift.String? = nil, origin: Swift.String? = nil, invite: Swift.String? = nil, deployment: Swift.String? = nil) async throws -> Components.Schemas.PasskeyChallenge {
+            let input = Operations.RegisterBegin.Input(body: .json(.init(name: name, origin: origin, invite: invite, deployment: deployment)))
             return try await client.perform { api in
                 try await api.registerBegin(input).ok.body.json
             }
@@ -1190,12 +1218,12 @@ extension CalimeroClient {
 
         /// Finish a sign-up: `POST /auth/passkey/register/finish` (`register_finish`).
         ///
-        /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
+        /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates, the `deployment` it is created through among it; the retry with `confirm` (and the same `invite` and `deployment`: `400 WRONG_DEPLOYMENT` for another) opens a session, and redeems `invite` for the new account. The deployment's sign-up setting is judged on both halves, as on `register/begin`, and again where the account applies, which records the deployment. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
         ///
         /// **Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func registerFinish(challengeId: Swift.String, registration: Components.Schemas.Registration, invite: Swift.String? = nil, holderKey: Swift.String? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.Session {
-            let input = Operations.RegisterFinish.Input(body: .json(.init(challengeId: challengeId, registration: registration, invite: invite, holderKey: holderKey)))
+        public func registerFinish(challengeId: Swift.String, registration: Components.Schemas.Registration, invite: Swift.String? = nil, deployment: Swift.String? = nil, holderKey: Swift.String? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.Session {
+            let input = Operations.RegisterFinish.Input(body: .json(.init(challengeId: challengeId, registration: registration, invite: invite, deployment: deployment, holderKey: holderKey)))
             return try await client.perform(passkey: passkey) { api in
                 try await api.registerFinish(input).ok.body.json
             }
@@ -1285,6 +1313,19 @@ extension CalimeroClient {
     /// The `deployments` routes of the node API (``CalimeroClient/deployments``).
     public struct Deployments: Sendable {
         let client: CalimeroClient
+
+        /// Send a person to the account page: `POST /account/requests` (`account_page_create`).
+        ///
+        /// An app's page, with no session, asks the node to sign its user up (`signUp`) or in (`signIn`) on the node's own account page (`url`, at `/account/{request}`), where the passkey is made or used under the cluster's rp-id and held to no site, so it also approves on the consent page. `returnTo` must be an origin the cluster serves `package` on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (`400 RETURN_TO_NOT_ALLOWED`). `holderKey` (base64url of an uncompressed P-256 point, the app's non-extractable key) binds the session the page opens, which is bound to `package` (and to `returnTo`'s origin when it is a registered one), as a sign-in on the app's own page is. `sealKey` (the same shape, a one-time key) is what the page seals the answer to: it sends the person to `returnTo#state={requestId}&box={sealed}`, where `sealed` is `base64url(epk ‖ iv ‖ ciphertext)` of `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }`, ECDH P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. The request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
+        ///
+        /// **Who:** anyone.
+        @discardableResult
+        public func accountPageCreate(package: Swift.String, returnTo: Swift.String, holderKey: Swift.String, sealKey: Swift.String, mode: Operations.AccountPageCreate.Input.Body.JsonPayload.ModePayload, invite: Swift.String? = nil, name: Swift.String? = nil) async throws -> Components.Schemas.AccountRequestMade {
+            let input = Operations.AccountPageCreate.Input(body: .json(.init(package: package, returnTo: returnTo, holderKey: holderKey, sealKey: sealKey, mode: mode, invite: invite, name: name)))
+            return try await client.perform { api in
+                try await api.accountPageCreate(input).ok.body.json
+            }
+        }
 
         /// Grant a deployer: `POST /deployers` (`deployer_grant`).
         ///
@@ -1433,6 +1474,19 @@ extension CalimeroClient {
             let input = Operations.DeploymentSecrets.Input(path: .init(id: id))
             return try await client.perform { api in
                 try await api.deploymentSecrets(input).ok.body.json
+            }
+        }
+
+        /// Set who may sign up through a deployment: `PUT /deployments/{id}/sign-up` (`deployment_sign_up_setting_set`).
+        ///
+        /// A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the whole setting): its policy (`open` or `none`), the accounts a minute it takes in the cluster (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where each sign-up through it without an invite applies (`register/begin { deployment }`), so a leader cannot let anyone else in; until it is set, the deployment takes no sign-ups under the cluster's `deployments` policy. The accounts made through it so far still count against a new total. `400 REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+        ///
+        /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+        @discardableResult
+        public func signUpSettingSet(id: Swift.String, policy: Components.Schemas.DeploymentSignUpPolicy, perMinute: Swift.Int64? = nil, total: Swift.Int64? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.DeploymentSignUpSet {
+            let input = Operations.DeploymentSignUpSettingSet.Input(path: .init(id: id), body: .json(.init(policy: policy, perMinute: perMinute, total: total)))
+            return try await client.perform(passkey: passkey) { api in
+                try await api.deploymentSignUpSettingSet(input).ok.body.json
             }
         }
 

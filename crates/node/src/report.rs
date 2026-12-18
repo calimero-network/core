@@ -481,9 +481,12 @@ pub fn position_page<T>(
     (page.into_iter().map(|(_, t)| t).collect(), next)
 }
 
-/// One page of `items` (oldest first), newest first by `at`. A key is the time, a digest of the
-/// item and how many equal items are newer, so an item added or the oldest dropped between two
-/// pages moves no other's key (a list with no stored sequence number).
+/// One page of `items` (oldest first), newest first by `at`; items with the same `at` come in
+/// the order of their digests, not of their arrival. A key is the time, a digest of the item and
+/// how many equal items (same `at` and content) are newer, so the oldest dropped between two
+/// pages moves no other's key, and neither does an item added unless it equals one already
+/// there: that moves the older copies' keys one place on, and the next page may repeat one (a
+/// list with no stored sequence number).
 pub fn newest_first_page<T: Serialize>(
     items: impl IntoIterator<Item = T>,
     at: impl Fn(&T) -> u64,

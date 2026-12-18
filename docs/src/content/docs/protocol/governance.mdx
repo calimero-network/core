@@ -516,6 +516,15 @@ Who may create an account (`Governance::sign_up`, `--sign-up`), checked by
 anyone else in:
 
 - **`open`** (the default): anyone who reaches the cluster.
+- **`deployments`**: someone signing up through a deployment whose own
+  sign-up setting admits them
+  ([Sign-up through a deployment](#sign-up-through-a-deployment)), or
+  presenting an invite as under `invite`. A sign-up through no deployment and
+  with no invite is refused, so every new account comes through a door with an
+  allowance and a total of its own. A deployment opts in: one whose managers
+  never set its sign-up takes no one through it, so turning the cluster to
+  `deployments` opens no deployment by itself. Set only once the cluster version brings
+  `deploymentSignUp` (1.0.2).
 - **`invite`**: someone presenting an organization invite (the account joins
   the organization at the invite's role, the invite spent once) or a cluster
   sign-up invite.
@@ -580,6 +589,7 @@ of these changes:
 | Delete | `DELETE /deployments/{id}` | `deployment:{id} / __delete_deployment / {}` | A manager; only once it offers nothing and no instance came from it. Its secret values go with it |
 | Set a secret | `PUT /deployments/{id}/secrets/{name} { value }` | `deployment:{id} / __set_secret / { name, fingerprint }` | A manager; a name a release it offers declares, or a release one of those references in its `uses` (an installed release of the package in the reference's range; `deploymentUsedSecrets`, rc.32) (`404 UNDECLARED_SECRET`), a value of 1 to 4,096 bytes; at most 16 per deployment and 4,096 in the cluster. The consent names the value's fingerprint, which apply works out again from the value, never the value itself |
 | Clear a secret | `DELETE /deployments/{id}/secrets/{name}` | `deployment:{id} / __clear_secret / { name }` | A manager; only a value it holds |
+| Set its sign-up | `PUT /deployments/{id}/sign-up { policy, perMinute?, total? }` | `deployment:{id} / __set_sign_up / { signUp }` | A manager; `perMinute` 1 to 600, `total` at least 1 ([below](#sign-up-through-a-deployment)) |
 
 Each answers `412 CONFIRM_REQUIRED` first. An organization that owns a
 deployment is not deleted until the deployment is.
@@ -640,6 +650,59 @@ from before, record none. The apps a release creates with its instance (its
 too: the offer of the instance's release covers them, and their `CreateApp`
 names that offer (`unit_offer`), which apply checks the deployment still
 offers. Deleting the instance deletes them (`DeleteApp { members }`).
+
+### Instance cap
+
+The operator caps the instances made from a deployment
+(`PUT /ops/deployments/{id}/instance-cap { total?, perMinute? }`, signed over
+`cluster / __set_instance_cap / { deployment, cap }`; `SetInstanceCap`, kept in
+`DeploymentTables::instance_caps`): `total` bounds the instances from it that exist
+at once, and `perMinute` the installs the whole cluster admits in one minute, however many nodes it has. The apps a unit creates with an
+instance are not counted, so a unit is one instance: each is marked as a member by
+the node that creates it (`metadata.unit`, which `POST /apps` refuses from a caller
+for an instance from a deployment, and `SetAppMetadata` refuses to add or change on
+one), so a member whose instance was never made is not counted either. A bound left out is none, and a deployment with no cap (the default)
+is bounded by nothing but the quotas, so a cluster that sets none behaves as before.
+Lowering a cap removes nothing: the instances that exist stay, and only new ones are
+refused. `GET /ops/deployments/{id}/instance-cap` answers the cap, the instances that
+count against it and the installs admitted this minute, so the operator can raise an alert
+before it fills.
+
+An install's instance is created in its organization's own group, which holds neither
+the cap nor the other organizations' instances, so the cap is not judged there. Before
+anything is made for an install from a deployment (the organization it makes
+with `newOrg` or a standalone release, the apps its unit creates), the node logs the
+place it holds on root (`ReserveInstance { deployment, app, at }`, the instance's id
+and the install's time, kept in `DeploymentTables::instance_reservations`), and the
+cap is judged where that applies. Root applies every reservation of every install in
+one order, so of two installs racing for the last place, on one node or two, into an
+existing organization or a new one, the second is refused `429 QUOTA_EXCEEDED` and
+makes nothing; neither needs the other's instance to have reached root first.
+
+The total counts the instances root holds (its mirror of every organization's apps)
+and the places installs hold for instances the mirror does not hold yet. The rate counts
+the installs admitted: each reservation adds one to the minute of its own `at`
+(`DeploymentTables::instance_windows`), whether or not its instance is kept, so an instance
+deleted in the minute gives nothing back. It is judged against the time the reservation
+carries, never a replica's clock. A reservation stamped in a minute behind the one counted
+(a proposer's clock behind another's) counts in that minute, and one in a later minute
+starts a window of its own. A place goes once
+the mirror holds its instance, which then counts itself. An install that fails after
+reserving its place, or whose request is dropped, before its instance is logged gives the
+place back (`ReleaseInstance { deployment, app }`), so a refused install does not hold the
+deployment full. An install whose instance's entry may yet be logged (the write timed
+out or found no leader) keeps its place until root holds the instance or the place
+expires. A place never given back (its node stopped first) counts for
+`INSTANCE_RESERVATION_SECS` (ten minutes) past its own time, judged by the time a
+later reservation carries, and then goes. The guarantee is that the instances made from a
+deployment, with the installs underway, never pass its cap.
+
+The API and the consent page's `install` sheet read the same count first and refuse
+`429 QUOTA_EXCEEDED` before the person is asked anything; the reservation on root is
+what decides. `SetInstanceCap`, `ReserveInstance` and `ReleaseInstance` need cluster version 1.0.2
+(`instanceCaps`), and are refused `409 FEATURE_NOT_ACTIVE` below it. From that version
+every install from a deployment logs its reservation, capped or not, so a cap set while
+installs are underway counts them; below it none does.
 
 **Upgrades**: the deployment's managers decide which release its instances
 run; an instance's owner only accepts it. `POST /apps/{app}/upgrade` of an
@@ -734,6 +797,79 @@ Frontends open at a deployment's release with `/d/{deployment}/`, or on the
 deployment's own host, `{dlabel}.{apps-domain}`, which `POST /deployments` and
 the reads above return as `host`
 ([Deployment hosts](/protocol/packages/#deployment-hosts)).
+
+### Sign-up through a deployment
+
+Each deployment decides who may sign up through it, and the cluster's
+[sign-up policy](#sign-up) is the ceiling over them. Its setting
+(`Deployment::sign_up`, `DeploymentSignUp`) has three parts:
+
+| Part | Values | When the setting leaves it out |
+| --- | --- | --- |
+| `policy` | `open` (anyone), `none` (no one: existing accounts only) | required |
+| `perMinute` | accounts a minute through it, for the cluster, 1 to 600 | 10 |
+| `total` | accounts through it in all, at least 1 | 10,000 |
+
+A deployment that never set one has none, and its record reads and writes as
+before: under the cluster's `deployments` policy it takes no sign-ups (`403
+SIGN_UP_REFUSED`), so a deployment opts in; under `open` the cluster's policy
+alone judges a sign-up through it. Its managers set it (`SetDeploymentSignUp`,
+the table above); `GET /deployments` shows it (left out while unset) with
+`signedUp`, the accounts made through it so far, and the public `GET
+/deployments/{id}` its `signUp` policy (`none` while unset under
+`deployments`, left out when the cluster's policy alone judges), so a frontend
+on its host knows before a passkey ceremony.
+
+A frontend on a deployment's host names the deployment on
+`register/begin` and `register/finish` beside the `origin` they already take
+([Sign-up policy](/operate/auth/#sign-up-policy)). The node puts it in the
+account the new passkey signs (`Account::deployment`, inside
+`system::account_args`), so no node names another, and `CreateAccount` is
+judged where it applies (`SystemState::admits_through`) against the
+deployment's policy, its allowance and its total, so a leader cannot let
+anyone else in. An invite admits on its own: a sign-up the cluster's policy
+took by an organization or cluster sign-up invite is not judged by the
+deployment's setting nor counted against it, though the account still records
+the deployment.
+
+A sign-up names only a deployment that offers the app of the page it comes
+from, so one app's page cannot spend another's allowance nor pass by its own
+deployment's setting (`SystemState::deployment_offers_site`). The page's site
+(the site its new passkey is held to, `Account::passkey_sites`) qualifies when
+it is the host of a package the deployment offers, an origin registered for
+that package (its own or an instance's), or the deployment's own host; another
+deployment's host does not, even one of the same package. The node judges it on
+`register/begin` from the `origin` it names, on `register/finish` from the origin
+the new passkey signed, and `apply` judges it again from the account's recorded
+passkey site, invited or not: `403 SIGN_UP_REFUSED`. A page of the cluster's own
+(the console, a node page) holds its passkey to no site, so it names no
+deployment: a sign-up from one that names a deployment is refused
+`403 SIGN_UP_REFUSED` (`refuse_deployment_for_site` in the node's API).
+
+- an unknown deployment, one whose policy is `none`, or under `deployments`
+  one that never set its sign-up: `403 SIGN_UP_REFUSED`;
+- past its total, or past its allowance in the minute of the sign-up's own
+  time (`CreateAccount::at`): `429 QUOTA_EXCEEDED`. The log admits
+  `perMinute` in one minute, whatever the cluster's node count. A time
+  before the minute counted last counts in that minute, so no time restarts
+  the allowance; a later time moves the minute forward.
+  Changing the deployment's sign-up setting starts the allowance's minute afresh; the total stays.
+
+The node judges the same before the ceremony, on fresh state when it would
+refuse. What the log counts (`SignUps::deployments`: the accounts made
+through each deployment, and how many in the last minute counted) lives in
+the sign-up area's table, not the deployment's record; deleting the
+deployment drops it. Bots signing up through one deployment use up its
+allowance and total, and every other deployment, and the cluster's
+`maxAccounts`, keep signing people up.
+
+The account records the deployment it came through and works across the
+cluster as any other: the deployment controls only the door it came in by.
+Accounts made before record none and work everywhere alike. The cluster's
+`deployments` value, a deployment's setting and the deployment on
+`CreateAccount` are the feature `deploymentSignUp` (1.0.2): below it each is
+refused `409 FEATURE_NOT_ACTIVE`, so they need no format raise
+([The cluster version](/protocol/upgrades/#the-cluster-version)).
 
 ## Reading the approvals
 
@@ -882,3 +1018,5 @@ Code: `Governance::sign_up`, left out of the governance JSON when `open`.
 - `api::refuse_sign_up` refuses `register/begin` and `register/finish` first, on fresh state; the finish refuses before its challenge is spent.
 - `SignUps::invites` is bounded by `MAX_SIGN_UP_INVITES` and `MAX_SIGN_UP_INVITE_USES`.
 - `SystemState::runs_sign_up` says who runs the invites and `SetSignUp`: the operator until the owner is named, then the owner.
+- `CreateAccount`'s `Account::deployment` is judged at apply by `SystemState::admits_through` (the deployment's `DeploymentSignUp`) and counted in `SignUps::deployments`; `SetDeploymentSignUp` sets the setting, a manager's passkey over `deployment:{id} / __set_sign_up / { signUp }`.
+- `Feature::DeploymentSignUp` gates the `deployments` policy, `SetDeploymentSignUp` and a `CreateAccount` naming a deployment.

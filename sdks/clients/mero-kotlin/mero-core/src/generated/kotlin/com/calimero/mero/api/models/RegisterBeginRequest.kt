@@ -34,6 +34,7 @@ import kotlinx.serialization.Contextual
  * @param name 
  * @param origin 
  * @param invite 
+ * @param deployment 
  */
 @Serializable
 
@@ -46,7 +47,10 @@ data class RegisterBeginRequest (
     val origin: kotlin.String? = null,
 
     @SerialName(value = "invite")
-    val invite: kotlin.String? = null
+    val invite: kotlin.String? = null,
+
+    @SerialName(value = "deployment")
+    val deployment: kotlin.String? = null
 
 ) {
 

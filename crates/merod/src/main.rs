@@ -213,7 +213,7 @@ struct LocalArgs {
     base_port: u16,
     /// The address the nodes listen on. `0.0.0.0` in a container, so the host reaches them
     /// through the published ports (`-p 2501-2503:2501-2503`); the nodes still call each
-    /// other `http://127.0.0.1:<port>/`.
+    /// other `http://localhost:<port>/`.
     #[arg(long, default_value = "127.0.0.1")]
     bind: std::net::IpAddr,
     /// Where the cluster keeps its state (kept across restarts).
