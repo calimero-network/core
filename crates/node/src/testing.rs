@@ -689,22 +689,6 @@ pub(crate) fn misled_read_round(public_url: &str) -> Option<(String, Duration)> 
         .map(|(_, l, d)| (l.clone(), *d))
 }
 
-/// How far update decisions' times run ahead of the clock ([`shift_update_clock`]).
-static UPDATE_CLOCK_SHIFT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Make every update decision logged from now on in this process (an upgrade's `at`, an
-/// undo's, the automatic pass's: `crate::types::update_now`) carry a time `secs` ahead
-/// of the clock, so a test sees a hold or the undo window pass.
-/// `0` puts it back.
-pub fn shift_update_clock(secs: u64) {
-    UPDATE_CLOCK_SHIFT.store(secs, std::sync::atomic::Ordering::SeqCst);
-}
-
-/// The shift [`shift_update_clock`] set.
-pub(crate) fn update_clock_shift() -> u64 {
-    UPDATE_CLOCK_SHIFT.load(std::sync::atomic::Ordering::SeqCst)
-}
-
 /// Raft groups a node refuses every Raft message for, by its public URL.
 static HELD_RAFT: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
 

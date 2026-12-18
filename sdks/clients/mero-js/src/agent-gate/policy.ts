@@ -18,6 +18,7 @@ import {
   type DcapVerify,
   type QuoteVerifier,
 } from '../sealed/verify.js';
+import { requireTcbList } from '../sealed/tcb.js';
 
 /** The workflow that signs every mero-kms release, agent allowlists included. */
 export const KMS_RELEASE_SIGNER: Readonly<SignerIdentity> = Object.freeze({
@@ -151,6 +152,7 @@ export interface AgentQuoteVerifierOptions {
  */
 export function agentQuoteVerifier(policy: AgentPolicy, options: AgentQuoteVerifierOptions): QuoteVerifier {
   checkLists(policy);
+  requireTcbList(policy.allowed_tcb_statuses, 'The agent policy');
   return createQuoteVerifier({
     dcapVerify: options.dcapVerify,
     fetchCollateral: options.fetchCollateral,

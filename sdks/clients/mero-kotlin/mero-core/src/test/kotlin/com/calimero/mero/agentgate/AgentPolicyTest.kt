@@ -1,6 +1,8 @@
 package com.calimero.mero.agentgate
 
 import com.calimero.mero.crypto.Hex
+import com.calimero.mero.tee.DcapVerifiedReport
+import com.calimero.mero.tee.DcapVerify
 import com.calimero.mero.tee.TeeFixtures
 import com.calimero.mero.tee.TeeFixtures.AT
 import com.calimero.mero.tee.TeeFixtures.COLLATERAL
@@ -12,6 +14,8 @@ import com.calimero.mero.tee.TeeFixtures.SAMPLE_TD
 import com.calimero.mero.tee.TransportQuote
 import com.calimero.mero.tee.assertRefuses
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -54,9 +58,28 @@ class AgentPolicyTest {
     }
 
     @Test
-    fun `refuses a TCB status the policy does not allow`() {
-        val other = if (SAMPLE.status == "OutOfDate") "UpToDate" else "OutOfDate"
-        assertRefuses("TCB status") { runBlocking { verifier(policy().copy(allowedTcbStatuses = listOf(other))).verify(args) } }
+    fun `refuses a quote whose TCB status the policy does not list`() {
+        val outOfDate =
+            DcapVerify { quote, collateral, nowSecs ->
+                val genuine = GENUINE.verify(quote, collateral, nowSecs)
+                DcapVerifiedReport("OutOfDate", genuine.advisoryIds, genuine.report)
+            }
+        val strict = agentQuoteVerifier(policy(), fetchCollateral = { CURRENT }, dcapVerify = outOfDate, now = { AT })
+        assertRefuses("TCB status") { runBlocking { strict.verify(args) } }
+    }
+
+    @Test
+    fun `accepts uptodate with or without outofdate, and refuses another status`() {
+        verifier(policy().copy(allowedTcbStatuses = listOf("uptodate", "outofdate")))
+        for (list in listOf(listOf("uptodate", "outofdate", "revoked"), listOf("uptodate", "swhardeningneeded"), listOf("outofdate"))) {
+            assertRefuses("only [\"uptodate\"]") { verifier(policy().copy(allowedTcbStatuses = list)) }
+        }
+    }
+
+    @Test
+    fun `refuses a policy whose list holds something other than strings`() {
+        val json = """{"allowed_tcb_statuses":["uptodate",7],"allowed_mrtd":["aa"]}"""
+        assertRefuses("allowed_tcb_statuses") { AgentPolicy.fromJson(Json.parseToJsonElement(json) as JsonObject) }
     }
 
     @Test
@@ -66,7 +89,7 @@ class AgentPolicyTest {
 
     @Test
     fun `refuses a status no DCAP verifier reports`() {
-        assertRefuses("unknown TCB status") { verifier(policy().copy(allowedTcbStatuses = listOf("Fine"))) }
+        assertRefuses("only [\"uptodate\"]") { verifier(policy().copy(allowedTcbStatuses = listOf("uptodate", "Fine"))) }
     }
 
     private val kmsBody = TeeFixtures.text("sealed/mero-kms-v2.3.87.kms-attestation-policy.json")

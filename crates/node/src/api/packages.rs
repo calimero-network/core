@@ -47,7 +47,7 @@ async fn bundle_put(
             hash: hash.clone(),
             size: body.len() as u64,
             actor: account,
-            at: now_secs(),
+            at: command_time(&node),
         })
         .await?;
     Ok(Json(BundleStored { hash }))
@@ -315,13 +315,25 @@ async fn package_get(
     let account = principal.account()?;
     let frontend = principal.bound_app() == Some(package.as_str());
     node.sys_fresh_from(principal.sys_index).await;
+    package_page(&node, &package, &account, frontend, after.as_deref(), limit)
+}
+
+/// One page of `package`'s releases `who` may see, `404` when none.
+fn package_page(
+    node: &Node,
+    package: &str,
+    who: &str,
+    frontend: bool,
+    after: Option<&str>,
+    limit: usize,
+) -> ApiResult<Json<PackageVersions>> {
     node.sys(|s| {
         package_versions(
             s,
-            s.package_used(&package, &account, frontend)?,
-            &account,
+            s.package_used(package, who, frontend)?,
+            who,
             frontend,
-            after.as_deref(),
+            after,
             limit,
         )
     })
@@ -584,6 +596,27 @@ async fn ops_package_list(
     Ok(Json(PackageList { items, next }))
 }
 
+/// A page of one package's releases the operator installed, as [`package_get`] answers an
+/// account: an older release the operator pins is listed with what it declares.
+async fn ops_package_get(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(package): Path<String>,
+    Query(q): Query<PageQuery>,
+) -> ApiResult<Json<PackageVersions>> {
+    let (limit, after) = (q.limit()?, q.after()?);
+    operator(&node, &headers)?;
+    node.sys_fresh().await;
+    package_page(
+        &node,
+        &package,
+        crate::system::OPERATOR,
+        false,
+        after.as_deref(),
+        limit,
+    )
+}
+
 /// The operator uninstalls a package it installed.
 async fn ops_package_uninstall(
     State(node): State<Arc<Node>>,
@@ -664,6 +697,7 @@ async fn org_publisher(
         public_key: body.public_key,
         signature: body.signature,
     };
+
     let message =
         crate::system::publisher_binding_message(&cluster, &org, &body.signer_id, generation);
     if !proof.proves(&body.signer_id, &message) {
@@ -691,6 +725,121 @@ async fn org_publisher(
         })
         .await?,
     ))
+}
+
+/// `POST /packages/{package}/handover`: the package's current signing key hands it to `to`,
+/// and `to` signs the same statement to take it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct HandoverBody {
+    to: String,
+    public_key: String,
+    signature: String,
+    to_public_key: String,
+    to_signature: String,
+}
+
+/// `GET /packages/{package}/handover`, and what a handover answers: who signs the package now,
+/// and the generation the next handover signs.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PackageHandover {
+    package: String,
+    cluster: String,
+    signer_id: String,
+    generation: u64,
+}
+
+fn handover_state(
+    node: &Node,
+    package: &str,
+    account: &str,
+    frontend: bool,
+) -> Option<PackageHandover> {
+    node.sys(|s| {
+        let record = s.package_used(package, account, frontend)?;
+        Some(PackageHandover {
+            package: package.to_owned(),
+            cluster: node.config.cluster.clone(),
+            signer_id: record.signer_id.clone(),
+            generation: record.generation(),
+        })
+    })
+}
+
+/// What the package's key signs to hand it over next: the cluster, who signs it now and the
+/// generation, for anyone who sees the package.
+async fn package_handover_state(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(package): Path<String>,
+) -> ApiResult<Json<PackageHandover>> {
+    let p = signed_in(&node, &headers).await?;
+    let account = p.account()?;
+    node.sys_fresh_from(p.sys_index).await;
+    handover_state(
+        &node,
+        &package,
+        &account,
+        p.bound_app() == Some(package.as_str()),
+    )
+    .map(Json)
+    .ok_or_else(|| ApiError::not_found("no such package"))
+}
+
+/// Hand a package to a new signing key: the current key's Ed25519 signature over
+/// `system::package_handover_message` (this cluster's name, the package, the key now and the
+/// new one, the generation from `GET /packages/{package}/handover`), carried by anyone who
+/// sees the package, or by an `APPROVE_RELEASES` holder of the organization that governs it.
+/// Releases the new key signs are then accepted and the old key's are not; the package's pinned
+/// instances follow.
+async fn package_handover(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(package): Path<String>,
+    Json(body): Json<HandoverBody>,
+) -> ApiResult<Json<PackageHandover>> {
+    let p = installer(&node, &headers).await?;
+    let account = p.account()?;
+    node.sys_fresh_from(p.sys_index).await;
+    let state = handover_state(&node, &package, &account, false)
+        .ok_or_else(|| ApiError::not_found("no such package"))?;
+    let cluster = state.cluster.clone();
+    let proof = crate::system::PublisherProof {
+        public_key: body.public_key,
+        signature: body.signature,
+    };
+    let to_proof = crate::system::PublisherProof {
+        public_key: body.to_public_key,
+        signature: body.to_signature,
+    };
+    let message = crate::system::package_handover_message(
+        &cluster,
+        &package,
+        &state.signer_id,
+        &body.to,
+        state.generation,
+    );
+    if !proof.proves(&state.signer_id, &message) || !to_proof.proves(&body.to, &message) {
+        return Err(ApiError::forbidden(
+            "the proofs are not the current key's and the new key's signatures over this handover",
+        ));
+    }
+    let _done = node
+        .sys_write(&SystemCmd::HandOverPackage {
+            package: package.clone(),
+            from: state.signer_id,
+            to: body.to,
+            cluster,
+            proof,
+            to_proof,
+            actor: account.clone(),
+        })
+        .await?;
+    node.sys_fresh().await;
+    handover_state(&node, &package, &account, false)
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("no such package"))
 }
 
 /// What a key signs to bind it here next: this cluster's name and the key's
@@ -747,6 +896,10 @@ pub(super) fn routes() -> Router<Arc<Node>> {
             "/packages/{package}/{version}/frontend",
             get(package_frontend),
         )
+        .route(
+            "/packages/{package}/handover",
+            get(package_handover_state).post(package_handover),
+        )
         .route("/orgs/{org}/publishers", post(org_publisher))
         .route("/publishers/{signer}", get(publisher_binding))
         .route(
@@ -754,7 +907,10 @@ pub(super) fn routes() -> Router<Arc<Node>> {
             post(ops_package_upload).get(ops_package_list),
         )
         .route("/ops/packages/install", post(ops_package_install))
-        .route("/ops/packages/{package}", delete(ops_package_uninstall))
+        .route(
+            "/ops/packages/{package}",
+            get(ops_package_get).delete(ops_package_uninstall),
+        )
         .route(
             "/ops/packages/{package}/{version}",
             delete(ops_package_version_uninstall),

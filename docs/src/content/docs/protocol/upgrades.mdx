@@ -197,6 +197,49 @@ another organization, keeps the record's `lineage`, and its floor only rises.
 
 A pinning release must name a semver version.
 
+#### When the publisher's key changes
+
+A pinned instance follows its package's signing key, so a key that is rotated or lost would strand every instance.
+Two paths move a pinned instance, one for each case.
+
+**A signed handover (a planned rotation).**
+The package's current key signs a statement that hands the package to a new key, and the new key signs the same statement to take it, so a handover to a key nobody holds, or to a point no signature verifies under, is refused.
+The statement is six lines: `calimero-package-handover/v1`, this cluster's name, the package, the current key, the new key and the handover generation (`GET /packages/{package}/handover` answers the cluster, the current key and the generation).
+The statement names the cluster's name because the log holds no other identifier of it that every replica and every signer can read.
+Anyone who may install packages carries it, except that a package an organization governs is carried by one of that organization's `APPROVE_RELEASES` holders, so a departed member holding the old key moves nothing: `POST /packages/{package}/handover { to, publicKey, signature, toPublicKey, toSignature }`.
+The log checks both signatures, so the statement needs no passkey of the publisher.
+Afterwards releases the new key signs are accepted and the old key's are refused, and every pinned instance of the package keeps taking its updates: it stays pinned to the package, and its record's signer becomes the new key at its next move.
+Crossing from a release the old key signed to one the new key signed is red, as below, so that first update needs its owner's approval.
+The handover moves the package, not the publisher organization binding.
+The package records the organization that governed it at the handover, and that organization keeps governing it - its approvals gate the instances and its `MANAGE_PACKAGE` holders manage the origins - until it binds the new key.
+Later bindings of the earlier keys change nothing, and a chain of handovers keeps the same organization.
+Only an `APPROVE_RELEASES` holder of that organization may bind the new key (`POST /orgs/{org}/publishers`).
+A key bound to an organization stays bound to it: a package is published by another organization under a new key.
+A handover to a key bound to an organization other than the one governing the package is refused, an ungoverned package included, and so is a handover of a package the operator manages.
+An organization that governs or publishes a package is not deleted, and an import is refused where the package's governing organization is not on the cluster or its key is bound here to another.
+A handover is refused below cluster version 1.0.2, and so is an import (`ImportHolder`) whose slice carries handover state; an import keeps the package's count at least at the one a removed package of that name left.
+A package signed with the development key is not handed over.
+The passkeys users made on the package's own host under earlier keys stay valid under the new key's frontend: users' site passkeys carry over, so a new key's holder serves the same sign-in as the old one.
+Handovers chain (A to B, then B to C).
+Each statement names the generation it was signed for, and the generation only rises (it survives the package being uninstalled and installed again), so a replayed handover, one signed by any key but the current one, one that names the current key, one for another package and one for another cluster are refused.
+A package takes any number of handovers; only the last 16 earlier keys are kept for pinned instances to follow, so an instance that has not moved across more than 16 rotations has to be moved by its owner.
+
+Crossing a handover is a signer change: moving an instance from a release the old key signed to one the new key signed is red (`signerChanged`) in the log, so an update on its own never applies it and the owner approves it with their passkey.
+A package an operator manages as a catalog entry stays pinned only while its key is the operator's, so a handover ends that pinning.
+
+**An owner-approved move (a lost key).**
+When the key is lost nothing can sign a handover.
+The new publisher ships its releases under a package of their own (a package cannot change signer while it has versions), and an owner or admin of each instance's organization moves it explicitly: `POST /apps/{app}/upgrade { package, version, moveLineage: true }`.
+The update is red (`movesLineage`): the consent page and the update view name the old package and signer and the new ones, and the passkey statement names the exact target package, version and signer (and the release's own signer when a handover made it another key than the one the instance is pinned to), so a confirmation for one move approves no other.
+Where the app's policy asks for a second approver, another owner or admin first approves the same target (`POST /apps/{app}/upgrade-approvals { package, version }`), which is refused unless the instance's owner may use the release, and the move is applied by the other.
+The move is per instance and never in bulk: an organization's or publisher's run, an upgrade key, an auto-update and the operator never make it, and neither does the publisher, and the target must be a release the person moving it may use.
+Versions of unrelated packages are not compared: the instance is pinned to the new package and its signer from then on, with the floor at the target, and moves only forward from there.
+Below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`.
+A move link can name any public package, so an admin may be sent one for a package they have no reason to trust: the red page naming both signers and the passkey statement are the barrier, and an admin reads the signer on the page before approving.
+
+An operator cannot restore a pinned instance to older code, and a pinned release that is broken is fixed only by its publisher shipping a newer one.
+A publisher who first declares `lineage = "pinned"` should know that a move into it is always shown as a red update, so each existing instance needs one manual approval.
+
 ## What an upgrade runs
 
 An upgrade is **code only**: the app's state stays as the old code wrote it,
@@ -818,9 +861,13 @@ the cluster's system log; the other nodes go on.
 | `clusterVersion` | `SetClusterVersion` | 1.0.0 |
 | `foundingUntilVoters` | `MarkGroupsFormed` keeps a group's founding voters until `NoteGroupVoters` (an apply rule; nothing refused) | 1.0.0 |
 | `callEgressRows` | an app call's entry carries an egress row (`egressed`) and the apps its files came from (`opened`); a call opening files for a caller outside the organization is refused until it is active | 1.0.1 |
+| `packageHandover` | `HandOverPackage` | 1.0.2 |
+| `lineageMove` | an `UpgradeApp` or `ApproveUpgrade` whose class says `movesLineage` | 1.0.2 |
 | `pageKeyRetention` | a call entry marked `pageKey` keeps a `page:` idempotency key as long as the key it wraps (an apply rule on the mark; nothing refused) | 1.0.1 |
 | `declaredXcalls` | a release's record keeps the methods it calls as the person (`uses.<ref>.methods`), and an outbox row records whether its sender's release lists its method (`declared`); the node refuses a listed method the person has not granted only once it is active, and below it the call runs as the app | 1.0.2 |
+| `changeWaits` | removing a passkey and replacing or removing the recovery code wait 24 hours (`CancelAccountChange`, `FinishAccountChange`; below it those are refused and the changes apply at once); with it a newly added passkey cancels nothing and an older one outranks it, and each account keeps a feed of changes to its security | 1.0.2 |
 | `deploymentQuotaPayer` | the file, run and fuel quotas of a deployment's instances count against the deployment's owner, not the customer's organization, as one pool per developer, each customer capped at its own limit inside it; the entry that logs 1.0.2 sets each developer's limits to the sum of its customers' (an apply rule; nothing refused) | 1.0.2 |
+| `deploymentSignUp` | sign-up through a deployment: the cluster's `deployments` sign-up policy (`SetSignUp`), a deployment's sign-up setting (`SetDeploymentSignUp`) and the deployment a new account came through (`CreateAccount`'s `account.deployment`), judged where it applies against the deployment's policy, allowance and total; each is refused below it | 1.0.2 |
 
 Until every registered node runs a release that brings `callEgressRows`, calls that open a file for a
 non-member or a page session answer `409 FEATURE_NOT_ACTIVE`. The system leader raises the logged
@@ -870,6 +917,8 @@ Code: `system.rs` (`SystemState::within_lineage`), `system/apps.rs` (`SystemStat
 - `PackageVersion::lineage` records the manifest's `lineage`.
 - `CreateApp` and `UpgradeApp` set `AppRecord::lineage` from the release that governs the instance, and never clear it; the classifier's `pinsLineage` (`Release::pinned`) is judged at apply from `PackageVersion::lineage`.
 - `on_lineage` (package and signer, any order) judges an undo; `ships_on_lineage` and `restores_older` a restore (never below the floor); `imported_lineage` an `ImportHolder`'s record.
+- `HandOverPackage` (`system/packages.rs`) checks the current key's signature over `package_handover_message` and pushes the old key onto `PackageRecord::previous_signers`; `signs_lineage` accepts any of them, and `upgrade_app` rewrites an instance's pin to the key now.
+- `lineage_after` judges a move off the lineage: a person's `UpgradeApp` whose class has `movesLineage`, with `lineageMove` active, to a release of another package (versions of unrelated packages are not compared; the target must be semver and becomes the floor); `authorize_upgrade` requires the passkey statement to name `{ package, version, signer }` in `moveLineage`.
 - `within_lineage` runs before the step-up, in `run_upgrade` before `__upgrade` reaches the group, and in `UpgradeApp`'s apply, without an operator exemption.
 
 ### Runtime requirements

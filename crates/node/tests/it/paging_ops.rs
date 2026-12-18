@@ -343,3 +343,74 @@ async fn the_operator_follows_its_upgrade_run_page_by_page() {
     seen.sort();
     assert_eq!(seen, made);
 }
+
+/// The operator pages a package's releases oldest first, an older release with the outbound
+/// prefixes it declares; a package it installed none of is `404`, and only the ops token reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_operator_pages_a_packages_releases_with_their_outbound() {
+    const PACKAGE: &str = "com.test.pinned";
+    const OLD_PREFIX: &str = "https://old.outbound.test/v1/";
+    const NEW_PREFIX: &str = "https://new.outbound.test/v2/";
+    let c = Cluster::start(3).await;
+    let ops = ops_client(&c).await;
+    let key = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);
+    for (version, prefix) in [
+        ("1.10.0", NEW_PREFIX),
+        ("1.0.0", OLD_PREFIX),
+        ("1.2.0", NEW_PREFIX),
+    ] {
+        let _ok = ops
+            .ops()
+            .package_upload(crate::component_cluster::mpk_declaring(
+                PACKAGE,
+                version,
+                &crate::harness::kv_wasm(),
+                &key,
+                &[prefix],
+            ))
+            .await
+            .unwrap();
+    }
+
+    let versions = check(|cursor, limit| {
+        let ops = ops.ops();
+        async move {
+            ops.package_get(PACKAGE, cursor.as_deref(), limit)
+                .await
+                .map(wire)
+        }
+    })
+    .await;
+    let order: Vec<_> = versions.iter().map(|v| v["version"].clone()).collect();
+    assert_eq!(order, [json!("1.0.0"), json!("1.2.0"), json!("1.10.0")]);
+    assert_eq!(versions[0]["outbound"], json!([OLD_PREFIX]), "{versions:?}");
+    assert_eq!(versions[2]["outbound"], json!([NEW_PREFIX]), "{versions:?}");
+    assert_eq!(
+        versions[0]["installedBy"],
+        calimero_node::system::OPERATOR,
+        "{versions:?}"
+    );
+
+    let whole = ops
+        .ops()
+        .package_get(PACKAGE, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(whole["latest"], "1.10.0", "{whole}");
+
+    let missing = ops
+        .ops()
+        .package_get("com.test.absent", None, None)
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code(), Some("NOT_FOUND"), "{missing:?}");
+
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let refused = alice
+        .ops()
+        .package_get(PACKAGE, None, None)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), Some("FORBIDDEN"), "{refused:?}");
+}

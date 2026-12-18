@@ -178,7 +178,7 @@ An instance whose record names no release (made by its WASM's hash) is told, to 
 
 For anyone else the release is not installed. `GET /packages` and
 `GET /packages/{p}` list only the releases the caller sees (a package with
-none answers `404`), and `GET /ops/packages` only the operator's. Creating or
+none answers `404`), and `GET /ops/packages` and `GET /ops/packages/{p}` only the operator's. Creating or
 upgrading an app from it resolves as for a missing release: without a version,
 the newest release the caller sees, and with none `400 VERSION_REQUIRED`, whose
 `details.reason` is `notInstalled` in the same words whether no one installed

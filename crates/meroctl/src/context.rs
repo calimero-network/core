@@ -78,6 +78,9 @@ pub enum ContextCmd {
         bundle: Option<String>,
         #[arg(long)]
         migrate: Option<String>,
+        /// Move a pinned instance to a release of another package (`--package`).
+        #[arg(long, requires = "package")]
+        move_lineage: bool,
         #[arg(long)]
         dev_passkey: Option<PathBuf>,
     },
@@ -418,6 +421,7 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
             service,
             bundle,
             migrate,
+            move_lineage,
             dev_passkey,
         } => {
             let app = env.app(&context).await?;
@@ -427,6 +431,7 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
                 version,
                 service,
                 migrate,
+                move_lineage: move_lineage.then_some(true),
             };
             let mut pk = DevPasskey::load(dev_passkey.as_deref())?;
             let out = apps.upgrade(&app, body, pk.get()).await;
@@ -455,7 +460,7 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
             let app = env.app(&context).await?;
             let mut pk = DevPasskey::load(dev_passkey.as_deref())?;
             let out = apps
-                .approve_upgrade(&app, &version, Some(unit), pk.get())
+                .approve_upgrade(&app, &version, None, Some(unit), pk.get())
                 .await;
             pk.save()?;
             to_json(&out?)?

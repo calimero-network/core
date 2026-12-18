@@ -1,8 +1,9 @@
 /**
  * What the cloud node's refusals mean to a caller.
  *
- * The node answers an error as `{ error: CODE, message, details }` with an HTTP
- * status. {@link errorFrom} is the one place the client turns that into an
+ * The node answers an error as `{ status, error: CODE, message, details }` (a
+ * node released before that, `{ error: { code, message, details } }`) with an
+ * HTTP status. {@link errorFrom} is the one place the client turns that into an
  * error a caller can switch on; every call, view and event stream goes through
  * it. It matches the status and the code together, never the status alone: the
  * node sends other 409s (`CONFLICT`, `NOT_INSTALLED`) that are not an
@@ -13,6 +14,8 @@
  * Every typed error extends {@link CalimeroError}, so `instanceof CalimeroError`
  * and its `status` and `code` (the node's code) keep working for all of them.
  */
+
+import { refusalFields } from './refusal.js';
 
 const RIGHT_VERBS = new Map([['read', 'view'], ['write', 'edit'], ['admin', 'manage']]); // a KV right as its sentence says it
 
@@ -481,14 +484,14 @@ function retryAfterOf(details: Record<string, unknown>, header?: string | null):
 
 /**
  * The error for a refusal the node answered with `status` and `body` (its JSON
- * `{ error, message, details }`, or whatever it sent). The one place statuses
+ * refusal in either envelope, {@link refusalFields}, or whatever it sent). The one place statuses
  * become typed errors.
  */
 export function errorFrom(status: number, body: unknown, retryAfterHeader?: string | null): CalimeroError {
-  const value = record(body);
-  const code = typeof value.error === 'string' ? value.error : 'ERROR';
-  const message = typeof value.message === 'string' ? value.message : '';
-  const details = record(value.details);
+  const refusal = refusalFields(body);
+  const code = refusal.code ?? 'ERROR';
+  const message = refusal.message ?? '';
+  const details = record(refusal.details);
   if (status === 503) return new UnavailableError(code, message, details, retryAfterOf(details, retryAfterHeader));
   switch (`${status} ${code}`) {
     case '401 UNAUTHENTICATED':

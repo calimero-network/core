@@ -38,6 +38,7 @@ import kotlinx.serialization.Contextual
  * @param service 
  * @param confirm 
  * @param migrate 
+ * @param moveLineage 
  */
 @Serializable
 
@@ -59,7 +60,10 @@ data class AppUpgradeRequest (
     val confirm: Confirm? = null,
 
     @SerialName(value = "migrate")
-    val migrate: kotlin.String? = null
+    val migrate: kotlin.String? = null,
+
+    @SerialName(value = "moveLineage")
+    val moveLineage: kotlin.Boolean? = null
 
 ) {
 

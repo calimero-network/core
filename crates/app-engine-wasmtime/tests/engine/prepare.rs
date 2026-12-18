@@ -23,8 +23,9 @@ fn assert_forbidden<T>(prepared: Result<T, PrepareError>, prefix: &str) {
 fn unlisted_import_is_refused_at_prepare() {
     let fx = Fixture::new();
     assert_forbidden(
-        fx.engine.prepare("fs-hash", &guest("fs_importer")),
-        "wasi:sockets/",
+        fx.engine
+            .prepare("insecure-hash", &guest("insecure_random")),
+        "wasi:random/insecure",
     );
 }
 

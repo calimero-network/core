@@ -21,12 +21,14 @@ class AppApproveUpgradeBody:
     """
     Attributes:
         version (str):
+        package (Union[Unset, str]):
         unit (Union[Unset, bool]):
         confirm (Union[Unset, Confirm]): A passkey assertion over the challenge a `412 CONFIRM_REQUIRED` named: the same
             request sent again with it approves exactly that request.
     """
 
     version: str
+    package: Union[Unset, str] = UNSET
     unit: Union[Unset, bool] = UNSET
     confirm: Union[Unset, "Confirm"] = UNSET
 
@@ -34,6 +36,8 @@ class AppApproveUpgradeBody:
         from ..models.confirm import Confirm
 
         version = self.version
+
+        package = self.package
 
         unit = self.unit
 
@@ -48,6 +52,8 @@ class AppApproveUpgradeBody:
                 "version": version,
             }
         )
+        if package is not UNSET:
+            field_dict["package"] = package
         if unit is not UNSET:
             field_dict["unit"] = unit
         if confirm is not UNSET:
@@ -62,6 +68,8 @@ class AppApproveUpgradeBody:
         d = dict(src_dict)
         version = d.pop("version")
 
+        package = d.pop("package", UNSET)
+
         unit = d.pop("unit", UNSET)
 
         _confirm = d.pop("confirm", UNSET)
@@ -73,6 +81,7 @@ class AppApproveUpgradeBody:
 
         app_approve_upgrade_body = cls(
             version=version,
+            package=package,
             unit=unit,
             confirm=confirm,
         )

@@ -304,7 +304,7 @@ async fn instance_org(
             actor: owner.to_owned(),
             release: Some(node.own_release()),
             recovery_key: None,
-            at: recovery_now(node),
+            at: command_time(node),
             app_team: None,
             capabilities: None,
         })
@@ -554,7 +554,7 @@ async fn create_instance(
 ) -> Result<Value, ApiError> {
     // Release visibility, publisher and membership are read below: not from a lagging replica.
     node.require_fresh(None).await?;
-    let now = now_secs();
+    let now = command_time(node);
     let app_id = typed_id::<16>();
     let mut held = None;
     let (bundle, compute_bundle, release) = match (&body.deployment, &body.unit_release) {
@@ -1363,7 +1363,7 @@ async fn app_invite_create(
             "scope is at most 256 bytes of JSON",
         ));
     }
-    let now = now_secs();
+    let now = command_time(&node);
     let token = format!("inv_{}", b64url(&random::<24>()));
     let invite = crate::types::AppInvite {
         app: app_id.clone(),
@@ -2819,7 +2819,7 @@ async fn app_origin_add(
             rp_id: rp_id.clone(),
             registration: crate::origins::new_registration(),
             actor: account.clone(),
-            at: now_secs(),
+            at: command_time(&node),
             consent,
         })
         .await?;

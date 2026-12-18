@@ -303,8 +303,16 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             at,
             run: None,
             consent,
+            release,
             ..
-        } => authorize_upgrade(proofs, app_id, bundle, *by_operator, actor, *at, consent),
+        } => authorize_upgrade(
+            proofs,
+            (app_id, bundle, release.as_ref()),
+            *by_operator,
+            actor,
+            *at,
+            consent,
+        ),
         SystemCmd::UpgradeApp {
             app_id,
             bundle,
@@ -464,14 +472,21 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
 /// or the actor's consent, each over this bundle.
 fn authorize_upgrade(
     proofs: &Proofs<'_>,
-    app_id: &str,
-    bundle: &str,
+    (app_id, bundle, release): (&str, &str, Option<&PackageRef>),
     by_operator: bool,
     actor: &str,
     at: u64,
     consent: &Value,
 ) -> Result<Option<String>, Rejection> {
     let state = proofs.s;
+    // A move off the instance's lineage is consented to as such: the statement names its target.
+    let leaves = state
+        .apps
+        .records
+        .get(app_id)
+        .is_some_and(|app| state.leaves_lineage(app, release));
+    let stated = release.and_then(|r| state.lineage_move_args(r));
+    let says_move = |a: &Value| !leaves || stated.as_ref().is_some_and(|s| a["moveLineage"] == *s);
     // An upgrade key's signature, judged against the key as the log
     // holds it now: revoked or expired, it proves nothing.
     if let (false, Some(key_id)) = (by_operator, crate::proof::key_proof_id(consent)) {
@@ -485,7 +500,7 @@ fn authorize_upgrade(
         let (_, statement, used) = crate::proof::verify_key_upgrade(consent, &scope.proof_key)?;
         let (statement, used) = proofs.fresh((statement, used))?;
         proofs.states(&statement, app_id, "__upgrade", &|a| {
-            a["bundle"] == json!(bundle)
+            a["bundle"] == json!(bundle) && says_move(a)
         })?;
         return Ok(Some(used));
     }
@@ -495,7 +510,7 @@ fn authorize_upgrade(
         proofs.fresh(proofs.consent_of(actor, consent)?)?
     };
     proofs.states(&statement, app_id, "__upgrade", &|a| {
-        a["bundle"] == json!(bundle)
+        a["bundle"] == json!(bundle) && says_move(a)
     })?;
     Ok(Some(used))
 }
@@ -1159,9 +1174,26 @@ fn upgrade_app(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
     if let Some(app) = state.apps.records.get(&app_id) {
         state.within_deployment(app, release.as_ref(), run.as_deref())?;
     }
-    // A pinned instance stays on its lineage, whoever moves it.
-    if let Some(app) = state.apps.records.get(&app_id) {
-        state.within_lineage(app, release.as_ref())?;
+    // A pinned instance stays on its lineage, whoever moves it, but for its owner's explicit
+    // move to another one.
+    let by_person =
+        !auto && !by_operator && run.is_none() && crate::proof::key_proof_id(&consent).is_none();
+    let moved_to = match state.apps.records.get(&app_id) {
+        Some(app) => state.lineage_after(app, release.as_ref(), by_person, class.as_ref())?,
+        None => None,
+    };
+    // The move lands on a release its mover may use: one private to another organization is
+    // not theirs to pin an instance to.
+    if moved_to.is_some() {
+        let owner = state.apps.records.get(&app_id).map(|a| a.owner.clone());
+        let usable = release.as_ref().is_some_and(|to| {
+            std::iter::once(&actor)
+                .chain(owner.as_ref())
+                .all(|who| state.release_used(&to.package, &to.version, who).is_some())
+        });
+        if !usable {
+            return Err(RELEASE_NOT_USABLE);
+        }
     }
     // An instance from no deployment enters another package only as its upgrader
     // could create one there.
@@ -1234,6 +1266,10 @@ fn upgrade_app(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
         .get(&app_id)
         .and_then(|app| state.transferred_at(app));
     let declares_egress = state.declares_bytes_egress(release.as_ref());
+    let signer_now = release
+        .as_ref()
+        .and_then(|r| state.packages.records.get(&r.package))
+        .map(|p| p.signer_id.clone());
     if let Some(app) = state.apps.records.get_mut(&app_id) {
         if person_saw && handed_over.is_some() {
             app.owner_seen_at = Some(at);
@@ -1271,8 +1307,14 @@ fn upgrade_app(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
             file: taken.file,
             undone_at: None,
         });
-        if let (Some(l), Some(to)) = (app.lineage.as_mut(), release.as_ref()) {
+        if moved_to.is_some() {
+            app.lineage = moved_to;
+        } else if let (Some(l), Some(to)) = (app.lineage.as_mut(), release.as_ref()) {
             l.raise_floor(&to.version);
+            // A move along a handed-over package pins its current signer from here on.
+            if let Some(signer) = signer_now {
+                l.signer_id = signer;
+            }
         }
         app.bundle = bundle;
         app.compute_bundle = compute_bundle;

@@ -648,6 +648,23 @@ export function createRoutes(api: RouteClient) {
       apikeyRevoke: (args: operations['apikey_revoke']['parameters']['path'] & Partial<NonNullable<operations['apikey_revoke']['requestBody']>['content']['application/json']>, options?: MethodOptions): Promise<operations['apikey_revoke']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"DELETE","path":"/auth/apikeys/{key}","pathParams":["key"],"query":[],"body":"fields","optionalBody":true,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['apikey_revoke']['responses'][200]['content']['application/json']>,
       /**
+       * Cancel a change that waits.
+       *
+       * `POST /auth/changes/cancel` (`change_cancel`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      changeCancel: (args: operations['change_cancel']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['change_cancel']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/auth/changes/cancel","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['change_cancel']['responses'][200]['content']['application/json']>,
+      /**
+       * Finish a change that waited.
+       *
+       * `POST /auth/changes/finish` (`change_finish`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      changeFinish: (args: operations['change_finish']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['change_finish']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/auth/changes/finish","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['change_finish']['responses'][200]['content']['application/json']>,
+      /**
        * Start a sign-in.
        *
        * `POST /auth/passkey/login/begin` (`login_begin`). **Who:** anyone.
@@ -952,6 +969,15 @@ export function createRoutes(api: RouteClient) {
       signUpSet: (args: operations['sign_up_set']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['sign_up_set']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/sign-up","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['sign_up_set']['responses'][200]['content']['application/json']>,
       /**
+       * Set who may sign up through a deployment.
+       *
+       * `PUT /deployments/{id}/sign-up` (`deployment_sign_up_setting_set`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      signUpSettingSet: (args: operations['deployment_sign_up_setting_set']['parameters']['path'] & operations['deployment_sign_up_setting_set']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['deployment_sign_up_setting_set']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"PUT","path":"/deployments/{id}/sign-up","pathParams":["id"],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['deployment_sign_up_setting_set']['responses'][200]['content']['application/json']>,
+      /**
        * Accept a deployment offered to an owner.
        *
        * `POST /deployments/{id}/transfer/accept` (`deployment_transfer_accept`). **Who:** an account holder (a passkey session not bound to an app's frontend).
@@ -1145,6 +1171,13 @@ export function createRoutes(api: RouteClient) {
        */
       outbound: (args: operations['ops_outbound']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['ops_outbound']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/ops/outbound","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_outbound']['responses'][200]['content']['application/json']>,
+      /**
+       * One package the operator installed.
+       *
+       * `GET /ops/packages/{package}` (`ops_package_get`). **Who:** the ops token.
+       */
+      packageGet: (args: operations['ops_package_get']['parameters']['path'] & NonNullable<operations['ops_package_get']['parameters']['query']>, options?: MethodOptions): Promise<operations['ops_package_get']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/packages/{package}","pathParams":["package"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_package_get']['responses'][200]['content']['application/json']>,
       /**
        * Install a release from the registry as the operator.
        *
@@ -1861,6 +1894,22 @@ export function createRoutes(api: RouteClient) {
        */
       get: (args: operations['package_get']['parameters']['path'] & NonNullable<operations['package_get']['parameters']['query']>, options?: MethodOptions): Promise<operations['package_get']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/packages/{package}","pathParams":["package"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['package_get']['responses'][200]['content']['application/json']>,
+      /**
+       * Hand a package to a new signing key.
+       *
+       * `POST /packages/{package}/handover` (`package_handover`). **Who:** signed in (a session or an API key).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      handover: (args: operations['package_handover']['parameters']['path'] & operations['package_handover']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['package_handover']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/packages/{package}/handover","pathParams":["package"],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['package_handover']['responses'][200]['content']['application/json']>,
+      /**
+       * Who signs a package and what its next handover signs.
+       *
+       * `GET /packages/{package}/handover` (`package_handover_state`). **Who:** signed in (a session or an API key).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      handoverState: (args: operations['package_handover_state']['parameters']['path'], options?: MethodOptions): Promise<operations['package_handover_state']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/packages/{package}/handover","pathParams":["package"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['package_handover_state']['responses'][200]['content']['application/json']>,
       /**
        * Install a release from the registry.
        *

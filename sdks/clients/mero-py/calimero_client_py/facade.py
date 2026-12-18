@@ -28,6 +28,8 @@ from .openapi.api.accounts import alias_set as _alias_set
 from .openapi.api.accounts import apikey_create as _apikey_create
 from .openapi.api.accounts import apikey_list as _apikey_list
 from .openapi.api.accounts import apikey_revoke as _apikey_revoke
+from .openapi.api.accounts import change_cancel as _change_cancel
+from .openapi.api.accounts import change_finish as _change_finish
 from .openapi.api.accounts import login_begin as _login_begin
 from .openapi.api.accounts import login_finish as _login_finish
 from .openapi.api.accounts import logout as _logout
@@ -129,6 +131,7 @@ from .openapi.api.ops import ops_org_upgrade as _ops_org_upgrade
 from .openapi.api.ops import ops_org_upgrade_status as _ops_org_upgrade_status
 from .openapi.api.ops import ops_orgs as _ops_orgs
 from .openapi.api.ops import ops_outbound as _ops_outbound
+from .openapi.api.ops import ops_package_get as _ops_package_get
 from .openapi.api.ops import ops_package_install as _ops_package_install
 from .openapi.api.ops import ops_package_list as _ops_package_list
 from .openapi.api.ops import ops_package_uninstall as _ops_package_uninstall
@@ -226,6 +229,8 @@ from .openapi.api.packages import origins_remove as _origins_remove
 from .openapi.api.packages import package_capabilities as _package_capabilities
 from .openapi.api.packages import package_frontend as _package_frontend
 from .openapi.api.packages import package_get as _package_get
+from .openapi.api.packages import package_handover as _package_handover
+from .openapi.api.packages import package_handover_state as _package_handover_state
 from .openapi.api.packages import package_install as _package_install
 from .openapi.api.packages import package_list as _package_list
 from .openapi.api.packages import package_recipes as _package_recipes
@@ -256,6 +261,9 @@ from .openapi.api.sign_up_and_deployments import (
 )
 from .openapi.api.sign_up_and_deployments import (
     deployment_secrets as _deployment_secrets,
+)
+from .openapi.api.sign_up_and_deployments import (
+    deployment_sign_up_setting_set as _deployment_sign_up_setting_set,
 )
 from .openapi.api.sign_up_and_deployments import (
     deployment_transfer_accept as _deployment_transfer_accept,
@@ -309,6 +317,8 @@ from .openapi.models import AttestationPurpose
 from .openapi.models import BackupKeyBody
 from .openapi.models import BytesEgressSetBody
 from .openapi.models import CapabilitiesBody
+from .openapi.models import ChangeCancelBody
+from .openapi.models import ChangeFinishBody
 from .openapi.models import ConfirmOnly
 from .openapi.models import ConsentPageCreateBodyType0
 from .openapi.models import ConsentPageCreateBodyType1
@@ -338,9 +348,11 @@ from .openapi.models import ConsentPageCreateBodyType9
 from .openapi.models import DeployerBody
 from .openapi.models import DeploymentBody
 from .openapi.models import DeploymentSecretBody
+from .openapi.models import DeploymentSignUpBody
 from .openapi.models import DeploymentTransferAcceptBody
 from .openapi.models import DeploymentTransferOfferBody
 from .openapi.models import ExportAppBody
+from .openapi.models import HandoverBody
 from .openapi.models import IntentsBody
 from .openapi.models import InviteBody
 from .openapi.models import LoginBeginBody
@@ -791,7 +803,7 @@ class Apps(Group):
         """
         return self._run(_APP_ACCESS, (app,), {}, {"grants": grants})
 
-    def approve_upgrade(self, *, app, version, unit=UNSET, confirm=None):
+    def approve_upgrade(self, *, app, package=UNSET, version, unit=UNSET, confirm=None):
         """Approve a red update first, for a second approver to apply (`POST /apps/{app}/upgrade-approvals`, `app_approve_upgrade`).
 
         Where the app's policy asks for a second approver (`409 ONE_APPROVAL` otherwise, and for a green update), a red update needs two distinct owners or admins of its organization: this logs the first approval, its own consent over `<app> / __approve_upgrade / { package, version, targets, class }` (the class the classifier gives now, over the unit with `unit`). Another owner or admin then applies it with `POST /apps/{app}/upgrade` (or `/upgrade-unit` for a unit's approval), which until then answers `409 SECOND_APPROVAL_REQUIRED`. One waits per app, for a week at most; a newer one replaces it, and another approver's of the same update is `409 APPROVAL_PENDING` (apply it instead).
@@ -800,6 +812,7 @@ class Apps(Group):
 
         Args:
             app: path
+            package: body `package`
             version: body `version`
             unit: body `unit`
             confirm: a passkey for the step-up, a ready `confirm`, or False
@@ -810,7 +823,7 @@ class Apps(Group):
             _APP_APPROVE_UPGRADE,
             (app,),
             {},
-            {"version": version, "unit": unit},
+            {"package": package, "version": version, "unit": unit},
             confirm=confirm,
         )
 
@@ -1872,11 +1885,12 @@ class Apps(Group):
         version=UNSET,
         service=UNSET,
         migrate=UNSET,
+        move_lineage=UNSET,
         confirm=None,
     ):
         """Upgrade an app instance (`POST /apps/{app}/upgrade`, `app_upgrade`).
 
-        To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up.
+        To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -1887,6 +1901,7 @@ class Apps(Group):
             version: body `version`
             service: body `service`
             migrate: body `migrate`
+            move_lineage: body `moveLineage`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: UpgradeApplied
@@ -1901,6 +1916,7 @@ class Apps(Group):
                 "version": version,
                 "service": service,
                 "migrate": migrate,
+                "moveLineage": move_lineage,
             },
             confirm=confirm,
         )
@@ -2112,6 +2128,15 @@ _APIKEY_LIST = Operation(
 _APIKEY_REVOKE = Operation(
     _apikey_revoke, "apikey_revoke", body=ConfirmOnly, answer="json", confirm=True
 )
+_CHANGE_CANCEL = Operation(
+    _change_cancel, "change_cancel", body=ChangeCancelBody, answer="json", confirm=True
+)
+_CHANGE_FINISH = Operation(
+    _change_finish,
+    "change_finish",
+    body=ChangeFinishBody,
+    answer="json",
+)
 _LOGIN_BEGIN = Operation(
     _login_begin, "login_begin", body=LoginBeginBody, answer="json", once=True
 )
@@ -2311,7 +2336,7 @@ class Auth(Group):
     def activity_list(self, *, cursor=UNSET, limit=UNSET):
         """What the account's passkeys did (`GET /auth/activity`, `activity_list`).
 
-        Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.
+        Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. `next` is the `cursor` of the next page.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -2448,6 +2473,35 @@ class Auth(Group):
         """
         return self._run(_APIKEY_REVOKE, (key,), {}, {}, confirm=confirm)
 
+    def change_cancel(self, *, change, confirm=None):
+        """Cancel a change that waits (`POST /auth/changes/cancel`, `change_cancel`).
+
+        With a passkey of the account other than one the change removes; `412` first. `403 PASSKEY_TOO_NEW` for a passkey added within the last 24 hours or after the change started; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            change: body `change`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: ChangeCancelResponse200
+        """
+        return self._run(_CHANGE_CANCEL, (), {}, {"change": change}, confirm=confirm)
+
+    def change_finish(self, *, change):
+        """Finish a change that waited (`POST /auth/changes/finish`, `change_finish`).
+
+        Once its `readyAt` passed, with no passkey: the passkey goes with its sessions, or the code is replaced or removed. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend).
+
+        Args:
+            change: body `change`
+
+        Returns: ChangeFinishResponse200
+        """
+        return self._run(_CHANGE_FINISH, (), {}, {"change": change})
+
     def login_begin(self, *, origin=UNSET, holder_key=UNSET, then=UNSET):
         """Start a sign-in (`POST /auth/passkey/login/begin`, `login_begin`).
 
@@ -2564,7 +2618,7 @@ class Auth(Group):
     def passkey_remove(self, *, cred, confirm=None):
         """Remove a passkey (`DELETE /auth/passkeys/{cred}`, `passkey_remove`).
 
-        Its sessions end. `412` first; the retry's JSON body is `{ confirm }`.
+        Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2 the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (`{}`); `409 CHANGE_PENDING` while its removal is under way.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -2572,14 +2626,14 @@ class Auth(Group):
             cred: path
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
-        Returns: PasskeyRemoveResponse200
+        Returns: ChangeStarted
         """
         return self._run(_PASSKEY_REMOVE, (cred,), {}, {}, confirm=confirm)
 
     def recovery_create(self, *, confirm=None):
         """Make a recovery code (`POST /auth/recovery`, `recovery_create`).
 
-        Shown once, replacing any; `412` first.
+        Shown once, replacing any; `412` first. From cluster version 1.0.2 replacing a code waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -2593,12 +2647,14 @@ class Auth(Group):
     def recovery_remove(self, *, confirm=None):
         """Remove the recovery code (`DELETE /auth/recovery`, `recovery_remove`).
 
+        From cluster version 1.0.2 it waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
+
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
         Args:
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
-        Returns: RecoveryRemoveResponse200
+        Returns: ChangeStarted
         """
         return self._run(_RECOVERY_REMOVE, (), {}, {}, confirm=confirm)
 
@@ -2622,10 +2678,12 @@ class Auth(Group):
             {"refreshToken": refresh_token, "holderProof": holder_proof},
         )
 
-    def register_begin(self, *, name=UNSET, origin=UNSET, invite=UNSET):
+    def register_begin(
+        self, *, name=UNSET, origin=UNSET, invite=UNSET, deployment=UNSET
+    ):
         """Start a sign-up (`POST /auth/passkey/register/begin`, `register_begin`).
 
-        Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up; `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+        Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `deployment` the deployment the person signs up through (a frontend on its host names it), whose sign-up setting is judged too unless `invite` admits it (an invite admits on its own and is not counted against the deployment): `403 SIGN_UP_REFUSED` for one that takes no new accounts, does not exist or, under the `deployments` policy, never set its sign-up, `429 QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
 
         **Who:** anyone.
 
@@ -2633,11 +2691,20 @@ class Auth(Group):
             name: body `name`
             origin: body `origin`
             invite: body `invite`
+            deployment: body `deployment`
 
         Returns: PasskeyChallenge
         """
         return self._run(
-            _REGISTER_BEGIN, (), {}, {"name": name, "origin": origin, "invite": invite}
+            _REGISTER_BEGIN,
+            (),
+            {},
+            {
+                "name": name,
+                "origin": origin,
+                "invite": invite,
+                "deployment": deployment,
+            },
         )
 
     def register_finish(
@@ -2646,12 +2713,13 @@ class Auth(Group):
         challenge_id,
         registration,
         invite=UNSET,
+        deployment=UNSET,
         holder_key=UNSET,
         confirm=None,
     ):
         """Finish a sign-up (`POST /auth/passkey/register/finish`, `register_finish`).
 
-        The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
+        The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates, the `deployment` it is created through among it; the retry with `confirm` (and the same `invite` and `deployment`: `400 WRONG_DEPLOYMENT` for another) opens a session, and redeems `invite` for the new account. The deployment's sign-up setting is judged on both halves, as on `register/begin`, and again where the account applies, which records the deployment. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
 
         **Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -2659,6 +2727,7 @@ class Auth(Group):
             challenge_id: body `challengeId`
             registration: body `registration`
             invite: body `invite`
+            deployment: body `deployment`
             holder_key: body `holderKey`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
@@ -2672,6 +2741,7 @@ class Auth(Group):
                 "challengeId": challenge_id,
                 "registration": registration,
                 "invite": invite,
+                "deployment": deployment,
                 "holderKey": holder_key,
             },
             confirm=confirm,
@@ -2885,6 +2955,13 @@ _SIGN_UP_PUBLIC = Operation(
 )
 _SIGN_UP_SET = Operation(
     _sign_up_set, "sign_up_set", body=SignUpSetBody, answer="json", confirm=True
+)
+_DEPLOYMENT_SIGN_UP_SETTING_SET = Operation(
+    _deployment_sign_up_setting_set,
+    "deployment_sign_up_setting_set",
+    body=DeploymentSignUpBody,
+    answer="json",
+    confirm=True,
 )
 _DEPLOYMENT_TRANSFER_ACCEPT = Operation(
     _deployment_transfer_accept,
@@ -3208,6 +3285,32 @@ class Deployments(Group):
         """
         return self._run(_SIGN_UP_SET, (), {}, {"policy": policy}, confirm=confirm)
 
+    def sign_up_setting_set(
+        self, *, id, policy, per_minute=UNSET, total=UNSET, confirm=None
+    ):
+        """Set who may sign up through a deployment (`PUT /deployments/{id}/sign-up`, `deployment_sign_up_setting_set`).
+
+        A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the whole setting): its policy (`open` or `none`), the accounts a minute it takes in the cluster (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where each sign-up through it without an invite applies (`register/begin { deployment }`), so a leader cannot let anyone else in; until it is set, the deployment takes no sign-ups under the cluster's `deployments` policy. The accounts made through it so far still count against a new total. `400 REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            id: path
+            policy: body `policy`
+            per_minute: body `perMinute`
+            total: body `total`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: DeploymentSignUpSet
+        """
+        return self._run(
+            _DEPLOYMENT_SIGN_UP_SETTING_SET,
+            (id,),
+            {},
+            {"policy": policy, "perMinute": per_minute, "total": total},
+            confirm=confirm,
+        )
+
     def transfer_accept(self, *, id, to, confirm=None):
         """Accept a deployment offered to an owner (`POST /deployments/{id}/transfer/accept`, `deployment_transfer_accept`).
 
@@ -3413,6 +3516,12 @@ _OPS_ORGS = Operation(
 )
 _OPS_OUTBOUND = Operation(
     _ops_outbound, "ops_outbound", body=OpsOutboundBody, answer="json", operator=True
+)
+_OPS_PACKAGE_GET = Operation(
+    _ops_package_get,
+    "ops_package_get",
+    body="none",
+    answer="json",
 )
 _OPS_PACKAGE_INSTALL = Operation(
     _ops_package_install,
@@ -4031,6 +4140,24 @@ class Ops(Group):
             operator_proof=operator_proof,
         )
 
+    def package_get(self, *, package, cursor=UNSET, limit=UNSET):
+        """One package the operator installed (`GET /ops/packages/{package}`, `ops_package_get`).
+
+        The releases the operator installed, oldest first and `limit` at a time, each with its `.mpk` digest, service bundles, outbound prefixes and installer, in the shape `GET /packages/{package}` answers an account; `404` when the operator installed none of it.
+
+        **Who:** the ops token.
+
+        Args:
+            package: path
+            cursor: query
+            limit: query
+
+        Returns: Package
+        """
+        return self._run(
+            _OPS_PACKAGE_GET, (package,), {"cursor": cursor, "limit": limit}, None
+        )
+
     def package_install(self, *, package, version):
         """Install a release from the registry as the operator (`POST /ops/packages/install`, `ops_package_install`).
 
@@ -4213,11 +4340,12 @@ class Ops(Group):
         max_concurrent_runs=UNSET,
         compute_fuel=UNSET,
         max_file_bytes=UNSET,
+        max_orgs=UNSET,
         operator_proof=None,
     ):
         """Change quotas (`POST /ops/quotas`, `ops_quotas_set`).
 
-        Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string) and `maxFileBytes` (`null` clears one, back to the cluster's), and no other limit. A deployment owner's payer id holds one pool for its instances, and each customer organization's own limits cap its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.
+        Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string), `maxFileBytes` and `maxOrgs` (the organizations an `account:{id}` payer owns, in place of `maxOrgsPerAccount`) (`null` clears one, back to the cluster's), and no other limit. A deployment owner's payer id holds one pool for its instances, and each customer organization's own limits cap its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.
 
         **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 
@@ -4248,6 +4376,7 @@ class Ops(Group):
             max_concurrent_runs: body `maxConcurrentRuns`
             compute_fuel: body `computeFuel`
             max_file_bytes: body `maxFileBytes`
+            max_orgs: body `maxOrgs`
             operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
 
         Returns: OpsQuotasSetResponse200
@@ -4283,6 +4412,7 @@ class Ops(Group):
                 "maxConcurrentRuns": max_concurrent_runs,
                 "computeFuel": compute_fuel,
                 "maxFileBytes": max_file_bytes,
+                "maxOrgs": max_orgs,
             },
             operator_proof=operator_proof,
         )
@@ -6117,6 +6247,18 @@ _PACKAGE_GET = Operation(
     body="none",
     answer="json",
 )
+_PACKAGE_HANDOVER = Operation(
+    _package_handover,
+    "package_handover",
+    body=HandoverBody,
+    answer="json",
+)
+_PACKAGE_HANDOVER_STATE = Operation(
+    _package_handover_state,
+    "package_handover_state",
+    body="none",
+    answer="json",
+)
 _PACKAGE_INSTALL = Operation(
     _package_install,
     "package_install",
@@ -6254,6 +6396,52 @@ class Packages(Group):
         return self._run(
             _PACKAGE_GET, (package,), {"cursor": cursor, "limit": limit}, None
         )
+
+    def handover(
+        self, *, package, to, public_key, signature, to_public_key, to_signature
+    ):
+        """Hand a package to a new signing key (`POST /packages/{package}/handover`, `package_handover`).
+
+        The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`: it holds the key it takes), carried by anyone who may install packages, or by an `APPROVE_RELEASES` holder of the organization that governs the package when one does (refused otherwise, like binding a key). Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances keep taking its updates (crossing from the old key's releases to the new key's is red and needs the owner). Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or the development key. The old key's organization keeps governing the package until it binds the new key, and no other organization may, whatever the old key is bound to later; refused `409` for a key bound to an organization other than the one governing the package (an ungoverned package included) and for a package the operator manages. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+
+        **Who:** signed in (a session or an API key).
+
+        Args:
+            package: path
+            to: body `to`
+            public_key: body `publicKey`
+            signature: body `signature`
+            to_public_key: body `toPublicKey`
+            to_signature: body `toSignature`
+
+        Returns: PackageHandover
+        """
+        return self._run(
+            _PACKAGE_HANDOVER,
+            (package,),
+            {},
+            {
+                "to": to,
+                "publicKey": public_key,
+                "signature": signature,
+                "toPublicKey": to_public_key,
+                "toSignature": to_signature,
+            },
+        )
+
+    def handover_state(self, *, package):
+        """Who signs a package and what its next handover signs (`GET /packages/{package}/handover`, `package_handover_state`).
+
+        For anyone who sees the package: the cluster's name, the package's current signing key (`did:key`) and the handover generation. The current key signs `calimero-package-handover/v1`, the cluster, the package, the current key, the new key and the generation, each on its own line.
+
+        **Who:** signed in (a session or an API key).
+
+        Args:
+            package: path
+
+        Returns: PackageHandover
+        """
+        return self._run(_PACKAGE_HANDOVER_STATE, (package,), {}, None)
 
     def install(self, *, package, version, org=UNSET):
         """Install a release from the registry (`POST /packages/install`, `package_install`).

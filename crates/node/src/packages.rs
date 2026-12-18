@@ -32,7 +32,7 @@ use crate::system::{
     compare_versions, BundleSource, MethodCaps, PackageRef, PackageVersion, SystemCmd, SystemState,
     Visibility, OPERATOR,
 };
-use crate::types::{now_secs, Components};
+use crate::types::Components;
 
 pub(crate) mod recipes;
 
@@ -322,7 +322,7 @@ impl Node {
         } else {
             String::new()
         };
-        self.refuse_stalled_install(actor, &pinned)?;
+        self.refuse_stalled_install(actor, (package, &pinned))?;
         let (mpk, visibility) = self.fetch_for_install(package, version, actor).await?;
         let verified = self
             .verify_release(mpk, BundleSource::Registry, actor, visibility, org)
@@ -343,8 +343,8 @@ impl Node {
     /// `actor` may install nothing past a release deadline
     /// ([`crate::system::SystemState::install_stalled`]); `InstallPackage`
     /// asks again at apply.
-    fn refuse_stalled_install(&self, actor: &str, signer: &str) -> Result<(), ApiError> {
-        match self.sys(|s| s.install_stalled(actor, signer, now_secs())) {
+    fn refuse_stalled_install(&self, actor: &str, key: (&str, &str)) -> Result<(), ApiError> {
+        match self.sys(|s| s.install_stalled(actor, key, crate::api::command_time(self))) {
             Some(stall) => Err(crate::node::stalled(&stall)),
             None => Ok(()),
         }
@@ -362,7 +362,7 @@ impl Node {
         let judged = crate::system::SystemState::judged_orgs(
             self.deployment_standings(&[actor], None, &[]).await,
         );
-        if self.sys(|s| s.may_deploy_with(actor, now_secs(), &judged)) {
+        if self.sys(|s| s.may_deploy_with(actor, crate::api::command_time(self), &judged)) {
             return Ok(());
         }
         Err(crate::node::not_a_deployer())
@@ -620,7 +620,7 @@ impl Node {
                     .map(|(name, u)| (name.clone(), u.into()))
                     .collect(),
                 installed_by: actor.to_owned(),
-                installed_at: now_secs(),
+                installed_at: crate::api::command_time(self),
                 installers: BTreeSet::new(),
                 upgrades,
                 lineage: manifest.lineage.unwrap_or_default(),
@@ -653,7 +653,7 @@ impl Node {
         v: Verified,
         upload: Option<Arc<[u8]>>,
     ) -> Result<PackageInstalled, ApiError> {
-        self.refuse_stalled_install(&v.release.installed_by, &v.signer_id)?;
+        self.refuse_stalled_install(&v.release.installed_by, (&v.package, &v.signer_id))?;
         // An older node drops `components` and would apply the release as an app's, and drops
         // `secrets`, filling any secret its operator bound to the package.
         if !v.release.components.is_app() || !v.release.secrets.is_empty() {

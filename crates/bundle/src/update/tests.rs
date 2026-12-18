@@ -543,3 +543,35 @@ fn narrowing_a_wildcard_origin_is_green() {
         Class::Green
     );
 }
+
+/// A pinned instance moving to another package or signer is red, naming both, and an unpinned
+/// one moving the same way, or a pinned one moving along its own package, is not.
+#[test]
+fn a_pinned_instance_leaving_its_lineage_is_red_and_names_both_signers() {
+    let on = |package: &str, signer: &str, pinned: bool| {
+        let mut r = release(package, "1.0.0");
+        r.signer = signer.into();
+        r.pinned = pinned;
+        Unit::of(r)
+    };
+    let from = on("com.acme.notes", "did:key:old", true);
+    let c = classify(&from, &on("com.acme.notes-v2", "did:key:new", false));
+    assert_eq!(c.class, Class::Red);
+    assert_eq!(
+        c.reasons,
+        [Reason::MovesLineage {
+            member: None,
+            from_package: "com.acme.notes".into(),
+            from_signer: "did:key:old".into(),
+            to_package: "com.acme.notes-v2".into(),
+            to_signer: "did:key:new".into(),
+        }]
+    );
+    let unpinned = classify(
+        &on("com.acme.notes", "did:key:old", false),
+        &on("com.acme.notes-v2", "did:key:new", false),
+    );
+    assert!(unpinned.reasons.is_empty(), "{unpinned:?}");
+    let along = classify(&from, &on("com.acme.notes", "did:key:old", true));
+    assert!(along.reasons.is_empty(), "{along:?}");
+}

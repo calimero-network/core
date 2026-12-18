@@ -927,7 +927,14 @@ async fn ops_org_quotas_set(
         .as_object_mut()
         .ok_or_else(|| ApiError::internal("quotas are not an object"))?;
     for (k, v) in changes {
-        if !["maxConcurrentRuns", "computeFuel", "maxFileBytes"].contains(&k.as_str()) {
+        if ![
+            "maxConcurrentRuns",
+            "computeFuel",
+            "maxFileBytes",
+            "maxOrgs",
+        ]
+        .contains(&k.as_str())
+        {
             return Err(ApiError::bad_request(
                 "UNKNOWN_QUOTA",
                 &format!("no org quota named {k}"),
@@ -1228,7 +1235,7 @@ async fn ops_secret_set(
     crate::node::require_caught_up(node.sys_fresh().await)?;
     node.sys(|s| s.operator_secret_room(&name))
         .map_err(crate::node::rejected)?;
-    let at = now_secs();
+    let at = command_time(&node);
     let signed = OperatorSecretChange {
         operator_proof: body.operator_proof,
         version: body.version,

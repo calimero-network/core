@@ -219,7 +219,7 @@ public actor SealedTransport {
         guard unguardedFallback, response.status == 403 else { return response }
         // A refusal is small: read it to see whether the TD cannot guard this route sealed.
         let refusal = try await response.data()
-        let code = (try? MeroJSON.decode(JSONValue.self, from: refusal))?["error"]?.stringValue
+        let code = refusalFields(try? MeroJSON.decode(JSONValue.self, from: refusal)).code
         guard code == "sealed_route_unguarded" else {
             return SealedResponse(status: response.status, headers: response.headers, body: Self.single(refusal))
         }
@@ -513,8 +513,9 @@ public actor SealedTransport {
         // Not the node's JSON refusal — a proxy's page, most likely — leaves
         // the status as all that can honestly be reported.
         if let json = try? MeroJSON.decode(JSONValue.self, from: body) {
-            code = json["error"]?.stringValue
-            if let text = json["message"]?.stringValue { message = "Sealed request refused: \(text)" }
+            let refusal = refusalFields(json)
+            code = refusal.code
+            if let text = refusal.message { message = "Sealed request refused: \(text)" }
         }
         if code == "stale_transport_key" { return StaleTransportKeyError() }
         let seconds = retryAfter.flatMap { Double($0.trimmingCharacters(in: .whitespaces)) }

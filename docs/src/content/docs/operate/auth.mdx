@@ -105,11 +105,13 @@ each a device of the account.
 | Policy | Who may create an account |
 | --- | --- |
 | `open` (default) | Anyone who reaches the cluster. |
+| `deployments` | Someone signing up through a deployment whose own sign-up setting admits them (below), or holding an invite as under `invite`. A sign-up through no deployment needs an invite, and a deployment whose managers never set its sign-up takes no one. |
 | `invite` | Someone holding a valid **organization invite** (the new account joins the organization) or a **cluster sign-up invite**. |
 | `closed` | Someone holding a cluster sign-up invite only: the operator's (or owner's) pre-authorization. Organization invites still let existing accounts join. |
 
 Read it before sign-up, without a session: `GET /sign-up` answers
-`{ policy, orgInvites, signUpInvites, inviteRequired }`. The attested
+`{ policy, orgInvites, signUpInvites, inviteRequired }`, and
+`deploymentRequired: true` under `deployments`. The attested
 governance carries it too (`signUp`, left out when `open`), on
 `GET /attestation?purpose=receipts` and `GET /releases`.
 
@@ -130,6 +132,36 @@ invite's redemption with the token's key, as for
 [`/invites/{token}/redeem`](/protocol/organizations/): the log never sees
 the token. With the Rust client: `Client::sign_up_invited(passkey, name,
 Some(token))`.
+
+A frontend on a deployment's host names the deployment the person signs up
+through, on both halves and on the finish's `412` retry, beside the `origin`:
+
+```json
+POST /auth/passkey/register/begin   { "name": "Ada", "origin": "https://...", "deployment": "<id>" }
+POST /auth/passkey/register/finish  { "challengeId": "...", "registration": {...}, "deployment": "<id>" }
+```
+
+The deployment must offer the app of the page the sign-up comes from: the
+page is that app's host, an origin registered for it, or the deployment's own
+host. Another app's deployment, or a deployment named from a page of the
+cluster's own (the console, a node page), is `403 SIGN_UP_REFUSED`, judged on
+the begin from its `origin`, on the finish from the origin the new passkey
+signed, and again where the account applies.
+
+The deployment's own sign-up setting is judged on both halves, before any
+passkey is made or challenge spent, and again where the account applies: its
+policy (`open` or `none`), the accounts a minute it takes on each node
+and in all. A deployment that never set one takes no sign-ups under the
+`deployments` policy and leaves them to the cluster's policy under `open`. An
+invite admits on its own: with a valid one, the deployment's setting is not
+judged and the account is not counted against it. An unknown deployment, one
+that takes no new accounts or, under `deployments`, one never set, is `403
+SIGN_UP_REFUSED`; past its allowance or its total, `429
+QUOTA_EXCEEDED`; below the cluster version that brings it, `409
+FEATURE_NOT_ACTIVE`. The new account records the deployment and works across
+the cluster like any other. A deployment's managers set its setting with
+`PUT /deployments/{id}/sign-up { policy, perMinute?, total? }`
+([Sign-up through a deployment](/protocol/governance/#sign-up-through-a-deployment)).
 
 Who runs sign-up (its policy and its sign-up invites) is the party that runs
 the cluster's deployers: the operator, with its key, until the operator names
@@ -154,7 +186,8 @@ is withdrawn, and a policy change never removes an account.
 Devices: `POST /auth/passkeys/add/*` adds one (`meroctl account device add`),
 approved with a passkey the account already has; `DELETE
 /auth/passkeys/{cred}` removes one, approved with a passkey, and ends the
-sessions it opened. Both answer `412 CONFIRM_REQUIRED` first, and every node
+sessions it opened; from cluster version 1.0.2 a removal waits 24 hours
+([Changes that wait](/protocol/identities/#changes-that-wait)). Both answer `412 CONFIRM_REQUIRED` first, and every node
 checks the approval where the change applies.
 
 Recovery (lost every passkey; how it works and what it protects against:
@@ -225,7 +258,7 @@ refreshToken }`.
 
 `GET /auth/activity` (`meroctl account activity`) answers what the account's
 passkeys did, newest first: `{ items: [{ at, passkey, kind, app, origin,
-method, subject }], next }`. Every key is present; the ones an entry's kind does
+method, subject, credentialId, change, readyAt }], next }`. Every key is present; the ones an entry's kind does
 not have are `null`.
 
 - `kind: "signIn"`: a sign-up, a sign-in or a recovery's finish with
@@ -239,6 +272,11 @@ not have are `null`.
   `org:<id>`, `account:<id>`, ...) its consent states; never its arguments.
   Approvals inside an app (an app's own confirm methods) are the app's, and
   are not listed.
+- From cluster version 1.0.2, the changes to the account's security
+  ([Security alerts](/protocol/identities/#security-alerts)): `passkeyAdded`
+  (`credentialId`), `changeStarted` (`change`, `readyAt`), `changeCancelled`,
+  `changeApplied` (`change`) and `recoveryStarted` (`readyAt`). Accounts have
+  no contact address, so no alert is emailed.
 
 The account keeps the last 100 entries; the oldest goes first. A removed
 passkey's entries stay.

@@ -14,9 +14,9 @@ use serde_json::{json, Value};
 use tracing::error;
 
 use crate::types::{
-    Access, Account, AccountId, ApiKeyRecord, AppId, AppLineage, AppRecord, Audience, Components,
-    Grant, Invite, NodeRecord, NodeRole, Org, OrgId, OrgRole, RefreshRecord, Team, TeamId,
-    TeamJoin, TeamRole,
+    Access, Account, AccountChange, AccountId, ApiKeyRecord, AppId, AppLineage, AppRecord,
+    Audience, Components, Grant, Invite, NodeRecord, NodeRole, Org, OrgId, OrgRole, RefreshRecord,
+    Team, TeamId, TeamJoin, TeamRole,
 };
 
 pub mod account_log;
@@ -56,9 +56,10 @@ pub use byte_caps::ByteCaps;
 pub use compute::Compute;
 pub use deployments::DeploymentTables;
 pub use deployments::{
-    check_operator_secret, operator_secret_statement, AppOffered, AppWithdrawn, ClusterOwnerNamed,
-    DeployerGranted, DeployerRevoked, DeploymentAccepted, DeploymentDeleted, DeploymentMade,
-    DeploymentOffered, DeploymentSecretCleared, DeploymentSecretSet, DeploymentTransferCancelled,
+    check_deployment_sign_up, check_operator_secret, deployment_sign_up_args,
+    operator_secret_statement, AppOffered, AppWithdrawn, ClusterOwnerNamed, DeployerGranted,
+    DeployerRevoked, DeploymentAccepted, DeploymentDeleted, DeploymentMade, DeploymentOffered,
+    DeploymentSecretCleared, DeploymentSecretSet, DeploymentSignUpSet, DeploymentTransferCancelled,
     GovernanceSet, OperatorSecretCleared, OperatorSecretView, SecretCap, SecretLimits, SecretUse,
     SecretUseNote, BAD_GRANTEE, SECRET_TOTAL,
 };
@@ -106,7 +107,7 @@ pub struct ScopedTeam {
     pub dropped: usize,
 }
 pub use rejection::{Rejection, RejectionKind};
-pub use sign_up::{InviteKeyAnswer, SignUps};
+pub use sign_up::{InviteKeyAnswer, SignUps, DEPLOYMENT_NOT_OFFERED};
 pub use updates::PolicyView;
 
 /// Per-account limits, replicated so every node enforces the same ones at apply.
@@ -116,6 +117,8 @@ pub struct Quotas {
     pub max_apps_per_account: u32,
     pub max_bundle_bytes_per_account: u64,
     pub max_api_keys_per_account: u32,
+    /// Organizations one account owns, its own override aside ([`OrgQuotas::max_orgs`]). An
+    /// organization made for a standalone instance counts.
     pub max_orgs_per_account: u32,
     /// Accounts the cluster takes in all: where sign-up is open
     /// ([`Governance::sign_up`]), this is what keeps it from growing without
@@ -189,6 +192,10 @@ impl Quotas {
 }
 
 // Omitted at the default so a row an older release wrote keeps its bytes.
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
+}
+
 fn is_default_export_streams(n: &u32) -> bool {
     *n == byte_caps::DEFAULT_EXPORT_STREAMS_PER_NODE
 }
@@ -233,8 +240,8 @@ mod decimal_u64_option {
     }
 }
 
-/// One payer's compute and file limits in place of the cluster's; a field left out keeps the
-/// cluster's.
+/// One payer's limits in place of the cluster's; a field left out keeps the cluster's.
+/// `max_orgs`, read for an `account:{id}` payer, replaces `maxOrgsPerAccount`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OrgQuotas {
@@ -244,6 +251,8 @@ pub struct OrgQuotas {
     pub compute_fuel: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_file_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_orgs: Option<u32>,
 }
 
 /// The runs, fuel and file bytes `payer` may hold: its override, else the cluster's.
@@ -588,6 +597,23 @@ pub struct PackageRecord {
     /// The publisher's key (`did:key`), pinned by the first release. Every
     /// later release must be signed by it (the `(package, signer)` identity).
     pub signer_id: String,
+    /// The keys that signed it before, oldest first, each handed over to the next by its own
+    /// signature (`HandOverPackage`). A pinned instance follows the chain; the first signer is
+    /// the one before `signer_id`'s predecessor's. Left out when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous_signers: Vec<String>,
+    /// How many handovers the package has had, the generation the next one signs. Never
+    /// lowered, so trimming `previous_signers` cannot make an old statement valid again.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub handovers: u64,
+    /// The organization that governs the package after a handover, until it binds the current
+    /// key; never read from the bindings of earlier keys, which their holders can still change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub governing_org: Option<OrgId>,
+    /// The key that signed each release a handover left behind, by version: a release
+    /// not listed is signed by `signer_id`. Left out when none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub version_signers: BTreeMap<String, String>,
     /// Who installed the first release; may uninstall releases.
     pub owner: AccountId,
     pub versions: BTreeMap<String, PackageVersion>,
@@ -807,6 +833,35 @@ impl PackageVersion {
 }
 
 impl PackageRecord {
+    /// Whether a handover left its mark: a count, earlier keys or per-version signers.
+    #[must_use]
+    pub fn has_handover_state(&self) -> bool {
+        self.handovers > 0
+            || !self.previous_signers.is_empty()
+            || !self.version_signers.is_empty()
+            || self.governing_org.is_some()
+    }
+
+    /// The generation the next handover signs: never below the keys kept, never lowered.
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.handovers.max(self.previous_signers.len() as u64)
+    }
+
+    /// The key that signed `version`.
+    #[must_use]
+    pub fn signer_of(&self, version: &str) -> &str {
+        self.version_signers
+            .get(version)
+            .map_or(self.signer_id.as_str(), String::as_str)
+    }
+
+    /// Whether `signer` signs this package now or did before a handover.
+    #[must_use]
+    pub fn signed_by(&self, signer: &str) -> bool {
+        self.signer_id == signer || self.previous_signers.iter().any(|s| s == signer)
+    }
+
     /// The newest release version (semver) that ships exactly `bundle` and `compute` in one
     /// service (a release with only a compute part ships it as both).
     #[must_use]
@@ -1807,6 +1862,64 @@ pub struct Deployment {
     /// Its last hand-over: its customers' next update sheet names the new owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transferred: Option<Transferred>,
+    /// Who may sign up through it, and how many (`SetDeploymentSignUp`). Absent until its
+    /// managers set one, and the record reads and writes as before: under the `deployments`
+    /// policy it then takes no sign-ups (a deployment opts in), under any other the
+    /// cluster's policy alone judges a sign-up through it ([`SystemState::admits_through`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_up: Option<DeploymentSignUp>,
+}
+
+/// Who may create an account through a deployment ([`DeploymentSignUp::policy`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeploymentSignUpPolicy {
+    /// Anyone, within its allowance and its total.
+    #[default]
+    Open,
+    /// No one: only accounts that exist already use it.
+    None,
+}
+
+/// A deployment's sign-up setting: who may sign up through it, how many a minute in the cluster and
+/// how many in all, judged where `CreateAccount` applies. Spec: [Sign-up through a deployment](https://calimero-network.github.io/core/protocol/governance/#sign-up-through-a-deployment)
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeploymentSignUp {
+    pub policy: DeploymentSignUpPolicy,
+    /// Accounts a minute through it, for the whole cluster whatever its node count.
+    pub per_minute: u32,
+    /// Accounts ever made through it.
+    pub total: u64,
+}
+
+/// What a manager's setting takes for the allowance and total it leaves out (`PUT
+/// /deployments/{id}/sign-up`). A deployment that never set one has no setting, not these.
+impl Default for DeploymentSignUp {
+    fn default() -> Self {
+        Self {
+            policy: DeploymentSignUpPolicy::Open,
+            per_minute: DEFAULT_DEPLOYMENT_SIGN_UPS_PER_MINUTE,
+            total: DEFAULT_DEPLOYMENT_SIGN_UP_TOTAL,
+        }
+    }
+}
+
+/// The [`DeploymentSignUp::per_minute`] a manager's setting takes when it names none.
+pub const DEFAULT_DEPLOYMENT_SIGN_UPS_PER_MINUTE: u32 = 10;
+/// The most [`DeploymentSignUp::per_minute`] a deployment sets.
+pub const MAX_DEPLOYMENT_SIGN_UPS_PER_MINUTE: u32 = 600;
+/// The [`DeploymentSignUp::total`] a manager's setting takes when it names none.
+pub const DEFAULT_DEPLOYMENT_SIGN_UP_TOTAL: u64 = 10_000;
+
+/// The accounts made through one deployment ([`sign_up::SignUps::deployments`]): in all, and in the
+/// minute (Unix seconds / 60) its allowance is counted in now.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeploymentSignUps {
+    pub total: u64,
+    pub minute: u64,
+    pub in_minute: u32,
 }
 
 /// A deployment offered to `to` ([`SystemCmd::OfferDeployment`]), accepted before
@@ -2358,6 +2471,22 @@ pub fn publisher_binding_message(
         .into_bytes()
 }
 
+/// What a package's current signing key signs to hand the package to `to`: the cluster's name,
+/// the package, both keys and the handover's generation (how many the package has had), so a
+/// statement hands one package over once, on this cluster only, and is never replayed after
+/// the package moved on.
+#[must_use]
+pub fn package_handover_message(
+    cluster: &str,
+    package: &str,
+    from: &str,
+    to: &str,
+    generation: u64,
+) -> Vec<u8> {
+    format!("calimero-package-handover/v1\n{cluster}\n{package}\n{from}\n{to}\n{generation}")
+        .into_bytes()
+}
+
 /// The longest signer id or cluster name a binding names.
 pub const MAX_BINDING_FIELD_BYTES: usize = 128;
 
@@ -2560,6 +2689,11 @@ impl SystemState {
                 max_concurrent_runs: Some(runs),
                 compute_fuel: Some(fuel),
                 max_file_bytes: Some(bytes),
+                max_orgs: self
+                    .fleet
+                    .org_quotas
+                    .get(&developer)
+                    .and_then(|q| q.max_orgs),
             };
             let _prev = self.fleet.org_quotas.insert(developer, seeded);
         }
@@ -2583,6 +2717,16 @@ impl SystemState {
             let _had = self.set_slot_payers(id);
         }
         self.grant_runs();
+    }
+
+    /// The organizations `account` may own: its payer override, else `maxOrgsPerAccount`.
+    #[must_use]
+    pub fn max_orgs_of(&self, account: &str) -> u32 {
+        self.fleet
+            .org_quotas
+            .get(&format!("account:{account}"))
+            .and_then(|q| q.max_orgs)
+            .unwrap_or(self.fleet.quotas.max_orgs_per_account)
     }
 
     /// The `(runs, fuel, file bytes)` `payer` ([`Self::quota_payer`]) may hold.
@@ -3013,6 +3157,22 @@ impl SystemState {
             .filter(|o| self.orgs.records.contains_key(o.as_str()))
     }
 
+    /// The organization that governs `package` signed by `signer`: after a handover the one
+    /// stored on the package until it binds the current key, else the key's own binding.
+    #[must_use]
+    pub fn publisher_for_package(&self, package: &str, signer: &str) -> Option<&OrgId> {
+        let stored = self
+            .packages
+            .records
+            .get(package)
+            .filter(|p| p.signer_id == signer)
+            .and_then(|p| p.governing_org.as_ref());
+        match stored {
+            Some(org) => Some(org),
+            None => self.publisher_of_signer(signer),
+        }
+    }
+
     /// The generation the next binding of `signer` signs.
     #[must_use]
     pub fn binding_generation(&self, signer: &str) -> u64 {
@@ -3052,7 +3212,8 @@ impl SystemState {
     /// whose key is bound to no organization.
     #[must_use]
     pub fn publisher_of(&self, release: Option<&PackageRef>) -> Option<&OrgId> {
-        self.publisher_of_signer(&self.packages.records.get(&release?.package)?.signer_id)
+        let package = self.packages.records.get(&release?.package)?;
+        self.publisher_for_package(&package.name, &package.signer_id)
     }
 
     /// Whether `release` declares `bytes.egress`; a raw upload declares nothing.
@@ -4107,11 +4268,16 @@ impl SystemState {
         Some(shown)
     }
 
-    /// [`Self::admits`] for an invite key presented at `now`.
+    /// [`Self::admits`] for an invite key presented at `now`, by a sign-up through
+    /// `deployment` (`None`: through none).
     ///
     /// # Errors
     /// The refusal ([`RejectionKind::SignUpRefused`]).
-    pub fn admits_key(&self, invite: Option<(&str, u64)>) -> Result<Admission, Rejection> {
+    pub fn admits_key(
+        &self,
+        invite: Option<(&str, u64)>,
+        deployment: Option<&str>,
+    ) -> Result<Admission, Rejection> {
         let admission = match invite {
             None => Admission::Open,
             Some((key, now)) => {
@@ -4147,8 +4313,16 @@ impl SystemState {
         };
         match (self.governance().sign_up, admission) {
             (SignUp::Open, _)
-            | (SignUp::Invite, Admission::OrgInvite | Admission::SignUpInvite)
+            | (
+                SignUp::Invite | SignUp::Deployments,
+                Admission::OrgInvite | Admission::SignUpInvite,
+            )
             | (SignUp::Closed, Admission::SignUpInvite) => Ok(admission),
+            // The deployment's own setting judges it ([`Self::admits_through`]).
+            (SignUp::Deployments, Admission::Open) if deployment.is_some() => Ok(admission),
+            (SignUp::Deployments, Admission::Open) => Err(Rejection::sign_up(
+                "this cluster takes new accounts through a deployment that allows sign-up, or by invite",
+            )),
             (SignUp::Invite, Admission::Open) => {
                 Err(Rejection::sign_up("this cluster takes new accounts by invite only"))
             }
@@ -4558,6 +4732,74 @@ impl SystemState {
         }
     }
 
+    /// Whether moving `app` to `release` leaves its lineage ([`Self::on_lineage`]): `app` is
+    /// pinned and `release` is not of it.
+    #[must_use]
+    pub fn leaves_lineage(&self, app: &AppRecord, release: Option<&PackageRef>) -> bool {
+        app.lineage.is_some() && self.on_lineage(app, release).is_err()
+    }
+
+    /// What the owner's passkey states of a move to `release` off a lineage (`moveLineage` in the
+    /// `__upgrade` statement): the target's package, version and the signer the instance is
+    /// pinned to, plus the release's own signer when a handover made it another. `None` when
+    /// its package is not installed.
+    #[must_use]
+    pub fn lineage_move_args(&self, release: &PackageRef) -> Option<Value> {
+        let record = self.packages.records.get(&release.package)?;
+        let mut args = json!({
+            "package": release.package, "version": release.version, "signer": record.signer_id,
+        });
+        let built = record.signer_of(&release.version);
+        if built != record.signer_id {
+            args["releaseSigner"] = json!(built);
+        }
+        Some(args)
+    }
+
+    /// Where `app`'s move to `release` leaves its lineage: `None` when it stays on it
+    /// ([`Self::within_lineage`]), or the new lineage of the owner's explicit move off it. That is
+    /// a person's own upgrade (not the operator's, a run's, an update on its own or an API
+    /// key's) to a release of another package, carrying the class that says it, once the
+    /// cluster version brings it. Versions of unrelated packages are not compared: the new
+    /// lineage's floor is the release it moves to.
+    ///
+    /// # Errors
+    /// [`OUTSIDE_LINEAGE`], or [`LINEAGE_OLDER_RELEASE`] from [`Self::within_lineage`].
+    pub fn lineage_after(
+        &self,
+        app: &AppRecord,
+        release: Option<&PackageRef>,
+        by_person: bool,
+        class: Option<&crate::types::UpgradeClass>,
+    ) -> Result<Option<AppLineage>, Rejection> {
+        if self.on_lineage(app, release).is_ok() {
+            return self.within_lineage(app, release).map(|()| None);
+        }
+        let says_move = class.is_some_and(|c| {
+            c.reasons
+                .iter()
+                .any(|r| matches!(r, calimero_bundle::update::Reason::MovesLineage { .. }))
+        });
+        let (Some(lineage), Some(to)) = (&app.lineage, release) else {
+            return Err(OUTSIDE_LINEAGE);
+        };
+        let signer = self.packages.records.get(&to.package).map(|p| &p.signer_id);
+        let (Some(signer), true) = (
+            signer.filter(|_| to.package != lineage.package),
+            by_person && says_move && self.cluster_brings(cluster_version::Feature::LineageMove),
+        ) else {
+            return Err(OUTSIDE_LINEAGE);
+        };
+        if semver::Version::parse(&to.version).is_err() {
+            return Err(OUTSIDE_LINEAGE);
+        }
+        Ok(Some(AppLineage {
+            package: to.package.clone(),
+            signer_id: signer.clone(),
+            floor: to.version.clone(),
+        }))
+    }
+
     /// Whether `release` is of `app`'s lineage, in any order: a release of its package, still
     /// signed by its signer. An undo goes back along it; an unpinned instance goes anywhere.
     ///
@@ -4667,7 +4909,7 @@ impl SystemState {
         self.packages
             .records
             .get(&lineage.package)
-            .is_some_and(|p| p.signer_id == lineage.signer_id)
+            .is_some_and(|p| p.signed_by(&lineage.signer_id))
     }
 
     /// The secret values of the deployment `app_id` was created from, by name,
@@ -5589,11 +5831,16 @@ impl SystemState {
     /// judged on its own (`CreateApp`). The operator's installs never are.
     /// A release of a bound key is judged on its publisher's set instead.
     #[must_use]
-    pub fn install_stalled(&self, actor: &str, signer: &str, now: u64) -> Option<Stall> {
+    pub fn install_stalled(
+        &self,
+        actor: &str,
+        (package, signer): (&str, &str),
+        now: u64,
+    ) -> Option<Stall> {
         if actor == OPERATOR {
             return None;
         }
-        if let Some(p) = self.publisher_of_signer(signer) {
+        if let Some(p) = self.publisher_for_package(package, signer) {
             if self.governance().releases == Authority::Owner {
                 return self.stalled_for(p, now);
             }
@@ -6211,6 +6458,7 @@ impl SystemCmd {
             Self::StartAccountRecovery { .. } => Area::Recovery,
             Self::CancelAccountRecovery { .. } => Area::Recovery,
             Self::FinishAccountRecovery { .. } => Area::Recovery,
+            Self::CancelAccountChange { .. } | Self::FinishAccountChange { .. } => Area::Accounts,
             Self::SetBackupKey { .. } => Area::Recovery,
             Self::ImportHolder { .. } => Area::Recovery,
             Self::CreateRefresh { .. } => Area::Sessions,
@@ -6226,7 +6474,7 @@ impl SystemCmd {
             Self::SetClusterVersion { .. } => Area::Fleet,
             Self::SetOperatorRelease { .. } => Area::Approvals,
             Self::SetReleaseApproval { .. } => Area::Approvals,
-            Self::BindPublisher { .. } => Area::Packages,
+            Self::BindPublisher { .. } | Self::HandOverPackage { .. } => Area::Packages,
             Self::SetReleaseDeadline { .. } => Area::Approvals,
             Self::GrantDeployer { .. } => Area::Deployments,
             Self::RevokeDeployer { .. } => Area::Deployments,
@@ -6247,6 +6495,7 @@ impl SystemCmd {
             | Self::CancelDeploymentTransfer { .. } => Area::Deployments,
             Self::SetDeploymentSecret { .. } => Area::Deployments,
             Self::ClearDeploymentSecret { .. } => Area::Deployments,
+            Self::SetDeploymentSignUp { .. } => Area::Deployments,
             Self::SetInstanceCap { .. }
             | Self::ReserveInstance { .. }
             | Self::ReleaseInstance { .. } => Area::Deployments,
@@ -7356,6 +7605,10 @@ pub enum SystemCmd {
         /// The account's passkey consent over `{ recoveryKey }`
         /// (`account:<a> / __set_recovery`).
         consent: Value,
+        /// When it was asked (Unix seconds), where a replacement waits from; outside what the
+        /// passkey signs, 0 unknown.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        at: u64,
     },
     /// Remove the account's recovery code.
     RemoveAccountRecoveryKey {
@@ -7363,6 +7616,9 @@ pub enum SystemCmd {
         /// The account's passkey consent (`account:<a> / __remove_recovery
         /// {}`).
         consent: Value,
+        /// When it was asked, as `SetAccountRecoveryKey`'s.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        at: u64,
     },
     /// Start recovering an account that lost its passkeys: spend the code
     /// `recovery_key` stands for and log `credential` as the passkey it may
@@ -7384,6 +7640,25 @@ pub enum SystemCmd {
         account: AccountId,
         credential_id: String,
         consent: Value,
+        /// When it was asked (Unix seconds), where the cancelling passkey's age is judged;
+        /// outside what the passkey signs, 0 unknown.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        at: u64,
+    },
+    /// Cancel `account`'s change under way with a passkey's consent (`account:<a> /
+    /// __cancel_change / { change }`), judged at `at` ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
+    CancelAccountChange {
+        account: AccountId,
+        change: AccountChange,
+        consent: Value,
+        at: u64,
+    },
+    /// Finish `account`'s change under way once ready, judged at `at`; no passkey, one approved
+    /// it when it started.
+    FinishAccountChange {
+        account: AccountId,
+        change: AccountChange,
+        at: u64,
     },
     /// Finish a recovery once its delay passed, judged at `at`: add the
     /// passkey the start logged, end every session the account had, revoke
@@ -7626,6 +7901,22 @@ pub enum SystemCmd {
         actor: AccountId,
         #[serde(default)]
         consent: Value,
+    },
+    /// A package's current signing key hands it to `to`: releases signed by `to` are accepted
+    /// from then on, the old key's no longer, and the package's pinned instances follow. The
+    /// proof is `from`'s signature over [`package_handover_message`] at the package's current
+    /// generation. Anyone signed in may carry the statement; the keys' signatures are the authority.
+    HandOverPackage {
+        package: String,
+        from: String,
+        to: String,
+        /// The cluster's name, as the signature binds it.
+        cluster: String,
+        proof: PublisherProof,
+        /// `to`'s signature over the same statement: the key that takes the package holds
+        /// its private half.
+        to_proof: PublisherProof,
+        actor: AccountId,
     },
     /// The operator sets (`Some`, Unix seconds) or lifts (`None`) the
     /// deadline after which a scope that has not approved `version` (or a
@@ -7986,6 +8277,22 @@ pub enum SystemCmd {
         /// group, whose copy of an organization holds only what `CreateOrg`
         /// wrote, so it judges the actor against these (keyed by their own
         /// `org_id`). Empty: read from this state's own copy
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        standings: Vec<crate::types::Org>,
+    },
+    /// A manager of `deployment` sets who may sign up through it, how many a minute and how
+    /// many in all (`deployment:{id} / __set_sign_up / { signUp }`, the manager's passkey
+    /// `consent`).
+    SetDeploymentSignUp {
+        deployment: String,
+        sign_up: DeploymentSignUp,
+        actor: AccountId,
+        #[serde(default)]
+        consent: Value,
+        /// The actor's standing (`Org::standing_of`) in each organization the
+        /// deployment rules read, read at propose from each organization's own shard, as
+        /// [`SystemCmd::SetDeploymentSecret`]'s
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         standings: Vec<crate::types::Org>,
@@ -9073,8 +9380,14 @@ impl SystemMachine {
                 s.stalled_for_release(to, &a.org, *at)
             }
             SystemCmd::InstallPackage {
-                release, signer_id, ..
-            } => s.install_stalled(&release.installed_by, signer_id, release.installed_at),
+                package,
+                release,
+                signer_id,
+            } => s.install_stalled(
+                &release.installed_by,
+                (package, signer_id),
+                release.installed_at,
+            ),
             _ => None,
         }
     }
@@ -9147,6 +9460,26 @@ pub const RESTORE_BUNDLE_GONE: &str =
 /// A refusal: no recovery under way for that account.
 pub const NO_RECOVERY_PENDING: &str =
     "no recovery of this organization is under way for that account";
+/// A refusal: a change of that kind is under way already
+/// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
+pub const CHANGE_PENDING: Rejection = Rejection::new(
+    RejectionKind::ChangePending,
+    "a change of this kind is under way: cancel it or wait for it to finish",
+);
+/// A refusal: the change's wait has not passed.
+pub const CHANGE_NOT_READY: Rejection = Rejection::new(
+    RejectionKind::ChangeNotReady,
+    "the change may finish only once its wait has passed",
+);
+/// A refusal: no such change is under way.
+pub const NO_CHANGE_PENDING: Rejection =
+    Rejection::new(RejectionKind::NotFound, "no such change is under way");
+/// A refusal: the passkey is newer than what it would cancel
+/// ([Older passkeys outrank newer ones](https://calimero-network.github.io/core/protocol/identities/#older-passkeys-outrank-newer-ones)).
+pub const PASSKEY_TOO_NEW: Rejection = Rejection::new(
+    RejectionKind::PasskeyTooNew,
+    "a passkey added recently, or after this started, cannot cancel it: use an older passkey",
+);
 /// A refusal: the recovery's delay has not passed.
 pub const RECOVERY_NOT_READY: Rejection = Rejection::new(
     RejectionKind::RecoveryNotReady,

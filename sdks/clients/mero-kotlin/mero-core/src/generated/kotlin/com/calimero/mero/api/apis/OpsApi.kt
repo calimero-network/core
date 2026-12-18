@@ -76,6 +76,7 @@ import com.calimero.mero.api.models.OpsStatus
 import com.calimero.mero.api.models.OpsUpgradeRequest
 import com.calimero.mero.api.models.OrgUpgradeBody
 import com.calimero.mero.api.models.OutboundApproved
+import com.calimero.mero.api.models.Package
 import com.calimero.mero.api.models.PackageInstalled
 import com.calimero.mero.api.models.PackageList
 import com.calimero.mero.api.models.Placement
@@ -1735,6 +1736,93 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     }
 
     /**
+     * GET /ops/packages/{package}
+     * One package the operator installed
+     * The releases the operator installed, oldest first and &#x60;limit&#x60; at a time, each with its &#x60;.mpk&#x60; digest, service bundles, outbound prefixes and installer, in the shape &#x60;GET /packages/{package}&#x60; answers an account; &#x60;404&#x60; when the operator installed none of it.  **Who:** the ops token.
+     * @param `package` 
+     * @param cursor  (optional)
+     * @param limit  (optional)
+     * @return Package
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun opsPackageGet(`package`: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : Package = withContext(Dispatchers.IO) {
+        val localVarResponse = opsPackageGetWithHttpInfo(`package` = `package`, cursor = cursor, limit = limit)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as Package
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /ops/packages/{package}
+     * One package the operator installed
+     * The releases the operator installed, oldest first and &#x60;limit&#x60; at a time, each with its &#x60;.mpk&#x60; digest, service bundles, outbound prefixes and installer, in the shape &#x60;GET /packages/{package}&#x60; answers an account; &#x60;404&#x60; when the operator installed none of it.  **Who:** the ops token.
+     * @param `package` 
+     * @param cursor  (optional)
+     * @param limit  (optional)
+     * @return ApiResponse<Package?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun opsPackageGetWithHttpInfo(`package`: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<Package?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsPackageGetRequestConfig(`package` = `package`, cursor = cursor, limit = limit)
+
+        return@withContext request<Unit, Package>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation opsPackageGet
+     *
+     * @param `package` 
+     * @param cursor  (optional)
+     * @param limit  (optional)
+     * @return RequestConfig
+     */
+    fun opsPackageGetRequestConfig(`package`: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/ops/packages/{package}".replace("{"+"package"+"}", encodeURIComponent(`package`.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
      * POST /ops/packages/install
      * Install a release from the registry as the operator
      * **Who:** the ops token.
@@ -2546,7 +2634,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * POST /ops/quotas
      * Change quotas
-     * Changes the limits the body names, the others keep their value; signed over &#x60;cluster / __set_quotas / { quotas }&#x60; with every limit after the change. Without &#x60;org&#x60;, the cluster&#39;s limits (&#x60;GET /ops/quotas&#x60; names them); &#x60;orgs&#x60;, which that answer carries, is ignored, so its answer may be sent back changed. With &#x60;org&#x60;: one payer&#39;s &#x60;maxConcurrentRuns&#x60;, &#x60;computeFuel&#x60; (decimal string) and &#x60;maxFileBytes&#x60; (&#x60;null&#x60; clears one, back to the cluster&#39;s), and no other limit. A deployment owner&#39;s payer id holds one pool for its instances, and each customer organization&#39;s own limits cap its share of it. A property that is no limit (of the cluster&#39;s, or with &#x60;org&#x60; of a payer&#39;s) is refused &#x60;400 UNKNOWN_QUOTA&#x60;.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * Changes the limits the body names, the others keep their value; signed over &#x60;cluster / __set_quotas / { quotas }&#x60; with every limit after the change. Without &#x60;org&#x60;, the cluster&#39;s limits (&#x60;GET /ops/quotas&#x60; names them); &#x60;orgs&#x60;, which that answer carries, is ignored, so its answer may be sent back changed. With &#x60;org&#x60;: one payer&#39;s &#x60;maxConcurrentRuns&#x60;, &#x60;computeFuel&#x60; (decimal string), &#x60;maxFileBytes&#x60; and &#x60;maxOrgs&#x60; (the organizations an &#x60;account:{id}&#x60; payer owns, in place of &#x60;maxOrgsPerAccount&#x60;) (&#x60;null&#x60; clears one, back to the cluster&#39;s), and no other limit. A deployment owner&#39;s payer id holds one pool for its instances, and each customer organization&#39;s own limits cap its share of it. A property that is no limit (of the cluster&#39;s, or with &#x60;org&#x60; of a payer&#39;s) is refused &#x60;400 UNKNOWN_QUOTA&#x60;.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param quotaChanges 
      * @return kotlinx.serialization.json.JsonObject
      * @throws IllegalStateException If the request is not correctly configured
@@ -2578,7 +2666,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * POST /ops/quotas
      * Change quotas
-     * Changes the limits the body names, the others keep their value; signed over &#x60;cluster / __set_quotas / { quotas }&#x60; with every limit after the change. Without &#x60;org&#x60;, the cluster&#39;s limits (&#x60;GET /ops/quotas&#x60; names them); &#x60;orgs&#x60;, which that answer carries, is ignored, so its answer may be sent back changed. With &#x60;org&#x60;: one payer&#39;s &#x60;maxConcurrentRuns&#x60;, &#x60;computeFuel&#x60; (decimal string) and &#x60;maxFileBytes&#x60; (&#x60;null&#x60; clears one, back to the cluster&#39;s), and no other limit. A deployment owner&#39;s payer id holds one pool for its instances, and each customer organization&#39;s own limits cap its share of it. A property that is no limit (of the cluster&#39;s, or with &#x60;org&#x60; of a payer&#39;s) is refused &#x60;400 UNKNOWN_QUOTA&#x60;.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * Changes the limits the body names, the others keep their value; signed over &#x60;cluster / __set_quotas / { quotas }&#x60; with every limit after the change. Without &#x60;org&#x60;, the cluster&#39;s limits (&#x60;GET /ops/quotas&#x60; names them); &#x60;orgs&#x60;, which that answer carries, is ignored, so its answer may be sent back changed. With &#x60;org&#x60;: one payer&#39;s &#x60;maxConcurrentRuns&#x60;, &#x60;computeFuel&#x60; (decimal string), &#x60;maxFileBytes&#x60; and &#x60;maxOrgs&#x60; (the organizations an &#x60;account:{id}&#x60; payer owns, in place of &#x60;maxOrgsPerAccount&#x60;) (&#x60;null&#x60; clears one, back to the cluster&#39;s), and no other limit. A deployment owner&#39;s payer id holds one pool for its instances, and each customer organization&#39;s own limits cap its share of it. A property that is no limit (of the cluster&#39;s, or with &#x60;org&#x60; of a payer&#39;s) is refused &#x60;400 UNKNOWN_QUOTA&#x60;.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param quotaChanges 
      * @return ApiResponse<kotlinx.serialization.json.JsonObject?>
      * @throws IllegalStateException If the request is not correctly configured

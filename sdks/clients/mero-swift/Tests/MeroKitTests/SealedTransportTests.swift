@@ -472,6 +472,48 @@ final class SealedTransportTests: XCTestCase {
         }
     }
 
+    func testAttestsAgainWhenARestartedNodeRefusesInEitherEnvelope() async throws {
+        for legacy in [false, true] {
+            let node = SealedStandInNode { _ in .ok() }
+            node.legacyRefusals = legacy
+            node.install()
+            let attests = Counter()
+            let sealed = try transport(node) {
+                attests.increment()
+                return node.transportKey
+            }
+            _ = try await sealed.data(for: request("/admin-api/health"))
+            node.restart()
+            let (_, response) = try await sealed.data(for: request("/admin-api/health"))
+            XCTAssertEqual(response.statusCode, 200, "legacy=\(legacy)")
+            XCTAssertEqual(attests.count, 2, "legacy=\(legacy)")
+        }
+    }
+
+    func testReadsARefusalInEitherEnvelopeAsTheSameError() async throws {
+        for legacy in [false, true] {
+            MockURLProtocol.setHandler { _ in SealedStandInNode.refusal(409, "stale_transport_key", legacy: legacy) }
+            let fixed = try SealedTransport(
+                baseURL: base, key: .key(transportKey), session: MockURLProtocol.makeSession())
+            do {
+                _ = try await fixed.data(for: request("/admin-api/health"))
+                XCTFail("expected a stale transport key")
+            } catch {
+                XCTAssertTrue(error is StaleTransportKeyError, "legacy=\(legacy): \(error)")
+            }
+            MockURLProtocol.setHandler { _ in SealedStandInNode.refusal(400, "malformed", legacy: legacy) }
+            let sealed = try SealedTransport(
+                baseURL: base, key: .key(transportKey), session: MockURLProtocol.makeSession())
+            do {
+                _ = try await sealed.data(for: request("/admin-api/health"))
+                XCTFail("expected a refusal")
+            } catch let error as SealedTransportError {
+                XCTAssertEqual(error.code, "malformed", "legacy=\(legacy)")
+                XCTAssertEqual(error.message, "Sealed request refused: malformed", "legacy=\(legacy)")
+            }
+        }
+    }
+
     func testPassesANodeRefusalOnAsASealedTransportError() async throws {
         MockURLProtocol.setHandler { _ in SealedStandInNode.refusal(400, "malformed") }
         let sealed = try SealedTransport(baseURL: base, key: .key(transportKey), session: MockURLProtocol.makeSession())
@@ -650,6 +692,7 @@ final class SealedStandInNode: @unchecked Sendable {
     private var forgeNext = false
     private var _refusesRenewal = false
     private var _garbageRenewal = false
+    private var _legacyRefusals = false
     private var _lifetime: UInt32 = 3600
     private var _handshakes = 0
     private var _attests = 0
@@ -669,6 +712,12 @@ final class SealedStandInNode: @unchecked Sendable {
     var requests: [SealedStandInRequest] { locked { _requests } }
     /// Every body that crossed the wire.
     var wire: Data { locked { _wire } }
+
+    /// Refuse in the envelope nodes released before the common error shape used.
+    var legacyRefusals: Bool {
+        get { locked { _legacyRefusals } }
+        set { locked { _legacyRefusals = newValue } }
+    }
 
     func restart() {
         locked {
@@ -741,10 +790,17 @@ final class SealedStandInNode: @unchecked Sendable {
         return .init(status: 200, headers: ["Content-Type": "text/plain"], body: Data("plain".utf8))
     }
 
-    static func refusal(_ status: Int, _ code: String, headers: [String: String] = [:]) -> MockURLProtocol.Stub {
+    /// A node's refusal: the common `{ status, error, message }`, or with `legacy`
+    /// the `{ error: { code, message } }` nodes released before it answer.
+    static func refusal(
+        _ status: Int, _ code: String, headers: [String: String] = [:], legacy: Bool = false
+    ) -> MockURLProtocol.Stub {
         var all = headers
         all["Content-Type"] = "application/json"
-        let body = #"{"status":\#(status),"error":"\#(code)","message":"\#(code)"}"#
+        let body =
+            legacy
+            ? #"{"error":{"code":"\#(code)","message":"\#(code)"}}"#
+            : #"{"status":\#(status),"error":"\#(code)","message":"\#(code)"}"#
         return .init(status: status, headers: all, body: Data(body.utf8))
     }
 
@@ -764,7 +820,9 @@ final class SealedStandInNode: @unchecked Sendable {
     }
 
     private func handshake(_ body: Data) throws -> MockURLProtocol.Stub {
-        guard let reply = try accept(body) else { return Self.refusal(409, "stale_transport_key") }
+        guard let reply = try accept(body) else {
+            return Self.refusal(409, "stale_transport_key", legacy: legacyRefusals)
+        }
         locked { _handshakes += 1 }
         return .init(status: 200, headers: ["Content-Type": SealedTransport.contentType], body: reply)
     }
