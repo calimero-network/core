@@ -24,6 +24,7 @@
 package com.calimero.mero.api.models
 
 import com.calimero.mero.api.models.DeploymentOwner
+import com.calimero.mero.api.models.DeploymentSignUpPolicy
 import com.calimero.mero.api.models.PublicDeploymentApp
 
 import kotlinx.serialization.Serializable
@@ -31,13 +32,14 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /deployments/{id}`, public: its name, whose it is, and what it offers.
+ * `GET /deployments/{id}`, public: its name, whose it is, what it offers, and who may sign up through it (`signUp`: its setting's policy; `none` under the cluster's `deployments` policy when it set none; left out when the cluster's policy alone judges sign-ups through it, and by nodes from before sign-up through a deployment).
  *
  * @param id 
  * @param host 
  * @param name 
  * @param owner 
  * @param apps 
+ * @param signUp 
  */
 @Serializable
 
@@ -56,7 +58,10 @@ data class PublicDeployment (
     val owner: DeploymentOwner,
 
     @SerialName(value = "apps")
-    val apps: kotlin.collections.List<PublicDeploymentApp>
+    val apps: kotlin.collections.List<PublicDeploymentApp>,
+
+    @Contextual @SerialName(value = "signUp")
+    val signUp: DeploymentSignUpPolicy? = null
 
 ) {
 

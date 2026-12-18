@@ -164,7 +164,7 @@ use {
     backup_keys::{BackupKeyBody, OpsBackupKeyBody},
     calls::{EventsQuery, IntentBody, MethodBody, PresenceBody, ViewBody},
     deployments::{
-        ClusterOwnerBody, DeployerBody, DeploymentBody, DeploymentSecretBody,
+        ClusterOwnerBody, DeployerBody, DeploymentBody, DeploymentSecretBody, DeploymentSignUpBody,
         DeploymentTransferBody, OfferBody,
     },
     ops::{

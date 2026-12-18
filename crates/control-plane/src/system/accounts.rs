@@ -437,7 +437,15 @@ fn create_account(
         return Err(ACCOUNT_EXISTS);
     }
     // Judged before anything changes: a refusal leaves no trace.
-    let admission = state.admits(invite.as_ref())?;
+    let through = account.deployment.clone();
+    let admission = state.admits(invite.as_ref(), through.as_deref())?;
+    // The deployment offers the app of the site the new passkey is held to, judged on the
+    // invite's path too: the account records the deployment either way. A passkey of the
+    // cluster's own (no site) was judged by the API alone.
+    for site in account.passkey_sites.values() {
+        state.deployment_offered_to(through.as_deref(), Some(site))?;
+    }
+    state.admits_through(through.as_deref(), admission, at)?;
     if state.accounts.records.len() >= state.fleet.quotas.max_accounts as usize {
         return Err(Rejection::quota("accounts"));
     }
@@ -460,6 +468,7 @@ fn create_account(
     let signed_in = refresh.as_ref().and_then(|grant| sign_in_of(&grant.record));
     let id = account.account_id.clone();
     let _prev = state.accounts.records.insert(id.clone(), account);
+    state.count_sign_up(through.as_deref(), admission, at);
     state.orgs.account_made(&id);
     if let Some(r) = &invite {
         state.orgs.account_made_by_invite(&r.invite_key);
@@ -1007,15 +1016,21 @@ impl SystemState {
 
     /// Whether the cluster's sign-up policy lets an account in with `invite`
     /// (none, an organization invite or a cluster sign-up invite), and how.
-    /// `open` takes anyone, `invite` an invite of either kind, `closed` a
+    /// `open` takes anyone, `deployments` a sign-up through a deployment
+    /// (whose own setting judges it, [`Self::admits_through`]) or an invite,
+    /// `invite` an invite of either kind, `closed` a
     /// cluster sign-up invite only. An invite presented is checked whatever
     /// the policy: unknown, expired or used up is a refusal, never an account
     /// created without it.
     ///
     /// # Errors
     /// The refusal ([`RejectionKind::SignUpRefused`]).
-    pub fn admits(&self, invite: Option<&SignUpRedemption>) -> Result<Admission, Rejection> {
-        self.admits_key(invite.map(|r| (r.invite_key.as_str(), r.now)))
+    pub fn admits(
+        &self,
+        invite: Option<&SignUpRedemption>,
+        deployment: Option<&str>,
+    ) -> Result<Admission, Rejection> {
+        self.admits_key(invite.map(|r| (r.invite_key.as_str(), r.now)), deployment)
     }
 
     /// Spend one use of a cluster sign-up invite; the last use removes it.
