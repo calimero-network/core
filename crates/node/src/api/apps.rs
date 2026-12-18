@@ -1178,9 +1178,8 @@ async fn app_list(
     Ok(Json(AppList { items, next }))
 }
 
-/// Delete an app instance: its owner, or an admin of its organization. An instance whose
-/// release created apps with it goes with its whole unit (`members`); a unit's member is not
-/// deleted alone (`409 UNIT_MEMBER`) unless it is spare (`SystemState::spare_member`).
+/// Delete an app instance (owner or org admin), with its whole unit (`members`); a unit's member
+/// goes alone only when spare (`SystemState::spare_member`), else `409 UNIT_MEMBER`.
 async fn app_delete(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,

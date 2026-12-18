@@ -942,11 +942,8 @@ fn create_app(
 }
 
 impl SystemState {
-    /// Why `CreateApp` would refuse `app` (with `org` as baked into the entry, `unit_offer`
-    /// and `join`), read-only: what apply judges, and what the node asks before a passkey.
-    ///
-    /// # Errors
-    /// The refusal apply would answer.
+    /// The refusal `CreateApp` would answer for `app`, read-only: what apply judges and the
+    /// node asks before a passkey (`org` as baked into the entry).
     pub fn create_refusal(
         &self,
         app: &AppRecord,

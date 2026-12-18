@@ -3,8 +3,12 @@
 
 // A test below names `super::apps::RELEASE_NOT_USABLE`, as it did in `system/tests.rs`; from here
 // `super::apps` is this module, which imports it.
-use super::super::apps::RELEASE_NOT_USABLE;
+use super::super::apps::{
+    JOIN_NAME_TAKEN, JOIN_OTHER_OWNER, JOIN_TOO_DEEP, NOT_A_REFERENCE_NAME, RELEASE_NOT_USABLE,
+};
 use super::*;
+use crate::limits::MAX_UNIT_DEPTH;
+use crate::types::UnitJoin;
 
 /// An organization-wide run is consented to once; each app's upgrade
 /// is then judged by the run, never by a consent of its own.
@@ -3085,16 +3089,10 @@ fn an_app_is_attached_with_its_managers_consent_and_detached_with_it() {
     );
 }
 
-/// A member an upgrade adds joins its instance's unit in the entry that creates it: only an
-/// instance of its own organization and owner, under a reference's name no link or
-/// attachment holds, and no deeper than a unit nests.
+/// A member an upgrade adds joins its instance in the entry that creates it: same org and owner,
+/// a reference's name no link or attachment holds, no deeper than a unit nests.
 #[test]
 fn a_member_an_upgrade_adds_joins_its_instance_in_the_entry_that_creates_it() {
-    use super::super::apps::{
-        JOIN_NAME_TAKEN, JOIN_OTHER_OWNER, JOIN_TOO_DEEP, NOT_A_REFERENCE_NAME,
-    };
-    use crate::limits::MAX_UNIT_DEPTH;
-    use crate::types::UnitJoin;
     let mut m = deploying(super::Deployments::Open);
     let _ok = m.run_unproven(install_at("alice", "1.0.0", 5)).unwrap();
     for (id, owner) in [
@@ -3165,12 +3163,10 @@ fn a_member_an_upgrade_adds_joins_its_instance_in_the_entry_that_creates_it() {
     assert_eq!(e, JOIN_TOO_DEEP);
 }
 
-/// A member the release its instance runs does not use (an upgrade made it, then failed or was
-/// dropped) is deleted alone from `unitJoin` on, its link with it; one the release uses, or any
-/// below `unitJoin`, goes only with its instance (`UNIT_MEMBER`).
+/// From `unitJoin` on, a member its instance's release does not use is deleted alone with its
+/// link; one the release uses, or any below `unitJoin`, goes only with its instance.
 #[test]
 fn a_spare_member_is_deleted_alone_with_its_link() {
-    use crate::types::UnitJoin;
     let mut m = deploying(super::Deployments::Open);
     let _ok = m.run_unproven(install_at("alice", "1.0.0", 5)).unwrap();
     let _ok = m

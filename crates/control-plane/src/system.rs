@@ -2907,9 +2907,8 @@ impl SystemState {
             .map(|a| a.app_id.as_str())
     }
 
-    /// Whether `app_id` is a unit member the release its instance runs does not use under its
-    /// link's name: one an upgrade made that never ran (it failed or was dropped), or one a
-    /// newer release no longer uses. Such a member is deleted alone, its link with it.
+    /// Whether `app_id` is a unit member its instance's release no longer uses under its link's
+    /// name (an upgrade made it and failed, or a newer release dropped it): it is deleted alone.
     #[must_use]
     pub fn spare_member(&self, app_id: &str) -> bool {
         let Some(instance) = self
