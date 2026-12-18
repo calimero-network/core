@@ -183,7 +183,10 @@ use {
         TeamUpdateBody,
     },
     packages::{AccountInstallBody, InstallBody, PublisherBody, UploadQuery},
-    recovery::{RecoveryBegin, RecoveryFinish, RecoveryKeyBody, RecoveryStart, RecoveryStartBody},
+    recovery::{
+        ChangeBody, ChangeFinishBody, RecoveryBegin, RecoveryFinish, RecoveryKeyBody,
+        RecoveryStart, RecoveryStartBody,
+    },
     sign_up::{OpsSignUpInviteBody, SignUpBody, SignUpInviteBody},
     update_policies::{UpgradeApprovalBody, UpgradePolicyBody},
     upgrades::{OpsUpgradeBody, OrgUpgradeBody, PublisherUpgradeBody},
@@ -2398,7 +2401,7 @@ async fn step_up(
         },
         assertion: confirm.assertion,
         // When it was given: the account's activity entry for it.
-        at: now_secs(),
+        at: command_time(node),
     };
     Ok(Consented {
         consent: consent_value(&consent)?,
@@ -2583,9 +2586,9 @@ async fn org_consent(
 
 // ---------------------------------------------------------------- recovery
 
-/// The time a recovery command carries: this node's clock (moved only by
-/// tests, `Node::advance_clock`), stamped once and replicated with it.
-fn recovery_now(node: &Node) -> u64 {
+/// The single source of a logged command's time: this node's clock (tests move it with
+/// `Node::advance_clock`), stamped once and replicated with the command.
+pub(crate) fn command_time(node: &Node) -> u64 {
     node.app_clock().now_ms() / 1000
 }
 

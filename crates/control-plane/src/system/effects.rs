@@ -156,6 +156,7 @@ pub fn effect_of(cmd: &SystemCmd) -> SysEffect {
         | C::RemoveAccountRecoveryKey { .. }
         | C::StartAccountRecovery { .. }
         | C::CancelAccountRecovery { .. }
+        | C::CancelAccountChange { .. }
         | C::PutSession { .. }
         | C::NoteSignIn { .. }
         // Routing and group topology: where records live, not what they say.
@@ -179,7 +180,8 @@ pub fn effect_of(cmd: &SystemCmd) -> SysEffect {
         | C::RevokeApiKey { .. }
         | C::RevokePublicLink { .. }
         | C::RevokeAppInvite { .. }
-        | C::FinishAccountRecovery { .. } => SysEffect::Access,
+        | C::FinishAccountRecovery { .. }
+        | C::FinishAccountChange { .. } => SysEffect::Access,
         C::SetOrgRole { org, account, .. } | C::RemoveOrgMember { org, account, .. } => {
             one(T::Member {
                 org: Some(org.clone()),

@@ -49,6 +49,17 @@ pub struct ProfileMeasurements {
     pub allowed_rtmr1: Vec<String>,
     pub allowed_rtmr2: Vec<String>,
     pub allowed_rtmr3: Vec<String>,
+    /// The TCB statuses the release signs for this profile, as published
+    /// (`["uptodate"]` or `["uptodate","outofdate"]`); empty when it states none.
+    pub allowed_tcb_statuses: Vec<String>,
+}
+
+/// Whether a signed TCB list is one a verifier accepts: `uptodate`, with or
+/// without `outofdate`, and nothing else.
+#[must_use]
+pub fn is_accepted_tcb_list(statuses: &[String]) -> bool {
+    statuses.iter().any(|s| s == "uptodate")
+        && statuses.iter().all(|s| s == "uptodate" || s == "outofdate")
 }
 
 impl ProfileMeasurements {
@@ -196,6 +207,8 @@ struct PublishedProfile {
     allowed_rtmr2: Vec<String>,
     #[serde(default)]
     allowed_rtmr3: Vec<String>,
+    #[serde(default)]
+    allowed_tcb_statuses: Vec<String>,
 }
 
 impl PublishedProfile {
@@ -206,6 +219,7 @@ impl PublishedProfile {
             allowed_rtmr1: allowed(self.allowed_rtmr1, self.rtmr1)?,
             allowed_rtmr2: allowed(self.allowed_rtmr2, self.rtmr2)?,
             allowed_rtmr3: allowed(self.allowed_rtmr3, self.rtmr3)?,
+            allowed_tcb_statuses: self.allowed_tcb_statuses,
         })
     }
 }

@@ -290,6 +290,15 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 scripts/tests/check-no-user-data-at-info-test.py
 
+      # A logged command's time comes from `command_time`, one place to make deterministic.
+      - name: Logged commands use the command clock
+        if: ${{ !cancelled() }}
+        run: python3 scripts/check-command-clock.py
+
+      - name: Test the command-clock check
+        if: ${{ !cancelled() }}
+        run: python3 scripts/tests/check-command-clock-test.py
+
       - name: Test check-like-ci
         if: ${{ !cancelled() }}
         run: bash scripts/tests/check-like-ci.test.sh
@@ -819,7 +828,7 @@ jobs:
       # mock-attestation is default-off so it never reaches a release binary; the workspace tests skip it.
       - name: Cargo test (mock-attestation)
         if: ${{ !cancelled() }}
-        run: cargo test -p calimero-tee-attestation --features mock-attestation -- --nocapture
+        run: cargo test -p calimero-tee-attestation -p calimero-kms-client --features calimero-tee-attestation/mock-attestation,calimero-kms-client/mock-attestation -- --nocapture
 
   # What earlier releases' clients, peers and apps rely on (docs: operate/compatibility): no
   # route or JSON field of the API removed without a deprecation or a declared cutover, and

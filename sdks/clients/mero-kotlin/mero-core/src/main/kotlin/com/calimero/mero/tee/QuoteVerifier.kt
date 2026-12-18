@@ -259,7 +259,7 @@ class QuoteVerifierOptions(
     val allowedRtmr1: List<String>? = null,
     val allowedRtmr2: List<String>? = null,
     val allowedRtmr3: List<String>? = null,
-    /** TCB statuses accepted. Defaults to `UpToDate`. `Revoked` is refused even when listed. */
+    /** TCB statuses accepted. Defaults to `UpToDate` and `OutOfDate`. `Revoked` is refused even when listed. */
     val allowedTcbStatuses: List<String>? = null,
     /**
      * Where to get collateral when the node sends none (it predates `includeCollateral`, or it
@@ -325,7 +325,7 @@ internal fun tcbEvaluationDataNumber(tcbInfo: String): Int? {
  * check passes (mero-js `createQuoteVerifier`):
  *
  * - its signatures verify against Intel's root, with collateral that is valid now;
- * - the platform's TCB status is one allowed (`UpToDate` by default), and never `Revoked`;
+ * - the platform's TCB status is one allowed (`UpToDate` and `OutOfDate` by default), and never `Revoked`;
  * - that status was computed against Intel TCB evaluation data no older than
  *   [DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER] (or the higher `minTcbEvaluationDataNumber`);
  * - it is not a debug TD (TUD bit 0), whatever [QuoteVerifierOptions.dcapVerify] allows;
@@ -366,7 +366,7 @@ fun createQuoteVerifier(options: QuoteVerifierOptions): QuoteVerifier {
             )
         }
     }
-    val allowedStatuses = options.allowedTcbStatuses ?: listOf("UpToDate")
+    val allowedStatuses = options.allowedTcbStatuses ?: listOf("UpToDate", "OutOfDate")
     val floor = maxOf(options.minTcbEvaluationDataNumber ?: 0, DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER)
 
     return quoteVerifier { args ->
@@ -442,7 +442,7 @@ data class PublishedProfile(
     val rtmr1: String,
     val rtmr2: String,
     val rtmr3: String,
-    /** The TCB statuses the release accepts for it, in any case; `uptodate` when absent. */
+    /** The TCB statuses the release accepts for it, in any case; `uptodate` and `outofdate` when absent. */
     val allowedTcbStatuses: List<String>? = null,
 )
 
@@ -464,7 +464,10 @@ data class PublishedMrtds(
                 val p = value as? JsonObject ?: return@forEach
                 val registers = listOf("mrtd", "rtmr0", "rtmr1", "rtmr2", "rtmr3").map { p.string(it) }
                 if (registers.any { it == null }) return@forEach
-                val statuses = (p["allowed_tcb_statuses"] as? JsonArray)?.map { (it as? JsonPrimitive)?.content.orEmpty() }
+                val statuses =
+                    (p["allowed_tcb_statuses"] as? JsonArray)?.map {
+                        (it as? JsonPrimitive)?.takeIf { s -> s.isString }?.content ?: refuse("The release's allowed_tcb_statuses holds a non-string")
+                    }
                 profiles[name] = PublishedProfile(registers[0]!!, registers[1]!!, registers[2]!!, registers[3]!!, registers[4]!!, statuses)
             }
             return PublishedMrtds(o.string("role"), o.string("tag"), profiles)
@@ -549,7 +552,9 @@ fun trustedMeasurementsFromReleases(
                         "operates the node. Trust ${jsonString(PRODUCTION_PROFILE)}, or pass allowDebugProfile to test",
                 )
             }
-            val accepted = (image.allowedTcbStatuses ?: listOf("uptodate")).map { tcbStatus(it, name) }
+            val listed = image.allowedTcbStatuses ?: listOf("uptodate", "outofdate")
+            requireTcbList(listed, name)
+            val accepted = listed.map { tcbStatus(it, name) }
             statuses = statuses?.filter { it in accepted } ?: accepted
             TrustedMeasurements(image.mrtd, image.rtmr0, image.rtmr1, image.rtmr2, image.rtmr3)
         }

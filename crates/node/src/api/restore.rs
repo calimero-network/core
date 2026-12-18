@@ -224,7 +224,7 @@ pub(super) async fn recover_holder(
             public_key,
             seed: me,
             apps: imported,
-            at: crate::types::now_secs(),
+            at: super::command_time(&node),
             proof,
         })
         .await?;

@@ -1,5 +1,9 @@
 """Contains all the data models used in inputs/outputs"""
 
+from .account_change_type_0 import AccountChangeType0
+from .account_change_type_0_kind import AccountChangeType0Kind
+from .account_change_type_1 import AccountChangeType1
+from .account_change_type_1_kind import AccountChangeType1Kind
 from .account_org import AccountOrg
 from .account_page_create_body import AccountPageCreateBody
 from .account_page_create_body_mode import AccountPageCreateBodyMode
@@ -136,6 +140,11 @@ from .bytes_egress_switch_type_0 import BytesEgressSwitchType0
 from .capabilities_body import CapabilitiesBody
 from .capability_card import CapabilityCard
 from .capability_card_members_type_0 import CapabilityCardMembersType0
+from .change_cancel_body import ChangeCancelBody
+from .change_cancel_response_200 import ChangeCancelResponse200
+from .change_finish_body import ChangeFinishBody
+from .change_finish_response_200 import ChangeFinishResponse200
+from .change_started import ChangeStarted
 from .cluster_identity import ClusterIdentity
 from .cluster_owner_named import ClusterOwnerNamed
 from .cluster_release import ClusterRelease
@@ -535,13 +544,13 @@ from .passkey_added import PasskeyAdded
 from .passkey_challenge import PasskeyChallenge
 from .passkey_label_body import PasskeyLabelBody
 from .passkey_label_response_200 import PasskeyLabelResponse200
-from .passkey_remove_response_200 import PasskeyRemoveResponse200
 from .pending_approval import PendingApproval
 from .pending_approval_class import PendingApprovalClass
 from .pending_approval_targets import PendingApprovalTargets
 from .pending_approval_targets_additional_property import (
     PendingApprovalTargetsAdditionalProperty,
 )
+from .pending_change import PendingChange
 from .placed_app import PlacedApp
 from .placed_node import PlacedNode
 from .placement import Placement
@@ -582,7 +591,6 @@ from .recovery_files_holder_type_2_kind import RecoveryFilesHolderType2Kind
 from .recovery_finished import RecoveryFinished
 from .recovery_key_body import RecoveryKeyBody
 from .recovery_not_ready import RecoveryNotReady
-from .recovery_remove_response_200 import RecoveryRemoveResponse200
 from .recovery_set_response_200 import RecoverySetResponse200
 from .recovery_start_body import RecoveryStartBody
 from .recovery_started import RecoveryStarted
@@ -780,6 +788,10 @@ from .watch_remove_response_200 import WatchRemoveResponse200
 from .xcalls_report import XcallsReport
 
 __all__ = (
+    "AccountChangeType0",
+    "AccountChangeType0Kind",
+    "AccountChangeType1",
+    "AccountChangeType1Kind",
     "AccountOrg",
     "AccountPageCreateBody",
     "AccountPageCreateBodyMode",
@@ -914,6 +926,11 @@ __all__ = (
     "CapabilitiesBody",
     "CapabilityCard",
     "CapabilityCardMembersType0",
+    "ChangeCancelBody",
+    "ChangeCancelResponse200",
+    "ChangeFinishBody",
+    "ChangeFinishResponse200",
+    "ChangeStarted",
     "ClusterIdentity",
     "ClusterOwnerNamed",
     "ClusterRelease",
@@ -1275,11 +1292,11 @@ __all__ = (
     "PasskeyChallenge",
     "PasskeyLabelBody",
     "PasskeyLabelResponse200",
-    "PasskeyRemoveResponse200",
     "PendingApproval",
     "PendingApprovalClass",
     "PendingApprovalTargets",
     "PendingApprovalTargetsAdditionalProperty",
+    "PendingChange",
     "PlacedApp",
     "PlacedNode",
     "Placement",
@@ -1320,7 +1337,6 @@ __all__ = (
     "RecoveryFinished",
     "RecoveryKeyBody",
     "RecoveryNotReady",
-    "RecoveryRemoveResponse200",
     "RecoverySetResponse200",
     "RecoveryStartBody",
     "RecoveryStarted",

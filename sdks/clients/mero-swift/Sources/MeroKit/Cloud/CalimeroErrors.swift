@@ -404,14 +404,36 @@ public final class UnavailableError: CalimeroError, @unchecked Sendable {
     }
 }
 
+/// A node's refusal: its code, message and details, each nil when the body does not say.
+struct RefusalFields {
+    var code: String?
+    var message: String?
+    var details: [String: JSONValue]?
+}
+
+/// `body` read as a refusal in either envelope a node answers: the common
+/// `{ status, error: CODE, message, details? }`, or the one nodes released
+/// before it refuse with, `{ error: { code, message, details? } }`. A cluster
+/// upgrades a node at a time, so each answer is read by its own shape.
+/// (== mero-js `refusalFields`.)
+func refusalFields(_ body: JSONValue?) -> RefusalFields {
+    guard let outer = body?.objectValue else { return RefusalFields() }
+    let nested = outer["error"]?.objectValue
+    let source = nested ?? outer
+    return RefusalFields(
+        code: nested != nil ? nested?["code"]?.stringValue : outer["error"]?.stringValue,
+        message: source["message"]?.stringValue,
+        details: source["details"]?.objectValue)
+}
+
 /// The error for a refusal the node answered with `status` and `body` (its
-/// JSON `{ error, message, details }`, or whatever it sent). The one place
-/// statuses become typed errors. (== mero-js `errorFrom`.)
+/// JSON refusal in either envelope, `refusalFields`, or whatever it sent). The
+/// one place statuses become typed errors. (== mero-js `errorFrom`.)
 public func errorFrom(status: Int, body: JSONValue?, retryAfter header: String? = nil) -> CalimeroError {
-    let value = body?.objectValue ?? [:]
-    let code = value["error"]?.stringValue ?? "ERROR"
-    let message = value["message"]?.stringValue ?? ""
-    let details = value["details"]?.objectValue ?? [:]
+    let refusal = refusalFields(body)
+    let code = refusal.code ?? "ERROR"
+    let message = refusal.message ?? ""
+    let details = refusal.details ?? [:]
     let retryAfter = [
         details["retryAfter"]?.doubleValue, header.flatMap { Double($0.trimmingCharacters(in: .whitespaces)) },
     ]
