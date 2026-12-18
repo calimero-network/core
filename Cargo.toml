@@ -285,10 +285,15 @@ opt-level = 3
 [profile.dev.package.calimero-app-host]
 opt-level = 3
 
+# Built for speed, not size: at opt-level 3 a write took about 29% less CPU than at "z"
+# (4.7 against 6.7 ms across three replicas) and one app took about 40% more calls a second
+# (the `state_on_disk` and `cluster_throughput` benches), for binaries about 60% larger.
+# App components build in their own workspaces with their own profiles, so this does
+# not reach them.
 [profile.release]
 lto = "fat"
 codegen-units = 1
-opt-level = "z"
+opt-level = 3
 strip = "symbols"
 panic = "unwind"
 
