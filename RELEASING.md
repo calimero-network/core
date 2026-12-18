@@ -285,9 +285,9 @@ A flag day passes only when the release pull request's body carries both lines
 - `Flag day accepted: <why this release recreates clusters, and who agreed>`
 - `Data: none carried`, or `Data: <the migration that carries the data>`
 
-Once compat.yaml names a `baseline` (after 1.0.0 is final), `Data: none carried`
-fails outright, as mdma refuses a release that names a baseline with
-`data_handoff: none`: a flag day after a promoted release carries its data
+Once compat.yaml names a `baseline` (set at the freeze before 1.0.0 is promoted,
+below), `Data: none carried` fails outright, as mdma refuses a release that names
+a baseline with `data_handoff: none`: a flag day after a promoted release carries its data
 ("Flag day", below). A hard cutover whose `since` is after the cut's name fails too:
 set it to the name the check prints.
 
@@ -309,7 +309,8 @@ it reports in the merge queue as skipped, which passes.
 `scripts/release/compat.py` is its only reader in this repository:
 
 - `version`: the line's `X.Y.Z` (the workspace version without `-rc.N`).
-- `baseline`: the last promoted release the line moves from; `null` before 1.0.0.
+- `baseline`: the last promoted release the line moves from; `null` until it is
+  set once, at the freeze or by any pull request after it (below).
 - `upgrade_from`: every build a cluster may roll forward from in place, which is
   every release still inside `support_window_days`. For 1.0.0, the release owners
   write here, at freeze, every rc production clusters run (read from mdma).

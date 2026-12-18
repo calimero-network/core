@@ -45,6 +45,7 @@ Changing a number is a change to this page, to `MIN_DEPRECATION_RELEASES` and `M
 and runs on every later node release with the same WIT minor (`1.2.*` today), the earlier 1.1 minor, or the 1.0 minor when the changed interface (`rebuild`) is not imported
 and an ABI version the host still supports. A WIT minor bump or a dropped ABI
 version is a hard cutover.
+A call to a method another app's release lists under `uses.<ref>.methods` runs as the person only with their grant, and is refused `403 DELEGATION_REQUIRED` without it; a release candidate ran it as the app.
 CI runs the previous release's own app bundle on every PR.
 
 **Nodes and data.** A cluster rolls forward in place from the previous release
@@ -71,7 +72,7 @@ every route the clients of the previous 3 releases call.
 **Hard cutovers** are the exception, never a side effect.
 A change that breaks any of the above is one only once it is declared (below); an undeclared break is a bug, and the CI checks below fail it.
 At the freeze before 1.0.0 is promoted, `compat.yaml` names it as its `baseline`, and a hard cutover then ships only in a major release: a break after the `baseline` moves the major, and `Release records` fails a minor or patch version that carries one.
-Before the freeze there is no baseline, and the release candidates carry the cutovers listed below.
+Before the freeze there is no baseline.
 
 ## What is deprecated or cut over now
 
@@ -120,147 +121,11 @@ A client of an earlier release must change:
 - Answers: the list field of each route (`apps`, `sessions`, `activity`, `keys`, `aliases`, `packages`, `deployments`, `invites`, `links`, `runs`, `updates`, `orgs`, `groups` and the others named in the `[[cutover]]` entries) is `items`, beside `next`.
 - Sealed refusals: `{ error: { code, message } }` is `{ status, error, message }`, with the same lowercase code.
 
-**1.0.0-rc.46: a hard cutover from 1.0.0-rc.45.** The jobs stack and the
-removal of the in-node pipeline engine ship together as one cutover
-([#6008](https://github.com/calimero-network/core/pull/6008),
-[#6009](https://github.com/calimero-network/core/pull/6009), with
-#5863, #5865, #6012 and #6033 inside it). No rc.45 cluster rolls onto rc.46 in
-place (`compat.yaml` `breaks`, `.github/upgrade-from`, mdma's `CUTOVERS`):
-
-- **Data.** The app entry format is 2 and no reader for format 1 is kept: an
-  rc.46 replica stops its group at an rc.45 entry, and an rc.45 replica at an
-  rc.46 one, never applying part of it. Pipeline log entries, tables, pins and
-  quota are not read or migrated. A cluster on rc.45 is recreated on rc.46 with
-  no data carried over; the TEE-to-TEE handoff that would carry it is not built
-  yet (RELEASING.md, "Flag day").
-- **Job nodes.** Receipt v2 changes the digest a job node signs its report
-  over, so a job node of an earlier release does not match an rc.46 leader. A
-  job id is drawn at its entry, and ended jobs carry signed receipts that a
-  verifier of an earlier release refuses when they hold resumed or inherited runs.
-- **Apps.** The WIT world is `calimero:app@1.0.8` (`jobs.resume`, step input
-  selectors, a job's delivered files reaching the app as its own); an app built
-  against it does not load on a node that knows only an earlier minor. Pipelines
-  run outside the node (above): rebuild apps with the rc.46 SDK and move
-  pipelines to the jobs API.
-- **Clients.** The pipeline routes, reserved methods and `meroctl` commands are
-  gone (above, and the `[[cutover]]` entries); clients that verify job receipts
-  move to their rc.46 release.
-
-**1.0.0: a hard cutover from every release candidate.** Every stored format
-starts again at 1 under a new marker: the store's sealed node row is
-`store-format` (the release candidates' was `format`), a snapshot or backup
-file's first line is `CALIMERO-SNAPSHOT-V1-1`, an app entry's first byte is
-format 2, and the WIT world is `calimero:app@1.0.0`. No 1.0.0-rc.N store,
-snapshot, backup, log entry or app component is read: a node refuses such a
-store as from a release before 1.0.0 and does not start, refuses such a
-snapshot by its first line, and stops a group on such an entry. Clusters are
-recreated on 1.0.0, not rolled (`.github/upgrade-from`, mdma's `CUTOVERS`), and
-apps are rebuilt with its SDK. The release candidates' cutovers below are kept
-as history.
-
-**1.0.0-rc.41: openraft 0.10.** `calimero-log` moves from openraft 0.9 to 0.10
-([#5691](https://github.com/calimero-network/core/pull/5691)): the Raft messages
-(append answers, snapshot pieces) change shape, so an rc.40 node and an rc.41 node
-share no group, and a rollout from rc.40 cannot move an app onto the new nodes. The
-stored vote and snapshot record change shape too, and the store format is 5: a node
-does not start on an rc.40 data directory. A cluster on rc.40 is recreated on
-1.0.0-rc.41, not rolled (`.github/upgrade-from`, mdma's `CUTOVERS`). Clients
-change nothing.
-
-**1.0.0-rc.41: files are stored as their bytes.** An app's files have no key of
-their own ([#5688](https://github.com/calimero-network/core/pull/5688),
-[Files](/protocol/blobs/#files-of-component-apps)). It rides the cutover above
-and adds no epoch of its own:
-
-- **Data.** rc.41 reads no rc.40 data, so every file an rc.41 node holds was
-  written as its bytes: there is no file in the earlier sealed format to read or
-  migrate.
-- **Apps.** Nothing changes: a file id stays opaque, and `calimero:app/files`
-  is as it was.
-- **Clients.** A client before rc.41 checks an export against the
-  hashes of sealed segments, which no rc.41 node can answer, so it cannot
-  export from one: clients move to their rc.41 release (calimero-client and
-  meroctl, mero-js, mero-py, mero-kotlin, mero-swift) with the cluster.
-- **Job nodes.** A job node runs on any image: on its mero-kms data disk where
-  the image opens one, else with its run files sealed under a key in its memory
-  ([The job node](/protocol/compute-actions/#the-job-node)). The peer route
-  `GET /job/runs/{app}/{run}/{attempt}/outputs/{i}/key` is gone, which no
-  rc.41 leader asks.
-
-**1.0.0-rc.41: bytes enter and leave an app only through byte bodies, streamed and public views, and exports.**
-Uploads, plain blobs and export grants are gone ([Blobs](/protocol/blobs/)).
-It rides the cutover above, so a cluster on rc.40 is recreated:
-
-- **Data.** rc.41 reads no rc.40 data, so no plain blob, upload session or export grant exists to read or migrate.
-- **Apps.** The WIT world moves to `calimero:app@1.0.0` (`[[cutover]] wit`): `blobs`, `runs.uploader`, `runs.publish` and `runs.grant-export` are gone, and an app built on an earlier minor of the world is refused at install.
-  A release whose manifest declares `files.grants` is refused with `REMOVED_DECLARATION`.
-  Apps rebuild against the SDK: `BlobRef::info`, `BlobRef::grant`, `files::uploader`, `files::grant_export` and `compute::publish` are gone, and `files::info` answers a file's size, hash and content type.
-- **Clients.** The routes under `/apps/{app}/blobs` and `/apps/{app}/files` and the `storage` answer's `blobs` field are gone (`[[cutover]]` entries); clients send a file as a call's byte body and take it out with an export.
-  `meroctl blob ...` and `meroctl file ...` are gone.
-
-**1.0.0-rc.40: the system group is sharded.** The control plane is a root group
-(the fleet, packages, accounts and their passkeys, the organization directory),
-one tenant group per organization (its members, teams, invites, apps and
-org-scoped governance) and four session groups (sessions, by session id), all
-on the system voters ([design note](https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md)).
-The single-group path is gone: an earlier release's system log and snapshots hold
-every organization's state on one group, which this release does not split, and
-its nodes cannot apply the new groups' commands. A cluster on an earlier release
-is recreated on 1.0.0-rc.40, not rolled (`.github/upgrade-from`, mdma's
-`CUTOVERS`). Clients change nothing: routes and answers are as before, and a
-refresh token's new shape (`rt_s<shard>.…`) is opaque to them.
-
-**What is lost.** Nothing an earlier release stored is carried over: its system state
-(accounts and passkeys, organizations, their members, teams, invites and apps,
-sessions, approvals) and its apps' data stay on the old cluster. The store format is 3
-([Format versions](/protocol/storage/#format-versions)): a node does not start on an
-earlier release's data directory, and a cluster founded again from backups refuses a
-system backup an earlier release wrote (one that holds an organization no tenant group
-holds), rather than serve organizations whose every write would fail. People sign up
-again on the new cluster and apps are created there anew.
-
-**1.0.0-rc.37: a release's secrets are credential bindings (#5352).** A release's
-manifest binds each secret to one host, path prefixes there and one header or
-body field, and the node attaches it there ([Secrets](/protocol/secrets/)); an app no longer writes
-`{{secret:NAME}}`, which the outbound gate now refuses. The earlier shape
-(`secrets.NAME.hosts`) is gone from the manifest, from `InstallPackage`'s
-release record and from `GET /apps/{app}/secrets` (its `[[cutover]]` entry for
-`hosts`). No reader of it is kept: a cluster holding a release that declares
-secrets is recreated on 1.0.0-rc.37, not rolled (`.github/upgrade-from`, mdma's
-`CUTOVERS`). Publishers repack such a release with `meroctl` 1.0.0-rc.37 and
-drop the placeholders from their code; clients read the binding fields.
-
-**1.0.0-rc.33: an instance's access is its grants (#5194).** An instance's
-access is a list of grants and nothing else ([App
-access](/protocol/organizations/#app-access)): the earlier single access mode
-is gone, and with it the field `access` on
-`POST /apps`, `POST /apps/{app}/access`, `GET /apps/{app}` and a move's answer
-(its `[[cutover]]` entry); requests and answers carry `grants`. No reader of the
-earlier shape is kept: an instance record or a `setAccess` entry an earlier
-release wrote is not read, so a cluster on an earlier release is recreated on
-1.0.0-rc.33, not rolled (#5194 declared it in `.github/upgrade-from`, and
-mdma's `CUTOVERS` starts an epoch at 1.0.0-rc.33). Clients move to `grants`;
-nothing admits a caller without an account any more (`anyone` is any signed-in
-account).
-
-The other `[[cutover]]` entries: the release after 1.0.0-rc.29 removes the sealed
-channel's paths `POST /sealed/v2/handshake` and `POST /sealed/v2`
-(deprecated since 1.0.0-rc.25 for `/sealed/handshake` and `/sealed`), and its
-clients and peers no longer fall back to them
-([The sealed channel](/protocol/networking/#the-sealed-channel)). The
-deprecation ran its 3 releases, but every SDK released before it (mero-js up
-to 35.7.0, MeroKit and mero-kotlin up to 6.1.0) still posts its sealed
-requests to `/sealed/v2`, so it is declared a hard cutover for clients:
-they upgrade to an SDK release that posts to `/sealed`. Nodes of 1.0.0-rc.25
-and later serve the new paths, so a cluster rolls from any of them. The
-same release's `meroctl` calls the app registry and the Cloud's manager at
-`/api/...` only. The remaining `[[cutover]]` entries are the ones 1.0.0-rc.20 made when
-every app moved into an organization (#5015): `POST /auth/releases` and
-`POST /auth/outbound` are gone (approve on the personal organization,
-`POST /orgs/{org}/releases` and `/orgs/{org}/outbound`), and so is
-`outboundApprovals` in `/auth/me`. The same release is a hard cutover of
-stored data: a cluster on an earlier release is recreated, not rolled
-(`.github/upgrade-from` said `hard-cutover: 5015` until the next release).
+**1.0.0: a hard cutover from every release candidate.**
+Every stored format starts again at 1 under a new marker: the store's sealed node row is `store-format` (the release candidates' was `format`), a snapshot or backup file's first line is `CALIMERO-SNAPSHOT-V1-1`, an app entry's first byte is format 2, and the WIT world is `calimero:app@1.0.0`.
+No 1.0.0-rc.N store, snapshot, backup, log entry or app component is read: a node refuses such a store as from a release before 1.0.0 and does not start, refuses such a snapshot by its first line, and stops a group on such an entry.
+Clusters are recreated on 1.0.0, not rolled (`.github/upgrade-from`, mdma's `CUTOVERS`), and apps are rebuilt with its SDK.
+Nothing a release candidate stored is carried over: people sign up again on the new cluster, and apps are created there anew.
 
 ## Declaring a deprecation
 
