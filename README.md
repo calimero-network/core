@@ -1,8 +1,8 @@
 # Calimero Core
 
-Calimero Network is a confidential computing platform. Apps run on attested
-Intel TDX hardware with customer-held keys and open-source code, so nobody
-operating the infrastructure, Calimero Network included, can read the data.
+Calimero is the confidential compute platform. Apps run on attested Intel TDX
+hardware with customer-held keys and open-source code, so nobody operating the
+infrastructure, Calimero included, can read the data.
 Each app gets what a backend platform does (sign-in, a database, functions,
 realtime, storage and hosting) in one deploy, and users don't have to take
 anyone's word for it: their client verifies the node before it sends anything.

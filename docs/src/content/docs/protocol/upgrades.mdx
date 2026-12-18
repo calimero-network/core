@@ -319,7 +319,7 @@ destination the releases of the unit may send a request to: each release's
 those destinations are reported; an empty list means no data leaves Calimero.
 Any destination outside Calimero is just a destination, whatever runs there: the
 platform keeps no list of trusted endpoints and never vouches for an external
-one, a TEE (a private-inference service, say) included. An app that wants to
+one, a TEE (a confidential inference service, say) included. An app that wants to
 trust an external TEE verifies its attestation in its own code; the destination
 is still listed.
 
