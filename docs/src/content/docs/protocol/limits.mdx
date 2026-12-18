@@ -198,7 +198,7 @@ refusal is `429 QUOTA_EXCEEDED`.
 
 Stored file bytes, concurrent compute runs and reserved compute fuel count against the payer of each app.
 The payer of an instance created from a deployment's offer is the deployment's owner: its organization's id, or `account:{id}` for an account.
-The customer organization that created the instance is not charged, and its own quota and override do not limit the instance.
+The customer organization that created the instance is not charged; its own quota and override cap its share of the developer's pool, as below.
 The payer of an app made from a release directly is its own organization.
 A developer's customers share one pool per quota.
 Inside the pool each customer organization is also capped at its own limit (the cluster default, or its `POST /ops/quotas` override), counted apart from the customer's own apps.
