@@ -383,7 +383,10 @@ pub fn bench_slots(
         caps,
         args: b"{}".to_vec(),
         seed: DEFAULT_SEED,
-        inputs: inputs.iter().map(|p| Input::read(p)).collect::<Result<_>>()?,
+        inputs: inputs
+            .iter()
+            .map(|p| Input::read(p))
+            .collect::<Result<_>>()?,
     });
     let scratch = std::env::temp_dir().join("bench-slots");
     // Warm-up: one run, so instance pools and page caches are hot.

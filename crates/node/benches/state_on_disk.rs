@@ -66,12 +66,19 @@ fn listing(dir: &Path) -> Vec<String> {
     fn walk(d: &Path, out: &mut Vec<(u64, String)>) {
         for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
             let p = e.path();
-            if p.is_dir() { walk(&p, out) } else { out.push((du(&p), p.display().to_string())) }
+            if p.is_dir() {
+                walk(&p, out)
+            } else {
+                out.push((du(&p), p.display().to_string()))
+            }
         }
     }
     walk(dir, &mut files);
     files.sort_by(|a, b| b.0.cmp(&a.0));
-    files.iter().map(|(b, n)| format!("{:.2} MB {n}", *b as f64 / 1e6)).collect()
+    files
+        .iter()
+        .map(|(b, n)| format!("{:.2} MB {n}", *b as f64 / 1e6))
+        .collect()
 }
 
 fn breakdown(dir: &Path) -> BTreeMap<String, u64> {
@@ -203,8 +210,14 @@ async fn write_all(
         t.await.unwrap();
     }
     let cpu = cpu_secs() - cpu0;
-    println!("  process CPU {cpu:.1} s for {keys} writes = {:.2} ms per write", cpu / keys as f64 * 1e3);
-    (start.elapsed().as_secs_f64(), errors.load(Ordering::Relaxed))
+    println!(
+        "  process CPU {cpu:.1} s for {keys} writes = {:.2} ms per write",
+        cpu / keys as f64 * 1e3
+    );
+    (
+        start.elapsed().as_secs_f64(),
+        errors.load(Ordering::Relaxed),
+    )
 }
 
 #[tokio::main(flavor = "multi_thread")]
@@ -282,7 +295,10 @@ async fn main() {
         println!("rewrite {r}: {secs:.1} s, {errors} errors");
         phases.push(report(&c, &app, &format!("after rewrite {r}"), &baseline).await);
     }
-    println!("settling {} s (snapshots, backups, compaction)", settle.as_secs());
+    println!(
+        "settling {} s (snapshots, backups, compaction)",
+        settle.as_secs()
+    );
     tokio::time::sleep(settle).await;
     phases.push(report(&c, &app, "settled", &baseline).await);
     for (i, d) in c._dirs.iter().enumerate() {
