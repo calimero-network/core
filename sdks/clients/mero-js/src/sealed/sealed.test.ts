@@ -165,6 +165,8 @@ class StandInNode {
   oldNode = false;
   /** Answer /sealed/renew with 200 and a body that is no handshake reply. */
   garbageRenewal = false;
+  /** Refuse in the envelope nodes released before the common error shape used. */
+  legacyRefusals = false;
 
   private constructor(
     private transport: X25519KeyPair,
@@ -197,7 +199,7 @@ class StandInNode {
 
   private async handshake(body: Uint8Array): Promise<Response> {
     if (hex(body.slice(1, 33)) !== hex(this.transport.publicKey)) {
-      return refusal(409, 'stale_transport_key');
+      return refusal(409, 'stale_transport_key', this.legacyRefusals);
     }
     this.handshakes += 1;
     return new Response(await this.open(body), { headers: { 'content-type': SEALED_CONTENT_TYPE } });
@@ -307,8 +309,10 @@ class StandInNode {
   }
 }
 
-function refusal(status: number, code: string): Response {
-  return new Response(JSON.stringify({ status, error: code, message: code }), {
+/** A node's refusal: the common `{ status, error, message }`, or with `legacy` the `{ error: { code, message } }` nodes released before it answer. */
+function refusal(status: number, code: string, legacy = false): Response {
+  const body = legacy ? { error: { code, message: code } } : { status, error: code, message: code };
+  return new Response(JSON.stringify(body), {
     status,
     headers: { 'content-type': 'application/json' },
   });
@@ -645,6 +649,32 @@ describe('createSealedFetch', () => {
     expect(error).toBeInstanceOf(SealedTransportError);
     expect((error as SealedTransportError).status).toBe(404);
     expect(carrier).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['the common', false],
+    ['an older node\'s', true],
+  ])('attests again when a restarted node refuses in %s envelope', async (_, legacy) => {
+    const node = await StandInNode.start(() => ok());
+    node.legacyRefusals = legacy;
+    const attest = vi.fn(async () => node.transportKey);
+    const sealedFetch = createSealedFetch({ baseUrl, transportPublicKey: attest, fetch: node.fetch as never });
+    await sealedFetch(`${baseUrl}/admin-api/health`);
+    await node.restart();
+    expect((await sealedFetch(`${baseUrl}/admin-api/health`)).status).toBe(200);
+    expect(attest).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['the common', false],
+    ['an older node\'s', true],
+  ])('reads a refusal in %s envelope as the same SealedTransportError', async (_, legacy) => {
+    const carrier = vi.fn(async () => refusal(400, 'malformed', legacy));
+    const sealedFetch = createSealedFetch({ baseUrl, transportPublicKey: transportKey, fetch: carrier });
+    const error = await sealedFetch(`${baseUrl}/admin-api/health`).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(SealedTransportError);
+    expect((error as SealedTransportError).code).toBe('malformed');
+    expect((error as SealedTransportError).message).toBe('Sealed request refused: malformed');
   });
 
   it('passes a node refusal on as a SealedTransportError', async () => {

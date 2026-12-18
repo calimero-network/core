@@ -1099,6 +1099,20 @@ class CalimeroClientTest {
     }
 
     @Test
+    fun `reads a refusal in either envelope as the same typed error`() {
+        val common = """{"status":401,"error":"UNAUTHENTICATED","message":"sign in","details":{"reason":"expired"}}"""
+        val older = """{"error":{"code":"UNAUTHENTICATED","message":"sign in","details":{"reason":"expired"}}}"""
+        for (body in listOf(common, older)) {
+            val error = errorFrom(401, Json.parseToJsonElement(body))
+            assertTrue(body, error is LoginRequired)
+            assertEquals(body, "sign in", error.nodeMessage)
+            assertEquals(body, "expired", error.details["reason"]!!.jsonPrimitive.content)
+        }
+        assertTrue(errorFrom(421, Json.parseToJsonElement("""{"error":{"code":"WRONG_NODE","message":"m"}}""")) is WrongNode)
+        assertEquals("ERROR", errorFrom(502, Json.parseToJsonElement("\"Bad Gateway\"")).code)
+    }
+
+    @Test
     fun `reads the app's own error code and named fields`() {
         val error =
             errorFrom(422, Json.parseToJsonElement("""{"error":"APP_ERROR","message":"taken","details":{"code":"Taken","fields":{"name":"ada"}}}"""))
