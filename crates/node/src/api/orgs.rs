@@ -258,7 +258,7 @@ pub(crate) async fn create_org(
             actor: account,
             release: Some(node.own_release()),
             recovery_key,
-            at: recovery_now(node),
+            at: command_time(node),
             app_team,
             capabilities,
         })
@@ -421,7 +421,7 @@ pub(crate) async fn delete_org(
             actor,
             consent,
             // Held against the owner's quota.
-            at: super::recovery_now(node),
+            at: super::command_time(node),
         })
         .await?,
     ))
@@ -1295,14 +1295,15 @@ pub(crate) async fn create_invite(
         ));
     }
     let token = format!("inv_{}", b64url(&random::<24>()));
+    let now = command_time(node);
     let invite = Invite {
         org: org.clone(),
         role: body.role,
         teams: body.teams,
-        expires_at: now_secs() + ttl,
+        expires_at: now + ttl,
         uses_left: body.uses.unwrap_or(1).max(1),
         created_by: actor.clone(),
-        created_at: now_secs(),
+        created_at: now,
         all_apps: body.all_apps,
         capabilities: body.capabilities,
     };
@@ -1433,7 +1434,7 @@ async fn invite_redeem(
 /// Redeem invite `token` for `account`: `POST /invites/{token}/redeem`, and
 /// the consent page's `acceptInvite` once the person approved it there.
 pub(crate) async fn redeem_invite(node: &Node, account: String, token: &str) -> ApiResult {
-    let now = now_secs();
+    let now = command_time(node);
     // An instance invite makes the account a guest of that instance, never a member.
     let key = crate::proof::invite_key(token);
     if node.sys(|s| s.apps.app_invites.contains_key(&key)) {
@@ -1513,7 +1514,7 @@ async fn invite_list(
     p.beyond_instance(&node)?;
     let account = p.account()?;
     crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
-    let now = now_secs();
+    let now = command_time(&node);
     let org_rec = node.org_of(&org);
     // A package-bound session reads an organization of its package only, and
     // there only the invites naming its package's teams alone.

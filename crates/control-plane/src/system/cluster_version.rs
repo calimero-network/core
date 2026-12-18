@@ -73,6 +73,10 @@ pub enum Feature {
     /// A deployment's sign-up gate (`SetDeploymentGate`): a command an older node does not
     /// know ([Sign-up gates](https://calimero-network.github.io/core/protocol/consent-page/#sign-up-gates)).
     DeploymentGates,
+    /// Passkey removals and code changes wait and older passkeys outrank newer ones; an older
+    /// node applies them at once
+    /// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
+    ChangeWaits,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -92,6 +96,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::DeclaredXcalls,
     Feature::DeploymentQuotaPayer,
     Feature::DeploymentGates,
+    Feature::ChangeWaits,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -117,6 +122,7 @@ impl Feature {
             Self::DeclaredXcalls => "declaredXcalls",
             Self::DeploymentQuotaPayer => "deploymentQuotaPayer",
             Self::DeploymentGates => "deploymentGates",
+            Self::ChangeWaits => "changeWaits",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -139,6 +145,8 @@ impl Feature {
             Self::DeclaredXcalls => "1.0.2",
             Self::DeploymentQuotaPayer => "1.0.2",
             Self::DeploymentGates => "1.0.2",
+            // Above 1.0.1, the newest release shipped.
+            Self::ChangeWaits => "1.0.2",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -398,6 +406,9 @@ impl SystemCmd {
                 vec![Feature::DeclaredXcalls]
             }
             Self::SetDeploymentGate { .. } => vec![Feature::DeploymentGates],
+            Self::CancelAccountChange { .. } | Self::FinishAccountChange { .. } => {
+                vec![Feature::ChangeWaits]
+            }
             _ => Vec::new(),
         }
     }

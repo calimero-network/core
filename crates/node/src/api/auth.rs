@@ -5,6 +5,7 @@
     reason = "the handlers moved here from `api.rs` read its items"
 )]
 use super::*;
+use crate::types::{AccountChange, PendingChange};
 
 /// The most confirm calls one API key's consent approves with it (`then`).
 const MAX_KEY_FOLLOW_UPS: usize = 4;
@@ -158,7 +159,7 @@ async fn begin_rp_id(node: &Node, origin: Option<&str>) -> Result<String, ApiErr
 pub(crate) async fn refuse_sign_up(node: &Node, invite: Option<&str>) -> Result<(), ApiError> {
     node.api_limits.sign_ups().check(Instant::now())?;
     let key = invite.map(crate::proof::invite_key);
-    let now = now_secs();
+    let now = command_time(node);
     let judge = |s: &SystemState| s.admits_key(key.as_deref().map(|k| (k, now))).map(|_| ());
     // An organization invite on its tenant group is judged
     // there, where its uses and expiry are: root knows only that it exists.
@@ -396,7 +397,7 @@ async fn finish_registration(
     let account = Account {
         account_id: typed_id::<32>(),
         name,
-        created_at: now_secs(),
+        created_at: command_time(node),
         passkeys: vec![cred.clone()],
         passkey_labels: std::collections::BTreeMap::new(),
         aliases: std::collections::BTreeMap::new(),
@@ -529,7 +530,7 @@ async fn sign_up_confirmed(
         // A sign-in: its activity entry comes from its session's opening.
         at: 0,
     };
-    let now = now_secs();
+    let now = command_time(node);
     // A sign-up makes no organization: an account's organizations are those it creates
     // (with an instance, or `POST /orgs`) or is invited to.
     // Spent once the new passkey has signed the account, whatever the log then answers.
@@ -1123,24 +1124,24 @@ async fn add_passkey_finish(
             account,
             credential: cred,
             consent: c.consent,
-            at: now_secs(),
+            at: command_time(node),
         })
         .await?;
     Ok(PasskeyAdded { credential_id: id })
 }
 
-/// Remove a passkey: the account's, approved with a passkey (412 first; the
-/// retry's JSON body carries `confirm`).
+/// Remove a passkey: the account's, approved with a passkey (412 first; the retry's JSON body
+/// carries `confirm`); it may wait, and the answer names it ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
 async fn passkey_remove(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(cred): Path<String>,
     body: Option<Json<ConfirmOnlyBody>>,
-) -> ApiResult {
+) -> ApiResult<Json<ChangeStarted>> {
     let p = holder(&node, &headers).await?;
     remove_passkey(&node, &p, cred, body.and_then(|Json(b)| b.confirm))
         .await
-        .map(Json)
+        .map(|v| Json(ChangeStarted::from_answer(&v)))
 }
 
 /// [`passkey_remove`] for `p`: a session's holder, or the consent page's principal on the
@@ -1161,8 +1162,8 @@ pub(crate) async fn remove_passkey(
         confirm,
     )
     .await?;
-    let now = now_secs();
-    let _ok = node
+    let now = command_time(node);
+    let out = node
         .sys_write(&SystemCmd::RemovePasskey {
             account: account.clone(),
             credential_id: cred.clone(),
@@ -1170,12 +1171,16 @@ pub(crate) async fn remove_passkey(
             consent,
         })
         .await?;
+    let started = ChangeStarted::from_answer(&out);
+    if started.pending.is_some() {
+        return Ok(json!(started));
+    }
     // With sessions sharded, the sessions the passkey opened are in the session
     // groups: they end there too.
     let _revoked = node
         .revoke_sessions_everywhere(&account, now, Some(&cred))
         .await?;
-    Ok(json!({}))
+    Ok(json!(started))
 }
 
 #[derive(Deserialize)]
@@ -1729,26 +1734,44 @@ fn activity_page(
 /// the ones its kind does not have `null`.
 fn activity_entry(e: &crate::types::ActivityEntry) -> ActivityView {
     use crate::types::Activity;
-    let (kind, app, origin, method, subject) = match &e.what {
-        Activity::SignIn { app, origin } => {
-            ("signIn", app.as_deref(), origin.as_deref(), None, None)
-        }
-        Activity::Approval { method, subject } => (
-            "approval",
-            None,
-            None,
-            Some(method.as_str()),
-            Some(subject.as_str()),
-        ),
-    };
-    ActivityView {
+    let view = |kind: &str| ActivityView {
         at: e.at,
         passkey: e.passkey.clone(),
         kind: kind.to_owned(),
-        app: app.map(str::to_owned),
-        origin: origin.map(str::to_owned),
-        method: method.map(str::to_owned),
-        subject: subject.map(str::to_owned),
+        ..ActivityView::default()
+    };
+    match &e.what {
+        Activity::SignIn { app, origin } => ActivityView {
+            app: app.clone(),
+            origin: origin.clone(),
+            ..view("signIn")
+        },
+        Activity::Approval { method, subject } => ActivityView {
+            method: Some(method.clone()),
+            subject: Some(subject.clone()),
+            ..view("approval")
+        },
+        Activity::PasskeyAdded { credential_id } => ActivityView {
+            credential_id: Some(credential_id.clone()),
+            ..view("passkeyAdded")
+        },
+        Activity::ChangeStarted { change, ready_at } => ActivityView {
+            change: Some(change.clone()),
+            ready_at: Some(*ready_at),
+            ..view("changeStarted")
+        },
+        Activity::ChangeCancelled { change } => ActivityView {
+            change: Some(change.clone()),
+            ..view("changeCancelled")
+        },
+        Activity::ChangeApplied { change } => ActivityView {
+            change: Some(change.clone()),
+            ..view("changeApplied")
+        },
+        Activity::RecoveryStarted { ready_at } => ActivityView {
+            ready_at: Some(*ready_at),
+            ..view("recoveryStarted")
+        },
     }
 }
 
@@ -1756,11 +1779,18 @@ async fn me(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<Json
     let p = signed_in(&node, &headers).await?;
     let account = p.account()?;
     // An instance's own site learns the account's name and that instance's organization alone.
-    let (acc, orgs, (recovery, pending), site) = node.sys(|s| {
+    let (acc, orgs, (recovery, pending), site, changes) = node.sys(|s| {
         let acc = s.accounts.records.get(&account);
         let site = p
             .site_instance(s)
             .map(|app| s.apps.records.get(&app).map(|a| a.org.clone()));
+        let changes = s
+            .accounts
+            .changes
+            .get(&account)
+            .filter(|_| site.is_none())
+            .cloned()
+            .unwrap_or_default();
         let recovery = (
             site.is_none() && s.recovery.codes.values().any(|a| *a == account),
             s.recovery
@@ -1786,7 +1816,7 @@ async fn me(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<Json
                 })
             })
             .collect();
-        (acc, orgs, recovery, site)
+        (acc, orgs, recovery, site, changes)
     });
     let acc = acc.ok_or_else(|| ApiError::not_found("account"))?;
     Ok(Json(AccountView {
@@ -1827,6 +1857,9 @@ async fn me(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<Json
         // A recovery under way (`/auth/recovery/start`), which a passkey of
         // this account cancels (`/auth/recovery/cancel`) before `readyAt`.
         recovery_pending: pending,
+        // Changes that wait (`/auth/changes/{cancel,finish}`), which every signed-in device
+        // sees as it sees `recoveryPending`.
+        pending_changes: changes.iter().map(PendingChangeView::from).collect(),
     }))
 }
 
@@ -2785,7 +2818,7 @@ mod tests {
     #[test]
     fn activity_pages_hold_when_the_oldest_entries_are_dropped_between_calls() {
         let mut log = std::collections::VecDeque::new();
-        for i in 0..crate::types::ACTIVITY_KEPT {
+        for i in 0..crate::types::ROUTINE_KEPT {
             crate::types::record_activity(&mut log, approval(1000, &format!("s{i:03}")));
         }
         let (first, next) = activity_page(&log, None, 2);
@@ -2794,7 +2827,7 @@ mod tests {
         seen.extend(rest(&log, next));
         let got: std::collections::BTreeSet<_> = seen.iter().cloned().collect();
         assert_eq!(got.len(), seen.len(), "a repeat: {seen:?}");
-        let kept: Vec<String> = (1..crate::types::ACTIVITY_KEPT)
+        let kept: Vec<String> = (1..crate::types::ROUTINE_KEPT)
             .map(|i| format!("s{i:03}"))
             .collect();
         for s in kept {
@@ -2989,9 +3022,10 @@ pub(super) struct ActivityList {
     next: Option<String>,
 }
 
-/// One activity entry: a sign-in (its package and origin) or an approval (its method and
-/// subject), every key present, those its kind does not have `null`.
-#[derive(Debug, Serialize, Deserialize)]
+/// One activity entry: a sign-in, an approval or a change to the account's security, every key
+/// present, those its kind does not have `null`.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct ActivityView {
     at: u64,
     passkey: String,
@@ -3000,6 +3034,9 @@ pub(super) struct ActivityView {
     origin: Option<String>,
     method: Option<String>,
     subject: Option<String>,
+    credential_id: Option<String>,
+    change: Option<AccountChange>,
+    ready_at: Option<u64>,
 }
 
 /// `GET /auth/me`: the caller's account, its passkeys and organizations, how the caller came
@@ -3017,6 +3054,51 @@ pub(super) struct AccountView {
     origin: Option<String>,
     recovery_code: bool,
     recovery_pending: Option<crate::types::AccountRecoveryPending>,
+    /// Left out when none, so an account with none answers as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending_changes: Vec<PendingChangeView>,
+}
+
+/// A [`PendingChange`] as the API shows it: without a code's key, which only finishing the
+/// change needs.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PendingChangeView {
+    change: AccountChange,
+    by: String,
+    started_at: u64,
+    ready_at: u64,
+}
+
+impl From<&PendingChange> for PendingChangeView {
+    fn from(p: &PendingChange) -> Self {
+        Self {
+            change: p.change.clone(),
+            by: p.by.clone(),
+            started_at: p.started_at,
+            ready_at: p.ready_at,
+        }
+    }
+}
+
+/// What starting a change that may wait answers: the change under way, none if it applied at once
+/// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct ChangeStarted {
+    /// Left out when the change applied at once, so the answer is the `{}` it was before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) pending: Option<PendingChangeView>,
+}
+
+impl ChangeStarted {
+    /// From the log's answer (`{ pending }` when it waits, else nothing).
+    pub(super) fn from_answer(out: &Value) -> Self {
+        Self {
+            pending: out
+                .get("pending")
+                .and_then(|p| serde_json::from_value(p.clone()).ok()),
+        }
+    }
 }
 
 /// One passkey of an [`AccountView`]: its label, and when it was added and last signed in

@@ -937,7 +937,7 @@ extension CalimeroClient {
 
         /// What the account's passkeys did: `GET /auth/activity` (`activity_list`).
         ///
-        /// Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.
+        /// Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. `next` is the `cursor` of the next page.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend).
         @discardableResult
@@ -1024,6 +1024,32 @@ extension CalimeroClient {
             let input = Operations.ApikeyRevoke.Input(path: .init(key: key))
             return try await client.perform(passkey: passkey) { api in
                 try await api.apikeyRevoke(input).ok.body.json
+            }
+        }
+
+        /// Cancel a change that waits: `POST /auth/changes/cancel` (`change_cancel`).
+        ///
+        /// With a passkey of the account other than one the change removes; `412` first. `403 PASSKEY_TOO_NEW` for a passkey added within the last 24 hours or after the change started; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+        ///
+        /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+        @discardableResult
+        public func changeCancel(change: Components.Schemas.AccountChange, passkey: (any PasskeyProvider)? = nil) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
+            let input = Operations.ChangeCancel.Input(body: .json(.init(change: change)))
+            return try await client.perform(passkey: passkey) { api in
+                try await api.changeCancel(input).ok.body.json
+            }
+        }
+
+        /// Finish a change that waited: `POST /auth/changes/finish` (`change_finish`).
+        ///
+        /// Once its `readyAt` passed, with no passkey: the passkey goes with its sessions, or the code is replaced or removed. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.
+        ///
+        /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+        @discardableResult
+        public func changeFinish(change: Components.Schemas.AccountChange) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
+            let input = Operations.ChangeFinish.Input(body: .json(.init(change: change)))
+            return try await client.perform { api in
+                try await api.changeFinish(input).ok.body.json
             }
         }
 
@@ -1127,11 +1153,11 @@ extension CalimeroClient {
 
         /// Remove a passkey: `DELETE /auth/passkeys/{cred}` (`passkey_remove`).
         ///
-        /// Its sessions end. `412` first; the retry's JSON body is `{ confirm }`.
+        /// Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2 the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (`{}`); `409 CHANGE_PENDING` while its removal is under way.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func passkeyRemove(cred: Swift.String, passkey: (any PasskeyProvider)? = nil) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
+        public func passkeyRemove(cred: Swift.String, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.ChangeStarted {
             let input = Operations.PasskeyRemove.Input(path: .init(cred: cred))
             return try await client.perform(passkey: passkey) { api in
                 try await api.passkeyRemove(input).ok.body.json
@@ -1140,7 +1166,7 @@ extension CalimeroClient {
 
         /// Make a recovery code: `POST /auth/recovery` (`recovery_create`).
         ///
-        /// Shown once, replacing any; `412` first.
+        /// Shown once, replacing any; `412` first. From cluster version 1.0.2 replacing a code waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
@@ -1153,9 +1179,11 @@ extension CalimeroClient {
 
         /// Remove the recovery code: `DELETE /auth/recovery` (`recovery_remove`).
         ///
+        /// From cluster version 1.0.2 it waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
+        ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func recoveryRemove(passkey: (any PasskeyProvider)? = nil) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
+        public func recoveryRemove(passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.ChangeStarted {
             let input = Operations.RecoveryRemove.Input()
             return try await client.perform(passkey: passkey) { api in
                 try await api.recoveryRemove(input).ok.body.json

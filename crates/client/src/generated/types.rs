@@ -2870,6 +2870,46 @@ pub struct AccountView {
     pub recovery_code: bool,
     #[serde(rename = "recoveryPending")]
     pub recovery_pending: Option<AccountRecoveryPending>,
+    #[serde(rename = "pendingChanges")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_changes: Option<Vec<PendingChange>>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `change` names it (`removePasskey` with `credentialId`, or `recoveryCode`, replaced or removed); `by` is the passkey that started it; times are Unix seconds.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PendingChange {
+    pub change: AccountChange,
+    pub by: String,
+    #[serde(rename = "startedAt")]
+    pub started_at: u64,
+    #[serde(rename = "readyAt")]
+    pub ready_at: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A change of the account that waits: removing a passkey, or replacing or removing the recovery code.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum AccountChange {
+    #[serde(rename = "removePasskey")]
+    RemovePasskey {
+        #[serde(rename = "credentialId")]
+        credential_id: String,
+    },
+    #[serde(rename = "recoveryCode")]
+    RecoveryCode,
+}
+
+/// What a change that may wait answers: the change under way, left out when it applied at once (`{}`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ChangeStarted {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<PendingChange>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2891,6 +2931,16 @@ pub enum ActivityViewKind {
     SignIn,
     /// `approval`.
     Approval,
+    /// `passkeyAdded`.
+    PasskeyAdded,
+    /// `changeStarted`.
+    ChangeStarted,
+    /// `changeCancelled`.
+    ChangeCancelled,
+    /// `changeApplied`.
+    ChangeApplied,
+    /// `recoveryStarted`.
+    RecoveryStarted,
     /// A value this client does not know yet.
     Other(String),
 }
@@ -2902,6 +2952,11 @@ impl ActivityViewKind {
         match self {
             Self::SignIn => "signIn",
             Self::Approval => "approval",
+            Self::PasskeyAdded => "passkeyAdded",
+            Self::ChangeStarted => "changeStarted",
+            Self::ChangeCancelled => "changeCancelled",
+            Self::ChangeApplied => "changeApplied",
+            Self::RecoveryStarted => "recoveryStarted",
             Self::Other(s) => s,
         }
     }
@@ -2918,12 +2973,17 @@ impl<'de> Deserialize<'de> for ActivityViewKind {
         Ok(match String::deserialize(d)?.as_str() {
             "signIn" => Self::SignIn,
             "approval" => Self::Approval,
+            "passkeyAdded" => Self::PasskeyAdded,
+            "changeStarted" => Self::ChangeStarted,
+            "changeCancelled" => Self::ChangeCancelled,
+            "changeApplied" => Self::ChangeApplied,
+            "recoveryStarted" => Self::RecoveryStarted,
             other => Self::Other(other.to_owned()),
         })
     }
 }
 
-/// One activity entry: a sign-in (its package and origin) or an approval (its method and subject), every key present, those its kind does not have `null`.
+/// One activity entry: a sign-in (its package and origin), an approval (its method and subject) or, from cluster version 1.0.2, a change to the account's security: `passkeyAdded` (`credentialId`, the passkey added; `passkey` approved it), `changeStarted` (`change`, `readyAt`), `changeCancelled` and `changeApplied` (`change`; for one that waited, `passkey` is the one that started it), `recoveryStarted` (`readyAt`; `passkey` is the one it would add). Every key present, those its kind does not have `null`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ActivityView {
     pub at: u64,
@@ -2933,6 +2993,11 @@ pub struct ActivityView {
     pub origin: Option<String>,
     pub method: Option<String>,
     pub subject: Option<String>,
+    #[serde(rename = "credentialId")]
+    pub credential_id: Option<String>,
+    pub change: Option<AccountChange>,
+    #[serde(rename = "readyAt")]
+    pub ready_at: Option<u64>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -3014,10 +3079,12 @@ pub struct PasskeyChallenge {
     pub extra: Map<String, Value>,
 }
 
-/// `POST /auth/recovery`: the account's recovery code, shown once.
+/// `POST /auth/recovery`: the account's recovery code, shown once; `pending` is the replacement under way when it waits (the code works once it finishes), left out when the code works now.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RecoveryCode {
     pub code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<PendingChange>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -4288,7 +4355,7 @@ pub struct InitFailed {
     pub error: Value,
 }
 
-/// `details` of a `409 RECOVERY_NOT_READY`: when the recovery may finish (Unix seconds).
+/// `details` of a `409 RECOVERY_NOT_READY` or `409 CHANGE_NOT_READY`: when the recovery or the change may finish (Unix seconds).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RecoveryNotReady {
     #[serde(rename = "readyAt")]

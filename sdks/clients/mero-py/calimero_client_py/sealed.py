@@ -60,16 +60,22 @@ Answer = Tuple[int, List[Tuple[str, str]], bytes]
 def _json(content: bytes) -> Any:
     try:
         return json.loads(content)
-    except ValueError:
+    # A body nested deeper than the parser recurses is no JSON this client reads.
+    except (ValueError, RecursionError):
         return None
 
 
 def _refusal(content: bytes) -> Tuple[str, str, Any]:
     """`(code, message, details)` of a node's error answer, read as core's
-    client reads it: `ERROR` and no message when it is not the error shape."""
+    client reads it: `ERROR` and no message when it is not the error shape.
+    Either envelope a node answers: `{status, error: "<code>", message,
+    details?}`, or the one nodes released before it refuse with, `{error:
+    {code, message, details?}}`; a cluster upgrades a node at a time."""
     v = _json(content)
     if not isinstance(v, dict):
         return "ERROR", "", None
+    if isinstance(v.get("error"), dict):
+        v = {**v["error"], "error": v["error"].get("code")}
     code = v.get("error")
     message = v.get("message")
     return (

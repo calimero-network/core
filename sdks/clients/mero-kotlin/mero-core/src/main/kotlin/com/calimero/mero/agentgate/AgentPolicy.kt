@@ -12,6 +12,7 @@ import com.calimero.mero.tee.TCB_STATUSES
 import com.calimero.mero.tee.TeeTrustException
 import com.calimero.mero.tee.createQuoteVerifier
 import com.calimero.mero.tee.jsonString
+import com.calimero.mero.tee.requireTcbList
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -54,7 +55,10 @@ data class AgentPolicy(
     companion object {
         /** Read the policy's JSON (`allowed_mrtd`, …); a missing list reads as empty. */
         fun fromJson(o: JsonObject): AgentPolicy {
-            fun list(key: String) = (o[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
+            fun list(key: String) =
+                (o[key] as? JsonArray)
+                    ?.map { (it as? JsonPrimitive)?.takeIf { s -> s.isString }?.content ?: throw TeeTrustException("The agent policy's $key holds a non-string") }
+                    .orEmpty()
 
             fun text(key: String) = (o[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
             return AgentPolicy(
@@ -158,6 +162,7 @@ fun agentQuoteVerifier(
     now: () -> Long = System::currentTimeMillis,
 ): QuoteVerifier {
     checkLists(policy)
+    requireTcbList(policy.allowedTcbStatuses, "The agent policy")
     return createQuoteVerifier(
         QuoteVerifierOptions(
             dcapVerify = dcapVerify,

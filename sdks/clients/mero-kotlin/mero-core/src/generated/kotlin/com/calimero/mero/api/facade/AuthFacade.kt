@@ -129,7 +129,7 @@ class AuthFacade internal constructor(
     /**
      * What the account's passkeys did
      *
-     * Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.
+     * Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. `next` is the `cursor` of the next page.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend).
      *
@@ -260,6 +260,41 @@ class AuthFacade internal constructor(
         api(passkey, null, emptySet()).accounts.apikeyRevoke(key = key)
 
     /**
+     * Cancel a change that waits
+     *
+     * With a passkey of the account other than one the change removes; `412` first. `403 PASSKEY_TOO_NEW` for a passkey added within the last 24 hours or after the change started; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+     *
+     * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+     *
+     * `POST /auth/changes/cancel` (`change_cancel`).
+     *
+     * Answers `412 CONFIRM_REQUIRED` first: approved with [passkey], else the client's ([CalimeroClient.passkey]); with neither, [com.calimero.mero.ConfirmRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun changeCancel(
+        change: kotlinx.serialization.json.JsonElement?,
+        passkey: PasskeyProvider? = null,
+    ): kotlinx.serialization.json.JsonObject =
+        api(passkey, null, emptySet()).accounts.changeCancel(changeCancelRequest = ChangeCancelRequest(change = change))
+
+    /**
+     * Finish a change that waited
+     *
+     * Once its `readyAt` passed, with no passkey: the passkey goes with its sessions, or the code is replaced or removed. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.
+     *
+     * **Who:** an account holder (a passkey session not bound to an app's frontend).
+     *
+     * `POST /auth/changes/finish` (`change_finish`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun changeFinish(
+        change: kotlinx.serialization.json.JsonElement?,
+    ): kotlinx.serialization.json.JsonObject =
+        api(null, null, emptySet()).accounts.changeFinish(changeFinishRequest = ChangeFinishRequest(change = change))
+
+    /**
      * Start a sign-in
      *
      * A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
@@ -384,7 +419,7 @@ class AuthFacade internal constructor(
     /**
      * Remove a passkey
      *
-     * Its sessions end. `412` first; the retry's JSON body is `{ confirm }`.
+     * Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2 the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (`{}`); `409 CHANGE_PENDING` while its removal is under way.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -397,13 +432,13 @@ class AuthFacade internal constructor(
     suspend fun passkeyRemove(
         cred: kotlin.String,
         passkey: PasskeyProvider? = null,
-    ): kotlinx.serialization.json.JsonObject =
+    ): ChangeStarted =
         api(passkey, null, emptySet()).accounts.passkeyRemove(cred = cred)
 
     /**
      * Make a recovery code
      *
-     * Shown once, replacing any; `412` first.
+     * Shown once, replacing any; `412` first. From cluster version 1.0.2 replacing a code waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -421,6 +456,8 @@ class AuthFacade internal constructor(
     /**
      * Remove the recovery code
      *
+     * From cluster version 1.0.2 it waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
+     *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
      * `DELETE /auth/recovery` (`recovery_remove`).
@@ -431,7 +468,7 @@ class AuthFacade internal constructor(
      */
     suspend fun recoveryRemove(
         passkey: PasskeyProvider? = null,
-    ): kotlinx.serialization.json.JsonObject =
+    ): ChangeStarted =
         api(passkey, null, emptySet()).accounts.recoveryRemove()
 
     /**

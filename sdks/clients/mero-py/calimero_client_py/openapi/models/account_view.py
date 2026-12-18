@@ -9,11 +9,13 @@ from ..types import UNSET, Unset
 from ..models.account_view_via import AccountViewVia
 from typing import cast
 from typing import cast, Union
+from typing import Union
 
 if TYPE_CHECKING:
     from ..models.account_passkey import AccountPasskey
     from ..models.account_org import AccountOrg
     from ..models.account_recovery_pending import AccountRecoveryPending
+    from ..models.pending_change import PendingChange
 
 
 T = TypeVar("T", bound="AccountView")
@@ -34,6 +36,7 @@ class AccountView:
         origin (Union[None, str]):
         recovery_code (bool):
         recovery_pending (Union['AccountRecoveryPending', None]):
+        pending_changes (Union[Unset, list['PendingChange']]):
     """
 
     account_id: str
@@ -46,12 +49,14 @@ class AccountView:
     origin: Union[None, str]
     recovery_code: bool
     recovery_pending: Union["AccountRecoveryPending", None]
+    pending_changes: Union[Unset, list["PendingChange"]] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.account_passkey import AccountPasskey
         from ..models.account_org import AccountOrg
         from ..models.account_recovery_pending import AccountRecoveryPending
+        from ..models.pending_change import PendingChange
 
         account_id = self.account_id
 
@@ -86,6 +91,13 @@ class AccountView:
         else:
             recovery_pending = self.recovery_pending
 
+        pending_changes: Union[Unset, list[dict[str, Any]]] = UNSET
+        if not isinstance(self.pending_changes, Unset):
+            pending_changes = []
+            for pending_changes_item_data in self.pending_changes:
+                pending_changes_item = pending_changes_item_data.to_dict()
+                pending_changes.append(pending_changes_item)
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -102,6 +114,8 @@ class AccountView:
                 "recoveryPending": recovery_pending,
             }
         )
+        if pending_changes is not UNSET:
+            field_dict["pendingChanges"] = pending_changes
 
         return field_dict
 
@@ -110,6 +124,7 @@ class AccountView:
         from ..models.account_passkey import AccountPasskey
         from ..models.account_org import AccountOrg
         from ..models.account_recovery_pending import AccountRecoveryPending
+        from ..models.pending_change import PendingChange
 
         d = dict(src_dict)
         account_id = d.pop("accountId")
@@ -172,6 +187,13 @@ class AccountView:
 
         recovery_pending = _parse_recovery_pending(d.pop("recoveryPending"))
 
+        pending_changes = []
+        _pending_changes = d.pop("pendingChanges", UNSET)
+        for pending_changes_item_data in _pending_changes or []:
+            pending_changes_item = PendingChange.from_dict(pending_changes_item_data)
+
+            pending_changes.append(pending_changes_item)
+
         account_view = cls(
             account_id=account_id,
             name=name,
@@ -183,6 +205,7 @@ class AccountView:
             origin=origin,
             recovery_code=recovery_code,
             recovery_pending=recovery_pending,
+            pending_changes=pending_changes,
         )
 
         account_view.additional_properties = d
