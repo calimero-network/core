@@ -9,7 +9,9 @@ import ClusterArchitecture from '../../../components/diagrams/ClusterArchitectur
 import RaftGroups from '../../../components/diagrams/RaftGroups.astro';
 import ClusterKinds from '../../../components/diagrams/ClusterKinds.astro';
 
-Calimero is **the confidential compute platform**. An app is Rust or
+Calimero is **the confidential compute platform** for companies and developers
+that handle sensitive data. The cloud took away running the servers;
+confidential compute takes away trusting whoever runs them. An app is Rust or
 JavaScript compiled to WASM; every instance of it runs inside attested Intel TDX
 nodes that Calimero (or a customer, for a dedicated cluster) operates, and
 nobody operating them — Calimero included — can read the app's data.
@@ -20,6 +22,79 @@ in the [releases](https://github.com/calimero-network/core/releases), each with 
 line `meroctl`, and the clients are mero-js, calimero-client-py and the Rust
 `calimero-client`.
 :::
+
+## Why Calimero
+
+**Calimero Cloud. Only the product logic to write.** Storage, users,
+permissions, replication and the TEE come with the platform: you, or an AI,
+write the app's own logic in Rust with `calimero-sdk`, and it ships as one
+signed package that reviewers audit as one artifact.
+
+### Why companies choose confidential compute
+
+- **Prove you can't see it.** "We can't see your data, and you can verify it"
+  answers a customer's security review where "trust us" can't.
+- **Share without trusting.** Parties that don't trust each other compute over
+  their combined data without any of them seeing the others' inputs.
+- **Regulation and sovereignty.** Attestation shows that even the cloud
+  operator cannot read the data.
+- **AI and sensitive processing.** AI, analysis and other processing of
+  sensitive data run inside the TEE, which protects the data and the vendor's
+  models and code alike.
+
+### Confidential products
+
+1. **Confidential Microservices**: each service a signed app with its own
+   replicated log and sealed state.
+2. **Confidential Functions**: Rust methods, timers, outbound actions and
+   compute runs.
+3. **Confidential Pipelines**: chain sealed compute: extract PDFs, redact PII,
+   score models, render reports.
+4. **Confidential Inference**: from the inference provider you choose, through
+   one approved edge.
+5. **Confidential SQL**: standard SQL over sealed data, with the owner's policy
+   on every answer.
+6. **Confidential KV Store**: buckets, grants, a change feed and an audit log.
+7. **Confidential Docs**: a document store with queries and full-text search.
+8. **Confidential Blob Store**: sealed files and blobs with time-limited grants.
+
+### A confidential VM is a protected machine, not a product
+
+Running a TEE in production is far more than starting a VM. Calimero handles
+the hard parts: [attestation](/protocol/tee-attestation/) checked by every
+client before it sends anything, a [sealed channel](/protocol/encryption/#in-transit)
+bound to the attested key, [storage sealed](/protocol/encryption/) with a key
+released only to a proven image, [sessions and permissions](/protocol/sessions-and-authority/)
+checked on every request, a WebAssembly sandbox with [limits](/protocol/limits/),
+[consent](/protocol/consent-page/) and outbound audit, [replication](/protocol/replication/)
+on three nodes by default, sealed [backups](/protocol/storage/#backups),
+[upgrades](/protocol/upgrades/) and [data migrations](/operate/compatibility/),
+and [signed receipts](/protocol/tee-attestation/#receipts) that tie an answer
+to the cluster that produced it.
+
+### Keep your stack. Add confidential compute.
+
+Calimero doesn't replace your cloud, database or services: the part that
+touches sensitive data moves onto attested nodes and connects to the rest. Your
+apps call it through [typed clients](/clients/) (TypeScript, Python, Swift,
+Kotlin) and scoped API keys, and it calls your existing services
+[over HTTPS](/build/guides/outbound/) to the hosts its owner approved, with
+secrets the node fills in. It runs on Calimero Cloud, a dedicated cluster or
+your own Intel TDX hosts.
+
+### Your users approve the code. You see every call out.
+
+People approve with their passkey which releases may hold their data and which
+external services it may reach, on a [consent page](/protocol/consent-page/)
+the node serves, never the app. Owners see every outbound request. Coming
+next: the same audit and control for inbound calls into an app, such as
+webhooks.
+
+### How to get it
+
+Self-serve: start with the [Quickstart](/cloud/quickstart/). For companies and
+enterprises: build it with our engineers, through
+[calimero.network](https://calimero.network).
 
 ## The architecture
 
