@@ -17,6 +17,7 @@ use calimero_client::Request;
 use harness::{fixture, home_org, kv_wasm, signed_up, typed, wire, Cluster, ORIGIN};
 use reqwest::Method;
 
+mod account_page;
 mod bytes_egress;
 mod capabilities;
 mod delegation;

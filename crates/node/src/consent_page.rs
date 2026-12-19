@@ -142,7 +142,7 @@ pub const MAX_REQUESTED_PREFIXES: usize = 64;
 pub const MAX_CONSENT_BODY_BYTES: usize = 64 * 1024;
 /// The longest invite token an `acceptInvite` request may name (a token is
 /// `inv_` and 32 base64url characters).
-const MAX_INVITE_TOKEN_BYTES: usize = 128;
+pub(crate) const MAX_INVITE_TOKEN_BYTES: usize = 128;
 /// The most teams a `createInvite` request may name.
 const MAX_INVITE_TEAMS: usize = 64;
 /// How long an invite lives when a `createInvite` request names no
@@ -161,27 +161,38 @@ const POLICY_FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 const MERO_TEE_RELEASES: &str = "https://github.com/calimero-network/mero-tee/releases/tag";
 
 const PAGE_HTML: &str = include_str!("consent_page/page.html");
-const PAGE_CSS: &str = include_str!("consent_page/page.css");
+pub(crate) const PAGE_CSS: &str = include_str!("consent_page/page.css");
 const PAGE_JS: &str = include_str!("consent_page/page.js");
 
-/// The page, with its style and script inlined, and the policy that allows
-/// exactly those two by hash and nothing else.
-static PAGE: LazyLock<(String, String)> = LazyLock::new(|| {
+const COMMON_JS: &str = include_str!("consent_page/common.js");
+
+/// The page and its policy.
+static PAGE: LazyLock<(String, String)> =
+    LazyLock::new(|| inline_page(PAGE_HTML, PAGE_CSS, &page_script(PAGE_JS)));
+
+/// `js` after the script the node's pages share.
+pub(crate) fn page_script(js: &str) -> String {
+    format!("{COMMON_JS}\n{js}")
+}
+
+/// `html` with `style` and `script` inlined, and the policy that allows exactly those two by
+/// hash and nothing else.
+pub(crate) fn inline_page(html: &str, style: &str, script: &str) -> (String, String) {
     let hash = |s: &str| {
         use base64::Engine as _;
         base64::engine::general_purpose::STANDARD.encode(calimero_identity::sha256(s.as_bytes()))
     };
-    let html = PAGE_HTML
-        .replace("/*STYLE*/", PAGE_CSS)
-        .replace("/*SCRIPT*/", PAGE_JS);
+    let html = html
+        .replace("/*STYLE*/", style)
+        .replace("/*SCRIPT*/", script);
     let csp = format!(
         "default-src 'none'; script-src 'sha256-{}'; style-src 'sha256-{}'; connect-src 'self'; \
          img-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-        hash(PAGE_JS),
-        hash(PAGE_CSS)
+        hash(script),
+        hash(style)
     );
     (html, csp)
-});
+}
 
 // ---------------------------------------------------------------- requests
 
@@ -556,6 +567,8 @@ enum Action {
         app: String,
         version: String,
         targets: BTreeMap<String, crate::types::RunTarget>,
+        /// The members the upgrade creates (`UnitPlan::adds`), by name: package and release.
+        adds: BTreeMap<String, (String, String)>,
         /// Each app's bundle when the page was made, the instance's included.
         from: BTreeMap<String, String>,
     },
@@ -578,6 +591,8 @@ enum Action {
         mpk: String,
         /// The owner's move of a pinned instance to `package`, another one than it runs.
         move_lineage: bool,
+        /// The members the upgrade creates first (`api::adds_to`), by name: package and release.
+        adds: BTreeMap<String, (String, String)>,
     },
     Outbound {
         scope: ReleaseScope,
@@ -782,7 +797,7 @@ impl ConsentRequests {
                 "too many consent requests on this node; try again shortly",
             ));
         }
-        let id = format!("{node_id}.{}", b64url(&random::<16>()));
+        let id = new_request_id(node_id);
         let _prev = open.insert(id.clone(), req);
         Ok(id)
     }
@@ -858,9 +873,14 @@ fn unknown_request() -> ApiError {
     ApiError::not_found("unknown or expired consent request; ask the app to start again")
 }
 
+/// A fresh request id, shaped as [`is_request_id`] reads it.
+pub(crate) fn new_request_id(node_id: u64) -> String {
+    format!("{node_id}.{}", b64url(&random::<16>()))
+}
+
 /// Whether `id` is shaped like a request id this cluster issues
 /// (`{node}.{22 base64url characters}`), checked before any lookup.
-fn is_request_id(id: &str) -> bool {
+pub(crate) fn is_request_id(id: &str) -> bool {
     id.split_once('.').is_some_and(|(n, r)| {
         !n.is_empty()
             && n.bytes().all(|b| b.is_ascii_digit())
@@ -1166,20 +1186,7 @@ async fn allowed_return_to(
     package: Option<&str>,
     raw: &str,
 ) -> Result<Url, ApiError> {
-    let refuse =
-        |why: &str| ApiError::bad_request("RETURN_TO_NOT_ALLOWED", &format!("returnTo {why}"));
-    if raw.len() > MAX_RETURN_TO_BYTES {
-        return Err(refuse(&format!(
-            "is longer than {MAX_RETURN_TO_BYTES} bytes"
-        )));
-    }
-    let u = Url::parse(raw).map_err(|_| refuse("is not an absolute URL"))?;
-    let secure = u.scheme() == "https" || (u.scheme() == "http" && local_host(&u));
-    if !secure || !u.username().is_empty() || u.password().is_some() || u.fragment().is_some() {
-        return Err(refuse(
-            "must be https (http only for localhost), without credentials or a fragment",
-        ));
-    }
+    let u = return_to_url(raw)?;
     let origin = origin_of(&u);
     let allowed = match package {
         None => node
@@ -1187,28 +1194,86 @@ async fn allowed_return_to(
             .origins
             .iter()
             .any(|o| o.trim_end_matches('/') == origin),
-        Some(p) => {
-            crate::api::app_origin(node, &origin).is_some_and(|a| a.package == p)
-                || manifest_origins(node, account, p).await?.contains(&origin)
-        }
+        Some(p) => package_answers_at(node, account, p, &origin).await?,
     };
     if allowed {
         Ok(u)
     } else {
-        Err(refuse(
+        Err(return_to_refused(
             "must be the requesting app's own frontend origin (served, registered, or one its signed manifest names), \
              or the cluster's own origin",
         ))
     }
 }
 
-/// The frontend origins the newest release of `package` that `account` reads signs for.
+/// `raw`, if the cluster serves `package` there or it is registered for it (a manifest's named
+/// origin is not enough): the only pages that may collect the account page's session.
+pub(crate) async fn package_return_to(
+    node: &Node,
+    package: &str,
+    raw: &str,
+) -> Result<(Url, crate::api::AppOrigin), ApiError> {
+    let u = return_to_url(raw)?;
+    let origin = origin_of(&u);
+    let ours = |node: &Node| crate::api::app_origin(node, &origin).filter(|a| a.package == package);
+    let found = match ours(node) {
+        Some(a) => Some(a),
+        None => {
+            // Installed or registered through another node a moment ago, perhaps.
+            let _caught_up = node.sys_fresh().await;
+            ours(node)
+        }
+    };
+    found.map(|a| (u, a)).ok_or_else(|| {
+        return_to_refused("must be an origin the cluster serves the app on or registered for it")
+    })
+}
+
+fn return_to_refused(why: &str) -> ApiError {
+    ApiError::bad_request("RETURN_TO_NOT_ALLOWED", &format!("returnTo {why}"))
+}
+
+/// `raw` as a URL a page may send the person back to: absolute, bounded, `https` (`http` for
+/// localhost), with no credentials or fragment.
+fn return_to_url(raw: &str) -> Result<Url, ApiError> {
+    if raw.len() > MAX_RETURN_TO_BYTES {
+        return Err(return_to_refused(&format!(
+            "is longer than {MAX_RETURN_TO_BYTES} bytes"
+        )));
+    }
+    let u = Url::parse(raw).map_err(|_| return_to_refused("is not an absolute URL"))?;
+    let secure = u.scheme() == "https" || (u.scheme() == "http" && local_host(&u));
+    if !secure || !u.username().is_empty() || u.password().is_some() || u.fragment().is_some() {
+        return Err(return_to_refused(
+            "must be https (http only for localhost), without credentials or a fragment",
+        ));
+    }
+    Ok(u)
+}
+
+/// Whether `origin` is one of `package`'s frontend origins: served or registered for it, or
+/// named by the newest release of it `reader` reads.
+async fn package_answers_at(
+    node: &Node,
+    reader: &str,
+    package: &str,
+    origin: &str,
+) -> Result<bool, ApiError> {
+    Ok(
+        crate::api::app_origin(node, origin).is_some_and(|a| a.package == package)
+            || manifest_origins(node, reader, package)
+                .await?
+                .contains(origin),
+    )
+}
+
+/// The frontend origins the newest release of `package` that `reader` reads signs for.
 async fn manifest_origins(
     node: &Node,
-    account: &str,
+    reader: &str,
     package: &str,
 ) -> Result<BTreeSet<String>, ApiError> {
-    let Some(latest) = node.sys(|s| s.newest_read(package, account, false).cloned()) else {
+    let Some(latest) = newest_for(node, Some(reader), package) else {
         return Ok(BTreeSet::new());
     };
     let facts = release_facts(node, package, &latest).await?;
@@ -1222,6 +1287,22 @@ async fn manifest_origins(
         .map(|u| origin_of(&u))
         .filter(|o| o != "null")
         .collect())
+}
+
+/// The newest release of `package` that `reader` reads; with none, the newest open to anyone.
+fn newest_for(node: &Node, reader: Option<&str>, package: &str) -> Option<PackageVersion> {
+    node.sys(|s| match reader {
+        Some(account) => s.newest_read(package, account, false).cloned(),
+        None => s
+            .packages
+            .records
+            .get(package)?
+            .latest_where(|v| {
+                v.installed_by_any(crate::system::OPERATOR)
+                    || v.visibility != Some(crate::system::Visibility::Private)
+            })
+            .cloned(),
+    })
 }
 
 // ---------------------------------------------------------------- creating
@@ -1437,7 +1518,7 @@ async fn hold(
     let now = now_secs();
     let expires_at = now + CONSENT_REQUEST_TTL;
     let (asker_name, asker_publisher) = match package.as_deref() {
-        Some(p) => package_names(node, &account, p).await,
+        Some(p) => package_names(node, Some(&account), p).await,
         None => (None, None),
     };
     let mut model = model;
@@ -1535,13 +1616,14 @@ pub fn confirmation_code(request_id: &str) -> String {
 }
 
 /// A package's display name and author, from the signed manifest of its newest release
-/// `account` reads; `None` for what it does not name, cannot be read now, or with none.
-async fn package_names(
+/// `reader` reads (none: its newest one open to anyone); `None` for what it does not name, cannot be
+/// read now, or with none.
+pub(crate) async fn package_names(
     node: &Node,
-    account: &str,
+    reader: Option<&str>,
     package: &str,
 ) -> (Option<String>, Option<String>) {
-    let Some(latest) = node.sys(|s| s.newest_read(package, account, false).cloned()) else {
+    let Some(latest) = newest_for(node, reader, package) else {
         return (None, None);
     };
     match release_facts(node, package, &latest).await {
@@ -2391,7 +2473,7 @@ async fn upgrade_request(
     let unit = if member_of_unit {
         None
     } else {
-        crate::egress::judged_update(node, &app, (&package, &target.version), false).await?
+        crate::egress::judged_update(node, &app, (&package, &target.version), (false, true)).await?
     };
     let mut points = vec![
         json!(if moves {
@@ -2418,6 +2500,13 @@ async fn upgrade_request(
         points.push(json!(destinations_point(c, !app.links.is_empty())));
         attention.extend(unit_attention(c, &sheet));
     }
+    let adds = if part == Part::Alone {
+        crate::api::adds_to(node, &app, Some(&to_release)).await?
+    } else {
+        BTreeMap::new()
+    };
+    let created = crate::api::judge_adds(node, &app, &to_release, &adds).await?;
+    points.splice(1..1, creates_points(&app.name, &created));
     let members_move = node.sys(|s| s.moves_members(&app, &to_release));
     let update = (!member_of_unit).then(|| {
         updates::update_section(
@@ -2487,9 +2576,23 @@ async fn upgrade_request(
             service,
             mpk: target.mpk.clone(),
             move_lineage: moves,
+            adds,
         }
     };
     Ok((action, model))
+}
+
+/// A point for each member an upgrade of `instance` creates first.
+fn creates_points<'a>(
+    instance: &'a str,
+    created: &'a BTreeMap<String, PackageRef>,
+) -> impl Iterator<Item = Value> + 'a {
+    created.iter().map(move |(member, at)| {
+        json!(format!(
+            "Creates {member} ({} {}) for {instance} first, which it then uses.",
+            at.package, at.version
+        ))
+    })
 }
 
 /// An `upgradeUnit` request: the plan the route would carry out (`api::unit_plan`), and
@@ -2521,6 +2624,7 @@ async fn unit_upgrade_request(
         .map(str::to_owned)
         .ok_or_else(|| ApiError::internal("an upgrade sheet without its target"))?;
     let plan = crate::api::unit_plan(node, account, &app_id, &version).await?;
+    let created = crate::api::judge_adds(node, &plan.app, &plan.target, &plan.adds).await?;
     let mut from = BTreeMap::from([(app_id.clone(), plan.app.bundle.clone())]);
     let mut pages = vec![root.clone()];
     for member in &plan.members {
@@ -2545,6 +2649,7 @@ async fn unit_upgrade_request(
     let name = plan.app.name.clone();
     let others = pages.len() - 1;
     let mut points: Vec<Value> = pages.iter().map(|m| m["points"][0].clone()).collect();
+    points.extend(creates_points(&plan.app.name, &created));
     points.push(json!(
         "Until you approve, nothing changes: every one of them keeps running its current version."
     ));
@@ -2570,9 +2675,13 @@ async fn unit_upgrade_request(
         .flat_map(|m| m["notes"].as_array().cloned().unwrap_or_default())
         .collect();
     // The whole unit moves: its egress after is the members' targets', classified once.
-    let unit =
-        crate::egress::judged_update(node, &plan.app, (&plan.target.package, &version), true)
-            .await?;
+    let unit = crate::egress::judged_update(
+        node,
+        &plan.app,
+        (&plan.target.package, &version),
+        (true, true),
+    )
+    .await?;
     if let Some(c) = &unit {
         points.insert(points.len() - 1, json!(destinations_point(c, true)));
     }
@@ -2629,9 +2738,17 @@ async fn unit_upgrade_request(
         let _prev = o.insert("update".into(), update);
         let _prev = o.insert(
             "headline".into(),
-            json!(format!(
-                "Upgrade {name} and the {others} app(s) it created, in one approval"
-            )),
+            json!(match (others, created.len()) {
+                (others, 0) => {
+                    format!("Upgrade {name} and the {others} app(s) it created, in one approval")
+                }
+                (0, adds) => {
+                    format!("Upgrade {name} and create the {adds} app(s) it now uses, in one approval")
+                }
+                (others, adds) => format!(
+                    "Upgrade {name} and the {others} app(s) it created, and create {adds} more it now uses, in one approval"
+                ),
+            }),
         );
         let _prev = o.insert(
             "title".into(),
@@ -2661,6 +2778,7 @@ async fn unit_upgrade_request(
             app: app_id,
             version,
             targets: plan.targets,
+            adds: plan.adds,
             from,
         }
     };
@@ -3423,17 +3541,28 @@ pub async fn layer(State(node): State<Arc<Node>>, req: Request, next: Next) -> R
         PageRoute::Page => return page(&node, &id),
         PageRoute::Model => page_model(&node, &id).await,
         PageRoute::Approve | PageRoute::Decline | PageRoute::Open => {
-            if let Err(e) = same_origin(&node, req.headers()) {
-                return guarded(e.into_response());
-            }
-            match to_bytes(req.into_body(), MAX_CONSENT_BODY_BYTES).await {
-                Err(_) => Err(ApiError::new(413, "TOO_LARGE", "body too large")),
+            match page_post(&node, req, MAX_CONSENT_BODY_BYTES).await {
+                Err(e) => Err(e),
                 Ok(body) if matches!(route, PageRoute::Approve) => approve(&node, &id, &body).await,
                 Ok(body) if matches!(route, PageRoute::Open) => open(&node, &id, &body).await,
                 Ok(_) => decline(&node, &id),
             }
         }
     };
+    answered(answer)
+}
+
+/// The body of a POST from a page: refused unless it comes from the node's own origins, `413`
+/// past `max` bytes.
+pub(crate) async fn page_post(node: &Node, req: Request, max: usize) -> Result<Bytes, ApiError> {
+    same_origin(node, req.headers())?;
+    to_bytes(req.into_body(), max)
+        .await
+        .map_err(|_| ApiError::new(413, "TOO_LARGE", "body too large"))
+}
+
+/// A page route's answer as JSON, under the page headers.
+pub(crate) fn answered(answer: Result<Value, ApiError>) -> Response {
     guarded(match answer {
         Ok(v) => Json(v).into_response(),
         Err(e) => e.into_response(),
@@ -3444,8 +3573,8 @@ pub async fn layer(State(node): State<Arc<Node>>, req: Request, next: Next) -> R
 /// posts a decision. Only the page's own script posts here, and a browser
 /// names the origin of a `fetch` POST; one that names none passes only as the
 /// browser's own same-origin request (`Sec-Fetch-Site: same-origin`).
-fn same_origin(node: &Node, headers: &HeaderMap) -> Result<(), ApiError> {
-    let refused = || ApiError::forbidden("not from this node's consent page");
+pub(crate) fn same_origin(node: &Node, headers: &HeaderMap) -> Result<(), ApiError> {
+    let refused = || ApiError::forbidden("not from this node's own page");
     let Some(origin) = headers.get(header::ORIGIN) else {
         let fetch_site = headers.get("sec-fetch-site").map(HeaderValue::as_bytes);
         return if fetch_site == Some(b"same-origin".as_slice()) {
@@ -3467,7 +3596,7 @@ fn same_origin(node: &Node, headers: &HeaderMap) -> Result<(), ApiError> {
 }
 
 /// The headers every page answer carries.
-fn guarded(mut resp: Response) -> Response {
+pub(crate) fn guarded(mut resp: Response) -> Response {
     let h = resp.headers_mut();
     for (k, v) in [
         (header::CACHE_CONTROL, "no-store"),
@@ -3493,12 +3622,16 @@ fn guarded(mut resp: Response) -> Response {
 /// The page itself: static, the same bytes for every request; it reads the
 /// model with a script. A 404 for an unknown or expired request.
 fn page(node: &Node, id: &str) -> Response {
-    let status = if node.consent.get(id, now_secs()).is_ok() {
+    serve_page(node.consent.get(id, now_secs()).is_ok(), &PAGE)
+}
+
+/// A page's static bytes under its policy: `404` when the request it is for is not `found`.
+pub(crate) fn serve_page(found: bool, (html, csp): &(String, String)) -> Response {
+    let status = if found {
         StatusCode::OK
     } else {
         StatusCode::NOT_FOUND
     };
-    let (html, csp) = &*PAGE;
     let mut resp = Response::new(Body::from(html.clone()));
     *resp.status_mut() = status;
     let h = resp.headers_mut();
@@ -3892,7 +4025,7 @@ impl Acted {
 /// checks wait for it rather than run another round (`Node::sys_fresh_from`).
 /// The principal the page acts as for `account`: this node vouches for the account, as for
 /// a session it signed.
-fn page_principal(node: &Node, account: &str, sys_index: Option<u64>) -> Principal {
+pub(crate) fn page_principal(node: &Node, account: &str, sys_index: Option<u64>) -> Principal {
     Principal {
         caller: Caller::Account {
             account: account.to_owned(),
@@ -4078,15 +4211,19 @@ async fn act(
             app,
             version,
             targets,
+            adds,
             ..
         } => {
             // What the page showed is what is approved: the same members to the same
-            // releases, judged again now.
+            // releases, and the same apps created, judged again now.
             let plan = crate::api::unit_plan(node, &req.account, app, version).await?;
             if &plan.targets != targets {
                 return Err(stale("the releases the unit's apps would move to"));
             }
-            crate::api::upgrade_unit(node, &p, app, version, confirm).await?
+            if &plan.adds != adds {
+                return Err(stale("the apps the upgrade would create"));
+            }
+            Box::pin(crate::api::upgrade_unit(node, &p, app, version, confirm)).await?
         }
         Action::Delegate {
             source,
@@ -4108,9 +4245,22 @@ async fn act(
             version,
             service,
             move_lineage,
+            adds,
             ..
         } => {
-            upgrade_app(
+            // The apps the page said the upgrade creates are the ones it creates.
+            let record = node.app_caught_up(app).await?;
+            let to = crate::system::PackageRef {
+                package: package.clone(),
+                version: version.clone(),
+                service: service.clone(),
+                compute: false,
+            };
+            if &crate::api::adds_to(node, &record, Some(&to)).await? != adds {
+                return Err(stale("the apps the upgrade would create"));
+            }
+            // Boxed: an upgrade that creates apps nests their creates too deep for a worker's stack.
+            Box::pin(upgrade_app(
                 node,
                 &p,
                 app.clone(),
@@ -4123,7 +4273,7 @@ async fn act(
                     ..UpgradeBody::default()
                 },
                 None,
-            )
+            ))
             .await?
         }
         Action::Outbound {

@@ -9,6 +9,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { StandInNode } from '../../tests/support/stand-in-node.js';
 import {
+  AdmissionRequired,
   CalimeroClient,
   ConfirmCancelled,
   ConfirmRequired,
@@ -245,6 +246,18 @@ describe("the console's passkey actions", () => {
       ['POST', '/auth/passkey/login/finish'],
     ]);
     expect(c.session).toBeUndefined();
+  });
+
+  it('a gate that has not admitted the sign-up is refused as such, with where the gate is', async () => {
+    const c = client();
+    const gate = 'https://gate.example/?request=1.x';
+    node.answer = () => ({
+      status: 403,
+      json: { error: 'ADMISSION_REQUIRED', message: 'a gate first', details: { gate } },
+    });
+    const error = await c.signIn(passkey).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(AdmissionRequired);
+    expect(error).toMatchObject({ status: 403, code: 'ADMISSION_REQUIRED', details: { gate } });
   });
 
   it('upgrades an org with one passkey approval, follows the run and retries it', async () => {

@@ -4651,8 +4651,17 @@ fn verdict(granted: bool, declared: bool, fresh: bool) -> Verdict {
 
 /// Whether a manifest read lists `method`; a manifest that cannot be read is an error, never
 /// "nothing listed", so a release the state kept no methods of is not run as the app unjudged.
+/// The error is `503` whatever the read answered: the release was installed, so a registry that
+/// no longer finds it (`404`) or a peer without its upload yet is passing, and a queued message
+/// (`Node::deliver_one`, which dead-letters below `500`) tries again until its window ends.
 fn listed_by_manifest(read: Result<Vec<String>, ApiError>, method: &str) -> Result<bool, ApiError> {
     read.map(|listed| listed.iter().any(|m| m == method))
+        .map_err(|e| {
+            ApiError::unavailable(&format!(
+                "the release's manifest could not be read: {}: {}",
+                e.code, e.message
+            ))
+        })
 }
 
 /// [`Node::declared_by`] on a state: only a release whose bundle is the one that ran judges.

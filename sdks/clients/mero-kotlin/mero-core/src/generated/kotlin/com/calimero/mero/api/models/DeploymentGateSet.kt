@@ -23,23 +23,27 @@
 
 package com.calimero.mero.api.models
 
-import com.calimero.mero.api.models.Confirm
+import com.calimero.mero.api.models.SignUpGate
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * 
+ * What `SetDeploymentGate` answers: the deployment's sign-up gate after (`null`: dropped).
  *
- * @param confirm 
+ * @param deployment 
+ * @param gate 
  */
 @Serializable
 
-data class AppUnlinkRequest (
+data class DeploymentGateSet (
 
-    @SerialName(value = "confirm")
-    val confirm: Confirm? = null
+    @SerialName(value = "deployment")
+    val deployment: kotlin.String,
+
+    @SerialName(value = "gate")
+    val gate: SignUpGate?
 
 ) {
 

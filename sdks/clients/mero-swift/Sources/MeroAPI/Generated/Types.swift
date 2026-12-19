@@ -15,6 +15,15 @@ import struct Foundation.Date
 #endif
 /// A type that performs HTTP operations defined by the OpenAPI document.
 public protocol APIProtocol: Sendable {
+    /// Send a person to the account page
+    ///
+    /// An app's page, with no session, asks the node to sign its user up (`signUp`) or in (`signIn`) on the node's own account page (`url`, at `/account/{request}`), where the passkey is made or used under the cluster's rp-id and held to no site, so it also approves on the consent page. `returnTo` must be an origin the cluster serves `package` on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (`400 RETURN_TO_NOT_ALLOWED`). `holderKey` (base64url of an uncompressed P-256 point, the app's non-extractable key) binds the session the page opens, which is bound to `package` (and to `returnTo`'s origin when it is a registered one), as a sign-in on the app's own page is. `sealKey` (the same shape, a one-time key) is what the page seals the answer to: it sends the person to `returnTo#state={requestId}&box={sealed}`, where `sealed` is `base64url(epk ‖ iv ‖ ciphertext)` of `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }`, ECDH P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). The request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
+    ///
+    /// **Who:** anyone.
+    ///
+    /// - Remark: HTTP `POST /account/requests`.
+    /// - Remark: Generated from `#/paths//account/requests/post(account_page_create)`.
+    func accountPageCreate(_ input: Operations.AccountPageCreate.Input) async throws -> Operations.AccountPageCreate.Output
     /// Apps the caller reaches
     ///
     /// The instances the caller reaches; one an `anyone` grant admits is listed only to its owner. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag.
@@ -44,7 +53,7 @@ public protocol APIProtocol: Sendable {
     func appGet(_ input: Operations.AppGet.Input) async throws -> Operations.AppGet.Output
     /// Delete an app
     ///
-    /// The owner or an organization admin. An instance whose release created apps with it (`uses` with `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`).
+    /// The owner or an organization admin. An instance whose release created apps with it (`uses` with `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`), unless the release the instance runs does not use it (an upgrade made it and then failed, or a newer release dropped it): then it goes alone, its link with it, from cluster version 1.0.2, for one who may delete the instance too.
     ///
     /// **Who:** a passkey session (an API key is refused).
     ///
@@ -501,7 +510,7 @@ public protocol APIProtocol: Sendable {
     func appUpdate(_ input: Operations.AppUpdate.Input) async throws -> Operations.AppUpdate.Output
     /// Upgrade an app instance
     ///
-    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
+    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -537,7 +546,7 @@ public protocol APIProtocol: Sendable {
     func appPolicySet(_ input: Operations.AppPolicySet.Input) async throws -> Operations.AppPolicySet.Output
     /// Upgrade an app and the apps it created, in one consent
     ///
-    /// An instance created with apps of its own (`links`): it moves to `version` of its package, and each member the target release's `uses` gives a release other than the one it runs moves to that release (its lock's, else the newest installed one inside the range), all under one step-up over `{ app, package, version, targets }`. Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no members; `409 CONFLICT` when the target release creates a member the instance lacks. A version the caller may not use answers as one that is not installed, as `POST /apps` installs one (`404 NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.
+    /// An instance with apps of its own (`links`), or whose target release creates some: it moves to `version` of its package, and each member the target release's `uses` gives a release other than the one it runs moves to that release (its lock's, else the newest installed one inside the range), all under one step-up over `{ app, package, version, targets, adds }`. Each member the target release creates that the instance lacks (`adds`) is created and linked first, with organization access only, after every one of them and what each creates in turn was judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; placement, `409 RELEASE_DEADLINE`, `409 RUNTIME_TOO_OLD`). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the instance stays on its release, and a retry creates only those still missing (`409 FEATURE_NOT_ACTIVE` before every node supports it). Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no members whose target release creates none. A version the caller may not use answers as one that is not installed, as `POST /apps` installs one (`404 NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -977,6 +986,15 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `DELETE /deployments/{id}/apps/{app}`.
     /// - Remark: Generated from `#/paths//deployments/{id}/apps/{app}/delete(deployment_withdraw)`.
     func deploymentWithdraw(_ input: Operations.DeploymentWithdraw.Input) async throws -> Operations.DeploymentWithdraw.Output
+    /// Name a deployment's sign-up gate
+    ///
+    /// A sign-up through the deployment on the node's account page goes to the gate first, before any passkey is made: the page sends the person to `url` with `request`, `deployment` and `return` (the page) added, and goes on only with the gate's Ed25519 signature over `calimero.admission.v1\0 || deployment || 0 || request || 0 || expiresAt` (decimal Unix seconds, at most 15 minutes ahead), checked against `key`. `gate: null` drops it. A manager, with a step-up over `deployment:{id} / __set_gate / { gate }`; `400 REJECTED` for a URL that is not https (http on a localhost name), carries a fragment or is past 512 bytes, or a key that is not 32 bytes; `404` dropping a gate the deployment does not name.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `PUT /deployments/{id}/gate`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/gate/put(deployment_gate_set)`.
+    func deploymentGateSet(_ input: Operations.DeploymentGateSet.Input) async throws -> Operations.DeploymentGateSet.Output
     /// The organizations a deployment serves
     ///
     /// For its managers: each organization with instances from it, its name (`null` when unknown), member counts (`activeMembers30d`: active in the last 30 days), its instances and the releases they run, and when its first was created (RFC 3339); instances outside an organization are only counted (`outsideOrgs`). Never who the members are.
@@ -1042,7 +1060,7 @@ public protocol APIProtocol: Sendable {
     func deploymentTransferCancel(_ input: Operations.DeploymentTransferCancel.Input) async throws -> Operations.DeploymentTransferCancel.Output
     /// Accept a deployment offered to an owner
     ///
-    /// A manager of `to` (the account itself, or `MANAGE_PACKAGE` org-wide in the organization) accepts the offer to `to`, with a step-up over `deployment:{id} / __accept_deployment / { to, offeredAt }` (the offer it accepts): `to` becomes the owner, and the deployment's offers and customers' instances stay with it. The previous owner's secret values are dropped (`secretsDropped` names them): the new owner sets its own. Until a person approves an update of a customer's instance on a sheet that names the new owner, none applies on its own. Refused before the step-up: `404 NO_TRANSFER` when it is not offered to `to`, `409 TRANSFER_STALE` once whoever offered it may no longer hand it over, `409 TRANSFER_LAPSED` 7 days after the offer, `403 DEPLOY_NOT_GRANTED` where deployments are granted and `to` holds no live deployer grant of its own, `409 RECOVERY_KEY_REQUIRED` for an organization without a recovery key, `429` past the receiver's 16 deployments. Each customer's next update sheet names the new owner.
+    /// A manager of `to` (the account itself, or `MANAGE_PACKAGE` org-wide in the organization) accepts the offer to `to`, with a step-up over `deployment:{id} / __accept_deployment / { to, offeredAt }` (the offer it accepts): `to` becomes the owner, and the deployment's offers and customers' instances stay with it. The previous owner's secret values and sign-up gate are dropped (`secretsDropped` names the secrets, `gateDropped` says whether a gate went): the new owner sets its own. Until a person approves an update of a customer's instance on a sheet that names the new owner, none applies on its own. Refused before the step-up: `404 NO_TRANSFER` when it is not offered to `to`, `409 TRANSFER_STALE` once whoever offered it may no longer hand it over, `409 TRANSFER_LAPSED` 7 days after the offer, `403 DEPLOY_NOT_GRANTED` where deployments are granted and `to` holds no live deployer grant of its own, `409 RECOVERY_KEY_REQUIRED` for an organization without a recovery key, `429` past the receiver's 16 deployments. Each customer's next update sheet names the new owner.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -1683,6 +1701,23 @@ public protocol APIProtocol: Sendable {
 
 /// Convenience overloads for operation inputs.
 extension APIProtocol {
+    /// Send a person to the account page
+    ///
+    /// An app's page, with no session, asks the node to sign its user up (`signUp`) or in (`signIn`) on the node's own account page (`url`, at `/account/{request}`), where the passkey is made or used under the cluster's rp-id and held to no site, so it also approves on the consent page. `returnTo` must be an origin the cluster serves `package` on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (`400 RETURN_TO_NOT_ALLOWED`). `holderKey` (base64url of an uncompressed P-256 point, the app's non-extractable key) binds the session the page opens, which is bound to `package` (and to `returnTo`'s origin when it is a registered one), as a sign-in on the app's own page is. `sealKey` (the same shape, a one-time key) is what the page seals the answer to: it sends the person to `returnTo#state={requestId}&box={sealed}`, where `sealed` is `base64url(epk ‖ iv ‖ ciphertext)` of `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }`, ECDH P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). The request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
+    ///
+    /// **Who:** anyone.
+    ///
+    /// - Remark: HTTP `POST /account/requests`.
+    /// - Remark: Generated from `#/paths//account/requests/post(account_page_create)`.
+    public func accountPageCreate(
+        headers: Operations.AccountPageCreate.Input.Headers = .init(),
+        body: Operations.AccountPageCreate.Input.Body
+    ) async throws -> Operations.AccountPageCreate.Output {
+        try await accountPageCreate(Operations.AccountPageCreate.Input(
+            headers: headers,
+            body: body
+        ))
+    }
     /// Apps the caller reaches
     ///
     /// The instances the caller reaches; one an `anyone` grant admits is listed only to its owner. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag.
@@ -1736,7 +1771,7 @@ extension APIProtocol {
     }
     /// Delete an app
     ///
-    /// The owner or an organization admin. An instance whose release created apps with it (`uses` with `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`).
+    /// The owner or an organization admin. An instance whose release created apps with it (`uses` with `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`), unless the release the instance runs does not use it (an upgrade made it and then failed, or a newer release dropped it): then it goes alone, its link with it, from cluster version 1.0.2, for one who may delete the instance too.
     ///
     /// **Who:** a passkey session (an API key is refused).
     ///
@@ -2669,7 +2704,7 @@ extension APIProtocol {
     }
     /// Upgrade an app instance
     ///
-    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
+    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -2743,7 +2778,7 @@ extension APIProtocol {
     }
     /// Upgrade an app and the apps it created, in one consent
     ///
-    /// An instance created with apps of its own (`links`): it moves to `version` of its package, and each member the target release's `uses` gives a release other than the one it runs moves to that release (its lock's, else the newest installed one inside the range), all under one step-up over `{ app, package, version, targets }`. Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no members; `409 CONFLICT` when the target release creates a member the instance lacks. A version the caller may not use answers as one that is not installed, as `POST /apps` installs one (`404 NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.
+    /// An instance with apps of its own (`links`), or whose target release creates some: it moves to `version` of its package, and each member the target release's `uses` gives a release other than the one it runs moves to that release (its lock's, else the newest installed one inside the range), all under one step-up over `{ app, package, version, targets, adds }`. Each member the target release creates that the instance lacks (`adds`) is created and linked first, with organization access only, after every one of them and what each creates in turn was judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; placement, `409 RELEASE_DEADLINE`, `409 RUNTIME_TOO_OLD`). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the instance stays on its release, and a retry creates only those still missing (`409 FEATURE_NOT_ACTIVE` before every node supports it). Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no members whose target release creates none. A version the caller may not use answers as one that is not installed, as `POST /apps` installs one (`404 NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -3593,6 +3628,25 @@ extension APIProtocol {
             body: body
         ))
     }
+    /// Name a deployment's sign-up gate
+    ///
+    /// A sign-up through the deployment on the node's account page goes to the gate first, before any passkey is made: the page sends the person to `url` with `request`, `deployment` and `return` (the page) added, and goes on only with the gate's Ed25519 signature over `calimero.admission.v1\0 || deployment || 0 || request || 0 || expiresAt` (decimal Unix seconds, at most 15 minutes ahead), checked against `key`. `gate: null` drops it. A manager, with a step-up over `deployment:{id} / __set_gate / { gate }`; `400 REJECTED` for a URL that is not https (http on a localhost name), carries a fragment or is past 512 bytes, or a key that is not 32 bytes; `404` dropping a gate the deployment does not name.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `PUT /deployments/{id}/gate`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/gate/put(deployment_gate_set)`.
+    public func deploymentGateSet(
+        path: Operations.DeploymentGateSet.Input.Path,
+        headers: Operations.DeploymentGateSet.Input.Headers = .init(),
+        body: Operations.DeploymentGateSet.Input.Body
+    ) async throws -> Operations.DeploymentGateSet.Output {
+        try await deploymentGateSet(Operations.DeploymentGateSet.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
     /// The organizations a deployment serves
     ///
     /// For its managers: each organization with instances from it, its name (`null` when unknown), member counts (`activeMembers30d`: active in the last 30 days), its instances and the releases they run, and when its first was created (RFC 3339); instances outside an organization are only counted (`outsideOrgs`). Never who the members are.
@@ -3726,7 +3780,7 @@ extension APIProtocol {
     }
     /// Accept a deployment offered to an owner
     ///
-    /// A manager of `to` (the account itself, or `MANAGE_PACKAGE` org-wide in the organization) accepts the offer to `to`, with a step-up over `deployment:{id} / __accept_deployment / { to, offeredAt }` (the offer it accepts): `to` becomes the owner, and the deployment's offers and customers' instances stay with it. The previous owner's secret values are dropped (`secretsDropped` names them): the new owner sets its own. Until a person approves an update of a customer's instance on a sheet that names the new owner, none applies on its own. Refused before the step-up: `404 NO_TRANSFER` when it is not offered to `to`, `409 TRANSFER_STALE` once whoever offered it may no longer hand it over, `409 TRANSFER_LAPSED` 7 days after the offer, `403 DEPLOY_NOT_GRANTED` where deployments are granted and `to` holds no live deployer grant of its own, `409 RECOVERY_KEY_REQUIRED` for an organization without a recovery key, `429` past the receiver's 16 deployments. Each customer's next update sheet names the new owner.
+    /// A manager of `to` (the account itself, or `MANAGE_PACKAGE` org-wide in the organization) accepts the offer to `to`, with a step-up over `deployment:{id} / __accept_deployment / { to, offeredAt }` (the offer it accepts): `to` becomes the owner, and the deployment's offers and customers' instances stay with it. The previous owner's secret values and sign-up gate are dropped (`secretsDropped` names the secrets, `gateDropped` says whether a gate went): the new owner sets its own. Until a person approves an update of a customer's instance on a sheet that names the new owner, none applies on its own. Refused before the step-up: `404 NO_TRANSFER` when it is not offered to `to`, `409 TRANSFER_STALE` once whoever offered it may no longer hand it over, `409 TRANSFER_LAPSED` 7 days after the offer, `403 DEPLOY_NOT_GRANTED` where deployments are granted and `to` holds no live deployer grant of its own, `409 RECOVERY_KEY_REQUIRED` for an organization without a recovery key, `429` past the receiver's 16 deployments. Each customer's next update sheet names the new owner.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -5416,6 +5470,96 @@ public enum Components {
                     "total",
                     "confirm"
                 ])
+            }
+        }
+        /// The request body of `PUT /deployments/{id}/gate`: the sign-up gate to name, or `null` to drop it.
+        ///
+        /// - Remark: Generated from `#/components/schemas/DeploymentGateBody`.
+        public struct DeploymentGateBody: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/DeploymentGateBody/gate`.
+            public var gate: Components.Schemas.SignUpGate?
+            /// - Remark: Generated from `#/components/schemas/DeploymentGateBody/confirm`.
+            public var confirm: Components.Schemas.Confirm?
+            /// Creates a new `DeploymentGateBody`.
+            ///
+            /// - Parameters:
+            ///   - gate:
+            ///   - confirm:
+            public init(
+                gate: Components.Schemas.SignUpGate? = nil,
+                confirm: Components.Schemas.Confirm? = nil
+            ) {
+                self.gate = gate
+                self.confirm = confirm
+            }
+            public enum CodingKeys: String, CodingKey {
+                case gate
+                case confirm
+            }
+            public init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.gate = try container.decodeIfPresent(
+                    Components.Schemas.SignUpGate.self,
+                    forKey: .gate
+                )
+                self.confirm = try container.decodeIfPresent(
+                    Components.Schemas.Confirm.self,
+                    forKey: .confirm
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "gate",
+                    "confirm"
+                ])
+            }
+        }
+        /// A deployment's sign-up gate: where the node's sign-in page sends a person signing up through the deployment before their passkey is made (`url`: https, or http on a localhost name, no fragment, at most 512 bytes), and the Ed25519 public key (`key`, base64url of 32 bytes) whose signed admission for that account request the node accepts.
+        ///
+        /// - Remark: Generated from `#/components/schemas/SignUpGate`.
+        public struct SignUpGate: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/SignUpGate/url`.
+            public var url: Swift.String
+            /// - Remark: Generated from `#/components/schemas/SignUpGate/key`.
+            public var key: Swift.String
+            /// Creates a new `SignUpGate`.
+            ///
+            /// - Parameters:
+            ///   - url:
+            ///   - key:
+            public init(
+                url: Swift.String,
+                key: Swift.String
+            ) {
+                self.url = url
+                self.key = key
+            }
+            public enum CodingKeys: String, CodingKey {
+                case url
+                case key
+            }
+        }
+        /// What `SetDeploymentGate` answers: the deployment's sign-up gate after (`null`: dropped).
+        ///
+        /// - Remark: Generated from `#/components/schemas/DeploymentGateSet`.
+        public struct DeploymentGateSet: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/DeploymentGateSet/deployment`.
+            public var deployment: Swift.String
+            /// - Remark: Generated from `#/components/schemas/DeploymentGateSet/gate`.
+            public var gate: Components.Schemas.SignUpGate?
+            /// Creates a new `DeploymentGateSet`.
+            ///
+            /// - Parameters:
+            ///   - deployment:
+            ///   - gate:
+            public init(
+                deployment: Swift.String,
+                gate: Components.Schemas.SignUpGate? = nil
+            ) {
+                self.deployment = deployment
+                self.gate = gate
+            }
+            public enum CodingKeys: String, CodingKey {
+                case deployment
+                case gate
             }
         }
         /// The request body of `POST /orgs/{org}/invites`.
@@ -9023,6 +9167,37 @@ public enum Components {
                 case deadlines
             }
         }
+        /// `POST /account/requests`: the request, the account page to send the person to and when it lapses.
+        ///
+        /// - Remark: Generated from `#/components/schemas/AccountRequestMade`.
+        public struct AccountRequestMade: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AccountRequestMade/requestId`.
+            public var requestId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AccountRequestMade/url`.
+            public var url: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AccountRequestMade/expiresAt`.
+            public var expiresAt: Swift.Int64
+            /// Creates a new `AccountRequestMade`.
+            ///
+            /// - Parameters:
+            ///   - requestId:
+            ///   - url:
+            ///   - expiresAt:
+            public init(
+                requestId: Swift.String,
+                url: Swift.String,
+                expiresAt: Swift.Int64
+            ) {
+                self.requestId = requestId
+                self.url = url
+                self.expiresAt = expiresAt
+            }
+            public enum CodingKeys: String, CodingKey {
+                case requestId
+                case url
+                case expiresAt
+            }
+        }
         /// `POST /consent/requests`: the request, the page to send the person to, when it lapses and the code the page shows.
         ///
         /// - Remark: Generated from `#/components/schemas/ConsentRequestMade`.
@@ -10916,6 +11091,8 @@ public enum Components {
             public var from: Components.Schemas.Deployer
             /// - Remark: Generated from `#/components/schemas/DeploymentAccepted/secretsDropped`.
             public var secretsDropped: [Swift.String]
+            /// - Remark: Generated from `#/components/schemas/DeploymentAccepted/gateDropped`.
+            public var gateDropped: Swift.Bool
             /// Creates a new `DeploymentAccepted`.
             ///
             /// - Parameters:
@@ -10923,22 +11100,26 @@ public enum Components {
             ///   - owner:
             ///   - from:
             ///   - secretsDropped:
+            ///   - gateDropped:
             public init(
                 deployment: Swift.String,
                 owner: Components.Schemas.Deployer,
                 from: Components.Schemas.Deployer,
-                secretsDropped: [Swift.String]
+                secretsDropped: [Swift.String],
+                gateDropped: Swift.Bool
             ) {
                 self.deployment = deployment
                 self.owner = owner
                 self.from = from
                 self.secretsDropped = secretsDropped
+                self.gateDropped = gateDropped
             }
             public enum CodingKeys: String, CodingKey {
                 case deployment
                 case owner
                 case from
                 case secretsDropped
+                case gateDropped
             }
         }
         /// `DELETE /deployments/{id}/transfer`.
@@ -21033,6 +21214,240 @@ public enum Components {
 
 /// API operations, with input and output types, generated from `#/paths` in the OpenAPI document.
 public enum Operations {
+    /// Send a person to the account page
+    ///
+    /// An app's page, with no session, asks the node to sign its user up (`signUp`) or in (`signIn`) on the node's own account page (`url`, at `/account/{request}`), where the passkey is made or used under the cluster's rp-id and held to no site, so it also approves on the consent page. `returnTo` must be an origin the cluster serves `package` on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (`400 RETURN_TO_NOT_ALLOWED`). `holderKey` (base64url of an uncompressed P-256 point, the app's non-extractable key) binds the session the page opens, which is bound to `package` (and to `returnTo`'s origin when it is a registered one), as a sign-in on the app's own page is. `sealKey` (the same shape, a one-time key) is what the page seals the answer to: it sends the person to `returnTo#state={requestId}&box={sealed}`, where `sealed` is `base64url(epk ‖ iv ‖ ciphertext)` of `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }`, ECDH P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). The request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
+    ///
+    /// **Who:** anyone.
+    ///
+    /// - Remark: HTTP `POST /account/requests`.
+    /// - Remark: Generated from `#/paths//account/requests/post(account_page_create)`.
+    public enum AccountPageCreate {
+        public static let id: Swift.String = "account_page_create"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/account/requests/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AccountPageCreate.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AccountPageCreate.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.AccountPageCreate.Input.Headers
+            /// - Remark: Generated from `#/paths/account/requests/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json/package`.
+                    public var package: Swift.String
+                    /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json/returnTo`.
+                    public var returnTo: Swift.String
+                    /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json/holderKey`.
+                    public var holderKey: Swift.String
+                    /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json/sealKey`.
+                    public var sealKey: Swift.String
+                    /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json/mode`.
+                    @frozen public enum ModePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case signUp = "signUp"
+                        case signIn = "signIn"
+                    }
+                    /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json/mode`.
+                    public var mode: Operations.AccountPageCreate.Input.Body.JsonPayload.ModePayload
+                    /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json/invite`.
+                    public var invite: Swift.String?
+                    /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json/name`.
+                    public var name: Swift.String?
+                    /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json/deployment`.
+                    public var deployment: Swift.String?
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - package:
+                    ///   - returnTo:
+                    ///   - holderKey:
+                    ///   - sealKey:
+                    ///   - mode:
+                    ///   - invite:
+                    ///   - name:
+                    ///   - deployment:
+                    public init(
+                        package: Swift.String,
+                        returnTo: Swift.String,
+                        holderKey: Swift.String,
+                        sealKey: Swift.String,
+                        mode: Operations.AccountPageCreate.Input.Body.JsonPayload.ModePayload,
+                        invite: Swift.String? = nil,
+                        name: Swift.String? = nil,
+                        deployment: Swift.String? = nil
+                    ) {
+                        self.package = package
+                        self.returnTo = returnTo
+                        self.holderKey = holderKey
+                        self.sealKey = sealKey
+                        self.mode = mode
+                        self.invite = invite
+                        self.name = name
+                        self.deployment = deployment
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case package
+                        case returnTo
+                        case holderKey
+                        case sealKey
+                        case mode
+                        case invite
+                        case name
+                        case deployment
+                    }
+                    public init(from decoder: any Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.package = try container.decode(
+                            Swift.String.self,
+                            forKey: .package
+                        )
+                        self.returnTo = try container.decode(
+                            Swift.String.self,
+                            forKey: .returnTo
+                        )
+                        self.holderKey = try container.decode(
+                            Swift.String.self,
+                            forKey: .holderKey
+                        )
+                        self.sealKey = try container.decode(
+                            Swift.String.self,
+                            forKey: .sealKey
+                        )
+                        self.mode = try container.decode(
+                            Operations.AccountPageCreate.Input.Body.JsonPayload.ModePayload.self,
+                            forKey: .mode
+                        )
+                        self.invite = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .invite
+                        )
+                        self.name = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .name
+                        )
+                        self.deployment = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .deployment
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "package",
+                            "returnTo",
+                            "holderKey",
+                            "sealKey",
+                            "mode",
+                            "invite",
+                            "name",
+                            "deployment"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/content/application\/json`.
+                case json(Operations.AccountPageCreate.Input.Body.JsonPayload)
+            }
+            public var body: Operations.AccountPageCreate.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - headers:
+            ///   - body:
+            public init(
+                headers: Operations.AccountPageCreate.Input.Headers = .init(),
+                body: Operations.AccountPageCreate.Input.Body
+            ) {
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/account/requests/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/account/requests/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.AccountRequestMade)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.AccountRequestMade {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.AccountPageCreate.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.AccountPageCreate.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//account/requests/post(account_page_create)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.AccountPageCreate.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.AccountPageCreate.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
     /// Apps the caller reaches
     ///
     /// The instances the caller reaches; one an `anyone` grant admits is listed only to its owner. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag.
@@ -21537,7 +21952,7 @@ public enum Operations {
     }
     /// Delete an app
     ///
-    /// The owner or an organization admin. An instance whose release created apps with it (`uses` with `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`).
+    /// The owner or an organization admin. An instance whose release created apps with it (`uses` with `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`), unless the release the instance runs does not use it (an upgrade made it and then failed, or a newer release dropped it): then it goes alone, its link with it, from cluster version 1.0.2, for one who may delete the instance too.
     ///
     /// **Who:** a passkey session (an API key is refused).
     ///
@@ -29599,7 +30014,7 @@ public enum Operations {
     }
     /// Upgrade an app instance
     ///
-    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
+    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -30267,7 +30682,7 @@ public enum Operations {
     }
     /// Upgrade an app and the apps it created, in one consent
     ///
-    /// An instance created with apps of its own (`links`): it moves to `version` of its package, and each member the target release's `uses` gives a release other than the one it runs moves to that release (its lock's, else the newest installed one inside the range), all under one step-up over `{ app, package, version, targets }`. Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no members; `409 CONFLICT` when the target release creates a member the instance lacks. A version the caller may not use answers as one that is not installed, as `POST /apps` installs one (`404 NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.
+    /// An instance with apps of its own (`links`), or whose target release creates some: it moves to `version` of its package, and each member the target release's `uses` gives a release other than the one it runs moves to that release (its lock's, else the newest installed one inside the range), all under one step-up over `{ app, package, version, targets, adds }`. Each member the target release creates that the instance lacks (`adds`) is created and linked first, with organization access only, after every one of them and what each creates in turn was judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; placement, `409 RELEASE_DEADLINE`, `409 RUNTIME_TOO_OLD`). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the instance stays on its release, and a retry creates only those still missing (`409 FEATURE_NOT_ACTIVE` before every node supports it). Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no members whose target release creates none. A version the caller may not use answers as one that is not installed, as `POST /apps` installs one (`404 NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -38125,6 +38540,147 @@ public enum Operations {
             }
         }
     }
+    /// Name a deployment's sign-up gate
+    ///
+    /// A sign-up through the deployment on the node's account page goes to the gate first, before any passkey is made: the page sends the person to `url` with `request`, `deployment` and `return` (the page) added, and goes on only with the gate's Ed25519 signature over `calimero.admission.v1\0 || deployment || 0 || request || 0 || expiresAt` (decimal Unix seconds, at most 15 minutes ahead), checked against `key`. `gate: null` drops it. A manager, with a step-up over `deployment:{id} / __set_gate / { gate }`; `400 REJECTED` for a URL that is not https (http on a localhost name), carries a fragment or is past 512 bytes, or a key that is not 32 bytes; `404` dropping a gate the deployment does not name.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `PUT /deployments/{id}/gate`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/gate/put(deployment_gate_set)`.
+    public enum DeploymentGateSet {
+        public static let id: Swift.String = "deployment_gate_set"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/deployments/{id}/gate/PUT/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/deployments/{id}/gate/PUT/path/id`.
+                public var id: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - id:
+                public init(id: Swift.String) {
+                    self.id = id
+                }
+            }
+            public var path: Operations.DeploymentGateSet.Input.Path
+            /// - Remark: Generated from `#/paths/deployments/{id}/gate/PUT/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.DeploymentGateSet.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.DeploymentGateSet.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.DeploymentGateSet.Input.Headers
+            /// - Remark: Generated from `#/paths/deployments/{id}/gate/PUT/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/deployments/{id}/gate/PUT/requestBody/content/application\/json`.
+                case json(Components.Schemas.DeploymentGateBody)
+            }
+            public var body: Operations.DeploymentGateSet.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.DeploymentGateSet.Input.Path,
+                headers: Operations.DeploymentGateSet.Input.Headers = .init(),
+                body: Operations.DeploymentGateSet.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/deployments/{id}/gate/PUT/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/deployments/{id}/gate/PUT/responses/200/content/application\/json`.
+                    case json(Components.Schemas.DeploymentGateSet)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.DeploymentGateSet {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.DeploymentGateSet.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.DeploymentGateSet.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//deployments/{id}/gate/put(deployment_gate_set)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.DeploymentGateSet.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.DeploymentGateSet.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
     /// The organizations a deployment serves
     ///
     /// For its managers: each organization with instances from it, its name (`null` when unknown), member counts (`activeMembers30d`: active in the last 30 days), its instances and the releases they run, and when its first was created (RFC 3339); instances outside an organization are only counted (`outsideOrgs`). Never who the members are.
@@ -39171,7 +39727,7 @@ public enum Operations {
     }
     /// Accept a deployment offered to an owner
     ///
-    /// A manager of `to` (the account itself, or `MANAGE_PACKAGE` org-wide in the organization) accepts the offer to `to`, with a step-up over `deployment:{id} / __accept_deployment / { to, offeredAt }` (the offer it accepts): `to` becomes the owner, and the deployment's offers and customers' instances stay with it. The previous owner's secret values are dropped (`secretsDropped` names them): the new owner sets its own. Until a person approves an update of a customer's instance on a sheet that names the new owner, none applies on its own. Refused before the step-up: `404 NO_TRANSFER` when it is not offered to `to`, `409 TRANSFER_STALE` once whoever offered it may no longer hand it over, `409 TRANSFER_LAPSED` 7 days after the offer, `403 DEPLOY_NOT_GRANTED` where deployments are granted and `to` holds no live deployer grant of its own, `409 RECOVERY_KEY_REQUIRED` for an organization without a recovery key, `429` past the receiver's 16 deployments. Each customer's next update sheet names the new owner.
+    /// A manager of `to` (the account itself, or `MANAGE_PACKAGE` org-wide in the organization) accepts the offer to `to`, with a step-up over `deployment:{id} / __accept_deployment / { to, offeredAt }` (the offer it accepts): `to` becomes the owner, and the deployment's offers and customers' instances stay with it. The previous owner's secret values and sign-up gate are dropped (`secretsDropped` names the secrets, `gateDropped` says whether a gate went): the new owner sets its own. Until a person approves an update of a customer's instance on a sheet that names the new owner, none applies on its own. Refused before the step-up: `404 NO_TRANSFER` when it is not offered to `to`, `409 TRANSFER_STALE` once whoever offered it may no longer hand it over, `409 TRANSFER_LAPSED` 7 days after the offer, `403 DEPLOY_NOT_GRANTED` where deployments are granted and `to` holds no live deployer grant of its own, `409 RECOVERY_KEY_REQUIRED` for an organization without a recovery key, `429` past the receiver's 16 deployments. Each customer's next update sheet names the new owner.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///

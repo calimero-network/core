@@ -18,7 +18,7 @@ use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::system::Deployments;
 use serde_json::{json, Value};
 
-use crate::common::run_apps;
+use crate::common::{finished_run, run_apps};
 use crate::harness;
 
 use harness::{home_org, kv_wasm, ops_signed, signed_up, typed, wire, Cluster};
@@ -2109,7 +2109,7 @@ async fn an_instances_quotas_count_against_its_deployments_developer() {
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    // The operator lowers the developer's pool once the crossing has seeded it.
+    // The operator caps the developer's pool with an override for its payer key.
     let ops = c.client(1);
     ops.use_api_key("ops-secret").await;
     let _ok = ops
@@ -2385,40 +2385,13 @@ async fn a_unit_from_a_deployment_moves_only_to_its_offer() {
         .map(wire)
         .unwrap();
     let run_id = run["runId"].as_str().unwrap().to_owned();
-    let status = finished(&carol, &globex, &run_id).await;
+    let status = finished_run(&carol, &globex, &run_id).await;
     assert!(run_apps(&status, "failed").is_empty(), "{status}");
     for (app, version) in [(&notes, "1.1.0"), (&kv, "0.1.1")] {
         let record = carol.apps().get(app).await.map(wire).unwrap();
         assert_eq!(record["release"]["version"], json!(version), "{record}");
         assert_eq!(record["deployment"], json!(da), "{record}");
     }
-}
-
-/// How long a unit's upgrade run of two apps may take. The run upgrades its apps one
-/// after another, with no wait between them, and each step compiles the app's target
-/// component on its group's leader before `__upgrade` runs (`Node::prepared_for`). That
-/// compile is CPU-bound: about 0.1 s alone, but up to 5 s each while the `it` binary runs
-/// hundreds of cluster tests at once (measured), so two steps outlast
-/// `EVENTUALLY`. Still under nextest's 30 s kill (docs: contribute/testing, "No test runs
-/// past 15 seconds"), so a run that never finishes fails with its own message.
-const UNIT_RUN: std::time::Duration = std::time::Duration::from_secs(20);
-
-/// An organization's upgrade run, once it finished.
-async fn finished(client: &Client, org: &str, run: &str) -> Value {
-    crate::harness::poll::eventually(UNIT_RUN, "the upgrade run finished", || async {
-        let status = client
-            .orgs()
-            .upgrade_status(org, run, None, None)
-            .await
-            .map(wire)
-            .unwrap();
-        if status["finished"] == json!(true) {
-            Ok(status)
-        } else {
-            Err(status)
-        }
-    })
-    .await
 }
 
 /// The daily fuel cap follows the developer, the identity an

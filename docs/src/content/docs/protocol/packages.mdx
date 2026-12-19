@@ -589,13 +589,21 @@ Code: `api/apps.rs`: `create_instance`, `unit_members`; `api/upgrades.rs`: `app_
   `CreateAppBody::unit_offer` is `serde(skip)`: only the node sets it.
 - `DELETE /apps/{app}` of an instance deletes its unit (`SystemState::unit_of`, over `links` transitively) and answers it in `members`.
   `DeleteApp { members }` must match at apply (`UNIT_NOT_AS_NAMED`), and the actor must be allowed to delete each one.
-- A member (`unit_parent`) deleted alone is `409 UNIT_MEMBER` at the API and `UNIT_MEMBER` at apply.
+- A member (`unit_parent`) deleted alone is `409 UNIT_MEMBER` at the API and `UNIT_MEMBER` at apply, unless it is spare (`SystemState::spare_member`: the release its instance runs does not use its name), which from `unitJoin` on is deleted alone with its link, by one who may delete its instance too (`ONLY_OWNER_OR_ADMIN_DELETES`), and never while that release is one the log no longer holds.
 - The API sends `members` once the cluster version brings the feature, or for an instance with members (else `409 FEATURE_NOT_ACTIVE`).
 - A member finds its instance with `env::unit_of` (WIT `context.unit-of`; `SysDirectory::unit_of`), derived from the system state, so nothing new is stored.
 
 #### Upgrading a unit
 
-- `POST /apps/{app}/upgrade-unit` starts a run whose consent (`org:<org> / __upgrade_unit / { app, package, version, targets }`) names each member's release (`UpgradeRun::targets`, `RunTarget`).
+- `POST /apps/{app}/upgrade-unit` starts a run whose consent (`org:<org> / __upgrade_unit / { app, package, version, targets, adds }`) names each member's release (`UpgradeRun::targets`, `RunTarget`) and each member it creates (`adds`).
+- A member the target release creates that the instance lacks (`UnitPlan::adds`) is created first, each linked in the entry that creates it (`CreateApp { join }`, gated by `unitJoin`), with organization access only (`grants: org`), whatever else the instance grants.
+- Before the passkey, `api::judge_adds` judges every app the adds create, each add and what its release creates in turn: `UNIT_TOO_DEEP`, `SystemState::create_refusal` on each would-be record, placement (`place_for`), and the owner's app quota for all of them at once.
+  The class (`egress::placed`) and the consent page's "Creates…" points count the same subtree.
+- An added member whose `init` fails (or never starts) is deleted with its link and its own members (`drop_joined`, only the app that call made); the instance stays on its release, and a retry creates only the members still missing.
+  A failure before a member's own `CreateApp` (a concurrent upgrade linked its name first, `JOIN_NAME_TAKEN`) leaves the members it made for it standing on their own, as a create's failure does.
+- Only the instance's own new release creates members: a member that moves to a release creating apps of its own gets none until it is upgraded as a unit itself.
+- A spare member (an upgrade made it and was then refused or abandoned) holds the instance's automatic updates (`moves_members`) until it is deleted alone or a release uses its name again.
+- `POST /apps/{app}/upgrade` and an update on its own (`auto_upgrade`) judge and create them the same way first (`upgrades::adds_to`); the route's consent (`__upgrade`) then names them in `adds`.
 - Apply derives the apps from `links` (`upgrade_run_apps`); `run_may_move` and `UpgradeApp { run }` judge each by `UpgradeRun::target_of`.
 - A member upgraded alone outside its instance's range is `409 OUTSIDE_UNIT_RANGE` (`refuse_off_unit_range`).
 - `unit_plan` reads nothing of a target its account may not use: before any member, target or passkey it answers as `resolve_release` answers a missing release.

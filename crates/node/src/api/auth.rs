@@ -162,7 +162,7 @@ async fn begin_rp_id(node: &Node, origin: Option<&str>) -> Result<String, ApiErr
 /// invite does not refuse what the log would take; `apply` decides in the end.
 /// A sign-up through `deployment` is judged by its setting too, unless an invite let it in, once the
 /// cluster version brings it.
-async fn refuse_sign_up(
+pub(crate) async fn refuse_sign_up(
     node: &Node,
     invite: Option<&str>,
     deployment: Option<&str>,
@@ -295,7 +295,7 @@ async fn refuse_by_policy(
 /// Refuse an account name past [`MAX_ACCOUNT_NAME_CHARS`], `400
 /// NAME_TOO_LONG`: judged before a ceremony holds it or the log is asked to
 /// create the account.
-fn account_name_fits(name: &str) -> Result<(), ApiError> {
+pub(crate) fn account_name_fits(name: &str) -> Result<(), ApiError> {
     // A name past the limit in bytes is past it in characters too.
     if name.len() > 4 * MAX_ACCOUNT_NAME_CHARS || name.chars().count() > MAX_ACCOUNT_NAME_CHARS {
         return Err(ApiError::bad_request(
@@ -311,44 +311,63 @@ async fn register_begin(
     sealed: Option<Extension<SealedSession>>,
     Json(body): Json<RegisterBegin>,
 ) -> ApiResult<Json<PasskeyChallenge>> {
-    account_name_fits(&body.name)?;
-    refuse_sign_up(&node, body.invite.as_deref(), body.deployment.as_deref()).await?;
-    let rp_id = begin_rp_id(&node, body.origin.as_deref()).await?;
+    begin_registration(
+        &node,
+        body.name,
+        body.origin.as_deref(),
+        body.invite.as_deref(),
+        body.deployment.as_deref(),
+        sealed.map(|Extension(s)| s),
+    )
+    .await
+    .map(Json)
+}
+
+/// A sign-up's creation options, begun on `origin` (none: the cluster's own pages).
+async fn begin_registration(
+    node: &Node,
+    name: String,
+    origin: Option<&str>,
+    invite: Option<&str>,
+    deployment: Option<&str>,
+    sealed: Option<SealedSession>,
+) -> Result<PasskeyChallenge, ApiError> {
+    account_name_fits(&name)?;
+    refuse_sign_up(node, invite, deployment).await?;
+    let rp_id = begin_rp_id(node, origin).await?;
     // The page's origin, unverified here: judged early when named, and again on the finish
     // from the origin the passkey signs.
-    if let Some(origin) = body.origin.as_deref() {
-        let site = app_origin(&node, origin).map(|a| a.site);
-        refuse_deployment_for_site(&node, body.deployment.as_deref(), site.as_deref()).await?;
+    if let Some(origin) = origin {
+        let site = app_origin(node, origin).map(|a| a.site);
+        refuse_deployment_for_site(node, deployment, site.as_deref()).await?;
     }
     let challenge = random::<32>();
     let user_id = random::<16>();
-    let name = if body.name.is_empty() {
+    let name = if name.is_empty() {
         "Calimero user".to_owned()
     } else {
-        body.name
+        name
     };
     // `begin_rp_id` admitted the origin, on fresh state when it had to.
-    let app = body
-        .origin
-        .as_deref()
-        .and_then(|o| app_origin(&node, o))
-        .map(|a| passkeys::app_name(&node, &a.package));
+    let app = origin
+        .and_then(|o| app_origin(node, o))
+        .map(|a| passkeys::app_name(node, &a.package));
     let shown = passkeys::passkey_user_name(
         &name,
         &node.config.cluster,
-        &passkeys::cluster_tag(&node),
+        &passkeys::cluster_tag(node),
         app.as_deref(),
     );
     let id = put_pending(
-        &node,
+        node,
         Pending::Register {
             challenge,
             name: name.clone(),
             expires: now_secs() + CHALLENGE_TTL,
         },
-        sealed.map(|Extension(s)| s),
+        sealed,
     )?;
-    Ok(Json(PasskeyChallenge {
+    Ok(PasskeyChallenge {
         challenge_id: id,
         options: json!({
             "challenge": b64url(&challenge),
@@ -359,7 +378,7 @@ async fn register_begin(
             "attestation": "none",
             "authenticatorSelection": { "residentKey": "required", "userVerification": "preferred" },
         }),
-    }))
+    })
 }
 
 #[derive(Deserialize)]
@@ -400,29 +419,46 @@ async fn register_finish(
     sealed: Option<Extension<SealedSession>>,
     Json(body): Json<RegisterFinish>,
 ) -> ApiResult<Json<SessionAnswer>> {
+    finish_registration(&node, sealed.map(|Extension(s)| s), body, None)
+        .await
+        .map(Json)
+}
+
+/// A sign-up's finish and its `412` retry. On the account `page` the passkey is held to no
+/// site and the session takes the page's binding.
+async fn finish_registration(
+    node: &Node,
+    sealed: Option<SealedSession>,
+    body: RegisterFinish,
+    page: Option<&PageBinding>,
+) -> Result<SessionAnswer, ApiError> {
     // A new account approves this node's release, so only a release the
     // operator did not approve (where it holds release approvals) refuses it:
     // decided before the challenge is spent, so the client can finish on
     // another node. An account no one holds yet stands for the new one.
-    if !serves(&node, "") {
+    if !serves(node, "") {
         return Err(wrong_node());
     }
     // Before a challenge is spent, on both halves: a person refused for a
     // missing or bad invite starts again with one.
-    refuse_sign_up(&node, body.invite.as_deref(), body.deployment.as_deref()).await?;
+    refuse_sign_up(node, body.invite.as_deref(), body.deployment.as_deref()).await?;
     if let Some(confirm) = body.confirm {
         return sign_up_confirmed(
-            &node,
+            node,
             confirm,
             body.invite.as_deref(),
             body.deployment.as_deref(),
+            page,
         )
         .await;
     }
-    let holder = holder_for(body.holder_key)?;
+    let holder = match page {
+        Some(b) => Some(b.holder.clone()),
+        None => holder_for(body.holder_key)?,
+    };
     let Pending::Register {
         challenge, name, ..
-    } = take_pending(&node, &body.challenge_id).await?
+    } = take_pending(node, &body.challenge_id).await?
     else {
         return Err(ApiError::bad_request(
             "WRONG_CHALLENGE",
@@ -431,17 +467,20 @@ async fn register_finish(
     };
     // Begun on a node that did not bound it, perhaps (`internal/challenge/take`).
     account_name_fits(&name)?;
-    // Signing up on a package's frontend opens a session bound to it.
-    let app = claimed_app(&node, &body.registration.client_data_json).await;
-    let cred = verify_registration(
-        &rp_with(rp(&node), app.as_ref()),
-        &challenge,
-        &body.registration,
-    )
-    .map_err(|e| ApiError::bad_request("BAD_REGISTRATION", &e.to_string()))?;
-    let site = site_of(app.as_ref())?;
+    // A frontend's sign-up holds the passkey to its site; the account page's is the account's.
+    let (made_on, relying) = match page {
+        Some(_) => (None, account_page_rp(node)),
+        None => {
+            let app = claimed_app(node, &body.registration.client_data_json).await;
+            let relying = rp_with(rp(node), app.as_ref());
+            (app, relying)
+        }
+    };
+    let cred = verify_registration(&relying, &challenge, &body.registration)
+        .map_err(|e| ApiError::bad_request("BAD_REGISTRATION", &e.to_string()))?;
+    let site = site_of(made_on.as_ref())?;
     // From the origin the new passkey signed: the deployment named offers its app.
-    refuse_deployment_for_site(&node, body.deployment.as_deref(), site.as_deref()).await?;
+    refuse_deployment_for_site(node, body.deployment.as_deref(), site.as_deref()).await?;
     let passkey_sites = site
         .map(|site| (cred.id.clone(), site))
         .into_iter()
@@ -449,7 +488,7 @@ async fn register_finish(
     let account = Account {
         account_id: typed_id::<32>(),
         name,
-        created_at: command_time(&node),
+        created_at: command_time(node),
         passkeys: vec![cred.clone()],
         passkey_labels: std::collections::BTreeMap::new(),
         aliases: std::collections::BTreeMap::new(),
@@ -464,16 +503,17 @@ async fn register_finish(
     // it opens, before the log takes it (412, then the retry).
     let session = NewSession::new(holder);
     // The new passkey belongs to the rp-id of the origin it was made on.
-    let rp_id = app
+    let rp_id = made_on
         .as_ref()
         .and_then(|a| a.rp_id.clone())
         .unwrap_or_else(|| node.config.rp_id.clone());
-    let origin = app.as_ref().and_then(AppOrigin::registered);
-    let registration = app
+    let bound = page.map(|b| b.from.clone()).or(made_on);
+    let origin = bound.as_ref().and_then(AppOrigin::registered);
+    let registration = bound
         .as_ref()
         .map(|a| a.registration.clone())
         .unwrap_or_default();
-    let app = app.map(|a| a.package);
+    let app = bound.map(|a| a.package);
     let grant = RefreshGrant {
         hash: session.hash(),
         record: session.record(
@@ -491,7 +531,7 @@ async fn register_finish(
     );
     let signed = statement.challenge().map_err(ApiError::internal)?;
     let id = put_pending(
-        &node,
+        node,
         Pending::SignUp {
             challenge: signed,
             expires: now_secs() + CHALLENGE_TTL,
@@ -502,7 +542,7 @@ async fn register_finish(
             origin,
             registration,
         },
-        sealed.map(|Extension(s)| s),
+        sealed,
     )?;
     Err(confirm_required(
         "sign in with the new passkey to create the account",
@@ -522,7 +562,8 @@ async fn sign_up_confirmed(
     confirm: ConfirmBody,
     invite: Option<&str>,
     deployment: Option<&str>,
-) -> ApiResult<Json<SessionAnswer>> {
+    page: Option<&PageBinding>,
+) -> Result<SessionAnswer, ApiError> {
     let Pending::SignUp {
         challenge,
         statement,
@@ -559,27 +600,28 @@ async fn sign_up_confirmed(
         account.passkey_sites.get(&cred.id).map(String::as_str),
     )
     .await?;
-    // From the origin the sign-up came from: the package's (the registered
-    // origin itself, for one), or the cluster's.
-    let from = claimed_app(node, &confirm.assertion.client_data_json)
-        .await
-        .filter(|a| {
-            app.as_deref() == Some(a.package.as_str())
-                && a.registered() == origin
-                && a.registration == registration
-        });
-    if origin.is_some() && from.is_none() {
-        return Err(ApiError::unauthenticated(
-            "confirm the sign-up on the origin it began on",
-        ));
-    }
-    let _count = verify_assertion(
-        &rp_with(rp(node), from.as_ref()),
-        &challenge,
-        cred,
-        &confirm.assertion,
-    )
-    .map_err(|e| ApiError::unauthenticated(&e.to_string()))?;
+    let relying = if page.is_some() {
+        // On the account page, as its registration was: the node's own origins.
+        account_page_rp(node)
+    } else {
+        // From the origin the sign-up came from: the package's (the registered
+        // origin itself, for one), or the cluster's.
+        let from = claimed_app(node, &confirm.assertion.client_data_json)
+            .await
+            .filter(|a| {
+                app.as_deref() == Some(a.package.as_str())
+                    && a.registered() == origin
+                    && a.registration == registration
+            });
+        if origin.is_some() && from.is_none() {
+            return Err(ApiError::unauthenticated(
+                "confirm the sign-up on the origin it began on",
+            ));
+        }
+        rp_with(rp(node), from.as_ref())
+    };
+    let _count = verify_assertion(&relying, &challenge, cred, &confirm.assertion)
+        .map_err(|e| ApiError::unauthenticated(&e.to_string()))?;
     let account_id = account.account_id.clone();
     let passkey = cred.id.clone();
     let token = session_token_for(
@@ -668,7 +710,8 @@ async fn sign_up_confirmed(
     if let Some((key, org)) = spent {
         node.unbind_after_request(&key, &org).await;
     }
-    Ok(session_answer(&account_id, &token, &session))
+    let Json(answer) = session_answer(&account_id, &token, &session);
+    Ok(answer)
 }
 
 async fn login_begin(
@@ -677,9 +720,29 @@ async fn login_begin(
     body: Option<Json<LoginBegin>>,
 ) -> ApiResult<Json<PasskeyChallenge>> {
     let body = body.map(|Json(b)| b).unwrap_or_default();
-    let rp_id = begin_rp_id(&node, body.origin.as_deref()).await?;
     let holder = holder_for(body.holder_key)?;
     let then = sign_in_follow_ups(body.then)?;
+    begin_login(
+        &node,
+        body.origin.as_deref(),
+        holder,
+        then,
+        sealed.map(|Extension(s)| s),
+    )
+    .await
+    .map(Json)
+}
+
+/// A sign-in's challenge, begun on `origin` (none: the cluster's own pages), stating the
+/// session it opens (bound to `holder` when given) and the step-ups `then` it approves.
+async fn begin_login(
+    node: &Node,
+    origin: Option<&str>,
+    holder: Option<String>,
+    then: Vec<crate::types::SignInFollowUp>,
+    sealed: Option<SealedSession>,
+) -> Result<PasskeyChallenge, ApiError> {
+    let rp_id = begin_rp_id(node, origin).await?;
     // The challenge states the session the sign-in opens, so the log takes
     // its refresh token only with this assertion (`CreateRefresh`).
     let session = NewSession::new(holder);
@@ -692,7 +755,7 @@ async fn login_begin(
         "required"
     };
     let id = put_pending(
-        &node,
+        node,
         Pending::Login {
             challenge,
             expires: now_secs() + CHALLENGE_TTL,
@@ -700,12 +763,12 @@ async fn login_begin(
             session,
             then,
         },
-        sealed.map(|Extension(s)| s),
+        sealed,
     )?;
-    Ok(Json(PasskeyChallenge {
+    Ok(PasskeyChallenge {
         challenge_id: id,
         options: json!({ "challenge": b64url(&challenge), "rpId": rp_id, "userVerification": verification, "timeout": 60000 }),
-    }))
+    })
 }
 
 /// The step-ups a sign-in asks to approve, as its statement names them: an explicit prefix
@@ -858,15 +921,196 @@ async fn login_finish(
     Ok(Json(answer))
 }
 
+// ---------------------------------------------------------------- the account page
+
+/// What the account page's session is bound to: the package that sent the person (and its
+/// registered origin) and the app's holder key ([`crate::account_page`]).
+pub(crate) struct PageBinding {
+    pub(crate) from: AppOrigin,
+    pub(crate) holder: String,
+}
+
+/// The account page's relying party: the cluster's rp-id on the node's own origins, never an app's.
+fn account_page_rp(node: &Node) -> RelyingParty {
+    RelyingParty {
+        id: node.config.rp_id.clone(),
+        origins: node.api_origins(),
+        require_uv: false,
+    }
+}
+
+/// The account page's sign-up options: the cluster's rp-id, no origin.
+pub(crate) async fn account_page_register_begin(
+    node: &Node,
+    name: String,
+    invite: Option<&str>,
+) -> Result<Value, ApiError> {
+    let begun = begin_registration(node, name, None, invite, None, None).await?;
+    serde_json::to_value(begun).map_err(|e| ApiError::internal(&e.to_string()))
+}
+
+/// The account page's sign-up finish or its `412` retry, answered as
+/// `/auth/passkey/register/finish` is, with a session bound to `page`.
+pub(crate) async fn account_page_register_finish(
+    node: &Node,
+    body: Value,
+    invite: Option<&str>,
+    page: &PageBinding,
+) -> Result<Value, ApiError> {
+    let mut body: RegisterFinish = serde_json::from_value(body)
+        .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
+    // The request's invite and holder key, never the page's.
+    body.invite = invite.map(str::to_owned);
+    body.holder_key = None;
+    let answer = finish_registration(node, None, body, Some(page)).await?;
+    serde_json::to_value(answer).map_err(|e| ApiError::internal(&e.to_string()))
+}
+
+/// The account page's sign-in challenge: the cluster's rp-id, stating a session bound to
+/// `holder`, approving nothing else.
+pub(crate) async fn account_page_login_begin(
+    node: &Node,
+    holder: String,
+) -> Result<Value, ApiError> {
+    let begun = begin_login(node, None, Some(holder), Vec::new(), None).await?;
+    serde_json::to_value(begun).map_err(|e| ApiError::internal(&e.to_string()))
+}
+
+/// What an account page's sign-in assertion proved: the body, the statement and session it
+/// signed, and the account.
+type PageSignIn = (AssertionBody, crate::proof::Statement, NewSession, String);
+
+/// An account page's sign-in assertion, verified on the page's own origins: an account
+/// passkey (one held to a site answers there alone) over a login challenge for a session
+/// bound to `holder`.
+async fn verify_page_sign_in(
+    node: &Node,
+    body: Value,
+    holder: Option<&str>,
+) -> Result<PageSignIn, ApiError> {
+    let body: AssertionBody = serde_json::from_value(body)
+        .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
+    let named = node.sys(|s| {
+        s.account_of_credential(&body.assertion.credential_id)
+            .map(|(a, _)| a.account_id.clone())
+    });
+    if named.is_some_and(|a| !serves(node, &a)) {
+        return Err(wrong_node());
+    }
+    let Pending::Login {
+        challenge,
+        statement,
+        session,
+        then,
+        ..
+    } = take_pending(node, &body.challenge_id).await?
+    else {
+        return Err(ApiError::bad_request(
+            "WRONG_CHALLENGE",
+            "not a login challenge",
+        ));
+    };
+    if !then.is_empty() || session.holder.as_deref() != holder {
+        return Err(ApiError::bad_request(
+            "WRONG_CHALLENGE",
+            "not this page's sign-in",
+        ));
+    }
+    let (account, _on_the_node) = check_assertion_for(
+        node,
+        account_page_rp(node),
+        &challenge,
+        &body.assertion,
+        None,
+        None,
+        false,
+    )
+    .await?;
+    Ok((body, statement, session, account))
+}
+
+/// The account page's sign-in finish: an account passkey (one held to a site answers there
+/// alone) over the challenge, then a session bound to `page`.
+pub(crate) async fn account_page_login_finish(
+    node: &Node,
+    body: Value,
+    page: &PageBinding,
+) -> Result<Value, ApiError> {
+    let (body, statement, session, account) =
+        verify_page_sign_in(node, body, Some(page.holder.as_str())).await?;
+    let consent = super::consent_value(&crate::proof::Consent {
+        statement,
+        assertion: body.assertion.clone(),
+        // A sign-in: its activity entry comes from its session's opening.
+        at: 0,
+    })?;
+    let Json(answer) = new_session(
+        node,
+        &account,
+        &body.assertion.credential_id,
+        Some(page.from.clone()),
+        session,
+        consent,
+        Vec::new(),
+    )
+    .await?;
+    serde_json::to_value(answer).map_err(|e| ApiError::internal(&e.to_string()))
+}
+
+/// The account screens' sign-in challenge ([`crate::account_page`]): the cluster's rp-id, on
+/// the node's own origins, opening no session (the page holds a key of its own).
+pub(crate) async fn account_page_manage_begin(node: &Node) -> Result<Value, ApiError> {
+    let begun = begin_login(node, None, None, Vec::new(), None).await?;
+    serde_json::to_value(begun).map_err(|e| ApiError::internal(&e.to_string()))
+}
+
+/// The account screens' sign-in finish: an account passkey over the challenge, on the node's
+/// own origins (one held to a site answers there alone). Answers the account and the passkey
+/// it signed in with; no session opens.
+pub(crate) async fn account_page_manage_finish(
+    node: &Node,
+    body: Value,
+) -> Result<(String, String), ApiError> {
+    let (body, _statement, _session, account) = verify_page_sign_in(node, body, None).await?;
+    Ok((account, body.assertion.credential_id))
+}
+
+/// The account page's add-passkey options for the account `p` it acts for.
+pub(crate) async fn account_page_add_passkey_begin(
+    node: &Node,
+    p: &Principal,
+) -> Result<Value, ApiError> {
+    let begun = add_passkey_begin(node, p).await?;
+    serde_json::to_value(begun).map_err(|e| ApiError::internal(&e.to_string()))
+}
+
+/// The account page's add-passkey finish, as `/auth/passkeys/add/finish` is, on the node's own origins.
+pub(crate) async fn account_page_add_passkey_finish(
+    node: &Node,
+    p: &Principal,
+    body: Value,
+) -> Result<Value, ApiError> {
+    let body: AddPasskeyFinish = serde_json::from_value(body)
+        .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
+    let added = add_passkey_finish(node, p, account_page_rp(node), body).await?;
+    serde_json::to_value(added).map_err(|e| ApiError::internal(&e.to_string()))
+}
+
 async fn passkey_add_begin(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
 ) -> ApiResult<Json<PasskeyChallenge>> {
     let p = holder(&node, &headers).await?;
+    add_passkey_begin(&node, &p).await.map(Json)
+}
+
+/// A new passkey's creation options for `p`'s account, under the cluster's rp-id; the
+/// account's own passkeys are excluded.
+async fn add_passkey_begin(node: &Node, p: &Principal) -> Result<PasskeyChallenge, ApiError> {
     let account = p.account()?;
     let challenge = random::<32>();
     let id = put_pending(
-        &node,
+        node,
         Pending::AddPasskey {
             challenge,
             account: account.clone(),
@@ -891,10 +1135,10 @@ async fn passkey_add_begin(
     let shown = passkeys::passkey_user_name(
         &name,
         &node.config.cluster,
-        &passkeys::cluster_tag(&node),
+        &passkeys::cluster_tag(node),
         None,
     );
-    Ok(Json(PasskeyChallenge {
+    Ok(PasskeyChallenge {
         challenge_id: id,
         options: json!({
             "challenge": b64url(&challenge),
@@ -904,7 +1148,7 @@ async fn passkey_add_begin(
             "excludeCredentials": exclude,
             "attestation": "none",
         }),
-    }))
+    })
 }
 
 #[derive(Deserialize)]
@@ -931,6 +1175,18 @@ async fn passkey_add_finish(
     Json(body): Json<AddPasskeyFinish>,
 ) -> ApiResult<Json<PasskeyAdded>> {
     let p = holder(&node, &headers).await?;
+    add_passkey_finish(&node, &p, rp(&node), body)
+        .await
+        .map(Json)
+}
+
+/// [`passkey_add_finish`] for `p`, the registration made on one of `relying`'s origins.
+async fn add_passkey_finish(
+    node: &Node,
+    p: &Principal,
+    relying: RelyingParty,
+    body: AddPasskeyFinish,
+) -> Result<PasskeyAdded, ApiError> {
     let account = p.account()?;
     let made = if body.confirm.is_some() {
         None
@@ -939,7 +1195,7 @@ async fn passkey_add_finish(
             challenge,
             account: issued,
             ..
-        } = take_pending(&node, &body.challenge_id).await?
+        } = take_pending(node, &body.challenge_id).await?
         else {
             return Err(ApiError::bad_request(
                 "WRONG_CHALLENGE",
@@ -950,15 +1206,15 @@ async fn passkey_add_finish(
             return Err(ApiError::forbidden("challenge issued to another account"));
         }
         Some(
-            verify_registration(&rp(&node), &challenge, &body.registration)
+            verify_registration(&relying, &challenge, &body.registration)
                 .map_err(|e| ApiError::bad_request("BAD_REGISTRATION", &e.to_string()))?,
         )
     };
     let args = made.as_ref().map_or(Value::Null, add_passkey_args);
     let carry = made.and_then(|c| serde_json::to_value(c).ok());
     let c = consent_minted(
-        &node,
-        &p,
+        node,
+        p,
         &format!("account:{account}"),
         "__add_passkey",
         &args,
@@ -977,10 +1233,10 @@ async fn passkey_add_finish(
             account,
             credential: cred,
             consent: c.consent,
-            at: command_time(&node),
+            at: command_time(node),
         })
         .await?;
-    Ok(Json(PasskeyAdded { credential_id: id }))
+    Ok(PasskeyAdded { credential_id: id })
 }
 
 /// Remove a passkey: the account's, approved with a passkey (412 first; the retry's JSON body
@@ -992,17 +1248,30 @@ async fn passkey_remove(
     body: Option<Json<ConfirmOnlyBody>>,
 ) -> ApiResult<Json<ChangeStarted>> {
     let p = holder(&node, &headers).await?;
+    remove_passkey(&node, &p, cred, body.and_then(|Json(b)| b.confirm))
+        .await
+        .map(|v| Json(ChangeStarted::from_answer(&v)))
+}
+
+/// [`passkey_remove`] for `p`: a session's holder, or the consent page's principal on the
+/// node's account page ([`crate::account_page`]).
+pub(crate) async fn remove_passkey(
+    node: &Node,
+    p: &Principal,
+    cred: String,
+    confirm: Option<ConfirmBody>,
+) -> Result<Value, ApiError> {
     let account = p.account()?;
     let consent = consent(
-        &node,
-        &p,
+        node,
+        p,
         &format!("account:{account}"),
         "__remove_passkey",
         &json!({ "credentialId": cred }),
-        body.and_then(|Json(b)| b.confirm),
+        confirm,
     )
     .await?;
-    let now = command_time(&node);
+    let now = command_time(node);
     let out = node
         .sys_write(&SystemCmd::RemovePasskey {
             account: account.clone(),
@@ -1013,14 +1282,14 @@ async fn passkey_remove(
         .await?;
     let started = ChangeStarted::from_answer(&out);
     if started.pending.is_some() {
-        return Ok(Json(started));
+        return Ok(json!(started));
     }
     // With sessions sharded, the sessions the passkey opened are in the session
     // groups: they end there too.
     let _revoked = node
         .revoke_sessions_everywhere(&account, now, Some(&cred))
         .await?;
-    Ok(Json(started))
+    Ok(json!(started))
 }
 
 #[derive(Deserialize)]

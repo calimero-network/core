@@ -23,6 +23,6 @@
   "overrides": {
     "css-select": "^7.0.0",
     "css-what": "^8.1.0",
-    "semver": "^7.8.6"
+    "semver@>=7 <7.8.6": "^7.8.6"
   }
 }

@@ -97,6 +97,25 @@ Sign-in and sign-up need the user present. A **step-up** — approving a confirm
 method, an upgrade, an approval or an organization's deletion — needs the user
 **verified** too (PIN or biometric): a touch alone is not consent.
 
+### Accounts made on the account page
+
+An app's own page cannot make an account's first passkey without tying it to
+that site, so an account made there could approve nothing on the cluster's own
+pages. An app's sign-up therefore sends the person to the node's
+[account page](/protocol/consent-page/#the-account-page): the passkey is made
+there on the node's own origin, under the cluster's rpId, and held to no site.
+It signs in on the app's page (a host the cluster serves) with one prompt, as
+any cluster passkey does, and it approves on the consent page. The app gets
+back a session bound to its package and to its holder key, sealed to a key
+only its page holds. Before it goes back, the page offers a recovery code and
+a second passkey, made there too. App pages make no passkey for a new
+account: an app sends its sign-up to the account page. On the cluster's own pages a passkey held to a site is
+refused (`ASSERTION_REFUSED` on the consent page, `401` with `details.reason:
+SITE_PASSKEY` on the account page), and the person is told to go back to the
+app, sign in the way they did before, add a Calimero passkey from there and
+try again. The account page offers the way back to the app; it never offers a
+new account for them.
+
 ## Sessions
 
 A session token is `v2.<claims>.<Ed25519 signature>`, signed by the node that
@@ -262,7 +281,8 @@ answered `404 no such package`, as one the cluster lacks, before the passkey.
   the log cannot sign one.
 - **What it does not**: every other route, reads included, answers `403
   UPGRADE_KEY_ONLY`. A raw bundle, another package, another signer and another
-  app are refused `403`.
+  app are refused `403`, and so is a release that uses an app the instance lacks:
+  creating one needs a person's passkey.
 - **The rules that still apply**: governance holding app upgrades for owners,
   the key's account still [may upgrade](/protocol/upgrades/#who-may-upgrade) the
   app (an admin made a member, or who left, takes the key's power with them),

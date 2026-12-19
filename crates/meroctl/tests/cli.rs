@@ -205,7 +205,7 @@ async fn a_local_cluster_bound_to_every_interface_listens_on_them() {
     let addr = cluster.nodes[0].addr;
     assert!(addr.ip().is_unspecified(), "listening on {addr}");
     assert!(
-        cluster.urls[0].starts_with("http://127.0.0.1:"),
+        cluster.urls[0].starts_with("http://localhost:"),
         "{}",
         cluster.urls[0]
     );

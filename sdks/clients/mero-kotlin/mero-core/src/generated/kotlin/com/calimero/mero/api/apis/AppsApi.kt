@@ -53,7 +53,6 @@ import com.calimero.mero.api.models.AppSecrets
 import com.calimero.mero.api.models.AppSetEgressRequest
 import com.calimero.mero.api.models.AppStorage
 import com.calimero.mero.api.models.AppTransferRequest
-import com.calimero.mero.api.models.AppUnlinkRequest
 import com.calimero.mero.api.models.AppUpgradeRequest
 import com.calimero.mero.api.models.AppUpgradeUnitRequest
 import com.calimero.mero.api.models.AppUsage
@@ -755,7 +754,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * DELETE /apps/{app}
      * Delete an app
-     * The owner or an organization admin. An instance whose release created apps with it (&#x60;uses&#x60; with &#x60;mode: create&#x60;, its &#x60;links&#x60;) is deleted with every one of them, theirs included, listed in &#x60;members&#x60;; a member is not deleted alone while its instance stands (&#x60;409 UNIT_MEMBER&#x60;).  **Who:** a passkey session (an API key is refused).
+     * The owner or an organization admin. An instance whose release created apps with it (&#x60;uses&#x60; with &#x60;mode: create&#x60;, its &#x60;links&#x60;) is deleted with every one of them, theirs included, listed in &#x60;members&#x60;; a member is not deleted alone while its instance stands (&#x60;409 UNIT_MEMBER&#x60;), unless the release the instance runs does not use it (an upgrade made it and then failed, or a newer release dropped it): then it goes alone, its link with it, from cluster version 1.0.2, for one who may delete the instance too.  **Who:** a passkey session (an API key is refused).
      * @param app 
      * @return AppDeleted
      * @throws IllegalStateException If the request is not correctly configured
@@ -787,7 +786,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * DELETE /apps/{app}
      * Delete an app
-     * The owner or an organization admin. An instance whose release created apps with it (&#x60;uses&#x60; with &#x60;mode: create&#x60;, its &#x60;links&#x60;) is deleted with every one of them, theirs included, listed in &#x60;members&#x60;; a member is not deleted alone while its instance stands (&#x60;409 UNIT_MEMBER&#x60;).  **Who:** a passkey session (an API key is refused).
+     * The owner or an organization admin. An instance whose release created apps with it (&#x60;uses&#x60; with &#x60;mode: create&#x60;, its &#x60;links&#x60;) is deleted with every one of them, theirs included, listed in &#x60;members&#x60;; a member is not deleted alone while its instance stands (&#x60;409 UNIT_MEMBER&#x60;), unless the release the instance runs does not use it (an upgrade made it and then failed, or a newer release dropped it): then it goes alone, its link with it, from cluster version 1.0.2, for one who may delete the instance too.  **Who:** a passkey session (an API key is refused).
      * @param app 
      * @return ApiResponse<AppDeleted?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -2973,7 +2972,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * Undo an app&#39;s last upgrade
      * An owner or admin of the app&#39;s organization, within a week of the upgrade (judged on the logged times), with a step-up over &#x60;&lt;app&gt; / __undo_upgrade / { apps: { &lt;app&gt;: { to, bundle, from, restorePoint } } }&#x60;. The app, and the members its unit&#39;s upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point&#39;s state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost (&#x60;apps[].lostWrites&#x60;, as &#x60;GET&#x60; showed it). Answers once each group takes calls again, or after a minute with &#x60;restored: false&#x60; (calls answer &#x60;409 APP_RESTORING&#x60; meanwhile; sending the undo again seeds it again). &#x60;409 NO_RESTORE_POINT&#x60;, &#x60;UNDO_WINDOW_PASSED&#x60;, &#x60;UNDO_STALE&#x60; (the app moved on), &#x60;UNDO_RELEASE_GONE&#x60; (the release it would return to is no longer installed), &#x60;UNDO_NOT_AS_NAMED&#x60; (a member its unit&#39;s run moved: undo its instance), &#x60;RESTORE_POINT_UNAVAILABLE&#x60; (its node does not answer), each before the step-up. A pinned instance (its record&#39;s &#x60;lineage&#x60;) goes back only to a release of its own package and publisher, an older one included: &#x60;409 OUTSIDE_LINEAGE&#x60;, before the step-up.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
-     * @param appUnlinkRequest 
+     * @param exportAppRequest 
      * @return UndoDone
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -2983,8 +2982,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun appUndo(app: kotlin.String, appUnlinkRequest: AppUnlinkRequest) : UndoDone = withContext(Dispatchers.IO) {
-        val localVarResponse = appUndoWithHttpInfo(app = app, appUnlinkRequest = appUnlinkRequest)
+    suspend fun appUndo(app: kotlin.String, exportAppRequest: ExportAppRequest) : UndoDone = withContext(Dispatchers.IO) {
+        val localVarResponse = appUndoWithHttpInfo(app = app, exportAppRequest = exportAppRequest)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as UndoDone
@@ -3006,17 +3005,17 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * Undo an app&#39;s last upgrade
      * An owner or admin of the app&#39;s organization, within a week of the upgrade (judged on the logged times), with a step-up over &#x60;&lt;app&gt; / __undo_upgrade / { apps: { &lt;app&gt;: { to, bundle, from, restorePoint } } }&#x60;. The app, and the members its unit&#39;s upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point&#39;s state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost (&#x60;apps[].lostWrites&#x60;, as &#x60;GET&#x60; showed it). Answers once each group takes calls again, or after a minute with &#x60;restored: false&#x60; (calls answer &#x60;409 APP_RESTORING&#x60; meanwhile; sending the undo again seeds it again). &#x60;409 NO_RESTORE_POINT&#x60;, &#x60;UNDO_WINDOW_PASSED&#x60;, &#x60;UNDO_STALE&#x60; (the app moved on), &#x60;UNDO_RELEASE_GONE&#x60; (the release it would return to is no longer installed), &#x60;UNDO_NOT_AS_NAMED&#x60; (a member its unit&#39;s run moved: undo its instance), &#x60;RESTORE_POINT_UNAVAILABLE&#x60; (its node does not answer), each before the step-up. A pinned instance (its record&#39;s &#x60;lineage&#x60;) goes back only to a release of its own package and publisher, an older one included: &#x60;409 OUTSIDE_LINEAGE&#x60;, before the step-up.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
-     * @param appUnlinkRequest 
+     * @param exportAppRequest 
      * @return ApiResponse<UndoDone?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun appUndoWithHttpInfo(app: kotlin.String, appUnlinkRequest: AppUnlinkRequest) : ApiResponse<UndoDone?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = appUndoRequestConfig(app = app, appUnlinkRequest = appUnlinkRequest)
+    suspend fun appUndoWithHttpInfo(app: kotlin.String, exportAppRequest: ExportAppRequest) : ApiResponse<UndoDone?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = appUndoRequestConfig(app = app, exportAppRequest = exportAppRequest)
 
-        return@withContext request<AppUnlinkRequest, UndoDone>(
+        return@withContext request<ExportAppRequest, UndoDone>(
             localVariableConfig
         )
     }
@@ -3025,11 +3024,11 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * To obtain the request config of the operation appUndo
      *
      * @param app 
-     * @param appUnlinkRequest 
+     * @param exportAppRequest 
      * @return RequestConfig
      */
-    fun appUndoRequestConfig(app: kotlin.String, appUnlinkRequest: AppUnlinkRequest) : RequestConfig<AppUnlinkRequest> {
-        val localVariableBody = appUnlinkRequest
+    fun appUndoRequestConfig(app: kotlin.String, exportAppRequest: ExportAppRequest) : RequestConfig<ExportAppRequest> {
+        val localVariableBody = exportAppRequest
         val localVariableQuery: MultiValueMap = mutableMapOf()
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Content-Type"] = "application/json"
@@ -3124,7 +3123,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * Whoever manages the app. A member made with the instance is never detached.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param name 
-     * @param appUnlinkRequest 
+     * @param exportAppRequest 
      * @return kotlinx.serialization.json.JsonObject
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -3134,8 +3133,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun appUnlink(app: kotlin.String, name: kotlin.String, appUnlinkRequest: AppUnlinkRequest) : kotlinx.serialization.json.JsonObject = withContext(Dispatchers.IO) {
-        val localVarResponse = appUnlinkWithHttpInfo(app = app, name = name, appUnlinkRequest = appUnlinkRequest)
+    suspend fun appUnlink(app: kotlin.String, name: kotlin.String, exportAppRequest: ExportAppRequest) : kotlinx.serialization.json.JsonObject = withContext(Dispatchers.IO) {
+        val localVarResponse = appUnlinkWithHttpInfo(app = app, name = name, exportAppRequest = exportAppRequest)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as kotlinx.serialization.json.JsonObject
@@ -3158,17 +3157,17 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * Whoever manages the app. A member made with the instance is never detached.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param name 
-     * @param appUnlinkRequest 
+     * @param exportAppRequest 
      * @return ApiResponse<kotlinx.serialization.json.JsonObject?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun appUnlinkWithHttpInfo(app: kotlin.String, name: kotlin.String, appUnlinkRequest: AppUnlinkRequest) : ApiResponse<kotlinx.serialization.json.JsonObject?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = appUnlinkRequestConfig(app = app, name = name, appUnlinkRequest = appUnlinkRequest)
+    suspend fun appUnlinkWithHttpInfo(app: kotlin.String, name: kotlin.String, exportAppRequest: ExportAppRequest) : ApiResponse<kotlinx.serialization.json.JsonObject?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = appUnlinkRequestConfig(app = app, name = name, exportAppRequest = exportAppRequest)
 
-        return@withContext request<AppUnlinkRequest, kotlinx.serialization.json.JsonObject>(
+        return@withContext request<ExportAppRequest, kotlinx.serialization.json.JsonObject>(
             localVariableConfig
         )
     }
@@ -3178,11 +3177,11 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      *
      * @param app 
      * @param name 
-     * @param appUnlinkRequest 
+     * @param exportAppRequest 
      * @return RequestConfig
      */
-    fun appUnlinkRequestConfig(app: kotlin.String, name: kotlin.String, appUnlinkRequest: AppUnlinkRequest) : RequestConfig<AppUnlinkRequest> {
-        val localVariableBody = appUnlinkRequest
+    fun appUnlinkRequestConfig(app: kotlin.String, name: kotlin.String, exportAppRequest: ExportAppRequest) : RequestConfig<ExportAppRequest> {
+        val localVariableBody = exportAppRequest
         val localVariableQuery: MultiValueMap = mutableMapOf()
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Content-Type"] = "application/json"
@@ -3274,7 +3273,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/upgrade
      * Upgrade an app instance
-     * To a release (&#x60;version&#x60;, of the app&#39;s own package unless &#x60;package&#x60; names another) or a &#x60;bundle&#x60;, code only: the state stays and is read by the new code. An owner or admin of the app&#39;s organization, whatever the package&#39;s manifest declares (&#x60;403 FORBIDDEN&#x60; for anyone else, before the step-up), with a step-up over &#x60;{ bundle, migrate, manifest }&#x60;; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers &#x60;422 UPGRADE_FAILED&#x60; with the app log&#39;s error in &#x60;details&#x60; (&#x60;MigrationsNotSupported&#x60; when &#x60;migrate&#x60; is named: there are no migrations in this version). &#x60;error&#x60; is the app log&#39;s error value (&#x60;null&#x60; when it ran), free-form: the app&#39;s own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a &#x60;bundle&#x60; is &#x60;409 OUTSIDE_DEPLOYMENT&#x60;, before the step-up. Where the app&#39;s policy asks for a second approver, an update the log cannot classify (a part&#39;s release no longer installed) is classified &#x60;red&#x60; (&#x60;unclassified&#x60;) and needs the second approver. An instance of a release declaring &#x60;lineage: pinned&#x60; (its record&#39;s &#x60;lineage&#x60;) moves only to a release of that package, signed by the same publisher: another package or a &#x60;bundle&#x60; is &#x60;409 OUTSIDE_LINEAGE&#x60;, an older release &#x60;409 LINEAGE_OLDER_RELEASE&#x60;, before the step-up. With &#x60;moveLineage: true&#x60; an owner or admin of the app&#39;s organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (&#x60;movesLineage&#x60;), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is &#x60;409 FEATURE_NOT_ACTIVE&#x60;. Where the policy asks for a second approver, the first approval names the same package and version (&#x60;POST /apps/{app}/upgrade-approvals&#x60;).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * To a release (&#x60;version&#x60;, of the app&#39;s own package unless &#x60;package&#x60; names another) or a &#x60;bundle&#x60;, code only: the state stays and is read by the new code. An owner or admin of the app&#39;s organization, whatever the package&#39;s manifest declares (&#x60;403 FORBIDDEN&#x60; for anyone else, before the step-up), with a step-up over &#x60;{ bundle, migrate, manifest }&#x60;; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (&#x60;mode &#x3D; \&quot;create\&quot;&#x60;) apps the instance lacks, the statement also names them (&#x60;adds&#x60;: by name, &#x60;{ package, version }&#x60;), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner&#39;s app quota for all of them, &#x60;429 QUOTA_EXCEEDED&#x60;; &#x60;400 UNIT_TOO_DEEP&#x60;; &#x60;409 USES_NOT_INSTALLED&#x60;; placement). One whose &#x60;init&#x60; fails is deleted with its link (&#x60;422 INIT_FAILED&#x60;), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (&#x60;403 FORBIDDEN&#x60;), and below cluster version 1.0.2 it is &#x60;409 FEATURE_NOT_ACTIVE&#x60;, both before the step-up. A refused or failed upgrade leaves the app on its release and answers &#x60;422 UPGRADE_FAILED&#x60; with the app log&#39;s error in &#x60;details&#x60; (&#x60;MigrationsNotSupported&#x60; when &#x60;migrate&#x60; is named: there are no migrations in this version). &#x60;error&#x60; is the app log&#39;s error value (&#x60;null&#x60; when it ran), free-form: the app&#39;s own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a &#x60;bundle&#x60; is &#x60;409 OUTSIDE_DEPLOYMENT&#x60;, before the step-up. Where the app&#39;s policy asks for a second approver, an update the log cannot classify (a part&#39;s release no longer installed) is classified &#x60;red&#x60; (&#x60;unclassified&#x60;) and needs the second approver. An instance of a release declaring &#x60;lineage: pinned&#x60; (its record&#39;s &#x60;lineage&#x60;) moves only to a release of that package, signed by the same publisher: another package or a &#x60;bundle&#x60; is &#x60;409 OUTSIDE_LINEAGE&#x60;, an older release &#x60;409 LINEAGE_OLDER_RELEASE&#x60;, before the step-up. With &#x60;moveLineage: true&#x60; an owner or admin of the app&#39;s organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (&#x60;movesLineage&#x60;), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is &#x60;409 FEATURE_NOT_ACTIVE&#x60;. Where the policy asks for a second approver, the first approval names the same package and version (&#x60;POST /apps/{app}/upgrade-approvals&#x60;).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param appUpgradeRequest 
      * @return UpgradeApplied
@@ -3307,7 +3306,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/upgrade
      * Upgrade an app instance
-     * To a release (&#x60;version&#x60;, of the app&#39;s own package unless &#x60;package&#x60; names another) or a &#x60;bundle&#x60;, code only: the state stays and is read by the new code. An owner or admin of the app&#39;s organization, whatever the package&#39;s manifest declares (&#x60;403 FORBIDDEN&#x60; for anyone else, before the step-up), with a step-up over &#x60;{ bundle, migrate, manifest }&#x60;; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers &#x60;422 UPGRADE_FAILED&#x60; with the app log&#39;s error in &#x60;details&#x60; (&#x60;MigrationsNotSupported&#x60; when &#x60;migrate&#x60; is named: there are no migrations in this version). &#x60;error&#x60; is the app log&#39;s error value (&#x60;null&#x60; when it ran), free-form: the app&#39;s own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a &#x60;bundle&#x60; is &#x60;409 OUTSIDE_DEPLOYMENT&#x60;, before the step-up. Where the app&#39;s policy asks for a second approver, an update the log cannot classify (a part&#39;s release no longer installed) is classified &#x60;red&#x60; (&#x60;unclassified&#x60;) and needs the second approver. An instance of a release declaring &#x60;lineage: pinned&#x60; (its record&#39;s &#x60;lineage&#x60;) moves only to a release of that package, signed by the same publisher: another package or a &#x60;bundle&#x60; is &#x60;409 OUTSIDE_LINEAGE&#x60;, an older release &#x60;409 LINEAGE_OLDER_RELEASE&#x60;, before the step-up. With &#x60;moveLineage: true&#x60; an owner or admin of the app&#39;s organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (&#x60;movesLineage&#x60;), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is &#x60;409 FEATURE_NOT_ACTIVE&#x60;. Where the policy asks for a second approver, the first approval names the same package and version (&#x60;POST /apps/{app}/upgrade-approvals&#x60;).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * To a release (&#x60;version&#x60;, of the app&#39;s own package unless &#x60;package&#x60; names another) or a &#x60;bundle&#x60;, code only: the state stays and is read by the new code. An owner or admin of the app&#39;s organization, whatever the package&#39;s manifest declares (&#x60;403 FORBIDDEN&#x60; for anyone else, before the step-up), with a step-up over &#x60;{ bundle, migrate, manifest }&#x60;; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (&#x60;mode &#x3D; \&quot;create\&quot;&#x60;) apps the instance lacks, the statement also names them (&#x60;adds&#x60;: by name, &#x60;{ package, version }&#x60;), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner&#39;s app quota for all of them, &#x60;429 QUOTA_EXCEEDED&#x60;; &#x60;400 UNIT_TOO_DEEP&#x60;; &#x60;409 USES_NOT_INSTALLED&#x60;; placement). One whose &#x60;init&#x60; fails is deleted with its link (&#x60;422 INIT_FAILED&#x60;), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (&#x60;403 FORBIDDEN&#x60;), and below cluster version 1.0.2 it is &#x60;409 FEATURE_NOT_ACTIVE&#x60;, both before the step-up. A refused or failed upgrade leaves the app on its release and answers &#x60;422 UPGRADE_FAILED&#x60; with the app log&#39;s error in &#x60;details&#x60; (&#x60;MigrationsNotSupported&#x60; when &#x60;migrate&#x60; is named: there are no migrations in this version). &#x60;error&#x60; is the app log&#39;s error value (&#x60;null&#x60; when it ran), free-form: the app&#39;s own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a &#x60;bundle&#x60; is &#x60;409 OUTSIDE_DEPLOYMENT&#x60;, before the step-up. Where the app&#39;s policy asks for a second approver, an update the log cannot classify (a part&#39;s release no longer installed) is classified &#x60;red&#x60; (&#x60;unclassified&#x60;) and needs the second approver. An instance of a release declaring &#x60;lineage: pinned&#x60; (its record&#39;s &#x60;lineage&#x60;) moves only to a release of that package, signed by the same publisher: another package or a &#x60;bundle&#x60; is &#x60;409 OUTSIDE_LINEAGE&#x60;, an older release &#x60;409 LINEAGE_OLDER_RELEASE&#x60;, before the step-up. With &#x60;moveLineage: true&#x60; an owner or admin of the app&#39;s organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (&#x60;movesLineage&#x60;), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is &#x60;409 FEATURE_NOT_ACTIVE&#x60;. Where the policy asks for a second approver, the first approval names the same package and version (&#x60;POST /apps/{app}/upgrade-approvals&#x60;).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param appUpgradeRequest 
      * @return ApiResponse<UpgradeApplied?>
@@ -3351,7 +3350,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/upgrade-unit
      * Upgrade an app and the apps it created, in one consent
-     * An instance created with apps of its own (&#x60;links&#x60;): it moves to &#x60;version&#x60; of its package, and each member the target release&#39;s &#x60;uses&#x60; gives a release other than the one it runs moves to that release (its lock&#39;s, else the newest installed one inside the range), all under one step-up over &#x60;{ app, package, version, targets }&#x60;. Answers the run (&#x60;GET /orgs/{org}/upgrades/{run}&#x60; follows it); each app is upgraded on its own as an organization&#39;s run does. &#x60;400 NOT_A_UNIT&#x60; for an app with no members; &#x60;409 CONFLICT&#x60; when the target release creates a member the instance lacks. A version the caller may not use answers as one that is not installed, as &#x60;POST /apps&#x60; installs one (&#x60;404 NOT_FOUND&#x60;, &#x60;400 NO_REGISTRY&#x60;), and for an instance from a deployment anything but its offer that still serves &#x60;409 OUTSIDE_DEPLOYMENT&#x60;, before anything of it is read.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * An instance with apps of its own (&#x60;links&#x60;), or whose target release creates some: it moves to &#x60;version&#x60; of its package, and each member the target release&#39;s &#x60;uses&#x60; gives a release other than the one it runs moves to that release (its lock&#39;s, else the newest installed one inside the range), all under one step-up over &#x60;{ app, package, version, targets, adds }&#x60;. Each member the target release creates that the instance lacks (&#x60;adds&#x60;) is created and linked first, with organization access only, after every one of them and what each creates in turn was judged before the step-up (the owner&#39;s app quota for all of them, &#x60;429 QUOTA_EXCEEDED&#x60;; &#x60;400 UNIT_TOO_DEEP&#x60;; placement, &#x60;409 RELEASE_DEADLINE&#x60;, &#x60;409 RUNTIME_TOO_OLD&#x60;). One whose &#x60;init&#x60; fails is deleted with its link (&#x60;422 INIT_FAILED&#x60;), the instance stays on its release, and a retry creates only those still missing (&#x60;409 FEATURE_NOT_ACTIVE&#x60; before every node supports it). Answers the run (&#x60;GET /orgs/{org}/upgrades/{run}&#x60; follows it); each app is upgraded on its own as an organization&#39;s run does. &#x60;400 NOT_A_UNIT&#x60; for an app with no members whose target release creates none. A version the caller may not use answers as one that is not installed, as &#x60;POST /apps&#x60; installs one (&#x60;404 NOT_FOUND&#x60;, &#x60;400 NO_REGISTRY&#x60;), and for an instance from a deployment anything but its offer that still serves &#x60;409 OUTSIDE_DEPLOYMENT&#x60;, before anything of it is read.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param appUpgradeUnitRequest 
      * @return UpgradeRunPage
@@ -3384,7 +3383,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/upgrade-unit
      * Upgrade an app and the apps it created, in one consent
-     * An instance created with apps of its own (&#x60;links&#x60;): it moves to &#x60;version&#x60; of its package, and each member the target release&#39;s &#x60;uses&#x60; gives a release other than the one it runs moves to that release (its lock&#39;s, else the newest installed one inside the range), all under one step-up over &#x60;{ app, package, version, targets }&#x60;. Answers the run (&#x60;GET /orgs/{org}/upgrades/{run}&#x60; follows it); each app is upgraded on its own as an organization&#39;s run does. &#x60;400 NOT_A_UNIT&#x60; for an app with no members; &#x60;409 CONFLICT&#x60; when the target release creates a member the instance lacks. A version the caller may not use answers as one that is not installed, as &#x60;POST /apps&#x60; installs one (&#x60;404 NOT_FOUND&#x60;, &#x60;400 NO_REGISTRY&#x60;), and for an instance from a deployment anything but its offer that still serves &#x60;409 OUTSIDE_DEPLOYMENT&#x60;, before anything of it is read.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * An instance with apps of its own (&#x60;links&#x60;), or whose target release creates some: it moves to &#x60;version&#x60; of its package, and each member the target release&#39;s &#x60;uses&#x60; gives a release other than the one it runs moves to that release (its lock&#39;s, else the newest installed one inside the range), all under one step-up over &#x60;{ app, package, version, targets, adds }&#x60;. Each member the target release creates that the instance lacks (&#x60;adds&#x60;) is created and linked first, with organization access only, after every one of them and what each creates in turn was judged before the step-up (the owner&#39;s app quota for all of them, &#x60;429 QUOTA_EXCEEDED&#x60;; &#x60;400 UNIT_TOO_DEEP&#x60;; placement, &#x60;409 RELEASE_DEADLINE&#x60;, &#x60;409 RUNTIME_TOO_OLD&#x60;). One whose &#x60;init&#x60; fails is deleted with its link (&#x60;422 INIT_FAILED&#x60;), the instance stays on its release, and a retry creates only those still missing (&#x60;409 FEATURE_NOT_ACTIVE&#x60; before every node supports it). Answers the run (&#x60;GET /orgs/{org}/upgrades/{run}&#x60; follows it); each app is upgraded on its own as an organization&#39;s run does. &#x60;400 NOT_A_UNIT&#x60; for an app with no members whose target release creates none. A version the caller may not use answers as one that is not installed, as &#x60;POST /apps&#x60; installs one (&#x60;404 NOT_FOUND&#x60;, &#x60;400 NO_REGISTRY&#x60;), and for an instance from a deployment anything but its offer that still serves &#x60;409 OUTSIDE_DEPLOYMENT&#x60;, before anything of it is read.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param appUpgradeUnitRequest 
      * @return ApiResponse<UpgradeRunPage?>

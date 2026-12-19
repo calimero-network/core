@@ -814,6 +814,7 @@ fn instance(id: &str, owner: &str, bundle: &str, deployment: Option<&str>) -> Sy
         ),
         org: None,
         unit_offer: None,
+        join: None,
     }
 }
 

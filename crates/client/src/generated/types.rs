@@ -95,6 +95,40 @@ pub struct DeploymentSignUpBody {
     pub confirm: Option<Confirm>,
 }
 
+/// The request body of `PUT /deployments/{id}/gate`: the sign-up gate to name, or `null` to drop it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeploymentGateBody {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::route::present"
+    )]
+    pub gate: Option<Option<SignUpGate>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<Confirm>,
+}
+
+/// A deployment's sign-up gate: where the node's sign-in page sends a person signing up through the deployment before their passkey is made (`url`: https, or http on a localhost name, no fragment, at most 512 bytes), and the Ed25519 public key (`key`, base64url of 32 bytes) whose signed admission for that account request the node accepts.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SignUpGate {
+    pub url: String,
+    pub key: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// What `SetDeploymentGate` answers: the deployment's sign-up gate after (`null`: dropped).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DeploymentGateSet {
+    pub deployment: String,
+    pub gate: Option<SignUpGate>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// The request body of `POST /orgs/{org}/invites`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct InviteBody {
@@ -2277,6 +2311,19 @@ pub struct ClusterReleases {
     pub extra: Map<String, Value>,
 }
 
+/// `POST /account/requests`: the request, the account page to send the person to and when it lapses.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AccountRequestMade {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub url: String,
+    #[serde(rename = "expiresAt")]
+    pub expires_at: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// `POST /consent/requests`: the request, the page to send the person to, when it lapses and the code the page shows.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConsentRequestMade {
@@ -3406,6 +3453,8 @@ pub struct DeploymentAccepted {
     pub from: Deployer,
     #[serde(rename = "secretsDropped")]
     pub secrets_dropped: Vec<String>,
+    #[serde(rename = "gateDropped")]
+    pub gate_dropped: bool,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -8507,6 +8556,63 @@ pub enum ConsentPageCreateRequest {
         return_to: String,
         subject: ConsentPageCreateRequestSetBytesEgressSubject,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum AccountPageCreateRequestMode {
+    /// `signUp`.
+    SignUp,
+    /// `signIn`.
+    SignIn,
+    /// A value this client does not know yet.
+    Other(String),
+}
+
+impl AccountPageCreateRequestMode {
+    /// The value on the wire.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::SignUp => "signUp",
+            Self::SignIn => "signIn",
+            Self::Other(s) => s,
+        }
+    }
+}
+
+impl Serialize for AccountPageCreateRequestMode {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for AccountPageCreateRequestMode {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(d)?.as_str() {
+            "signUp" => Self::SignUp,
+            "signIn" => Self::SignIn,
+            other => Self::Other(other.to_owned()),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountPageCreateRequest {
+    pub package: String,
+    #[serde(rename = "returnTo")]
+    pub return_to: String,
+    #[serde(rename = "holderKey")]
+    pub holder_key: String,
+    #[serde(rename = "sealKey")]
+    pub seal_key: String,
+    pub mode: AccountPageCreateRequestMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
