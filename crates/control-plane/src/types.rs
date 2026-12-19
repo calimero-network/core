@@ -543,10 +543,8 @@ pub struct AppRecord {
     /// so a record writes as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore: Option<PendingRestore>,
-    /// The apps this instance's release creates with it (`uses` with `mode: create` in its
-    /// signed manifest), by the name its code knows each by: made in the same
-    /// organization, by the same owner, just before it. Set once, at create. Left out when
-    /// empty, so a record writes as it did.
+    /// The apps this instance's release creates with it (`uses` with `mode: create`) by name, made
+    /// just before it or by a later upgrade (`CreateApp::join`); left out when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub links: BTreeMap<String, AppId>,
     /// The apps its owner attached for the release's `attach` references (`uses` with
@@ -822,6 +820,15 @@ pub struct UpgradeRun {
     /// writes as it did.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub targets: std::collections::BTreeMap<AppId, RunTarget>,
+}
+
+/// The instance a new app joins as a unit member (`SystemCmd::CreateApp::join`): its
+/// `links` gain the app under `name`, in the entry that creates it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UnitJoin {
+    pub app: AppId,
+    pub name: String,
 }
 
 /// A unit member's release in a unit's run (`UpgradeRun::targets`).

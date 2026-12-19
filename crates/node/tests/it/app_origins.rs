@@ -653,6 +653,11 @@ async fn a_passkey_signs_in_only_on_the_site_it_was_registered_on() {
     let mut here = SoftAuthenticator::with_key(&sibling_pk, SITE_RP, SITE);
     let e = c.client(1).sign_in(&mut here).await.unwrap_err();
     assert_eq!(status(&e), 401, "{e}");
+    assert_eq!(
+        e.details().map(|d| &d["reason"]),
+        Some(&json!("SITE_PASSKEY")),
+        "{e}"
+    );
 
     // The origin registered anew is a new site, even for the same store.
     let _ok = alice

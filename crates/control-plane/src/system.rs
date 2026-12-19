@@ -58,17 +58,18 @@ pub use deployments::DeploymentTables;
 pub use deployments::{
     check_deployment_sign_up, check_operator_secret, deployment_sign_up_args,
     operator_secret_statement, AppOffered, AppWithdrawn, ClusterOwnerNamed, DeployerGranted,
-    DeployerRevoked, DeploymentAccepted, DeploymentDeleted, DeploymentMade, DeploymentOffered,
-    DeploymentSecretCleared, DeploymentSecretSet, DeploymentSignUpSet, DeploymentTransferCancelled,
-    GovernanceSet, OperatorSecretCleared, OperatorSecretView, SecretCap, SecretLimits, SecretUse,
-    SecretUseNote, BAD_GRANTEE, SECRET_TOTAL,
+    DeployerRevoked, DeploymentAccepted, DeploymentDeleted, DeploymentGateSet, DeploymentMade,
+    DeploymentOffered, DeploymentSecretCleared, DeploymentSecretSet, DeploymentSignUpSet,
+    DeploymentTransferCancelled, GovernanceSet, OperatorSecretCleared, OperatorSecretView,
+    SecretCap, SecretLimits, SecretUse, SecretUseNote, SignUpGate, BAD_GRANTEE, MAX_GATE_URL_BYTES,
+    SECRET_TOTAL,
+};
+pub use deployments::{
+    gate_args, unit_matches, utc_month, MAX_SECRET_LIMIT_PATTERN_BYTES, MAX_SECRET_LIMIT_UNITS,
+    MAX_SECRET_USE_NOTES,
 };
 pub use deployments::{
     instance_cap_args, InstanceCap, InstanceCapSet, InstanceReservation, INSTANCE_RESERVATION_SECS,
-};
-pub use deployments::{
-    unit_matches, utc_month, MAX_SECRET_LIMIT_PATTERN_BYTES, MAX_SECRET_LIMIT_UNITS,
-    MAX_SECRET_USE_NOTES,
 };
 pub use fleet::{Fleet, PriceTable};
 pub use orgs::tenant_marks_lag;
@@ -2880,6 +2881,22 @@ impl SystemState {
         members.into_iter().collect()
     }
 
+    /// How many instances are above `app_id` in its unit: 0 for an app no unit holds.
+    /// Walks at most [`MAX_UNIT_LINKS_UP`], which bounds a cycle.
+    #[must_use]
+    pub fn unit_depth(&self, app_id: &str) -> usize {
+        let mut depth = 0;
+        let mut up = app_id;
+        while let Some(parent) = self.unit_parent(up) {
+            depth += 1;
+            if depth >= MAX_UNIT_LINKS_UP {
+                break;
+            }
+            up = parent;
+        }
+        depth
+    }
+
     /// The instance whose unit `app_id` is a member of: the app whose `links` name it.
     #[must_use]
     pub fn unit_parent(&self, app_id: &str) -> Option<&str> {
@@ -2888,6 +2905,34 @@ impl SystemState {
             .values()
             .find(|a| a.app_id != app_id && a.links.values().any(|l| l == app_id))
             .map(|a| a.app_id.as_str())
+    }
+
+    /// Whether `app_id` is a unit member its instance's release no longer uses under its link's
+    /// name (an upgrade made it and failed, or a newer release dropped it): it is deleted alone.
+    #[must_use]
+    pub fn spare_member(&self, app_id: &str) -> bool {
+        let Some(instance) = self
+            .unit_parent(app_id)
+            .and_then(|p| self.apps.records.get(p))
+        else {
+            return false;
+        };
+        let Some(name) = instance
+            .links
+            .iter()
+            .find_map(|(name, m)| (m == app_id).then_some(name))
+        else {
+            return false;
+        };
+        let Some(running) = self.running(instance) else {
+            return false;
+        };
+        // Spare only where the logged release shows its `uses`: an uninstalled one is unknown.
+        self.packages
+            .records
+            .get(&running.package)
+            .and_then(|p| p.versions.get(&running.version))
+            .is_some_and(|v| !v.uses.contains_key(name))
     }
 
     /// Removes an app, the file bytes counted against its payer and the compute runs it held.
@@ -6562,6 +6607,7 @@ impl SystemCmd {
             | Self::CancelDeploymentTransfer { .. } => Area::Deployments,
             Self::SetDeploymentSecret { .. } => Area::Deployments,
             Self::ClearDeploymentSecret { .. } => Area::Deployments,
+            Self::SetDeploymentGate { .. } => Area::Deployments,
             Self::SetDeploymentSignUp { .. } => Area::Deployments,
             Self::SetInstanceCap { .. }
             | Self::ReserveInstance { .. }
@@ -7233,6 +7279,9 @@ pub enum SystemCmd {
         /// own release. Absent for an app that is no unit's member.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unit_offer: Option<PackageRef>,
+        /// A member its instance's upgrade adds: the instance it joins, linked in this entry.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        join: Option<crate::types::UnitJoin>,
     },
     UpgradeApp {
         app_id: AppId,
@@ -8345,6 +8394,22 @@ pub enum SystemCmd {
         /// wrote, so it judges the actor against these (keyed by their own
         /// `org_id`). Empty: read from this state's own copy
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        standings: Vec<crate::types::Org>,
+    },
+    /// A manager of `deployment` names its sign-up gate, or with `gate: None` drops it
+    /// (`deployment:{id} / __set_gate / { gate }`, the manager's passkey `consent`): a sign-up
+    /// through the deployment on the node's sign-in page then needs the gate's signed admission
+    /// for its account request first ([`SignUpGate`]).
+    SetDeploymentGate {
+        deployment: String,
+        #[serde(default)]
+        gate: Option<SignUpGate>,
+        actor: AccountId,
+        at: u64,
+        #[serde(default)]
+        consent: Value,
+        /// As [`SystemCmd::SetDeploymentSecret::standings`].
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         standings: Vec<crate::types::Org>,
     },

@@ -567,6 +567,8 @@ enum Action {
         app: String,
         version: String,
         targets: BTreeMap<String, crate::types::RunTarget>,
+        /// The members the upgrade creates (`UnitPlan::adds`), by name: package and release.
+        adds: BTreeMap<String, (String, String)>,
         /// Each app's bundle when the page was made, the instance's included.
         from: BTreeMap<String, String>,
     },
@@ -589,6 +591,8 @@ enum Action {
         mpk: String,
         /// The owner's move of a pinned instance to `package`, another one than it runs.
         move_lineage: bool,
+        /// The members the upgrade creates first (`api::adds_to`), by name: package and release.
+        adds: BTreeMap<String, (String, String)>,
     },
     Outbound {
         scope: ReleaseScope,
@@ -2469,7 +2473,7 @@ async fn upgrade_request(
     let unit = if member_of_unit {
         None
     } else {
-        crate::egress::judged_update(node, &app, (&package, &target.version), false).await?
+        crate::egress::judged_update(node, &app, (&package, &target.version), (false, true)).await?
     };
     let mut points = vec![
         json!(if moves {
@@ -2496,6 +2500,13 @@ async fn upgrade_request(
         points.push(json!(destinations_point(c, !app.links.is_empty())));
         attention.extend(unit_attention(c, &sheet));
     }
+    let adds = if part == Part::Alone {
+        crate::api::adds_to(node, &app, Some(&to_release)).await?
+    } else {
+        BTreeMap::new()
+    };
+    let created = crate::api::judge_adds(node, &app, &to_release, &adds).await?;
+    points.splice(1..1, creates_points(&app.name, &created));
     let members_move = node.sys(|s| s.moves_members(&app, &to_release));
     let update = (!member_of_unit).then(|| {
         updates::update_section(
@@ -2565,9 +2576,23 @@ async fn upgrade_request(
             service,
             mpk: target.mpk.clone(),
             move_lineage: moves,
+            adds,
         }
     };
     Ok((action, model))
+}
+
+/// A point for each member an upgrade of `instance` creates first.
+fn creates_points<'a>(
+    instance: &'a str,
+    created: &'a BTreeMap<String, PackageRef>,
+) -> impl Iterator<Item = Value> + 'a {
+    created.iter().map(move |(member, at)| {
+        json!(format!(
+            "Creates {member} ({} {}) for {instance} first, which it then uses.",
+            at.package, at.version
+        ))
+    })
 }
 
 /// An `upgradeUnit` request: the plan the route would carry out (`api::unit_plan`), and
@@ -2599,6 +2624,7 @@ async fn unit_upgrade_request(
         .map(str::to_owned)
         .ok_or_else(|| ApiError::internal("an upgrade sheet without its target"))?;
     let plan = crate::api::unit_plan(node, account, &app_id, &version).await?;
+    let created = crate::api::judge_adds(node, &plan.app, &plan.target, &plan.adds).await?;
     let mut from = BTreeMap::from([(app_id.clone(), plan.app.bundle.clone())]);
     let mut pages = vec![root.clone()];
     for member in &plan.members {
@@ -2623,6 +2649,7 @@ async fn unit_upgrade_request(
     let name = plan.app.name.clone();
     let others = pages.len() - 1;
     let mut points: Vec<Value> = pages.iter().map(|m| m["points"][0].clone()).collect();
+    points.extend(creates_points(&plan.app.name, &created));
     points.push(json!(
         "Until you approve, nothing changes: every one of them keeps running its current version."
     ));
@@ -2648,9 +2675,13 @@ async fn unit_upgrade_request(
         .flat_map(|m| m["notes"].as_array().cloned().unwrap_or_default())
         .collect();
     // The whole unit moves: its egress after is the members' targets', classified once.
-    let unit =
-        crate::egress::judged_update(node, &plan.app, (&plan.target.package, &version), true)
-            .await?;
+    let unit = crate::egress::judged_update(
+        node,
+        &plan.app,
+        (&plan.target.package, &version),
+        (true, true),
+    )
+    .await?;
     if let Some(c) = &unit {
         points.insert(points.len() - 1, json!(destinations_point(c, true)));
     }
@@ -2707,9 +2738,17 @@ async fn unit_upgrade_request(
         let _prev = o.insert("update".into(), update);
         let _prev = o.insert(
             "headline".into(),
-            json!(format!(
-                "Upgrade {name} and the {others} app(s) it created, in one approval"
-            )),
+            json!(match (others, created.len()) {
+                (others, 0) => {
+                    format!("Upgrade {name} and the {others} app(s) it created, in one approval")
+                }
+                (0, adds) => {
+                    format!("Upgrade {name} and create the {adds} app(s) it now uses, in one approval")
+                }
+                (others, adds) => format!(
+                    "Upgrade {name} and the {others} app(s) it created, and create {adds} more it now uses, in one approval"
+                ),
+            }),
         );
         let _prev = o.insert(
             "title".into(),
@@ -2739,6 +2778,7 @@ async fn unit_upgrade_request(
             app: app_id,
             version,
             targets: plan.targets,
+            adds: plan.adds,
             from,
         }
     };
@@ -4171,15 +4211,19 @@ async fn act(
             app,
             version,
             targets,
+            adds,
             ..
         } => {
             // What the page showed is what is approved: the same members to the same
-            // releases, judged again now.
+            // releases, and the same apps created, judged again now.
             let plan = crate::api::unit_plan(node, &req.account, app, version).await?;
             if &plan.targets != targets {
                 return Err(stale("the releases the unit's apps would move to"));
             }
-            crate::api::upgrade_unit(node, &p, app, version, confirm).await?
+            if &plan.adds != adds {
+                return Err(stale("the apps the upgrade would create"));
+            }
+            Box::pin(crate::api::upgrade_unit(node, &p, app, version, confirm)).await?
         }
         Action::Delegate {
             source,
@@ -4201,9 +4245,22 @@ async fn act(
             version,
             service,
             move_lineage,
+            adds,
             ..
         } => {
-            upgrade_app(
+            // The apps the page said the upgrade creates are the ones it creates.
+            let record = node.app_caught_up(app).await?;
+            let to = crate::system::PackageRef {
+                package: package.clone(),
+                version: version.clone(),
+                service: service.clone(),
+                compute: false,
+            };
+            if &crate::api::adds_to(node, &record, Some(&to)).await? != adds {
+                return Err(stale("the apps the upgrade would create"));
+            }
+            // Boxed: an upgrade that creates apps nests their creates too deep for a worker's stack.
+            Box::pin(upgrade_app(
                 node,
                 &p,
                 app.clone(),
@@ -4216,7 +4273,7 @@ async fn act(
                     ..UpgradeBody::default()
                 },
                 None,
-            )
+            ))
             .await?
         }
         Action::Outbound {

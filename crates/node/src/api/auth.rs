@@ -976,13 +976,18 @@ pub(crate) async fn account_page_login_begin(
     serde_json::to_value(begun).map_err(|e| ApiError::internal(&e.to_string()))
 }
 
-/// The account page's sign-in finish: an account passkey (one held to a site answers there
-/// alone) over the challenge, then a session bound to `page`.
-pub(crate) async fn account_page_login_finish(
+/// What an account page's sign-in assertion proved: the body, the statement and session it
+/// signed, and the account.
+type PageSignIn = (AssertionBody, crate::proof::Statement, NewSession, String);
+
+/// An account page's sign-in assertion, verified on the page's own origins: an account
+/// passkey (one held to a site answers there alone) over a login challenge for a session
+/// bound to `holder`.
+async fn verify_page_sign_in(
     node: &Node,
     body: Value,
-    page: &PageBinding,
-) -> Result<Value, ApiError> {
+    holder: Option<&str>,
+) -> Result<PageSignIn, ApiError> {
     let body: AssertionBody = serde_json::from_value(body)
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
     let named = node.sys(|s| {
@@ -1005,7 +1010,7 @@ pub(crate) async fn account_page_login_finish(
             "not a login challenge",
         ));
     };
-    if !then.is_empty() || session.holder.as_deref() != Some(page.holder.as_str()) {
+    if !then.is_empty() || session.holder.as_deref() != holder {
         return Err(ApiError::bad_request(
             "WRONG_CHALLENGE",
             "not this page's sign-in",
@@ -1021,6 +1026,18 @@ pub(crate) async fn account_page_login_finish(
         false,
     )
     .await?;
+    Ok((body, statement, session, account))
+}
+
+/// The account page's sign-in finish: an account passkey (one held to a site answers there
+/// alone) over the challenge, then a session bound to `page`.
+pub(crate) async fn account_page_login_finish(
+    node: &Node,
+    body: Value,
+    page: &PageBinding,
+) -> Result<Value, ApiError> {
+    let (body, statement, session, account) =
+        verify_page_sign_in(node, body, Some(page.holder.as_str())).await?;
     let consent = super::consent_value(&crate::proof::Consent {
         statement,
         assertion: body.assertion.clone(),
@@ -1040,7 +1057,25 @@ pub(crate) async fn account_page_login_finish(
     serde_json::to_value(answer).map_err(|e| ApiError::internal(&e.to_string()))
 }
 
-/// The account page's add-passkey options for the account it just signed up (`p`).
+/// The account screens' sign-in challenge ([`crate::account_page`]): the cluster's rp-id, on
+/// the node's own origins, opening no session (the page holds a key of its own).
+pub(crate) async fn account_page_manage_begin(node: &Node) -> Result<Value, ApiError> {
+    let begun = begin_login(node, None, None, Vec::new(), None).await?;
+    serde_json::to_value(begun).map_err(|e| ApiError::internal(&e.to_string()))
+}
+
+/// The account screens' sign-in finish: an account passkey over the challenge, on the node's
+/// own origins (one held to a site answers there alone). Answers the account and the passkey
+/// it signed in with; no session opens.
+pub(crate) async fn account_page_manage_finish(
+    node: &Node,
+    body: Value,
+) -> Result<(String, String), ApiError> {
+    let (body, _statement, _session, account) = verify_page_sign_in(node, body, None).await?;
+    Ok((account, body.assertion.credential_id))
+}
+
+/// The account page's add-passkey options for the account `p` it acts for.
 pub(crate) async fn account_page_add_passkey_begin(
     node: &Node,
     p: &Principal,
@@ -1213,17 +1248,30 @@ async fn passkey_remove(
     body: Option<Json<ConfirmOnlyBody>>,
 ) -> ApiResult<Json<ChangeStarted>> {
     let p = holder(&node, &headers).await?;
+    remove_passkey(&node, &p, cred, body.and_then(|Json(b)| b.confirm))
+        .await
+        .map(|v| Json(ChangeStarted::from_answer(&v)))
+}
+
+/// [`passkey_remove`] for `p`: a session's holder, or the consent page's principal on the
+/// node's account page ([`crate::account_page`]).
+pub(crate) async fn remove_passkey(
+    node: &Node,
+    p: &Principal,
+    cred: String,
+    confirm: Option<ConfirmBody>,
+) -> Result<Value, ApiError> {
     let account = p.account()?;
     let consent = consent(
-        &node,
-        &p,
+        node,
+        p,
         &format!("account:{account}"),
         "__remove_passkey",
         &json!({ "credentialId": cred }),
-        body.and_then(|Json(b)| b.confirm),
+        confirm,
     )
     .await?;
-    let now = command_time(&node);
+    let now = command_time(node);
     let out = node
         .sys_write(&SystemCmd::RemovePasskey {
             account: account.clone(),
@@ -1234,14 +1282,14 @@ async fn passkey_remove(
         .await?;
     let started = ChangeStarted::from_answer(&out);
     if started.pending.is_some() {
-        return Ok(Json(started));
+        return Ok(json!(started));
     }
     // With sessions sharded, the sessions the passkey opened are in the session
     // groups: they end there too.
     let _revoked = node
         .revoke_sessions_everywhere(&account, now, Some(&cred))
         .await?;
-    Ok(Json(started))
+    Ok(json!(started))
 }
 
 #[derive(Deserialize)]

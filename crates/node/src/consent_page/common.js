@@ -43,3 +43,49 @@ function passkeyPrompt(fn) {
     throw e && e.name === "NotAllowedError" && Date.now() - started < INSTANT_MS ? AGAIN : e;
   });
 }
+function refused(r) {
+  var e = new Error((r.body && r.body.message) || "refused: " + r.status);
+  e.reason = r.body && ((r.body.details && r.body.details.reason) || r.body.error);
+  return e;
+}
+// The passkey's signature over a challenge `o` from the node (base64url challenge, `rpId`, ...).
+function getAssertion(o) {
+  return passkeyPrompt(function () {
+    return navigator.credentials.get({ publicKey: {
+      challenge: b64urlToBytes(o.challenge),
+      rpId: o.rpId,
+      allowCredentials: (o.allowCredentials || []).map(function (x) { return { type: "public-key", id: b64urlToBytes(x) }; }),
+      userVerification: o.userVerification,
+      timeout: o.timeout,
+    } });
+  });
+}
+// A step-up the node asked for (412): the account's passkey over its challenge.
+function stepUp(r, userVerification) {
+  if (r.status !== 412) throw refused(r);
+  var d = r.body.details;
+  return getAssertion({
+    challenge: d.challenge, rpId: d.rpId, allowCredentials: d.allowCredentials,
+    userVerification: userVerification || "required", timeout: 120000,
+  }).then(function (cred) { return { challengeId: d.challengeId, assertion: assertionOf(cred) }; });
+}
+// A new passkey for the account, made from the node's add-passkey options `o`.
+function newPasskey(o) {
+  return passkeyPrompt(function () {
+    return navigator.credentials.create({ publicKey: {
+      challenge: b64urlToBytes(o.challenge),
+      rp: o.rp,
+      user: { id: b64urlToBytes(o.user.id), name: o.user.name, displayName: o.user.displayName },
+      pubKeyCredParams: o.pubKeyCredParams,
+      excludeCredentials: (o.excludeCredentials || []).map(function (x) { return { type: "public-key", id: b64urlToBytes(x.id) }; }),
+      attestation: o.attestation,
+      authenticatorSelection: { residentKey: "required", userVerification: "preferred" },
+      timeout: 120000,
+    } });
+  }).then(function (cred) {
+    return {
+      attestationObject: bytesToB64url(cred.response.attestationObject),
+      clientDataJson: bytesToB64url(cred.response.clientDataJSON),
+    };
+  });
+}

@@ -3,8 +3,12 @@
 
 // A test below names `super::apps::RELEASE_NOT_USABLE`, as it did in `system/tests.rs`; from here
 // `super::apps` is this module, which imports it.
-use super::super::apps::RELEASE_NOT_USABLE;
+use super::super::apps::{
+    JOIN_NAME_TAKEN, JOIN_OTHER_OWNER, JOIN_TOO_DEEP, NOT_A_REFERENCE_NAME, RELEASE_NOT_USABLE,
+};
 use super::*;
+use crate::limits::MAX_UNIT_DEPTH;
+use crate::types::UnitJoin;
 
 /// An organization-wide run is consented to once; each app's upgrade
 /// is then judged by the run, never by a consent of its own.
@@ -3083,6 +3087,144 @@ fn an_app_is_attached_with_its_managers_consent_and_detached_with_it() {
         m.state.apps.records["oa"].links["kv"], "ob",
         "a member's link stays"
     );
+}
+
+/// A member an upgrade adds joins its instance in the entry that creates it: same org and owner,
+/// a reference's name no link or attachment holds, no deeper than a unit nests.
+#[test]
+fn a_member_an_upgrade_adds_joins_its_instance_in_the_entry_that_creates_it() {
+    let mut m = deploying(super::Deployments::Open);
+    let _ok = m.run_unproven(install_at("alice", "1.0.0", 5)).unwrap();
+    for (id, owner) in [
+        ("ws", "alice"),
+        ("pad", "alice"),
+        ("bobs", "bob"),
+        ("away", "alice"),
+    ] {
+        let _ok = m
+            .run_unproven(instance(id, owner, "b-1.0.0", None))
+            .unwrap();
+    }
+    "acme".clone_into(&mut m.state.apps.records.get_mut("away").unwrap().org);
+    let _prev = m
+        .state
+        .apps
+        .records
+        .get_mut("ws")
+        .unwrap()
+        .attached
+        .insert("calendar".into(), "pad".into());
+    let joining = |id: &str, owner: &str, to: &str, name: &str| {
+        let mut cmd = instance(id, owner, "b-1.0.0", None);
+        if let SystemCmd::CreateApp { join, .. } = &mut cmd {
+            *join = Some(UnitJoin {
+                app: to.into(),
+                name: name.into(),
+            });
+        }
+        cmd
+    };
+
+    let _ok = m
+        .run_unproven(joining("docs", "alice", "ws", "docs"))
+        .unwrap();
+    assert_eq!(m.state.apps.records["ws"].links["docs"], "docs");
+    assert_eq!(m.state.unit_parent("docs"), Some("ws"));
+
+    let refused = [
+        ("d1", "ws", "docs", JOIN_NAME_TAKEN),
+        ("d2", "ws", "calendar", JOIN_NAME_TAKEN),
+        ("d3", "ws", "Bad Name", NOT_A_REFERENCE_NAME),
+        ("d4", "gone", "docs", crate::system::NO_SUCH_APP),
+        ("d5", "bobs", "docs", JOIN_OTHER_OWNER),
+        ("d6", "away", "docs", JOIN_OTHER_OWNER),
+    ];
+    for (id, to, name, why) in refused {
+        let e = m.run_unproven(joining(id, "alice", to, name)).unwrap_err();
+        assert_eq!(e, why, "{id}");
+    }
+    for id in ["d1", "d2", "d3", "d4", "d5", "d6"] {
+        assert!(!m.state.apps.records.contains_key(id), "{id} was created");
+    }
+    assert_eq!(m.state.apps.records["ws"].links.len(), 1);
+
+    // Each joins the one before it, down to the deepest a unit nests.
+    let mut parent = "docs".to_owned();
+    for depth in 2..=MAX_UNIT_DEPTH {
+        let id = format!("n{depth}");
+        let _ok = m
+            .run_unproven(joining(&id, "alice", &parent, "inner"))
+            .unwrap();
+        parent = id;
+    }
+    let e = m
+        .run_unproven(joining("deeper", "alice", &parent, "inner"))
+        .unwrap_err();
+    assert_eq!(e, JOIN_TOO_DEEP);
+}
+
+/// From `unitJoin` on, a member its instance's release does not use is deleted alone with its
+/// link; one the release uses, or any below `unitJoin`, goes only with its instance.
+#[test]
+fn a_spare_member_is_deleted_alone_with_its_link() {
+    let mut m = deploying(super::Deployments::Open);
+    let _ok = m.run_unproven(install_at("alice", "1.0.0", 5)).unwrap();
+    let _ok = m
+        .run_unproven(instance("ws", "alice", "b-1.0.0", None))
+        .unwrap();
+    for name in ["docs", "kv", "notes"] {
+        let mut cmd = instance(name, "alice", "b-1.0.0", None);
+        if let SystemCmd::CreateApp { join, .. } = &mut cmd {
+            *join = Some(UnitJoin {
+                app: "ws".into(),
+                name: name.into(),
+            });
+        }
+        let _ok = m.run_unproven(cmd).unwrap();
+    }
+    let used: super::ReleaseUse =
+        serde_json::from_value(json!({ "package": "p", "range": "^1" })).unwrap();
+    let mut package = m.state.packages.records.get("p").unwrap().clone();
+    let _prev = package
+        .versions
+        .get_mut("1.0.0")
+        .unwrap()
+        .uses
+        .insert("kv".into(), used);
+    let _prev = m.state.packages.records.insert("p".into(), package);
+    let delete = |id: &str| SystemCmd::DeleteApp {
+        app_id: id.into(),
+        actor: "alice".into(),
+        members: Vec::new(),
+    };
+
+    *m.state.cluster_version = Some("1.0.1".into());
+    assert_eq!(m.run_unproven(delete("docs")).unwrap_err(), UNIT_MEMBER);
+    *m.state.cluster_version = Some("1.0.2".into());
+    assert_eq!(m.run_unproven(delete("kv")).unwrap_err(), UNIT_MEMBER);
+    let _ok = m.run_unproven(delete("docs")).unwrap();
+    assert!(!m.state.apps.records.contains_key("docs"));
+    let links: Vec<&String> = m.state.apps.records["ws"].links.keys().collect();
+    assert_eq!(links, ["kv", "notes"]);
+
+    // Its link is the instance's: one who may not delete the instance may not drop it.
+    for id in ["ws", "notes"] {
+        "org".clone_into(&mut m.state.apps.records.get_mut(id).unwrap().org);
+    }
+    "bob".clone_into(&mut m.state.apps.records.get_mut("notes").unwrap().owner);
+    let by_bob = SystemCmd::DeleteApp {
+        app_id: "notes".into(),
+        actor: "bob".into(),
+        members: Vec::new(),
+    };
+    let e = m.run_unproven(by_bob).unwrap_err();
+    assert_eq!(e, super::super::apps::ONLY_OWNER_OR_ADMIN_DELETES);
+
+    // A release the log no longer holds says nothing of its uses: kv stays.
+    m.state.apps.records.get_mut("ws").unwrap().release =
+        Some(serde_json::from_value(json!({ "package": "p", "version": "1.0.0" })).unwrap());
+    let _gone = m.state.packages.records.remove("p");
+    assert_eq!(m.run_unproven(delete("kv")).unwrap_err(), UNIT_MEMBER);
 }
 
 /// A deployment's offer moves an instance only while it serves: once the release it names is

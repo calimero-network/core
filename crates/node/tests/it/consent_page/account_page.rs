@@ -224,6 +224,47 @@ async fn a_passkey_made_on_the_account_page_approves_on_the_consent_page() {
     );
     let dep_back = format!("{dep_origin}/");
 
+    // A deployment's host speaks for that deployment alone; the package's host names one
+    // that offers the package, never another's.
+    let other_d = alice
+        .deployments()
+        .create(
+            "other",
+            typed(json!({ "account": alice_id })),
+            Some(&mut alice_pk),
+        )
+        .await
+        .map(wire)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let probe = HandoffKeys::new();
+    for (to, named) in [(&dep_back, &other_d), (&back, &other_d)] {
+        let e = request(&c, &probe, to, "signUp", json!({ "deployment": named }))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code(), Some("DEPLOYMENT_NOT_FOR_PACKAGE"), "{to}: {e}");
+    }
+    let e = request(
+        &c,
+        &probe,
+        &back,
+        "signUp",
+        json!({ "deployment": "d".repeat(129) }),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        e.to_string().contains("deployment id too long"),
+        "an oversized id: {e}"
+    );
+    let named = request(&c, &probe, &back, "signUp", json!({ "deployment": d }))
+        .await
+        .unwrap();
+    let named = Page::new(named["url"].as_str().unwrap()).model().await;
+    assert_eq!(named["app"]["deployment"], json!(d), "{named}");
+
     let mut keys = HandoffKeys::new();
     let made = request(&c, &keys, &dep_back, "signUp", json!({ "name": "carol" }))
         .await
@@ -242,6 +283,11 @@ async fn a_passkey_made_on_the_account_page_approves_on_the_consent_page() {
     assert_eq!(model["app"]["name"], "Notes", "{model}");
     assert_eq!(model["app"]["publisher"], "Example", "{model}");
     assert_eq!(model["app"]["returnOrigin"], dep_origin, "{model}");
+    assert_eq!(
+        model["app"]["deployment"],
+        json!(d),
+        "the host's deployment: {model}"
+    );
     assert_eq!(model["name"], "carol", "{model}");
 
     let page_origin = origin(&url);
@@ -420,7 +466,7 @@ async fn a_passkey_made_on_the_account_page_approves_on_the_consent_page() {
         refused["message"]
             .as_str()
             .unwrap()
-            .contains("account page"),
+            .contains("add a Calimero passkey"),
         "says what to do: {refused}"
     );
     let keys = HandoffKeys::new();
@@ -430,6 +476,12 @@ async fn a_passkey_made_on_the_account_page_approves_on_the_consent_page() {
     let page = Page::new(made["url"].as_str().unwrap());
     let (code, refused) = sign_in_on_page(&page, &mut dave_page).await;
     assert_eq!(code, 401, "a site's passkey on the account page: {refused}");
+    assert_eq!(refused["details"]["reason"], "SITE_PASSKEY", "{refused}");
+    let said = refused["message"].as_str().unwrap();
+    assert!(
+        said.contains("back to the app") && !said.contains("account page"),
+        "{refused}"
+    );
 }
 
 /// The account page refuses a bad `returnTo`, package, key or body before anything is held;
@@ -878,4 +930,355 @@ async fn a_forged_origin_with_another_key_signs_no_one_in() {
     let mut real = SoftAuthenticator::with_key(&alice_pk, "localhost", &origin(&url));
     let (code, ok) = sign_in_on_page(&Page::new(&url), &mut real).await;
     assert_eq!(code, 200, "{ok}");
+}
+
+/// The seed of the test gate's Ed25519 key.
+const GATE_SEED: [u8; 32] = [9; 32];
+
+/// An admission the test gate signs for request `id` of deployment `d`, lapsing at `expires`.
+fn admission(d: &str, id: &str, expires: u64) -> Value {
+    let (_key, signature) = calimero_node::proof::sign_admission(&GATE_SEED, d, id, expires);
+    json!({ "expiresAt": expires, "signature": signature })
+}
+
+/// A sign-up through a deployment whose managers named a sign-up gate goes to the gate before
+/// any passkey is made: the model names the gate's URL with the request bound in, a begin
+/// without an admission is refused `403 ADMISSION_REQUIRED`, as is one signed for another
+/// request, an expired one, or one lasting too long; the gate's admission for this request
+/// lets the sign-up go on. A sign-in, and a sign-up through a deployment with no gate, never
+/// see it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_deployments_gate_admits_a_sign_up_before_its_passkey() {
+    let (c, alice, mut alice_pk, _app_origin, back) = served().await;
+    let alice_id = account_of(&alice).await;
+    let d = alice
+        .deployments()
+        .create(
+            "notes",
+            typed(json!({ "account": alice_id })),
+            Some(&mut alice_pk),
+        )
+        .await
+        .map(wire)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _ok = alice
+        .deployments()
+        .offer(&d, "notes", PACKAGE, "1.0.0", Some(&mut alice_pk))
+        .await
+        .unwrap();
+
+    // No gate yet: a sign-up through the deployment begins at once.
+    let keys = HandoffKeys::new();
+    let made = request(&c, &keys, &back, "signUp", json!({ "deployment": d }))
+        .await
+        .unwrap();
+    let page = Page::new(made["url"].as_str().unwrap());
+    assert_eq!(page.model().await["gate"], Value::Null);
+    let (code, _) = page.post("begin", json!({})).await;
+    assert_eq!(code, 200);
+
+    // A manager names the gate, with a passkey; anyone else cannot.
+    let (gate_key, _) = calimero_node::proof::sign_admission(&GATE_SEED, "", "", 0);
+    let gate_url = "http://localhost:1/gate";
+    let set = |gate: Value| {
+        Request::new(Method::PUT, format!("deployments/{d}/gate")).json(json!({ "gate": gate }))
+    };
+    let named = alice
+        .transport()
+        .confirmed(
+            set(json!({ "url": gate_url, "key": gate_key })),
+            &mut alice_pk,
+        )
+        .await
+        .unwrap();
+    assert_eq!(named["gate"]["url"], gate_url, "{named}");
+    let bad = alice
+        .transport()
+        .confirmed(
+            set(json!({ "url": "http://gate.example/", "key": gate_key })),
+            &mut alice_pk,
+        )
+        .await
+        .unwrap_err();
+    assert!(bad.to_string().starts_with("400"), "{bad}");
+
+    let keys = HandoffKeys::new();
+    let made = request(&c, &keys, &back, "signUp", json!({ "deployment": d }))
+        .await
+        .unwrap();
+    let id = made["requestId"].as_str().unwrap().to_owned();
+    let url = made["url"].as_str().unwrap().to_owned();
+    let page = Page::new(&url);
+    let model = page.model().await;
+    let to = url::Url::parse(model["gate"]["url"].as_str().unwrap()).unwrap();
+    let q: std::collections::HashMap<String, String> = to.query_pairs().into_owned().collect();
+    assert_eq!(
+        (
+            q["request"].as_str(),
+            q["deployment"].as_str(),
+            q["return"].as_str()
+        ),
+        (id.as_str(), d.as_str(), url.as_str()),
+        "{to}"
+    );
+    assert_eq!(model["gate"]["admitted"], false, "{model}");
+
+    // Without an admission: refused, naming the gate; nothing was begun.
+    let (code, e) = page.post("begin", json!({})).await;
+    assert_eq!(
+        (code, e["error"].as_str()),
+        (403, Some("ADMISSION_REQUIRED")),
+        "{e}"
+    );
+    assert_eq!(e["details"]["gate"], model["gate"]["url"], "{e}");
+
+    // Signed for another request, expired, or lasting past the limit: refused.
+    let soon = now() + 60;
+    let other = request(
+        &c,
+        &HandoffKeys::new(),
+        &back,
+        "signUp",
+        json!({ "deployment": d }),
+    )
+    .await
+    .unwrap();
+    let other_id = other["requestId"].as_str().unwrap();
+    let too_long = now() + calimero_node::account_page::MAX_ADMISSION_SECS + 3600;
+    for (why, a) in [
+        ("another request's", admission(&d, other_id, soon)),
+        ("expired", admission(&d, &id, now() - 1)),
+        ("too long", admission(&d, &id, too_long)),
+        ("another deployment's", admission("other", &id, soon)),
+        (
+            "an oversized signature",
+            json!({ "expiresAt": soon, "signature": "A".repeat(129) }),
+        ),
+    ] {
+        let (code, e) = page.post("begin", json!({ "admission": a })).await;
+        assert_eq!(
+            (code, e["error"].as_str()),
+            (403, Some("ADMISSION_REQUIRED")),
+            "{why}: {e}"
+        );
+        if why == "an oversized signature" {
+            assert!(
+                e["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("a malformed admission"),
+                "{e}"
+            );
+        }
+    }
+
+    // This request's admission: the sign-up goes on, and the request keeps that it passed.
+    let (code, begun) = page
+        .post("begin", json!({ "admission": admission(&d, &id, soon) }))
+        .await;
+    assert_eq!(code, 200, "{begun}");
+    assert_eq!(page.model().await["gate"]["admitted"], true);
+    let mut pk = SoftAuthenticator::new("localhost", &origin(&url));
+    let (code, done) = sign_up_on_page(&page, &mut pk).await;
+    assert_eq!(code, 200, "{done}");
+    assert!(done["redirect"].is_string(), "{done}");
+
+    // A sign-in through the same deployment never goes to the gate.
+    let made = request(
+        &c,
+        &HandoffKeys::new(),
+        &back,
+        "signIn",
+        json!({ "deployment": d }),
+    )
+    .await
+    .unwrap();
+    let signin = Page::new(made["url"].as_str().unwrap());
+    assert_eq!(signin.model().await["gate"], Value::Null);
+    let (code, _) = signin.post("begin", json!({})).await;
+    assert_eq!(code, 200);
+}
+
+/// Post `body` to the account screens' `step`, answer its `412` with `pk` over the node's
+/// challenge, and post again: the second reply.
+async fn approved_step(
+    page: &Page,
+    step: &str,
+    body: Value,
+    pk: &mut SoftAuthenticator,
+) -> (u16, Value) {
+    let (code, asked) = page.post(step, body.clone()).await;
+    assert_eq!(code, 412, "{step}: {asked}");
+    let d = &asked["details"];
+    let challenge = calimero_identity::from_b64url(d["challenge"].as_str().unwrap()).unwrap();
+    let mut confirm = body;
+    confirm["confirm"] =
+        json!({ "challengeId": d["challengeId"], "assertion": pk.assert(&challenge) });
+    page.post(step, confirm).await
+}
+
+/// The account screens (`GET /account`): a person signs in with the account's passkey on the
+/// node's own origin, sees their passkeys, recovery code, organizations and apps, and changes
+/// them, each change approved with a passkey; the page's key is refused once signed out, and
+/// the screens answer only the node's own page.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_account_screens_change_what_is_the_persons_with_a_passkey() {
+    let (c, _alice, _alice_pk, _app_origin, back) = served().await;
+    let made = request(
+        &c,
+        &HandoffKeys::new(),
+        &back,
+        "signUp",
+        json!({ "name": "frank" }),
+    )
+    .await
+    .unwrap();
+    let url = made["url"].as_str().unwrap().to_owned();
+    let page_origin = origin(&url);
+    let mut pk = SoftAuthenticator::new("localhost", &page_origin);
+    let (code, done) = sign_up_on_page(&Page::new(&url), &mut pk).await;
+    assert_eq!(code, 200, "{done}");
+
+    // The screens: static, under the page's policy.
+    let http = reqwest::Client::new();
+    let r = http
+        .get(format!("{}account", c.urls[1]))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let csp = r.headers()["content-security-policy"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        csp.contains("frame-ancestors 'none'") && csp.contains("script-src 'sha256-"),
+        "{csp}"
+    );
+    assert_eq!(r.headers()["cache-control"], "no-store");
+
+    let screens = Page::new(&format!("{}account/manage", c.urls[1]));
+    let (code, _) = screens
+        .post(
+            "model",
+            json!({ "key": calimero_identity::b64url(&[1; 32]) }),
+        )
+        .await;
+    assert_eq!(code, 401, "no sign-in, no model");
+    let r = http
+        .post(format!("{}account/manage/begin", c.urls[1]))
+        .header("origin", "https://evil.example")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 403, "only the node's own page");
+
+    // Sign in: the account's passkey over the node's challenge, no session.
+    let (code, begun) = screens.post("begin", json!({})).await;
+    assert_eq!(code, 200, "{begun}");
+    let challenge =
+        calimero_identity::from_b64url(begun["options"]["challenge"].as_str().unwrap()).unwrap();
+    let (code, signed) = screens
+        .post(
+            "finish",
+            json!({ "challengeId": begun["challengeId"], "assertion": pk.assert(&challenge) }),
+        )
+        .await;
+    assert_eq!(code, 200, "{signed}");
+    let key = signed["key"].as_str().unwrap().to_owned();
+    let k = |extra: Value| {
+        let mut b = json!({ "key": key });
+        for (f, v) in extra.as_object().unwrap() {
+            b[f] = v.clone();
+        }
+        b
+    };
+    let (code, model) = screens.post("model", k(json!({}))).await;
+    assert_eq!(code, 200, "{model}");
+    assert_eq!(model["account"]["name"], "frank", "{model}");
+    assert_eq!(
+        model["passkeys"].as_array().map(Vec::len),
+        Some(1),
+        "{model}"
+    );
+    assert_eq!(model["recoveryCode"], false, "{model}");
+    assert!(
+        model["orgs"].is_array() && model["apps"].is_array(),
+        "{model}"
+    );
+
+    // A recovery code, approved with the passkey: answered once.
+    let (code, recovery) = approved_step(&screens, "recovery", k(json!({})), &mut pk).await;
+    assert_eq!(code, 200, "{recovery}");
+    assert!(recovery["code"].is_string(), "{recovery}");
+    assert_eq!(
+        screens.post("model", k(json!({}))).await.1["recoveryCode"],
+        true
+    );
+
+    // A second passkey, made here and approved with the first; then removed.
+    let (code, begun) = screens.post("passkey/begin", k(json!({}))).await;
+    assert_eq!(code, 200, "{begun}");
+    let mut second = SoftAuthenticator::new("localhost", &page_origin);
+    let challenge =
+        calimero_identity::from_b64url(begun["options"]["challenge"].as_str().unwrap()).unwrap();
+    let finish = k(json!({
+        "challengeId": begun["challengeId"],
+        "registration": second.register(&challenge),
+    }));
+    let (code, added) = approved_step(&screens, "passkey/finish", finish, &mut pk).await;
+    assert_eq!(code, 200, "{added}");
+    let id = added["credentialId"].as_str().unwrap().to_owned();
+    assert_eq!(
+        screens.post("model", k(json!({}))).await.1["passkeys"]
+            .as_array()
+            .map(Vec::len),
+        Some(2)
+    );
+    // Signed in with the second passkey too: its removal ends that sign-in.
+    let (code, begun) = screens.post("begin", json!({})).await;
+    assert_eq!(code, 200, "{begun}");
+    let challenge =
+        calimero_identity::from_b64url(begun["options"]["challenge"].as_str().unwrap()).unwrap();
+    let (code, signed) = screens
+        .post(
+            "finish",
+            json!({ "challengeId": begun["challengeId"], "assertion": second.assert(&challenge) }),
+        )
+        .await;
+    assert_eq!(code, 200, "{signed}");
+    let second_key = json!({ "key": signed["key"] });
+    assert_eq!(screens.post("model", second_key.clone()).await.0, 200);
+    let (code, removed) = approved_step(
+        &screens,
+        "passkey/remove",
+        k(json!({ "credentialId": id })),
+        &mut pk,
+    )
+    .await;
+    assert_eq!(code, 200, "{removed}");
+    assert_eq!(
+        screens.post("model", k(json!({}))).await.1["passkeys"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    let (code, e) = screens.post("model", second_key).await;
+    assert_eq!(code, 401, "the removed passkey's sign-in is over: {e}");
+
+    // An export names an instance the person manages: none here.
+    let (code, e) = screens
+        .post("export", k(json!({ "app": "no-such-app" })))
+        .await;
+    assert_eq!(code, 404, "{e}");
+
+    // Signed out: the key opens nothing.
+    let (code, _) = screens.post("signout", k(json!({}))).await;
+    assert_eq!(code, 200);
+    let (code, _) = screens.post("model", k(json!({}))).await;
+    assert_eq!(code, 401);
 }

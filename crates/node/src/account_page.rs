@@ -1,6 +1,9 @@
 //! The account page: where an app sends a person to sign up or in with a passkey held to no site.
 //!
 //! Spec: [The account page](https://calimero-network.github.io/core/protocol/consent-page/#the-account-page)
+//!
+//! A sign-up through a deployment that names a sign-up gate goes to the gate before any passkey
+//! is made, and goes on with the gate's signed admission for its request (`check_admission`).
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
@@ -17,14 +20,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use url::Url;
 
-use crate::api::{AppOrigin, PageBinding};
+use crate::api::{AppOrigin, PageBinding, Principal};
 use crate::consent_page::{
     self, answered, inline_page, is_request_id, new_request_id, page_post, page_script, serve_page,
     MAX_INVITE_TOKEN_BYTES,
 };
 use crate::error::ApiError;
 use crate::node::Node;
+use crate::proof::{
+    admission_message, check_holder_key, verify_admission_signature, HOLDER_PROOF_SKEW_SECS,
+};
+use crate::system::SignUpGate;
 use crate::types::now_secs;
+
+mod manage;
+pub use manage::ManageGrants;
 
 pub const ACCOUNT_REQUEST_TTL: u64 = 10 * 60; // how long a request waits for its page
 pub const MAX_ACCOUNT_REQUESTS: usize = 1_000; // requests one node holds at once
@@ -32,6 +42,12 @@ pub const MAX_ACCOUNT_BODY_BYTES: usize = 64 * 1024; // the largest body a reque
 const SEAL_KEY_BYTES: usize = 65; // an uncompressed P-256 point
 pub const SEAL_INFO: &str = "calimero.account-page.v1"; // HKDF label, apart from the served-page handoff's
 const SEALED_VERSION: u32 = 1; // the sealed answer's JSON `v`
+const MAX_DEPLOYMENT_ID_BYTES: usize = 128; // the longest deployment id a request names
+pub const MAX_ADMISSION_SECS: u64 = 15 * 60; // the longest an admission lasts past the time the node checks it
+const MAX_ADMISSION_SIGNATURE_BYTES: usize = 128; // past a base64url Ed25519 signature
+const GATE_REQUEST_PARAM: &str = "request"; // the gate URL's query: the request id
+const GATE_DEPLOYMENT_PARAM: &str = "deployment"; // the gate URL's query: the deployment
+const GATE_RETURN_PARAM: &str = "return"; // the gate URL's query: the page to come back to
 
 const PAGE_HTML: &str = include_str!("account_page/page.html");
 const PAGE_CSS: &str = include_str!("account_page/page.css");
@@ -66,6 +82,10 @@ pub struct AccountRequestBody {
     invite: Option<String>,
     #[serde(default)]
     name: Option<String>,
+    /// The deployment the app's page comes from: one offering `package`, and the one whose
+    /// host `returnTo` is, when it is a deployment's host.
+    #[serde(default)]
+    deployment: Option<String>,
 }
 
 /// `POST /account/requests`: the request, the page to send the person to and when it lapses.
@@ -86,6 +106,8 @@ struct AccountRequest {
     holder: String,
     seal_key: Vec<u8>,
     return_to: Url,
+    /// The deployment the person comes through ([`deployment_of`]).
+    deployment: Option<String>,
     invite: Option<String>,
     name: String,
     /// The app's display name and publisher, from its newest release.
@@ -99,6 +121,8 @@ struct AccountRequest {
     /// The account a sign-up on this page created, once it did: the ceremony is over, and
     /// only the setup that follows it ([`Setup`]) is left.
     signed_up: Option<SignedUp>,
+    /// The deployment's sign-up gate admitted this request ([`check_admission`]).
+    admitted: bool,
 }
 
 /// A sign-up's account, and what the page proves it is the page that made it with.
@@ -258,6 +282,12 @@ impl AccountRequests {
         Ok(done)
     }
 
+    /// The gate admitted request `id`'s sign-up.
+    fn admitted(&self, id: &str, now: u64) -> Result<(), ApiError> {
+        Self::live(&mut self.open(now), id)?.admitted = true;
+        Ok(())
+    }
+
     /// Let request `id` lapse now, as its [`ACCOUNT_REQUEST_TTL`] would.
     #[cfg(feature = "testing")]
     pub fn lapse(&self, id: &str) {
@@ -326,7 +356,7 @@ pub async fn create(
     {
         return Err(ApiError::bad_request("BAD_REQUEST", "not a package name"));
     }
-    crate::proof::check_holder_key(&body.holder_key)
+    check_holder_key(&body.holder_key)
         .map_err(|why| ApiError::bad_request("BAD_HOLDER_KEY", why))?;
     let seal_key = seal_key(&body.seal_key)?;
     if body
@@ -357,6 +387,7 @@ pub async fn create(
     // A registered origin binds the session to it as well (`SessionClaims::origin`).
     let (return_to, from) =
         crate::consent_page::package_return_to(&node, &body.package, &body.return_to).await?;
+    let deployment = deployment_of(&node, &body.package, &from, body.deployment)?;
     if body.mode == Mode::SignUp {
         crate::api::refuse_sign_up(&node, body.invite.as_deref(), None).await?;
     }
@@ -372,6 +403,7 @@ pub async fn create(
             holder: body.holder_key,
             seal_key,
             return_to,
+            deployment,
             invite: body.invite,
             name,
             app_name,
@@ -380,6 +412,7 @@ pub async fn create(
             challenge: None,
             finishing: false,
             signed_up: None,
+            admitted: false,
         },
         now,
     )?;
@@ -391,6 +424,53 @@ pub async fn create(
         url: url.into(),
         expires_at,
     }))
+}
+
+/// The deployment a request comes through: the one whose host `from` is, and a deployment it
+/// names must be that one; on any other of the package's origins, the one it names, which must
+/// offer `package`, so one app's page never speaks for another app's deployment.
+fn deployment_of(
+    node: &Node,
+    package: &str,
+    from: &AppOrigin,
+    named: Option<String>,
+) -> Result<Option<String>, ApiError> {
+    let refused = || {
+        ApiError::bad_request(
+            "DEPLOYMENT_NOT_FOR_PACKAGE",
+            "the deployment is not the one this origin serves, or offers no release of the app",
+        )
+    };
+    if named
+        .as_ref()
+        .is_some_and(|d| d.len() > MAX_DEPLOYMENT_ID_BYTES)
+    {
+        return Err(ApiError::bad_request(
+            "BAD_REQUEST",
+            "deployment id too long",
+        ));
+    }
+    let hosted = node
+        .sys(|s| node.app_origin_site_in(s, &from.origin))
+        .and_then(|site| site.deployment);
+    match (hosted, named) {
+        (Some(h), Some(n)) if h != n => Err(refused()),
+        (Some(h), _) => Ok(Some(h)),
+        (None, Some(n)) => {
+            let offers = node.sys(|s| {
+                s.deployments
+                    .records
+                    .get(&n)
+                    .is_some_and(|d| d.apps.values().any(|o| o.package == package))
+            });
+            if offers {
+                Ok(Some(n))
+            } else {
+                Err(refused())
+            }
+        }
+        (None, None) => Ok(None),
+    }
 }
 
 /// A seal key: base64url of an uncompressed P-256 point, one ECDH takes.
@@ -419,6 +499,116 @@ fn seal_key(raw: &str) -> Result<Vec<u8>, ApiError> {
     )
     .map_err(|_| bad())?;
     Ok(key)
+}
+
+// ---------------------------------------------------------------- the sign-up gate
+
+/// The sign-up gate a request's sign-up goes through first: its deployment's, for a sign-up
+/// through one that names a gate.
+fn gate_of(node: &Node, r: &AccountRequest) -> Option<SignUpGate> {
+    if r.mode != Mode::SignUp {
+        return None;
+    }
+    let d = r.deployment.as_deref()?;
+    node.sys(|s| s.deployments.deployment_gates.get(d).cloned())
+}
+
+/// Where the page sends the person for request `id`: the gate's URL with the request, its
+/// deployment and the page to come back to, so the gate signs for this request alone.
+fn gate_url(
+    node: &Node,
+    id: &str,
+    deployment: &str,
+    gate: &SignUpGate,
+) -> Result<String, ApiError> {
+    let back = Url::parse(&node.config.public_url)
+        .and_then(|base| base.join(&format!("account/{id}")))
+        .map_err(|e| ApiError::internal(&format!("this node's public URL: {e}")))?;
+    let mut url = Url::parse(&gate.url)
+        .map_err(|e| ApiError::internal(&format!("the deployment's gate URL: {e}")))?;
+    let _q = url
+        .query_pairs_mut()
+        .append_pair(GATE_REQUEST_PARAM, id)
+        .append_pair(GATE_DEPLOYMENT_PARAM, deployment)
+        .append_pair(GATE_RETURN_PARAM, back.as_str());
+    Ok(url.into())
+}
+
+/// What the gate sent the person back with: when it lapses, and its signature over
+/// [`admission_message`] for the request.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AdmissionBody {
+    expires_at: u64,
+    signature: String,
+}
+
+fn admission_required(why: &str, gate: Option<String>) -> ApiError {
+    let e = ApiError::new(403, "ADMISSION_REQUIRED", why);
+    match gate {
+        Some(url) => e.with_details(json!({ "gate": url })),
+        None => e,
+    }
+}
+
+/// Check an admission for request `id`'s sign-up through `deployment`, at `now`: signed by the
+/// deployment's gate key over this request, not expired, and lasting no longer than
+/// [`MAX_ADMISSION_SECS`] (and the clock skew a holder proof is allowed).
+fn check_admission(
+    deployment: &str,
+    id: &str,
+    gate: &SignUpGate,
+    a: &AdmissionBody,
+    now: u64,
+) -> Result<(), ApiError> {
+    if a.signature.len() > MAX_ADMISSION_SIGNATURE_BYTES {
+        return Err(admission_required("a malformed admission", None));
+    }
+    if a.expires_at <= now {
+        return Err(admission_required(
+            "the admission has expired: pass the gate again",
+            None,
+        ));
+    }
+    let longest = now
+        .saturating_add(MAX_ADMISSION_SECS)
+        .saturating_add(HOLDER_PROOF_SKEW_SECS);
+    if a.expires_at > longest {
+        return Err(admission_required(
+            "an admission lasts at most 15 minutes",
+            None,
+        ));
+    }
+    let message = admission_message(deployment, id, a.expires_at);
+    verify_admission_signature(&gate.key, &message, &a.signature)
+        .map_err(|why| admission_required(why, None))
+}
+
+/// Judge request `id`'s sign-up by its deployment's gate before a passkey is made: none, or
+/// admitted already, goes on; an admission presented is checked and kept; else `403
+/// ADMISSION_REQUIRED` naming where the gate is.
+fn admit(
+    node: &Node,
+    id: &str,
+    r: &AccountRequest,
+    admission: Option<&AdmissionBody>,
+) -> Result<(), ApiError> {
+    let Some(gate) = gate_of(node, r) else {
+        return Ok(());
+    };
+    if r.admitted {
+        return Ok(());
+    }
+    let deployment = r.deployment.as_deref().unwrap_or_default();
+    let Some(a) = admission else {
+        return Err(admission_required(
+            "this deployment takes new accounts through its gate first",
+            Some(gate_url(node, id, deployment, &gate)?),
+        ));
+    };
+    let now = now_secs();
+    check_admission(deployment, id, &gate, a, now)?;
+    node.account_requests.admitted(id, now)
 }
 
 // ---------------------------------------------------------------- sealing
@@ -527,33 +717,52 @@ enum PageRoute {
 /// A step of the setup after a sign-up ([`setup`]).
 #[derive(Clone, Copy)]
 enum SetupStep {
+    Change(Change),
+    Done,
+}
+
+/// A change to the account a page acts for, approved with its passkey: the setup after a
+/// sign-up and the account screens ([`manage`]) make the same ones.
+#[derive(Clone, Copy)]
+enum Change {
     Recovery,
     PasskeyBegin,
     PasskeyFinish,
-    Done,
 }
 
 /// Outside the sealed channel and CORS: the page, its model and its posts. Everything else
 /// goes on to the node's routes.
 pub async fn layer(State(node): State<Arc<Node>>, req: Request, next: Next) -> Response {
     let path = req.uri().path().to_owned();
-    let Some(rest) = path.strip_prefix("/account/") else {
-        return next.run(req).await;
-    };
-    let (id, tail) = rest.split_once('/').unwrap_or((rest, ""));
     let (get, post) = (
         req.method() == Method::GET || req.method() == Method::HEAD,
         req.method() == Method::POST,
     );
+    if path == "/account" && get {
+        return manage::page();
+    }
+    let Some(rest) = path.strip_prefix("/account/") else {
+        return next.run(req).await;
+    };
+    let (id, tail) = rest.split_once('/').unwrap_or((rest, ""));
+    if id == "manage" && post && !tail.is_empty() {
+        let step = tail.to_owned();
+        return match page_post(&node, req, MAX_ACCOUNT_BODY_BYTES).await {
+            Err(e) => answered(Err(e)),
+            Ok(body) => manage::post(&node, &step, &body).await,
+        };
+    }
     let route = match tail {
         "" if get => PageRoute::Page,
         "model" if get => PageRoute::Model,
         "begin" if post => PageRoute::Begin,
         "finish" if post => PageRoute::Finish,
         "cancel" if post => PageRoute::Cancel,
-        "setup/recovery" if post => PageRoute::Setup(SetupStep::Recovery),
-        "setup/passkey/begin" if post => PageRoute::Setup(SetupStep::PasskeyBegin),
-        "setup/passkey/finish" if post => PageRoute::Setup(SetupStep::PasskeyFinish),
+        "setup/recovery" if post => PageRoute::Setup(SetupStep::Change(Change::Recovery)),
+        "setup/passkey/begin" if post => PageRoute::Setup(SetupStep::Change(Change::PasskeyBegin)),
+        "setup/passkey/finish" if post => {
+            PageRoute::Setup(SetupStep::Change(Change::PasskeyFinish))
+        }
         "setup/done" if post => PageRoute::Setup(SetupStep::Done),
         _ => return next.run(req).await,
     };
@@ -588,7 +797,15 @@ fn page(node: &Node, id: &str) -> Response {
 /// What the page shows: which app sent the person, the cluster, and what is asked.
 fn model(node: &Node, id: &str) -> Result<Value, ApiError> {
     let r = node.account_requests.get(id, now_secs())?;
+    let gate = match (gate_of(node, &r), r.deployment.as_deref()) {
+        (Some(g), Some(d)) => Some(json!({
+            "url": gate_url(node, id, d, &g)?,
+            "admitted": r.admitted,
+        })),
+        _ => None,
+    };
     Ok(json!({
+        "gate": gate,
         "requestId": id,
         "mode": r.mode,
         "app": {
@@ -596,6 +813,7 @@ fn model(node: &Node, id: &str) -> Result<Value, ApiError> {
             "name": r.app_name,
             "publisher": r.publisher,
             "returnOrigin": r.return_to.origin().ascii_serialization(),
+            "deployment": r.deployment,
         },
         "cluster": node.config.cluster,
         "rpId": node.config.rp_id,
@@ -611,12 +829,19 @@ struct BeginBody {
     /// The name the person chose on the page, for a sign-up.
     #[serde(default)]
     name: Option<String>,
+    /// The admission the deployment's gate sent the person back with, for a sign-up through a
+    /// deployment that names a gate.
+    #[serde(default)]
+    admission: Option<AdmissionBody>,
 }
 
 /// `POST /account/{id}/begin`: the passkey ceremony's options, under the cluster's rp-id.
 async fn begin(node: &Node, id: &str, body: &[u8]) -> Result<Value, ApiError> {
     let body: BeginBody = if body.is_empty() {
-        BeginBody { name: None }
+        BeginBody {
+            name: None,
+            admission: None,
+        }
     } else {
         serde_json::from_slice(body)
             .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?
@@ -624,6 +849,8 @@ async fn begin(node: &Node, id: &str, body: &[u8]) -> Result<Value, ApiError> {
     let r = node.account_requests.get(id, now_secs())?;
     let begun = match r.mode {
         Mode::SignUp => {
+            // The gate first: no passkey is made for a sign-up it has not admitted.
+            admit(node, id, &r, body.admission.as_ref())?;
             let name = body.name.unwrap_or(r.name);
             crate::api::account_page_register_begin(node, name, r.invite.as_deref()).await?
         }
@@ -667,6 +894,18 @@ async fn finish(node: &Node, id: &str, body: &[u8]) -> Result<Value, ApiError> {
         .to_owned();
     let mut held = node.account_requests.finish(id, &challenge, now_secs())?;
     let r = held.request.clone();
+    // A gate named after the begin is judged here too: the account is never made without it.
+    if !r.admitted {
+        if let (Some(gate), Some(d)) = (gate_of(node, &r), r.deployment.as_deref()) {
+            crate::api::drop_pending(node, &challenge);
+            node.account_requests.unfinished(id, None, now_secs());
+            held.settle();
+            return Err(admission_required(
+                "this deployment takes new accounts through its gate first",
+                Some(gate_url(node, id, d, &gate)?),
+            ));
+        }
+    }
     let page = r.binding();
     let opened = match r.mode {
         Mode::SignUp => {
@@ -737,26 +976,40 @@ async fn setup(node: &Node, id: &str, step: SetupStep, body: &[u8]) -> Result<Va
         .account_requests
         .setup(id, &body.setup_key, now_secs())?;
     let p = crate::consent_page::page_principal(node, &done.account, None);
-    let rest = Value::Object(body.rest);
     match step {
-        SetupStep::Recovery => {
-            let confirm = match rest.get("confirm") {
-                None | Some(Value::Null) => None,
-                Some(c) => Some(
-                    serde_json::from_value(c.clone())
-                        .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?,
-                ),
-            };
-            crate::api::set_recovery_code(node, &p, confirm).await
-        }
-        SetupStep::PasskeyBegin => crate::api::account_page_add_passkey_begin(node, &p).await,
-        SetupStep::PasskeyFinish => {
-            crate::api::account_page_add_passkey_finish(node, &p, rest).await
-        }
+        SetupStep::Change(change) => self::change(node, &p, change, body.rest).await,
         SetupStep::Done => {
             node.account_requests.done(id, now_secs());
             Ok(json!({ "redirect": done.redirect }))
         }
+    }
+}
+
+/// `change` for `p`'s account, with the call's own fields `rest`.
+async fn change(
+    node: &Node,
+    p: &Principal,
+    change: Change,
+    rest: serde_json::Map<String, Value>,
+) -> Result<Value, ApiError> {
+    match change {
+        Change::Recovery => crate::api::set_recovery_code(node, p, confirm_of(&rest)?).await,
+        Change::PasskeyBegin => crate::api::account_page_add_passkey_begin(node, p).await,
+        Change::PasskeyFinish => {
+            crate::api::account_page_add_passkey_finish(node, p, Value::Object(rest)).await
+        }
+    }
+}
+
+/// A call's `confirm` (a passkey's answer to the node's `412`), when it carries one.
+fn confirm_of<T: serde::de::DeserializeOwned>(
+    rest: &serde_json::Map<String, Value>,
+) -> Result<Option<T>, ApiError> {
+    match rest.get("confirm") {
+        None | Some(Value::Null) => Ok(None),
+        Some(c) => serde_json::from_value(c.clone())
+            .map(Some)
+            .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string())),
     }
 }
 
@@ -811,6 +1064,7 @@ mod tests {
             holder: String::new(),
             seal_key: Vec::new(),
             return_to: Url::parse("https://app.example/").unwrap(),
+            deployment: None,
             invite: None,
             name: String::new(),
             app_name: None,
@@ -819,6 +1073,7 @@ mod tests {
             challenge: None,
             finishing: false,
             signed_up: None,
+            admitted: false,
         }
     }
 
@@ -864,5 +1119,27 @@ mod tests {
             seal_key(&b64url(&[2; 33])).unwrap_err().code,
             "BAD_SEAL_KEY"
         );
+    }
+
+    /// A signature past its length is refused as malformed, before any key is tried; one at
+    /// the bound goes on to the key and fails there.
+    #[test]
+    fn an_admission_signature_past_its_length_is_malformed() {
+        let (key, _) = crate::proof::sign_admission(&[7; 32], "", "", 0);
+        let gate = SignUpGate {
+            url: "https://gate.example/".into(),
+            key,
+        };
+        let long = |n: usize| AdmissionBody {
+            expires_at: 100,
+            signature: "A".repeat(n),
+        };
+        let why = |n| {
+            check_admission("d", "1.abc", &gate, &long(n), 50)
+                .unwrap_err()
+                .message
+        };
+        assert!(why(MAX_ADMISSION_SIGNATURE_BYTES + 1).contains("a malformed admission"));
+        assert!(why(MAX_ADMISSION_SIGNATURE_BYTES).contains("not signed with"));
     }
 }

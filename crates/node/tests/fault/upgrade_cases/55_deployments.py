@@ -8,31 +8,14 @@ import urllib.parse
 
 import ed25519_sign
 from rv2 import b64url, items
-from upgrade_deep import (DeepCase, anyone, check, decision, eq, install, kv_wasm, new_org, ops, pack, people,
-                          person, refused, signed_ops, subset)
+from upgrade_deep import (DeepCase, anyone, check, decision, eq, install, kv_component, new_org, ops,
+                          pack, people, person, refused, signed_ops, subset)
 from upgrade_deep import not_covered, until
 from upgrade_path import case
 
 USED = "com.calimero.upgrade.used-secrets"
 NOTES = "com.calimero.upgrade.uses-secrets"
 HOST = "api.example.com"
-
-
-def _leb128(n: int) -> bytes:
-    out = bytearray()
-    while True:
-        b, n = n & 0x7F, n >> 7
-        out.append(b | (0x80 if n else 0))
-        if not n:
-            return bytes(out)
-
-
-def _component(w, name: str) -> bytes:
-    """The kv dev component with a custom section naming it: a hash of its own, as
-    scripts/upgrade-dev-bundle.py makes one per package."""
-    section = b"calimero-upgrade-deep"
-    body = _leb128(len(section)) + section + name.encode()
-    return kv_wasm(w).read_bytes() + b"\x00" + _leb128(len(body)) + body
 
 
 @case
@@ -48,12 +31,12 @@ class DeploymentUsedSecrets(DeepCase):
 
     def populate(self, w):
         dex = person(w, "dex")
-        used = pack(dex, w, USED, "1.0.0", _component(w, "used-secrets"), {
+        used = pack(dex, w, USED, "1.0.0", kv_component(w, "used-secrets"), {
             "outbound": [f"https://{HOST}/"],
             "secrets": {"NEAR_AI_API_KEY": {"host": HOST, "paths": ["/"], "header": "authorization",
                                             "format": "Bearer {}", "required": True}},
         })
-        notes = pack(dex, w, NOTES, "1.0.0", _component(w, "uses-secrets"), {
+        notes = pack(dex, w, NOTES, "1.0.0", kv_component(w, "uses-secrets"), {
             "uses": {"inference": {"package": USED, "range": "^1", "version": "1.0.0"}},
         })
         for mpk in (used, notes):
@@ -585,3 +568,10 @@ not_covered("Deployments", ("An account made through a deployment (`register/fin
             "`a_deployment_admits_only_the_sign_ups_its_setting_allows`, "
             "`a_sign_up_names_only_a_deployment_that_offers_its_pages_app` (`tests/it/deployments.rs`) and "
             "`system::tests::sign_up` cover them on one build")
+not_covered("Deployments", "A deployment's sign-up gate (`PUT /deployments/{id}/gate`, `SetDeploymentGate`, its "
+            "`deployment_gates` row) and the admission a sign-up on the node's account page passes before its passkey",
+            "the command is gated at cluster version 1.0.2, which the release in `.github/upgrade-from` cannot log, so "
+            "nothing populated there can carry the row across; the admission itself lives in one node's memory with its "
+            "account request for minutes and is never stored. "
+            "`a_deployments_managers_name_its_sign_up_gate` (control plane) and "
+            "`a_deployments_gate_admits_a_sign_up_before_its_passkey` (`consent_page/account_page.rs`) cover it on one build")

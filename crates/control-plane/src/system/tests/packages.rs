@@ -565,6 +565,7 @@ fn a_compute_component_is_recorded_beside_its_service_and_never_run_as_an_app() 
         ),
         org: None,
         unit_offer: None,
+        join: None,
     }
     };
     let e = m.run_unproven(with_compute("bad", "j2")).unwrap_err();
@@ -716,6 +717,7 @@ fn a_release_whose_compute_component_an_app_still_uses_is_not_uninstalled() {
         ),
         org: None,
         unit_offer: None,
+        join: None,
     };
     let _ok = m.run_unproven(app).unwrap();
     let uninstall = |version: &str| SystemCmd::UninstallPackage {
@@ -838,6 +840,7 @@ fn a_publisher_approves_the_releases_of_every_instance_of_its_packages() {
         ),
         org: None,
         unit_offer: None,
+        join: None,
     };
     let e = m.run_unproven(create("second", "b1")).unwrap_err();
     assert!(e.is_deadline(), "{e}");

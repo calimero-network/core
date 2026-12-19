@@ -640,3 +640,56 @@ async fn an_upgrade_key_never_names_a_package_its_maker_may_not_use() {
     let missing = ask("com.test.missing").await.map(|k| k.key_id).unwrap_err();
     assert_eq!(private.to_string(), missing.to_string());
 }
+
+/// An upgrade key cannot create apps: a release that adds a member needs a person's passkey,
+/// so the key is refused (`403`) and nothing is created or moved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_upgrade_key_creates_no_app_a_release_uses() {
+    let c = Cluster::start(3).await;
+    let (alice, mut apk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
+    let uses =
+        json!({ "kv": { "package": "com.test.ci-kv", "range": "^0.1", "version": "0.1.0" } });
+    for (package, version, u) in [
+        ("com.test.ci-kv", "0.1.0", Value::Null),
+        ("com.test.ci-grows", "0.1.0", Value::Null),
+        ("com.test.ci-grows", "0.2.0", uses),
+    ] {
+        let mpk =
+            crate::component_cluster::mpk_using(package, version, &kv_wasm(), &publisher, &[], u);
+        let _ = alice.packages().upload(mpk, None).await.unwrap();
+    }
+    let app = alice
+        .apps()
+        .create(typed(
+            json!({ "name": "grows", "package": "com.test.ci-grows", "version": "0.1.0" }),
+        ))
+        .await
+        .map(wire)
+        .unwrap()["appId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let key = alice
+        .auth()
+        .apikey_create(
+            typed(json!({ "label": "ci", "upgrades": { "app": app } })),
+            Some(&mut apk),
+        )
+        .await
+        .unwrap()
+        .key;
+    let ci = c.client(1);
+    ci.use_api_key(&key).await;
+
+    let e = ci
+        .apps()
+        .upgrade(&app, typed(json!({ "version": "0.2.0" })), None)
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), Some("FORBIDDEN"), "{e}");
+    let record = alice.apps().get(&app).await.map(wire).unwrap();
+    assert_eq!(record["release"]["version"], json!("0.1.0"), "{record}");
+    assert!(record["links"].is_null(), "{record}");
+}

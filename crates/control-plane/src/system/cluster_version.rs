@@ -71,6 +71,9 @@ pub enum Feature {
     /// at its own limit inside the pool, which is the sum of its customers' limits unless the
     /// operator overrides it (`quota_payer`, `payer_quotas`). An apply rule.
     DeploymentQuotaPayer,
+    /// A deployment's sign-up gate (`SetDeploymentGate`): a command an older node does not
+    /// know ([Sign-up gates](https://calimero-network.github.io/core/protocol/consent-page/#sign-up-gates)).
+    DeploymentGates,
     /// The operator's cap on the instances made from a deployment (`SetInstanceCap`), and
     /// the place an install holds under it (`ReserveInstance`), judged where it applies.
     InstanceCaps,
@@ -81,6 +84,9 @@ pub enum Feature {
     /// Sign-up through a deployment: the `deployments` policy, a deployment's sign-up setting and
     /// the deployment an account came through. An older node applies such an account as one naming none.
     DeploymentSignUp,
+    /// `CreateApp::join`: a member an instance's upgrade adds is linked into the instance as
+    /// it is created; an older node would create it unlinked.
+    UnitJoin,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -99,9 +105,11 @@ pub const FEATURES: &[Feature] = &[
     Feature::LineageMove,
     Feature::DeclaredXcalls,
     Feature::DeploymentQuotaPayer,
+    Feature::DeploymentGates,
     Feature::InstanceCaps,
     Feature::ChangeWaits,
     Feature::DeploymentSignUp,
+    Feature::UnitJoin,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -126,9 +134,11 @@ impl Feature {
             Self::LineageMove => "lineageMove",
             Self::DeclaredXcalls => "declaredXcalls",
             Self::DeploymentQuotaPayer => "deploymentQuotaPayer",
+            Self::DeploymentGates => "deploymentGates",
             Self::InstanceCaps => "instanceCaps",
             Self::ChangeWaits => "changeWaits",
             Self::DeploymentSignUp => "deploymentSignUp",
+            Self::UnitJoin => "unitJoin",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -150,10 +160,12 @@ impl Feature {
             Self::PackageHandover | Self::LineageMove => "1.0.2",
             Self::DeclaredXcalls => "1.0.2",
             Self::DeploymentQuotaPayer => "1.0.2",
+            Self::DeploymentGates => "1.0.2",
             Self::InstanceCaps => "1.0.2",
             // Above 1.0.1, the newest release shipped.
             Self::ChangeWaits => "1.0.2",
             Self::DeploymentSignUp => "1.0.2",
+            Self::UnitJoin => "1.0.2",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -412,6 +424,7 @@ impl SystemCmd {
             {
                 vec![Feature::DeclaredXcalls]
             }
+            Self::SetDeploymentGate { .. } => vec![Feature::DeploymentGates],
             Self::SetInstanceCap { .. }
             | Self::ReserveInstance { .. }
             | Self::ReleaseInstance { .. } => {
@@ -428,6 +441,7 @@ impl SystemCmd {
             Self::CreateAccount { account, .. } if account.deployment.is_some() => {
                 vec![Feature::DeploymentSignUp]
             }
+            Self::CreateApp { join: Some(_), .. } => vec![Feature::UnitJoin],
             _ => Vec::new(),
         }
     }
@@ -522,6 +536,27 @@ mod tests {
         assert!(remove.features().is_empty());
     }
 
+    /// A deployment's sign-up gate is a command an older node does not know: refused `409
+    /// FEATURE_NOT_ACTIVE` below the version that brings it.
+    #[test]
+    fn a_deployment_gate_needs_its_cluster_version() {
+        let gate = |gate: Option<Value>| SystemCmd::SetDeploymentGate {
+            deployment: "d".into(),
+            gate: gate.map(|g| serde_json::from_value(g).unwrap()),
+            actor: "alice".into(),
+            at: 1,
+            consent: Value::Null,
+            standings: Vec::new(),
+        };
+        let named = json!({ "url": "https://gate.example/", "key": "k" });
+        for cmd in [gate(Some(named)), gate(None)] {
+            assert_eq!(cmd.features(), vec![Feature::DeploymentGates], "{cmd:?}");
+            let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
+            assert_eq!(refused.details()["feature"], "deploymentGates");
+            assert!(check(Some(supported()), &cmd.features()).is_ok());
+        }
+    }
+
     /// A release that keeps the methods it calls as the person is an entry an older node
     /// applies without them: it is refused below the version that brings them.
     #[test]
@@ -612,6 +647,30 @@ mod tests {
         assert!(account(None).features().is_empty());
         assert!(policy(SignUp::Invite).features().is_empty());
         assert!(policy(SignUp::Open).features().is_empty());
+    }
+
+    /// A member an upgrade adds links into its instance as it is created: an older node
+    /// would create it unlinked, so it is refused below the version that brings it.
+    #[test]
+    fn creating_an_app_that_joins_a_unit_needs_unit_join() {
+        let create = |join: Option<crate::types::UnitJoin>| SystemCmd::CreateApp {
+            app: Box::new(
+                serde_json::from_value(json!({
+                    "appId": "m", "name": "m", "group": 0, "bundle": "b", "owner": "alice",
+                    "org": "o", "replicas": [1], "createdAt": 0
+                }))
+                .unwrap(),
+            ),
+            org: None,
+            unit_offer: None,
+            join,
+        };
+        let join = crate::types::UnitJoin {
+            app: "ws".into(),
+            name: "docs".into(),
+        };
+        assert_eq!(create(Some(join)).features(), vec![Feature::UnitJoin]);
+        assert!(create(None).features().is_empty());
     }
 
     /// A later feature's entry is proposed only after the version that brings it

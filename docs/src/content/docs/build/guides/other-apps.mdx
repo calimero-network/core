@@ -220,6 +220,8 @@ The apps your instance created upgrade with it, in one approval:
 Each member moves to the release your new version pins for it, else the newest
 installed one inside its range. A member cannot be upgraded on its own outside the
 range your instance takes it with (`409 OUTSIDE_UNIT_RANGE`).
+When your new version creates an app the instance does not have yet, the upgrade
+creates it first and links it, so your new code always finds it with `env::linked`.
 
 An attached app is never upgraded with yours: it is the owner's own. When a new
 release of yours takes it in another range, the upgrade's consent page warns them.
