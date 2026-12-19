@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -12,8 +12,8 @@ use axum::http::{header, HeaderMap};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use calimero_app_host::{
-    MethodKind, Prepared, MAX_COMPUTE_FILE_BYTES, MAX_COMPUTE_FUEL, MAX_COMPUTE_MEMORY_MIB,
-    MAX_COMPUTE_WALL_SECS, MAX_FILE_BYTES,
+    MethodKind, Prepared, MAX_COMPUTE_FUEL, MAX_COMPUTE_MEMORY_MIB, MAX_COMPUTE_WALL_SECS,
+    MAX_FILE_BYTES,
 };
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
@@ -35,7 +35,7 @@ const AWAITING_INPUTS_TTL: Duration = Duration::from_secs(10 * 60); // how long 
 pub const CANCEL_WAIT: Duration = Duration::from_secs(5); // how long a cancel waits for the run to stop before answering that it still runs
 pub use calimero_app_host::{MAX_PIPELINE_RUN_INPUTS, MAX_RUN_INPUT_BYTES};
 const MAX_ID_BYTES: usize = 256; // longest app, run, method or file id an assignment may carry
-const MAX_FINISHED_BYTES: u64 = 8 * 1024 * 1024 * 1024; // sealed bytes held for finished runs plus those active and new runs may still hold, past which work is refused
+const MAX_FINISHED_BYTES: u64 = 8 * 1024 * 1024 * 1024; // bytes a node's runs hold on disk (inputs, outputs written, finished outputs), past which a run is refused and a write ends its run lost
 pub const MAX_ASSIGNMENT_BYTES: usize = 8 * 1024 * 1024; // the most a request to assign a run may weigh; a full collect is about 4 MiB
 pub const TOKEN_HEADER: &str = "x-run-token"; // the header carrying a run's capability token
 pub const UNKNOWN_RUN: &str = "UNKNOWN_RUN"; // the code of an answer about a run this node does not hold
@@ -85,6 +85,9 @@ pub(super) struct Run {
     created: Instant,
     received: tokio::sync::Mutex<BTreeSet<(usize, usize)>>,
     pub state: Mutex<RunState>,
+    /// Bytes of output the run has written so far, counted as each segment is written
+    /// ([`Runs::take_room`]).
+    written: AtomicU64,
     /// Becomes true when the run ends.
     pub finished: watch::Sender<bool>,
 }
@@ -115,6 +118,7 @@ impl Run {
                 progress: None,
                 ended: None,
             }),
+            written: AtomicU64::new(0),
             finished: watch::channel(false).0,
         }
     }
@@ -215,6 +219,19 @@ impl Runs {
         active_count(&locked(&self.map))
     }
 
+    /// Counts `bytes` more output for `run` if the node's runs still fit within
+    /// [`MAX_FINISHED_BYTES`] with them; otherwise the write is refused and the run ends lost, to
+    /// be run elsewhere. Checked and counted under the map's lock, so two writers never both
+    /// take the last room.
+    pub(super) fn take_room(&self, run: &Run, bytes: u64) -> bool {
+        let map = locked(&self.map);
+        if !fits(held_bytes(&map), bytes) {
+            return false;
+        }
+        let _before = run.written.fetch_add(bytes, Ordering::Relaxed);
+        true
+    }
+
     fn get(&self, app: &str, run: &str, attempt: u32) -> Result<Arc<Run>, ApiError> {
         locked(&self.map)
             .get(&(app.to_owned(), run.to_owned(), attempt))
@@ -274,26 +291,35 @@ fn active_count(map: &HashMap<RunKey, Arc<Run>>) -> usize {
     map.values().filter(|r| r.active()).count()
 }
 
-/// Bytes the outputs of the finished runs in `map` hold on disk.
-fn finished_bytes(map: &HashMap<RunKey, Arc<Run>>) -> u64 {
+/// Bytes the runs in `map` hold on disk: a finished run's kept outputs, and an active run's
+/// inputs and the output it has written so far. A lost run's files are gone.
+fn held_bytes(map: &HashMap<RunKey, Arc<Run>>) -> u64 {
     map.values()
         .map(|run| match &locked(&run.state).phase {
             Phase::Done(done) => done.bytes,
-            _ => 0,
+            Phase::Awaiting | Phase::Running => {
+                inputs_bytes(&run.assignment).saturating_add(run.written.load(Ordering::Relaxed))
+            }
+            Phase::Lost => 0,
         })
-        .sum()
+        .fold(0, u64::saturating_add)
 }
 
-/// The sealed bytes a run may hold on disk: its inputs, and the most its outputs may add.
-fn reserve(a: &Assignment) -> u64 {
-    let inputs: u64 = a.inputs.iter().map(|i| i.size).sum();
-    inputs.saturating_add(MAX_COMPUTE_FILE_BYTES)
+/// The bytes of `a`'s inputs, which its run holds on disk from admission.
+fn inputs_bytes(a: &Assignment) -> u64 {
+    a.inputs.iter().map(|i| i.size).fold(0, u64::saturating_add)
 }
 
-/// Whether `held` sealed bytes of finished outputs, plus `reserved` for the runs that may
-/// still write, fit within [`MAX_FINISHED_BYTES`].
-fn has_room(held: u64, reserved: u64) -> bool {
-    held.saturating_add(reserved) <= MAX_FINISHED_BYTES
+/// Whether `more` bytes fit beside the `held` ones within [`MAX_FINISHED_BYTES`].
+fn fits(held: u64, more: u64) -> bool {
+    held.saturating_add(more) <= MAX_FINISHED_BYTES
+}
+
+/// Whether the runs in `map` leave room on disk for `a`'s inputs. Its outputs are counted as
+/// they are written ([`Runs::take_room`]), not reserved here: reserving the most a run may
+/// write would let a node hold only a few runs at once, whatever its slots.
+fn room_for(map: &HashMap<RunKey, Arc<Run>>, a: &Assignment) -> bool {
+    fits(held_bytes(map), inputs_bytes(a))
 }
 
 pub(super) fn hash_hex(field: &str) -> Option<[u8; SHA256_LEN]> {
@@ -448,13 +474,7 @@ fn admit_run(
             "this job node has no room for another run",
         ));
     }
-    let reserved: u64 = map
-        .values()
-        .filter(|r| r.active())
-        .map(|r| reserve(&r.assignment))
-        .sum::<u64>()
-        .saturating_add(reserve(&a));
-    if !has_room(finished_bytes(&map), reserved) {
+    if !room_for(&map, &a) {
         return Err(ApiError::new(
             503,
             "BUSY",
@@ -864,32 +884,60 @@ mod tests {
     }
 
     #[test]
+    fn a_job_node_admits_as_many_small_runs_as_it_has_slots() {
+        let runs = Runs::default();
+        let slots = calimero_control_plane::limits::RUNS_PER_JOB_NODE;
+        for n in 0..slots {
+            let r = run(&format!("r{n}"));
+            assert!(room_for(&locked(&runs.map), &r.assignment), "run {n}");
+            held(&runs, &r);
+        }
+    }
+
+    #[test]
     fn finished_outputs_count_against_the_nodes_room_until_collected() {
         let runs = Runs::default();
-        assert_eq!(finished_bytes(&locked(&runs.map)), 0);
-        assert!(has_room(0, reserve(&sample_assignment())));
+        assert_eq!(held_bytes(&locked(&runs.map)), 0);
         for (name, bytes) in [("a", 5), ("b", 7)] {
             let r = run(name);
             r.end(finished_with(bytes));
             held(&runs, &r);
         }
+        let lost = run("lost");
+        lost.end(Phase::Lost);
+        held(&runs, &lost);
+        assert_eq!(
+            held_bytes(&locked(&runs.map)),
+            12,
+            "a lost run holds nothing"
+        );
+        // An active run holds its inputs from admission, and its outputs as it writes them.
+        let input = inputs_bytes(&sample_assignment());
         let waiting = run("c");
         held(&runs, &waiting);
-        assert_eq!(finished_bytes(&locked(&runs.map)), 12);
-        // Every active run and the new one hold their inputs and may still write the most a run may.
-        let one = reserve(&sample_assignment());
-        assert_eq!(
-            one,
-            sample_assignment().inputs[0].size + MAX_COMPUTE_FILE_BYTES
-        );
-        for active in 0..3u64 {
-            let reserved = (active + 1) * one;
-            let limit = MAX_FINISHED_BYTES - reserved;
-            assert!(has_room(limit, reserved), "{active}");
-            assert!(!has_room(limit + 1, reserved), "{active}");
-        }
-        assert!(!has_room(0, 4 * one));
-        assert!(!has_room(u64::MAX, 0));
+        assert_eq!(held_bytes(&locked(&runs.map)), 12 + input);
+        assert!(runs.take_room(&waiting, 30));
+        assert_eq!(held_bytes(&locked(&runs.map)), 12 + input + 30);
+        assert!(!fits(u64::MAX, 0));
+    }
+
+    #[test]
+    fn a_write_past_the_nodes_room_is_refused_and_not_counted() {
+        let runs = Runs::default();
+        let writer = run("w");
+        held(&runs, &writer);
+        let full = run("full");
+        let room = MAX_FINISHED_BYTES - inputs_bytes(&writer.assignment) - 10;
+        full.end(finished_with(room));
+        held(&runs, &full);
+        assert!(runs.take_room(&writer, 10), "the last bytes fit");
+        assert!(!runs.take_room(&writer, 1), "one more does not");
+        assert_eq!(writer.written.load(Ordering::Relaxed), 10);
+        assert!(!room_for(&locked(&runs.map), &sample_assignment()));
+        // Once the finished run's outputs are collected, the room comes back.
+        let _gone = locked(&runs.map).remove(&key_of(&full.assignment));
+        assert!(runs.take_room(&writer, 1));
+        assert!(room_for(&locked(&runs.map), &sample_assignment()));
     }
 
     #[test]

@@ -81,6 +81,10 @@ struct SealedFile {
     path: PathBuf,
 }
 
+/// Whether `bytes` more output fit on the node's disk, counting them for the run if they do
+/// ([`super::runs::Runs::take_room`]).
+type Room = Arc<dyn Fn(u64) -> bool + Send + Sync>;
+
 /// The files of one run: its inputs, opened by id and checked again as they are read, and the
 /// outputs, cut into segments on disk as they are written.
 struct JobFiles {
@@ -90,6 +94,7 @@ struct JobFiles {
     inputs: Vec<SealedFile>,
     produced: Arc<Mutex<Vec<SealedFile>>>,
     writers: AtomicU64,
+    room: Room,
 }
 
 impl Files for JobFiles {
@@ -125,6 +130,7 @@ impl Files for JobFiles {
             &self.dir,
             OUTPUT_PREFIX,
             &self.produced,
+            Arc::clone(&self.room),
         )?))
     }
 }
@@ -175,6 +181,7 @@ struct OutputWriter {
     /// The finished file is `{prefix}{n}` in `dir`, `n` its place in `produced`.
     prefix: &'static str,
     produced: Arc<Mutex<Vec<SealedFile>>>,
+    room: Room,
 }
 
 impl OutputWriter {
@@ -184,6 +191,7 @@ impl OutputWriter {
         dir: &Path,
         prefix: &'static str,
         produced: &Arc<Mutex<Vec<SealedFile>>>,
+        room: Room,
     ) -> Result<Self, FileError> {
         let file = File::create(&part).map_err(|_| FileError::Unavailable)?;
         Ok(Self {
@@ -195,10 +203,16 @@ impl OutputWriter {
             dir: dir.to_owned(),
             prefix,
             produced: Arc::clone(produced),
+            room,
         })
     }
 
+    /// Writes a segment, if the node has room for it: past the node's room the run ends lost
+    /// (`Unavailable`), and its leader runs it on another node.
     fn put(&mut self, segment: &[u8]) -> Result<(), FileError> {
+        if !(self.room)(segment.len() as u64) {
+            return Err(FileError::Unavailable);
+        }
         let slot = self.slots.seal(self.k, segment).map_err(failed)?;
         self.k += 1;
         self.file.write_all(&slot).map_err(failed)
@@ -314,7 +328,7 @@ impl Drop for EndGuard<'_> {
     }
 }
 
-fn thread_main(job: &JobNode, run: &Arc<Run>) {
+fn thread_main(job: &Arc<JobNode>, run: &Arc<Run>) {
     let _guard = EndGuard(run);
     let phase = execute(job, run).unwrap_or_else(|e| {
         warn!(error = %e, "a compute run could not be served");
@@ -341,7 +355,7 @@ fn input_files(dir: &Path, inputs: &[RunInput]) -> eyre::Result<Vec<SealedFile>>
         .collect()
 }
 
-fn execute(job: &JobNode, run: &Arc<Run>) -> eyre::Result<Phase> {
+fn execute(job: &Arc<JobNode>, run: &Arc<Run>) -> eyre::Result<Phase> {
     let a = &run.assignment;
     let seed = locked(&run.seed)
         .take()
@@ -353,6 +367,10 @@ fn execute(job: &JobNode, run: &Arc<Run>) -> eyre::Result<Phase> {
         inputs: input_files(&run.dir, &a.inputs)?,
         produced: Arc::clone(&produced),
         writers: AtomicU64::new(0),
+        room: {
+            let (job, run) = (Arc::clone(job), Arc::clone(run));
+            Arc::new(move |bytes| job.runs.take_room(&run, bytes))
+        },
     };
     let for_progress = Arc::clone(run);
     let progress: Progress = Arc::new(move |percent, step| {
@@ -577,6 +595,7 @@ mod tests {
             }],
             produced: Arc::default(),
             writers: AtomicU64::new(0),
+            room: Arc::new(|_| true),
         };
         (files, data)
     }
@@ -800,6 +819,7 @@ mod tests {
             }],
             produced: Arc::default(),
             writers: AtomicU64::new(0),
+            room: Arc::new(|_| true),
         };
         assert_eq!(
             read_all(files.open(&id(&files)).unwrap(), 1 << 20).unwrap(),
@@ -889,6 +909,33 @@ mod tests {
             assert_eq!((new.size, new.segments.len()), (data.len() as u64, 0));
             assert_eq!(produced[i].id, new.id);
         }
+    }
+
+    #[test]
+    fn a_write_the_node_has_no_room_for_is_unavailable_and_ends_the_run_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut files, _) = files(dir.path(), 0);
+        let left = Arc::new(AtomicU64::new(SEGMENT_BYTES as u64));
+        let room = Arc::clone(&left);
+        files.room = Arc::new(move |bytes| {
+            room.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |l| {
+                l.checked_sub(bytes)
+            })
+            .is_ok()
+        });
+        let mut writer = files.create().unwrap();
+        // A segment is written once the next byte shows it is not the last.
+        writer.write(&plain(SEGMENT_BYTES + 1)).unwrap();
+        assert_eq!(
+            left.load(Ordering::Relaxed),
+            0,
+            "a whole segment was counted"
+        );
+        assert_eq!(
+            writer.write(&plain(SEGMENT_BYTES)),
+            Err(FileError::Unavailable),
+            "the next one does not fit"
+        );
     }
 
     #[test]
