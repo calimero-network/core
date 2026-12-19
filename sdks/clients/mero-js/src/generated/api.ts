@@ -1087,7 +1087,7 @@ export interface paths {
         put?: never;
         /**
          * Upgrade an app and the apps it created, in one consent
-         * @description An instance created with apps of its own (`links`): it moves to `version` of its package, and each member the target release's `uses` gives a release other than the one it runs moves to that release (its lock's, else the newest installed one inside the range), all under one step-up over `{ app, package, version, targets }`. Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no members; `409 CONFLICT` when the target release creates a member the instance lacks. A version the caller may not use answers as one that is not installed, as `POST /apps` installs one (`404 NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.
+         * @description An instance with apps of its own (`links`), or whose target release creates some: it moves to `version` of its package, and each member the target release's `uses` gives a release other than the one it runs moves to that release (its lock's, else the newest installed one inside the range), all under one step-up over `{ app, package, version, targets, adds }`. Each member the target release creates that the instance lacks (`adds`) is created and linked first, with organization access only, after every one of them and what each creates in turn was judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; placement, `409 RELEASE_DEADLINE`, `409 RUNTIME_TOO_OLD`). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the instance stays on its release, and a retry creates only those still missing (`409 FEATURE_NOT_ACTIVE` before every node supports it). Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no members whose target release creates none. A version the caller may not use answers as one that is not installed, as `POST /apps` installs one (`404 NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -12812,7 +12812,7 @@ export interface operations {
                     "application/json": components["schemas"]["UpgradeRunPage"];
                 };
             };
-            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `NOT_A_UNIT`; `NO_REGISTRY`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `NOT_A_UNIT`; `NO_REGISTRY`; `UNIT_TOO_DEEP`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12848,7 +12848,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `CONFLICT`: the state does not allow it now; `FEATURE_NOT_ACTIVE`; `OUTSIDE_DEPLOYMENT`; `USES_NOT_INSTALLED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            /** @description `CONFLICT`: the state does not allow it now; `FEATURE_NOT_ACTIVE`; `OUTSIDE_DEPLOYMENT`; `RELEASE_DEADLINE`; `RUNTIME_TOO_OLD`; `USES_NOT_INSTALLED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `RELEASE_DEADLINE`: a `ReleaseDeadline`, `RUNTIME_TOO_OLD`: a `RuntimeTooOld`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12886,6 +12886,33 @@ export interface operations {
             };
             /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
             421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `INIT_FAILED`. `details` of `INIT_FAILED`: a `InitFailed`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `QUOTA_EXCEEDED` */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAVAILABLE`: the cluster cannot answer now */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

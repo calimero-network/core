@@ -1629,14 +1629,14 @@ async fn app_upgrade_unit(
     upgrade_unit(&node, &p, &app_id, &version, body.confirm.take()).await
 }
 
-/// What upgrading a unit to `version` moves: the instance's target release, each member's
-/// target (`UpgradeRun::targets`) and the member records. The route's and the consent
-/// page's one plan, judged on the state as it is now.
+/// What upgrading a unit to `version` moves (targets, member records) and the members it creates
+/// first (`adds`): the one plan the route and the consent page judge on the current state.
 pub(crate) struct UnitPlan {
     pub app: crate::types::AppRecord,
     pub target: PackageRef,
     pub targets: BTreeMap<String, crate::types::RunTarget>,
     pub members: Vec<crate::types::AppRecord>,
+    pub adds: BTreeMap<String, (String, String)>,
 }
 
 /// [`UnitPlan`] for `app_id` to `version`, as `account` (who must be one who may upgrade
@@ -1650,12 +1650,6 @@ pub(crate) async fn unit_plan(
     owner_holds(node, |g| g.app_upgrades, "app upgrades")?;
     // As of a round of its organization's tenant group, the record read after it.
     let app = node.app_caught_up(app_id).await?;
-    if app.links.is_empty() {
-        return Err(ApiError::bad_request(
-            "NOT_A_UNIT",
-            "this app was created with no apps of its own: upgrade it with /apps/{app}/upgrade",
-        ));
-    }
     if let Some(e) = node.sys(|s| upgrade_refusal(s, &app, account)) {
         return Err(e);
     }
@@ -1688,11 +1682,21 @@ pub(crate) async fn unit_plan(
     }
     let unit =
         super::apps::unit_members(node, &target, &app.owner, app.deployment.as_deref()).await?;
-    if let Some(added) = unit.members.keys().find(|n| !app.links.contains_key(*n)) {
-        return Err(ApiError::conflict(&format!(
-            "{}@{} creates {added}, which this instance does not have: a unit gains members only when it is created",
-            target.package, target.version
-        )));
+    if app.links.is_empty() && unit.is_empty() {
+        return Err(ApiError::bad_request(
+            "NOT_A_UNIT",
+            "this app has no apps of its own, nor would this release create any: upgrade it with /apps/{app}/upgrade",
+        ));
+    }
+    let adds: BTreeMap<_, _> = unit
+        .members
+        .iter()
+        .filter(|(name, _)| !app.links.contains_key(*name))
+        .map(|(name, m)| (name.clone(), m.clone()))
+        .collect();
+    if !adds.is_empty() {
+        node.require_features(&[crate::system::cluster_version::Feature::UnitJoin])
+            .await?;
     }
     let mut targets = BTreeMap::new();
     let mut members = Vec::new();
@@ -1729,6 +1733,7 @@ pub(crate) async fn unit_plan(
         target,
         targets,
         members,
+        adds,
     })
 }
 
@@ -1744,18 +1749,21 @@ pub(crate) async fn upgrade_unit(
     let account = p.account()?;
     let plan = unit_plan(node, &account, app_id, version).await?;
     unit_gate(node, &plan, &account).await?;
+    let _created = super::apps::judge_adds(node, &plan.app, &plan.target, &plan.adds).await?;
     let consent = consent(
         node,
         p,
         &format!("org:{}", plan.app.org),
         "__upgrade_unit",
-        &json!({
-            "app": plan.app.app_id, "package": plan.target.package,
-            "version": plan.target.version, "targets": plan.targets,
-        }),
+        &unit_consent_args(&plan),
         confirm,
     )
     .await?;
+    let node = node
+        .shared()
+        .ok_or_else(|| ApiError::unavailable("the node is shutting down"))?;
+    // Members first, so the instance's new code never runs without the apps it links.
+    super::apps::add_unit_members(&node, p, &plan.app, &plan.target, &plan.adds).await?;
     let who = Upgrader {
         caller: Caller::Account {
             account: account.clone(),
@@ -1776,13 +1784,24 @@ pub(crate) async fn upgrade_unit(
         confirm: None,
         operator_proof: None,
     };
-    let node = node
-        .shared()
-        .ok_or_else(|| ApiError::unavailable("the node is shutting down"))?;
     let org = plan.app.org.clone();
     let mut apps = vec![plan.app];
     apps.extend(plan.members);
     start_run_with(node, org, run, apps, who, plan.targets).await
+}
+
+/// What a unit's upgrade consent states (`__upgrade_unit`): the instance, its release, each
+/// moving member's target and each member it adds.
+fn unit_consent_args(plan: &UnitPlan) -> Value {
+    let adds: BTreeMap<&String, Value> = plan
+        .adds
+        .iter()
+        .map(|(name, (package, version))| (name, json!({ "package": package, "version": version })))
+        .collect();
+    json!({
+        "app": plan.app.app_id, "package": plan.target.package,
+        "version": plan.target.version, "targets": plan.targets, "adds": adds,
+    })
 }
 
 /// A unit's run, judged once as a whole under its instance's policy, as its `UpgradeApp`s

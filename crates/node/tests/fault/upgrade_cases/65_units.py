@@ -12,14 +12,16 @@ from __future__ import annotations
 import json
 
 from rv2 import items, run_apps, run_targets
-from upgrade_deep import (DeepCase, Failed, check, decision, eq, install, join, new_org, people, person, refused,
-                          scrub, subset, until)
+from upgrade_deep import (DeepCase, Failed, check, decision, eq, install, join, kv_component, new_org, pack, people,
+                          person, refused, scrub, subset, until)
 from upgrade_path import case
 
 CALENDAR = "com.calimero.example.calendar"
 PLANNER = "com.calimero.example.planner"
 BOOKING = "com.calimero.example.booking"
 KV_UNIT = "com.calimero.upgrade.kv-unit"
+GROWS = "com.calimero.upgrade.unit-grows"
+GROWS_KV = "com.calimero.upgrade.unit-grows-kv"
 
 
 def _create(p, name, package, version, org):
@@ -165,6 +167,57 @@ class Units(DeepCase):
         gone = uri.raw("delete", f"apps/{doomed['app']}")
         eq(gone.get("members"), [doomed["calendar"]], "the unit deleted whole names its calendar")
         s["deleted"] = True
+        self.check(w, s)
+
+
+@case
+class UnitGainsMembers(DeepCase):
+    name = "unit-gains-members"
+    area = "Apps"
+    since = "1.0.0-rc.47"
+    seeds = ("an instance of a release that creates no apps, upgraded (`upgrade-unit`) to the next release, whose "
+             "`uses` creates a kv (`mode = \"create\"`): the upgrade creates the kv and links it before the instance moves")
+    verifies = ("the instance's release and `links`; the member's record (name, organization, owner); the member's "
+                "`unitOf` and the instance's `linked` through every node; a write the instance sends its member (xcall)")
+
+    def owner(self, w):
+        return person(w, "wren")
+
+    def populate(self, w):
+        owner = self.owner(w)
+        uses = {"kv": {"package": GROWS_KV, "range": "^1", "version": "1.0.0"}}
+        for package, version, extra in ((GROWS_KV, "1.0.0", {}), (GROWS, "1.0.0", {}), (GROWS, "2.0.0", {"uses": uses})):
+            mpk = pack(owner, w, package, version, kv_component(w, f"{package}-{version}", self.since), extra)
+            published, at = w.registry.publish(mpk)
+            owner.raw("post", "packages/install", {"package": published, "version": at})
+        org = new_org(owner, "Growing Unit Org")
+        app = _create(owner, "grows", GROWS, "1.0.0", org)["appId"]
+        check(not owner.get(f"apps/{app}").get("links"), "the instance of a release that creates no apps has none")
+
+        run = owner.raw("post", f"apps/{app}/upgrade-unit", {"version": "2.0.0"})
+        status = until("the unit's upgrade run finishes", lambda: _run_done(owner, org, run["runId"]), 90)
+        eq(run_apps(status, "failed"), [], "the growing unit's upgrade run failed nothing")
+        kv = (owner.get(f"apps/{app}").get("links") or {}).get("kv")
+        check(kv, "the upgrade linked no kv")
+        owner.call(app, "relay", {"app": kv, "key": "from-grows", "value": "hello"})
+        until("the instance's write lands in its member",
+              lambda: eq(owner.result(kv, "get", {"key": "from-grows"}), "hello", "the relayed write"))
+        return {"org": org, "app": app, "kv": kv}
+
+    def check(self, w, s):
+        owner = self.owner(w)
+        app, kv = s["app"], s["kv"]
+        eq(_release(owner, app), (GROWS, "2.0.0"), "the instance's release")
+        eq(owner.get(f"apps/{app}").get("links"), {"kv": kv}, "the instance's links")
+        member = owner.get(f"apps/{kv}")
+        eq((member.get("name"), member.get("org"), member.get("owner"), _release(owner, kv)),
+           ("grows.kv", s["org"], owner.id, (GROWS_KV, "1.0.0")), "the member the upgrade created")
+        eq(owner.result(kv, "get", {"key": "from-grows"}), "hello", "the instance's write in its member")
+        for n in w.members():
+            eq(owner.result(kv, "unitOf", node=n), app, f"the member's unit through node {n}")
+            eq(owner.result(app, "linked", {"name": "kv"}, node=n), kv, f"the instance's `linked` through node {n}")
+
+    def exercise(self, w, s):
         self.check(w, s)
 
 

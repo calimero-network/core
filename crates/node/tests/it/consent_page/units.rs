@@ -80,6 +80,156 @@ async fn a_unit_upgrades_on_the_page_in_one_approval() {
     }
 }
 
+/// The page names every app an upgrade creates (red here: kv's index sends data out), refuses
+/// when the owner lacks room, creates them on approval, and refuses a stale page.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_units_page_names_the_apps_its_upgrade_creates() {
+    let c = Cluster::start_with(3, |cfg| cfg.apps_domain = Some("localhost".into())).await;
+    let (alice, alice_key) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[37; 32]);
+    let (kv, log, index) = ("com.test.add-kv", "com.test.add-log", "com.test.add-index");
+    let member = |package: &str| json!({ "package": package, "range": "^0.1", "version": "0.1.0" });
+    let uses = Declares {
+        uses: Some(json!({ "kv": member(kv), "log": member(log) })),
+        ..Declares::default()
+    };
+    let kv_uses = Declares {
+        uses: Some(json!({ "index": member(index) })),
+        ..Declares::default()
+    };
+    let sends = Declares {
+        outbound: &["https://api.example.com/"],
+        ..Declares::default()
+    };
+    for (package, version, d) in [
+        (index, "0.1.0", sends),
+        (kv, "0.1.0", kv_uses),
+        (log, "0.1.0", Declares::default()),
+        (PACKAGE, "1.0.0", Declares::default()),
+        (PACKAGE, "2.0.0", uses),
+    ] {
+        let (mpk, _) = release_of(package, version, &kv_wasm(), &publisher, &d);
+        let _ = alice.packages().upload(mpk, None).await.unwrap();
+    }
+    let notes = alice
+        .apps()
+        .create(typed(
+            json!({ "name": "notes", "package": PACKAGE, "version": "1.0.0" }),
+        ))
+        .await
+        .map(wire)
+        .unwrap()["appId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let port = url::Url::parse(&c.urls[1]).unwrap().port().unwrap();
+    let app_origin = format!(
+        "http://{}.localhost:{port}",
+        calimero_node::app_host::label(PACKAGE)
+    );
+    let back = format!("{app_origin}/1.0.0/");
+    let in_app = c.client(1);
+    let mut alice_in_app = SoftAuthenticator::with_key(&alice_key, "localhost", &app_origin);
+    let _s = in_app.sign_in(&mut alice_in_app).await.unwrap();
+    let ask = || {
+        let (in_app, notes, back) = (&in_app, &notes, &back);
+        async move {
+            let made = post(
+            in_app,
+            "consent/requests",
+            json!({ "kind": "upgradeUnit", "subject": { "app": notes, "toVersion": "2.0.0" }, "returnTo": back }),
+        )
+        .await
+        .unwrap();
+            Page::new(made["url"].as_str().unwrap())
+        }
+    };
+    let creates = |name: &str, package: &str| {
+        format!("Creates {name} ({package} 0.1.0) for notes first, which it then uses.")
+    };
+
+    // No room for both: no page is made, so no passkey is asked for.
+    let ops = c.client(2);
+    ops.use_api_key("ops-secret").await;
+    crate::common::set_app_cap(&ops, 2).await;
+    let e = post(
+        &in_app,
+        "consent/requests",
+        json!({ "kind": "upgradeUnit", "subject": { "app": notes, "toVersion": "2.0.0" }, "returnTo": back }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.code(), Some("QUOTA_EXCEEDED"), "{e}");
+    crate::common::set_app_cap(&ops, 100).await;
+
+    let page = ask().await;
+    let model = page.model().await;
+    assert_eq!(
+        model["headline"], "Upgrade notes and create the 3 app(s) it now uses, in one approval",
+        "{model}"
+    );
+    for point in [
+        creates("kv", kv),
+        creates("kv.index", index),
+        creates("log", log),
+    ] {
+        assert!(
+            model["points"].as_array().unwrap().contains(&json!(point)),
+            "{model}"
+        );
+    }
+    // What kv creates in turn is judged with it: index sends data out.
+    let unit = &model["unit"];
+    assert_eq!(unit["class"], "red", "{model}");
+    assert!(
+        unit["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["code"] == "memberAdded" && r["member"] == "kv/index"),
+        "{model}"
+    );
+
+    // Meanwhile the route creates kv and log fails its `init`: the page is stale.
+    let mut alice_route = SoftAuthenticator::with_key(&alice_in_app, "localhost", ORIGIN);
+    calimero_node::testing::break_init(log, true);
+    let e = alice
+        .apps()
+        .upgrade_unit(&notes, "2.0.0", Some(&mut alice_route))
+        .await
+        .unwrap_err();
+    calimero_node::testing::break_init(log, false);
+    assert_eq!(e.code(), Some("INIT_FAILED"), "{e}");
+    let (code, refused) = page.post("approve", json!({})).await;
+    assert_eq!(
+        (code, refused["error"].as_str()),
+        (409, Some("CONSENT_STALE")),
+        "{refused}"
+    );
+
+    // A new page names log alone; its approval creates it and moves notes.
+    let page = ask().await;
+    let model = page.model().await;
+    let points = model["points"].as_array().unwrap();
+    assert!(points.contains(&json!(creates("log", log))), "{model}");
+    assert!(!points.contains(&json!(creates("kv", kv))), "{model}");
+    let url = page.url.clone();
+    let mut alice_page = SoftAuthenticator::with_key(&alice_route, "localhost", &origin(&url));
+    let ((code, done), args) = page.approve(&c, &mut alice_page).await;
+    assert_eq!(code, 200, "{done}");
+    assert_eq!(
+        args["adds"],
+        json!({ "log": { "package": log, "version": "0.1.0" } }),
+        "{args}"
+    );
+    let moved = get_until(&alice, &format!("apps/{notes}"), |a| {
+        a["release"]["version"] == "2.0.0"
+    })
+    .await;
+    assert!(moved["links"]["log"].is_string(), "{moved}");
+}
+
 /// A unit's available update tells a reader who may not use the release a member would move
 /// to nothing of it: the operator's notes 2.0.0 moves Alice's member to Acme's private kv
 /// 0.1.1, which declares a secret host; Bob reaches the instance and sees the update without

@@ -1,7 +1,7 @@
 //! Upgrade runs, aliases, and the version and approval reports.
 
 use super::*;
-use crate::common::run_apps;
+use crate::common::{finished_run, run_apps};
 
 /// Org upgrade runs (with cascade), their status and retry, and each app's
 /// last upgrade; and aliases.
