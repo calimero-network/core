@@ -4223,7 +4223,7 @@ async fn act(
             if &plan.adds != adds {
                 return Err(stale("the apps the upgrade would create"));
             }
-            crate::api::upgrade_unit(node, &p, app, version, confirm).await?
+            Box::pin(crate::api::upgrade_unit(node, &p, app, version, confirm)).await?
         }
         Action::Delegate {
             source,
@@ -4259,7 +4259,8 @@ async fn act(
             if &crate::api::adds_to(node, &record, Some(&to)).await? != adds {
                 return Err(stale("the apps the upgrade would create"));
             }
-            upgrade_app(
+            // Boxed: an upgrade that creates apps nests their creates too deep for a worker's stack.
+            Box::pin(upgrade_app(
                 node,
                 &p,
                 app.clone(),
@@ -4272,7 +4273,7 @@ async fn act(
                     ..UpgradeBody::default()
                 },
                 None,
-            )
+            ))
             .await?
         }
         Action::Outbound {
