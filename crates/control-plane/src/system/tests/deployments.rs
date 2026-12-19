@@ -1963,6 +1963,13 @@ fn a_deployment_changes_hands_when_its_receiver_accepts() {
     let _ok = m
         .run_unproven(set_secret("d", "API_KEY", "dave-key", "dave"))
         .unwrap();
+    let _old = m.state.deployments.deployment_gates.insert(
+        "d".to_owned(),
+        crate::system::SignUpGate {
+            url: "https://gate.example/".to_owned(),
+            key: "A".repeat(43),
+        },
+    );
     let _ok = m
         .run_unproven(instance("i1", "bob", "b-1.0.0", Some("d")))
         .unwrap();
@@ -2076,6 +2083,8 @@ fn a_deployment_changes_hands_when_its_receiver_accepts() {
         .unwrap();
     assert_eq!(done["secretsDropped"], json!(["API_KEY"]), "{done}");
     assert!(!m.state.deployments.deployment_secrets.contains_key("d"));
+    assert_eq!(done["gateDropped"], json!(true), "{done}");
+    assert!(!m.state.deployments.deployment_gates.contains_key("d"));
     let d = &m.state.deployments.records["d"];
     assert_eq!(d.owner, org());
     assert_eq!(d.transfer, None);
@@ -3450,6 +3459,107 @@ fn accepting_a_deployment_counts_its_instances_against_the_new_owner() {
         })
         .unwrap_err();
     assert!(refused.is_quota(), "{refused}");
+}
+
+/// A deployment's sign-up gate is named and dropped by its managers alone, each change under
+/// a passkey consent over exactly that gate, once; a gate whose URL the sign-in page may not
+/// send a person to, or whose key is not an Ed25519 key, is refused; it goes with the
+/// deployment.
+#[test]
+fn a_deployments_managers_name_its_sign_up_gate() {
+    let (mut m, mut alice, mut bob) = two_accounts();
+    let _ok = m
+        .run_unproven(create_deployment(
+            "d",
+            super::Deployer::Account("alice".into()),
+            "alice",
+        ))
+        .unwrap();
+    let key = calimero_identity::b64url(&[7; 32]);
+    let gate = |url: &str, key: &str| crate::system::SignUpGate {
+        url: url.into(),
+        key: key.into(),
+    };
+    let set = |actor: &str, gate: Option<crate::system::SignUpGate>, consent: serde_json::Value| {
+        SystemCmd::SetDeploymentGate {
+            deployment: "d".into(),
+            gate,
+            actor: actor.into(),
+            at: 20,
+            consent,
+            standings: Vec::new(),
+        }
+    };
+    let good = gate("https://gate.example/check", &key);
+    let args = crate::system::gate_args(Some(&good));
+    assert!(m
+        .run(set("alice", Some(good.clone()), serde_json::Value::Null))
+        .is_err());
+    let c = consent(&mut bob, "deployment:d", "__set_gate", &args);
+    assert!(
+        m.run(set("bob", Some(good.clone()), c)).is_err(),
+        "bob manages nothing"
+    );
+    let other = gate("https://other.example/", &key);
+    let c = consent(&mut alice, "deployment:d", "__set_gate", &args);
+    assert!(
+        m.run(set("alice", Some(other), c)).is_err(),
+        "another gate under the consent"
+    );
+    for bad in [
+        gate("http://gate.example/", &key),
+        gate("https://gate.example/#x", &key),
+        gate("javascript:alert(1)", &key),
+        gate(
+            &format!(
+                "https://gate.example/{}",
+                "a".repeat(crate::system::MAX_GATE_URL_BYTES)
+            ),
+            &key,
+        ),
+        gate(
+            "https://gate.example/",
+            &calimero_identity::b64url(&[7; 16]),
+        ),
+    ] {
+        let c = consent(
+            &mut alice,
+            "deployment:d",
+            "__set_gate",
+            &crate::system::gate_args(Some(&bad)),
+        );
+        assert!(
+            m.run(set("alice", Some(bad.clone()), c)).is_err(),
+            "{bad:?}"
+        );
+    }
+    let local = gate("http://localhost:9000/gate", &key);
+    let c = consent(
+        &mut alice,
+        "deployment:d",
+        "__set_gate",
+        &crate::system::gate_args(Some(&local)),
+    );
+    let _ok = m.run(set("alice", Some(local), c)).unwrap();
+    let c = consent(&mut alice, "deployment:d", "__set_gate", &args);
+    let _ok = m.run(set("alice", Some(good.clone()), c.clone())).unwrap();
+    assert!(
+        m.run(set("alice", Some(good.clone()), c)).is_err(),
+        "used once"
+    );
+    assert_eq!(m.state.deployments.deployment_gates.get("d"), Some(&good));
+
+    let none = crate::system::gate_args(None);
+    let c = consent(&mut alice, "deployment:d", "__set_gate", &none);
+    let _ok = m.run(set("alice", None, c)).unwrap();
+    assert!(m.state.deployments.deployment_gates.is_empty());
+    let c = consent(&mut alice, "deployment:d", "__set_gate", &none);
+    assert!(m.run(set("alice", None, c)).is_err(), "no gate to drop");
+
+    let c = consent(&mut alice, "deployment:d", "__set_gate", &args);
+    let _ok = m.run(set("alice", Some(good), c)).unwrap();
+    let _ok = m.run_unproven(delete_deployment("d", "alice")).unwrap();
+    assert!(m.state.deployments.deployment_gates.is_empty());
 }
 
 /// A deployment's managers set its sign-up with their own passkey; out-of-bounds settings are

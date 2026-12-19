@@ -35,6 +35,7 @@ import kotlinx.serialization.Contextual
  * @param owner 
  * @param from 
  * @param secretsDropped 
+ * @param gateDropped 
  */
 @Serializable
 
@@ -50,7 +51,10 @@ data class DeploymentAccepted (
     val from: com.calimero.mero.Deployer,
 
     @SerialName(value = "secretsDropped")
-    val secretsDropped: kotlin.collections.List<kotlin.String>
+    val secretsDropped: kotlin.collections.List<kotlin.String>,
+
+    @SerialName(value = "gateDropped")
+    val gateDropped: kotlin.Boolean
 
 ) {
 

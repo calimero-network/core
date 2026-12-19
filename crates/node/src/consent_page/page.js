@@ -355,7 +355,7 @@
     button.disabled = true;
     $("status").textContent = "";
     post("/open", body).then(function (r) {
-      if (r.status !== 200) throw new Error((r.body && r.body.message) || "refused: " + r.status);
+      if (r.status !== 200) throw refused(r);
       var u = new URL(r.body.url);
       if (u.origin !== location.origin) throw new Error("bad page address");
       location.assign(u.href);
@@ -716,7 +716,7 @@
           return prepare().then(function () { throw AGAIN; });
         }
         prepare();
-        throw new Error((r.body && r.body.message) || "refused: " + r.status);
+        throw refused(r);
       });
     });
   }
@@ -750,7 +750,7 @@
   function decline() {
     busy(true, "Declining…");
     post("/decline").then(function (r) {
-      if (r.status !== 200) throw new Error((r.body && r.body.message) || "refused: " + r.status);
+      if (r.status !== 200) throw refused(r);
       leave(r.body.redirect);
     }).catch(function (e) { busy(false, e.message); });
   }

@@ -40,6 +40,8 @@ import com.calimero.mero.api.models.DeploymentAccepted
 import com.calimero.mero.api.models.DeploymentBody
 import com.calimero.mero.api.models.DeploymentCreated
 import com.calimero.mero.api.models.DeploymentDeleted
+import com.calimero.mero.api.models.DeploymentGateBody
+import com.calimero.mero.api.models.DeploymentGateSet
 import com.calimero.mero.api.models.DeploymentList
 import com.calimero.mero.api.models.DeploymentOffered
 import com.calimero.mero.api.models.DeploymentOrgs
@@ -94,7 +96,7 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
     /**
      * POST /account/requests
      * Send a person to the account page
-     * An app&#39;s page, with no session, asks the node to sign its user up (&#x60;signUp&#x60;) or in (&#x60;signIn&#x60;) on the node&#39;s own account page (&#x60;url&#x60;, at &#x60;/account/{request}&#x60;), where the passkey is made or used under the cluster&#39;s rp-id and held to no site, so it also approves on the consent page. &#x60;returnTo&#x60; must be an origin the cluster serves &#x60;package&#x60; on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (&#x60;400 RETURN_TO_NOT_ALLOWED&#x60;). &#x60;holderKey&#x60; (base64url of an uncompressed P-256 point, the app&#39;s non-extractable key) binds the session the page opens, which is bound to &#x60;package&#x60; (and to &#x60;returnTo&#x60;&#39;s origin when it is a registered one), as a sign-in on the app&#39;s own page is. &#x60;sealKey&#x60; (the same shape, a one-time key) is what the page seals the answer to: it sends the person to &#x60;returnTo#state&#x3D;{requestId}&amp;box&#x3D;{sealed}&#x60;, where &#x60;sealed&#x60; is &#x60;base64url(epk ‖ iv ‖ ciphertext)&#x60; of &#x60;{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }&#x60;, ECDH P-256, HKDF-SHA256 (empty salt, info &#x60;calimero.account-page.v1&#x60;), AES-256-GCM with the request id as additional data; a cancel sends &#x60;returnTo#state&#x3D;{requestId}&amp;cancelled&#x3D;1&#x60;. A sign-up is judged by the cluster&#39;s sign-up policy (with &#x60;invite&#x60;) and this node&#39;s pace of sign-ups first (&#x60;403 SIGN_UP_REFUSED&#x60;, &#x60;429 RATE_LIMITED&#x60;); &#x60;name&#x60; is the account&#39;s name the page starts with. The request lives 10 minutes in this node&#39;s memory and is used once. 64 KiB at most.  **Who:** anyone.
+     * An app&#39;s page, with no session, asks the node to sign its user up (&#x60;signUp&#x60;) or in (&#x60;signIn&#x60;) on the node&#39;s own account page (&#x60;url&#x60;, at &#x60;/account/{request}&#x60;), where the passkey is made or used under the cluster&#39;s rp-id and held to no site, so it also approves on the consent page. &#x60;returnTo&#x60; must be an origin the cluster serves &#x60;package&#x60; on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (&#x60;400 RETURN_TO_NOT_ALLOWED&#x60;). &#x60;holderKey&#x60; (base64url of an uncompressed P-256 point, the app&#39;s non-extractable key) binds the session the page opens, which is bound to &#x60;package&#x60; (and to &#x60;returnTo&#x60;&#39;s origin when it is a registered one), as a sign-in on the app&#39;s own page is. &#x60;sealKey&#x60; (the same shape, a one-time key) is what the page seals the answer to: it sends the person to &#x60;returnTo#state&#x3D;{requestId}&amp;box&#x3D;{sealed}&#x60;, where &#x60;sealed&#x60; is &#x60;base64url(epk ‖ iv ‖ ciphertext)&#x60; of &#x60;{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }&#x60;, ECDH P-256, HKDF-SHA256 (empty salt, info &#x60;calimero.account-page.v1&#x60;), AES-256-GCM with the request id as additional data; a cancel sends &#x60;returnTo#state&#x3D;{requestId}&amp;cancelled&#x3D;1&#x60;. A sign-up is judged by the cluster&#39;s sign-up policy (with &#x60;invite&#x60;) and this node&#39;s pace of sign-ups first (&#x60;403 SIGN_UP_REFUSED&#x60;, &#x60;429 RATE_LIMITED&#x60;); &#x60;name&#x60; is the account&#39;s name the page starts with. &#x60;deployment&#x60; is the deployment the page comes through: on a deployment&#39;s host, that deployment (one named must be it); elsewhere one that offers &#x60;package&#x60; (&#x60;400 DEPLOYMENT_NOT_FOR_PACKAGE&#x60;). The request lives 10 minutes in this node&#39;s memory and is used once. 64 KiB at most.  **Who:** anyone.
      * @param accountPageCreateRequest 
      * @return AccountRequestMade
      * @throws IllegalStateException If the request is not correctly configured
@@ -126,7 +128,7 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
     /**
      * POST /account/requests
      * Send a person to the account page
-     * An app&#39;s page, with no session, asks the node to sign its user up (&#x60;signUp&#x60;) or in (&#x60;signIn&#x60;) on the node&#39;s own account page (&#x60;url&#x60;, at &#x60;/account/{request}&#x60;), where the passkey is made or used under the cluster&#39;s rp-id and held to no site, so it also approves on the consent page. &#x60;returnTo&#x60; must be an origin the cluster serves &#x60;package&#x60; on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (&#x60;400 RETURN_TO_NOT_ALLOWED&#x60;). &#x60;holderKey&#x60; (base64url of an uncompressed P-256 point, the app&#39;s non-extractable key) binds the session the page opens, which is bound to &#x60;package&#x60; (and to &#x60;returnTo&#x60;&#39;s origin when it is a registered one), as a sign-in on the app&#39;s own page is. &#x60;sealKey&#x60; (the same shape, a one-time key) is what the page seals the answer to: it sends the person to &#x60;returnTo#state&#x3D;{requestId}&amp;box&#x3D;{sealed}&#x60;, where &#x60;sealed&#x60; is &#x60;base64url(epk ‖ iv ‖ ciphertext)&#x60; of &#x60;{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }&#x60;, ECDH P-256, HKDF-SHA256 (empty salt, info &#x60;calimero.account-page.v1&#x60;), AES-256-GCM with the request id as additional data; a cancel sends &#x60;returnTo#state&#x3D;{requestId}&amp;cancelled&#x3D;1&#x60;. A sign-up is judged by the cluster&#39;s sign-up policy (with &#x60;invite&#x60;) and this node&#39;s pace of sign-ups first (&#x60;403 SIGN_UP_REFUSED&#x60;, &#x60;429 RATE_LIMITED&#x60;); &#x60;name&#x60; is the account&#39;s name the page starts with. The request lives 10 minutes in this node&#39;s memory and is used once. 64 KiB at most.  **Who:** anyone.
+     * An app&#39;s page, with no session, asks the node to sign its user up (&#x60;signUp&#x60;) or in (&#x60;signIn&#x60;) on the node&#39;s own account page (&#x60;url&#x60;, at &#x60;/account/{request}&#x60;), where the passkey is made or used under the cluster&#39;s rp-id and held to no site, so it also approves on the consent page. &#x60;returnTo&#x60; must be an origin the cluster serves &#x60;package&#x60; on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (&#x60;400 RETURN_TO_NOT_ALLOWED&#x60;). &#x60;holderKey&#x60; (base64url of an uncompressed P-256 point, the app&#39;s non-extractable key) binds the session the page opens, which is bound to &#x60;package&#x60; (and to &#x60;returnTo&#x60;&#39;s origin when it is a registered one), as a sign-in on the app&#39;s own page is. &#x60;sealKey&#x60; (the same shape, a one-time key) is what the page seals the answer to: it sends the person to &#x60;returnTo#state&#x3D;{requestId}&amp;box&#x3D;{sealed}&#x60;, where &#x60;sealed&#x60; is &#x60;base64url(epk ‖ iv ‖ ciphertext)&#x60; of &#x60;{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }&#x60;, ECDH P-256, HKDF-SHA256 (empty salt, info &#x60;calimero.account-page.v1&#x60;), AES-256-GCM with the request id as additional data; a cancel sends &#x60;returnTo#state&#x3D;{requestId}&amp;cancelled&#x3D;1&#x60;. A sign-up is judged by the cluster&#39;s sign-up policy (with &#x60;invite&#x60;) and this node&#39;s pace of sign-ups first (&#x60;403 SIGN_UP_REFUSED&#x60;, &#x60;429 RATE_LIMITED&#x60;); &#x60;name&#x60; is the account&#39;s name the page starts with. &#x60;deployment&#x60; is the deployment the page comes through: on a deployment&#39;s host, that deployment (one named must be it); elsewhere one that offers &#x60;package&#x60; (&#x60;400 DEPLOYMENT_NOT_FOR_PACKAGE&#x60;). The request lives 10 minutes in this node&#39;s memory and is used once. 64 KiB at most.  **Who:** anyone.
      * @param accountPageCreateRequest 
      * @return ApiResponse<AccountRequestMade?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -544,6 +546,83 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
         return RequestConfig(
             method = RequestMethod.DELETE,
             path = "/deployments/{id}".replace("{"+"id"+"}", encodeURIComponent(id.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * PUT /deployments/{id}/gate
+     * Name a deployment&#39;s sign-up gate
+     * A sign-up through the deployment on the node&#39;s account page goes to the gate first, before any passkey is made: the page sends the person to &#x60;url&#x60; with &#x60;request&#x60;, &#x60;deployment&#x60; and &#x60;return&#x60; (the page) added, and goes on only with the gate&#39;s Ed25519 signature over &#x60;calimero.admission.v1\\0 || deployment || 0 || request || 0 || expiresAt&#x60; (decimal Unix seconds, at most 15 minutes ahead), checked against &#x60;key&#x60;. &#x60;gate: null&#x60; drops it. A manager, with a step-up over &#x60;deployment:{id} / __set_gate / { gate }&#x60;; &#x60;400 REJECTED&#x60; for a URL that is not https (http on a localhost name), carries a fragment or is past 512 bytes, or a key that is not 32 bytes; &#x60;404&#x60; dropping a gate the deployment does not name.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param id 
+     * @param deploymentGateBody 
+     * @return DeploymentGateSet
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun deploymentGateSet(id: kotlin.String, deploymentGateBody: DeploymentGateBody) : DeploymentGateSet = withContext(Dispatchers.IO) {
+        val localVarResponse = deploymentGateSetWithHttpInfo(id = id, deploymentGateBody = deploymentGateBody)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as DeploymentGateSet
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * PUT /deployments/{id}/gate
+     * Name a deployment&#39;s sign-up gate
+     * A sign-up through the deployment on the node&#39;s account page goes to the gate first, before any passkey is made: the page sends the person to &#x60;url&#x60; with &#x60;request&#x60;, &#x60;deployment&#x60; and &#x60;return&#x60; (the page) added, and goes on only with the gate&#39;s Ed25519 signature over &#x60;calimero.admission.v1\\0 || deployment || 0 || request || 0 || expiresAt&#x60; (decimal Unix seconds, at most 15 minutes ahead), checked against &#x60;key&#x60;. &#x60;gate: null&#x60; drops it. A manager, with a step-up over &#x60;deployment:{id} / __set_gate / { gate }&#x60;; &#x60;400 REJECTED&#x60; for a URL that is not https (http on a localhost name), carries a fragment or is past 512 bytes, or a key that is not 32 bytes; &#x60;404&#x60; dropping a gate the deployment does not name.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param id 
+     * @param deploymentGateBody 
+     * @return ApiResponse<DeploymentGateSet?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun deploymentGateSetWithHttpInfo(id: kotlin.String, deploymentGateBody: DeploymentGateBody) : ApiResponse<DeploymentGateSet?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = deploymentGateSetRequestConfig(id = id, deploymentGateBody = deploymentGateBody)
+
+        return@withContext request<DeploymentGateBody, DeploymentGateSet>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation deploymentGateSet
+     *
+     * @param id 
+     * @param deploymentGateBody 
+     * @return RequestConfig
+     */
+    fun deploymentGateSetRequestConfig(id: kotlin.String, deploymentGateBody: DeploymentGateBody) : RequestConfig<DeploymentGateBody> {
+        val localVariableBody = deploymentGateBody
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.PUT,
+            path = "/deployments/{id}/gate".replace("{"+"id"+"}", encodeURIComponent(id.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,
@@ -1185,7 +1264,7 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
     /**
      * POST /deployments/{id}/transfer/accept
      * Accept a deployment offered to an owner
-     * A manager of &#x60;to&#x60; (the account itself, or &#x60;MANAGE_PACKAGE&#x60; org-wide in the organization) accepts the offer to &#x60;to&#x60;, with a step-up over &#x60;deployment:{id} / __accept_deployment / { to, offeredAt }&#x60; (the offer it accepts): &#x60;to&#x60; becomes the owner, and the deployment&#39;s offers and customers&#39; instances stay with it. The previous owner&#39;s secret values are dropped (&#x60;secretsDropped&#x60; names them): the new owner sets its own. Until a person approves an update of a customer&#39;s instance on a sheet that names the new owner, none applies on its own. Refused before the step-up: &#x60;404 NO_TRANSFER&#x60; when it is not offered to &#x60;to&#x60;, &#x60;409 TRANSFER_STALE&#x60; once whoever offered it may no longer hand it over, &#x60;409 TRANSFER_LAPSED&#x60; 7 days after the offer, &#x60;403 DEPLOY_NOT_GRANTED&#x60; where deployments are granted and &#x60;to&#x60; holds no live deployer grant of its own, &#x60;409 RECOVERY_KEY_REQUIRED&#x60; for an organization without a recovery key, &#x60;429&#x60; past the receiver&#39;s 16 deployments. Each customer&#39;s next update sheet names the new owner.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * A manager of &#x60;to&#x60; (the account itself, or &#x60;MANAGE_PACKAGE&#x60; org-wide in the organization) accepts the offer to &#x60;to&#x60;, with a step-up over &#x60;deployment:{id} / __accept_deployment / { to, offeredAt }&#x60; (the offer it accepts): &#x60;to&#x60; becomes the owner, and the deployment&#39;s offers and customers&#39; instances stay with it. The previous owner&#39;s secret values and sign-up gate are dropped (&#x60;secretsDropped&#x60; names the secrets, &#x60;gateDropped&#x60; says whether a gate went): the new owner sets its own. Until a person approves an update of a customer&#39;s instance on a sheet that names the new owner, none applies on its own. Refused before the step-up: &#x60;404 NO_TRANSFER&#x60; when it is not offered to &#x60;to&#x60;, &#x60;409 TRANSFER_STALE&#x60; once whoever offered it may no longer hand it over, &#x60;409 TRANSFER_LAPSED&#x60; 7 days after the offer, &#x60;403 DEPLOY_NOT_GRANTED&#x60; where deployments are granted and &#x60;to&#x60; holds no live deployer grant of its own, &#x60;409 RECOVERY_KEY_REQUIRED&#x60; for an organization without a recovery key, &#x60;429&#x60; past the receiver&#39;s 16 deployments. Each customer&#39;s next update sheet names the new owner.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param id 
      * @param deploymentTransferAcceptRequest 
      * @return DeploymentAccepted
@@ -1218,7 +1297,7 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
     /**
      * POST /deployments/{id}/transfer/accept
      * Accept a deployment offered to an owner
-     * A manager of &#x60;to&#x60; (the account itself, or &#x60;MANAGE_PACKAGE&#x60; org-wide in the organization) accepts the offer to &#x60;to&#x60;, with a step-up over &#x60;deployment:{id} / __accept_deployment / { to, offeredAt }&#x60; (the offer it accepts): &#x60;to&#x60; becomes the owner, and the deployment&#39;s offers and customers&#39; instances stay with it. The previous owner&#39;s secret values are dropped (&#x60;secretsDropped&#x60; names them): the new owner sets its own. Until a person approves an update of a customer&#39;s instance on a sheet that names the new owner, none applies on its own. Refused before the step-up: &#x60;404 NO_TRANSFER&#x60; when it is not offered to &#x60;to&#x60;, &#x60;409 TRANSFER_STALE&#x60; once whoever offered it may no longer hand it over, &#x60;409 TRANSFER_LAPSED&#x60; 7 days after the offer, &#x60;403 DEPLOY_NOT_GRANTED&#x60; where deployments are granted and &#x60;to&#x60; holds no live deployer grant of its own, &#x60;409 RECOVERY_KEY_REQUIRED&#x60; for an organization without a recovery key, &#x60;429&#x60; past the receiver&#39;s 16 deployments. Each customer&#39;s next update sheet names the new owner.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * A manager of &#x60;to&#x60; (the account itself, or &#x60;MANAGE_PACKAGE&#x60; org-wide in the organization) accepts the offer to &#x60;to&#x60;, with a step-up over &#x60;deployment:{id} / __accept_deployment / { to, offeredAt }&#x60; (the offer it accepts): &#x60;to&#x60; becomes the owner, and the deployment&#39;s offers and customers&#39; instances stay with it. The previous owner&#39;s secret values and sign-up gate are dropped (&#x60;secretsDropped&#x60; names the secrets, &#x60;gateDropped&#x60; says whether a gate went): the new owner sets its own. Until a person approves an update of a customer&#39;s instance on a sheet that names the new owner, none applies on its own. Refused before the step-up: &#x60;404 NO_TRANSFER&#x60; when it is not offered to &#x60;to&#x60;, &#x60;409 TRANSFER_STALE&#x60; once whoever offered it may no longer hand it over, &#x60;409 TRANSFER_LAPSED&#x60; 7 days after the offer, &#x60;403 DEPLOY_NOT_GRANTED&#x60; where deployments are granted and &#x60;to&#x60; holds no live deployer grant of its own, &#x60;409 RECOVERY_KEY_REQUIRED&#x60; for an organization without a recovery key, &#x60;429&#x60; past the receiver&#39;s 16 deployments. Each customer&#39;s next update sheet names the new owner.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param id 
      * @param deploymentTransferAcceptRequest 
      * @return ApiResponse<DeploymentAccepted?>

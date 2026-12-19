@@ -58,17 +58,18 @@ pub use deployments::DeploymentTables;
 pub use deployments::{
     check_deployment_sign_up, check_operator_secret, deployment_sign_up_args,
     operator_secret_statement, AppOffered, AppWithdrawn, ClusterOwnerNamed, DeployerGranted,
-    DeployerRevoked, DeploymentAccepted, DeploymentDeleted, DeploymentMade, DeploymentOffered,
-    DeploymentSecretCleared, DeploymentSecretSet, DeploymentSignUpSet, DeploymentTransferCancelled,
-    GovernanceSet, OperatorSecretCleared, OperatorSecretView, SecretCap, SecretLimits, SecretUse,
-    SecretUseNote, BAD_GRANTEE, SECRET_TOTAL,
+    DeployerRevoked, DeploymentAccepted, DeploymentDeleted, DeploymentGateSet, DeploymentMade,
+    DeploymentOffered, DeploymentSecretCleared, DeploymentSecretSet, DeploymentSignUpSet,
+    DeploymentTransferCancelled, GovernanceSet, OperatorSecretCleared, OperatorSecretView,
+    SecretCap, SecretLimits, SecretUse, SecretUseNote, SignUpGate, BAD_GRANTEE, MAX_GATE_URL_BYTES,
+    SECRET_TOTAL,
+};
+pub use deployments::{
+    gate_args, unit_matches, utc_month, MAX_SECRET_LIMIT_PATTERN_BYTES, MAX_SECRET_LIMIT_UNITS,
+    MAX_SECRET_USE_NOTES,
 };
 pub use deployments::{
     instance_cap_args, InstanceCap, InstanceCapSet, InstanceReservation, INSTANCE_RESERVATION_SECS,
-};
-pub use deployments::{
-    unit_matches, utc_month, MAX_SECRET_LIMIT_PATTERN_BYTES, MAX_SECRET_LIMIT_UNITS,
-    MAX_SECRET_USE_NOTES,
 };
 pub use fleet::{Fleet, PriceTable};
 pub use orgs::tenant_marks_lag;
@@ -6562,6 +6563,7 @@ impl SystemCmd {
             | Self::CancelDeploymentTransfer { .. } => Area::Deployments,
             Self::SetDeploymentSecret { .. } => Area::Deployments,
             Self::ClearDeploymentSecret { .. } => Area::Deployments,
+            Self::SetDeploymentGate { .. } => Area::Deployments,
             Self::SetDeploymentSignUp { .. } => Area::Deployments,
             Self::SetInstanceCap { .. }
             | Self::ReserveInstance { .. }
@@ -8345,6 +8347,22 @@ pub enum SystemCmd {
         /// wrote, so it judges the actor against these (keyed by their own
         /// `org_id`). Empty: read from this state's own copy
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        standings: Vec<crate::types::Org>,
+    },
+    /// A manager of `deployment` names its sign-up gate, or with `gate: None` drops it
+    /// (`deployment:{id} / __set_gate / { gate }`, the manager's passkey `consent`): a sign-up
+    /// through the deployment on the node's sign-in page then needs the gate's signed admission
+    /// for its account request first ([`SignUpGate`]).
+    SetDeploymentGate {
+        deployment: String,
+        #[serde(default)]
+        gate: Option<SignUpGate>,
+        actor: AccountId,
+        at: u64,
+        #[serde(default)]
+        consent: Value,
+        /// As [`SystemCmd::SetDeploymentSecret::standings`].
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         standings: Vec<crate::types::Org>,
     },

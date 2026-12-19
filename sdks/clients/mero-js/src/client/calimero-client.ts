@@ -72,6 +72,7 @@ import {
   type PendingApprovals,
 } from './approvals.js';
 import type { ApiAnswer, ApiSchema } from '../routes/types.js';
+import { openApp, type OpenAppOptions, type OpenAppResult } from './open-app.js';
 
 export {
   AppError,
@@ -89,6 +90,9 @@ export {
   OriginNotRegistered,
   OriginTaken,
   PasskeyUnknownHere,
+  AdmissionRequired,
+  PasskeySiteRefused,
+  AccountPageUnavailable,
   QuotaExceeded,
   RecoveryNotReady,
   ReleaseDeadlineError,
@@ -510,7 +514,7 @@ export class CalimeroClient {
     if (manifest) {
       const [baseUrl, ...nodes] = manifest.api;
       const client = new CalimeroClient({ baseUrl, nodes, policy: options.policy, fetch: options.fetch, retry, holder: options.holder, followLeaders: options.followLeaders }, challenges);
-      client.placement = { cluster: manifest.cluster, deployment: fromPage ?? manifest.deployment ?? null };
+      client.placement = { cluster: manifest.cluster, deployment: fromPage ?? manifest.deployment ?? null, package: manifest.package };
       return client;
     }
     const host = origin ? safeHostname(origin) : null;
@@ -537,7 +541,7 @@ export class CalimeroClient {
   }
 
   /** Where {@link connect} or {@link connectHere} found the cluster; empty for a client constructed directly. */
-  private placement: { cluster?: string; deployment: string | null } = { deployment: null };
+  private placement: { cluster?: string; deployment: string | null; package?: string } = { deployment: null };
 
   /**
    * The cluster's name, when known: the one {@link connect} was given, or the
@@ -551,6 +555,11 @@ export class CalimeroClient {
   /** The deployment the page was opened for ({@link connectHere}), or `null`. */
   get deployment(): string | null {
     return this.placement.deployment;
+  }
+
+  /** The package whose frontend served the page, from its manifest ({@link connectHere}); `undefined` elsewhere. */
+  get package(): string | undefined {
+    return this.placement.package;
   }
 
   /**
@@ -1140,6 +1149,38 @@ export class CalimeroClient {
     forget();
     this.useSession(opened.session);
     return opened;
+  }
+
+  /**
+   * Open the web app this page is the frontend of, in one call: sign the
+   * person in (or up) on the node's own account page
+   * ({@link openAccountPage}; a popup on desktop, a redirect on a touch-first
+   * device or where the popup is blocked), read their instances of the
+   * package (`GET /apps?package=`, every page), and when they have none, make
+   * one from the deployment on the consent page's install sheet
+   * (`install { package, deployment, name, newOrg }`), approved with the
+   * account's passkey. Needs a holder ({@link CalimeroClientOptions.holder}).
+   *
+   * Call it from the click that starts it, and again when the page loads:
+   * after a redirect it answers `redirecting`, and on the page the person
+   * comes back to it reads the account page's or consent page's return and
+   * goes on. Throws {@link AccountPageUnavailable} against a node without the
+   * account page. See {@link OpenAppResult}.
+   */
+  openApp(options: OpenAppOptions = {}): Promise<OpenAppResult> {
+    return openApp(
+      {
+        session: () => this.session,
+        package: this.package,
+        deployment: this.deployment,
+        openAccountPage: (request, navigate) => this.openAccountPage(request, { navigate }),
+        finishAccountPage: (href) => this.finishAccountPage(href === undefined ? {} : { href }),
+        openConsentPage: (request, navigate) => this.openConsentPage(request, { navigate }),
+        resumeConsent: (o) => this.resumeConsent(o),
+        listApps: (pkg) => allPages((page) => this.apps.list({ package: pkg, ...pageParams(page) })),
+      },
+      options,
+    );
   }
 
   /**

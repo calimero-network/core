@@ -585,3 +585,10 @@ not_covered("Deployments", ("An account made through a deployment (`register/fin
             "`a_deployment_admits_only_the_sign_ups_its_setting_allows`, "
             "`a_sign_up_names_only_a_deployment_that_offers_its_pages_app` (`tests/it/deployments.rs`) and "
             "`system::tests::sign_up` cover them on one build")
+not_covered("Deployments", "A deployment's sign-up gate (`PUT /deployments/{id}/gate`, `SetDeploymentGate`, its "
+            "`deployment_gates` row) and the admission a sign-up on the node's account page passes before its passkey",
+            "the command is gated at cluster version 1.0.2, which the release in `.github/upgrade-from` cannot log, so "
+            "nothing populated there can carry the row across; the admission itself lives in one node's memory with its "
+            "account request for minutes and is never stored. "
+            "`a_deployments_managers_name_its_sign_up_gate` (control plane) and "
+            "`a_deployments_gate_admits_a_sign_up_before_its_passkey` (`consent_page/account_page.rs`) cover it on one build")

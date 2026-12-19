@@ -85,12 +85,13 @@ pub(crate) mod apps;
 mod auth;
 pub(crate) use auth::{
     account_name_fits, account_page_add_passkey_begin, account_page_add_passkey_finish,
-    account_page_login_begin, account_page_login_finish, account_page_register_begin,
-    account_page_register_finish, refuse_sign_up, PageBinding,
+    account_page_login_begin, account_page_login_finish, account_page_manage_begin,
+    account_page_manage_finish, account_page_register_begin, account_page_register_finish,
+    refuse_sign_up, remove_passkey, PageBinding,
 };
 pub use auth::{MAX_ACCOUNT_NAME_CHARS, MAX_PASSKEY_CEREMONY_BYTES};
 pub(crate) mod app_export;
-pub(crate) use app_export::clear_leftovers;
+pub(crate) use app_export::{clear_leftovers, export_app_as};
 mod backup_keys;
 mod bytes_egress;
 mod call_body;
@@ -170,8 +171,8 @@ use {
     backup_keys::{BackupKeyBody, OpsBackupKeyBody},
     calls::{EventsQuery, IntentBody, MethodBody, PresenceBody, ViewBody},
     deployments::{
-        ClusterOwnerBody, DeployerBody, DeploymentBody, DeploymentSecretBody, DeploymentSignUpBody,
-        DeploymentTransferBody, OfferBody,
+        ClusterOwnerBody, DeployerBody, DeploymentBody, DeploymentGateBody, DeploymentSecretBody,
+        DeploymentSignUpBody, DeploymentTransferBody, OfferBody,
     },
     ops::{
         BackupQuery, NodeBody, OperatorSecretBody, OperatorSecretChange, PoolsBody, PricesBody,
@@ -774,7 +775,9 @@ async fn claimed_app(node: &Node, client_data_json: &str) -> Option<AppOrigin> {
 /// Why a passkey held to an app's site approves nothing on the cluster's own pages
 /// ([Accounts made on the account page](https://calimero-network.github.io/core/protocol/identities/#accounts-made-on-the-account-page)).
 const SITE_PASSKEY_ON_THE_CLUSTER: &str = "this passkey was made inside an app and answers only there; \
-     create an account passkey on the account page (the app's \"Create account\" opens it), then try again";
+     go back to the app, sign in the way you did before and add a Calimero passkey from there, then try again";
+/// The `details.reason` of that refusal, which a page reads to send the person back to the app.
+const SITE_PASSKEY_REASON: &str = "SITE_PASSKEY";
 
 /// Whether a passkey registered on `site` (none: the cluster's) answers a ceremony on `app`: a
 /// site's on its own site alone, whose code may hold its key; the cluster's off registered origins.
@@ -1896,11 +1899,13 @@ async fn check_assertion_for(
     if !site_admits(site.as_deref(), app.as_ref()) {
         // On the cluster's own pages (the consent page, the account page): an account made
         // inside an app holds only that app's passkey, and needs an account passkey here.
-        return Err(ApiError::unauthenticated(if app.is_none() {
+        let message = if app.is_none() {
             SITE_PASSKEY_ON_THE_CLUSTER
         } else {
             "this passkey was registered for another site"
-        }));
+        };
+        return Err(ApiError::unauthenticated(message)
+            .with_details(json!({ "reason": SITE_PASSKEY_REASON })));
     }
     let rp = rp_with(base, app.as_ref());
     let count = verify_assertion(&rp, challenge, &cred, assertion).map_err(|e| match e {
@@ -2382,7 +2387,7 @@ async fn step_up(
         // The session was good: the approval was not. A `401` would be taken
         // for an expired session and the spent challenge sent again.
         if e.code == "UNAUTHENTICATED" {
-            ApiError::new(403, "ASSERTION_REFUSED", &e.message)
+            ApiError::new(403, "ASSERTION_REFUSED", &e.message).with_details(*e.details)
         } else {
             e
         }

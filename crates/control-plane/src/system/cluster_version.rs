@@ -71,6 +71,9 @@ pub enum Feature {
     /// at its own limit inside the pool, which is the sum of its customers' limits unless the
     /// operator overrides it (`quota_payer`, `payer_quotas`). An apply rule.
     DeploymentQuotaPayer,
+    /// A deployment's sign-up gate (`SetDeploymentGate`): a command an older node does not
+    /// know ([Sign-up gates](https://calimero-network.github.io/core/protocol/consent-page/#sign-up-gates)).
+    DeploymentGates,
     /// The operator's cap on the instances made from a deployment (`SetInstanceCap`), and
     /// the place an install holds under it (`ReserveInstance`), judged where it applies.
     InstanceCaps,
@@ -99,6 +102,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::LineageMove,
     Feature::DeclaredXcalls,
     Feature::DeploymentQuotaPayer,
+    Feature::DeploymentGates,
     Feature::InstanceCaps,
     Feature::ChangeWaits,
     Feature::DeploymentSignUp,
@@ -126,6 +130,7 @@ impl Feature {
             Self::LineageMove => "lineageMove",
             Self::DeclaredXcalls => "declaredXcalls",
             Self::DeploymentQuotaPayer => "deploymentQuotaPayer",
+            Self::DeploymentGates => "deploymentGates",
             Self::InstanceCaps => "instanceCaps",
             Self::ChangeWaits => "changeWaits",
             Self::DeploymentSignUp => "deploymentSignUp",
@@ -150,6 +155,7 @@ impl Feature {
             Self::PackageHandover | Self::LineageMove => "1.0.2",
             Self::DeclaredXcalls => "1.0.2",
             Self::DeploymentQuotaPayer => "1.0.2",
+            Self::DeploymentGates => "1.0.2",
             Self::InstanceCaps => "1.0.2",
             // Above 1.0.1, the newest release shipped.
             Self::ChangeWaits => "1.0.2",
@@ -412,6 +418,7 @@ impl SystemCmd {
             {
                 vec![Feature::DeclaredXcalls]
             }
+            Self::SetDeploymentGate { .. } => vec![Feature::DeploymentGates],
             Self::SetInstanceCap { .. }
             | Self::ReserveInstance { .. }
             | Self::ReleaseInstance { .. } => {
@@ -520,6 +527,27 @@ mod tests {
             proof: Value::Null,
         };
         assert!(remove.features().is_empty());
+    }
+
+    /// A deployment's sign-up gate is a command an older node does not know: refused `409
+    /// FEATURE_NOT_ACTIVE` below the version that brings it.
+    #[test]
+    fn a_deployment_gate_needs_its_cluster_version() {
+        let gate = |gate: Option<Value>| SystemCmd::SetDeploymentGate {
+            deployment: "d".into(),
+            gate: gate.map(|g| serde_json::from_value(g).unwrap()),
+            actor: "alice".into(),
+            at: 1,
+            consent: Value::Null,
+            standings: Vec::new(),
+        };
+        let named = json!({ "url": "https://gate.example/", "key": "k" });
+        for cmd in [gate(Some(named)), gate(None)] {
+            assert_eq!(cmd.features(), vec![Feature::DeploymentGates], "{cmd:?}");
+            let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
+            assert_eq!(refused.details()["feature"], "deploymentGates");
+            assert!(check(Some(supported()), &cmd.features()).is_ok());
+        }
     }
 
     /// A release that keeps the methods it calls as the person is an entry an older node
