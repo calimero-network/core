@@ -16,6 +16,16 @@ where
     F: Fn(Option<String>, Option<u64>) -> Fut,
     Fut: Future<Output = Result<Value>>,
 {
+    walk_by(fetch, Value::clone).await
+}
+
+/// [`walk`], comparing the paged and whole lists by `stable(item)`: for a list of live
+/// status, whose counters move between the two reads.
+pub async fn walk_by<F, Fut>(fetch: F, stable: impl Fn(&Value) -> Value) -> Vec<Value>
+where
+    F: Fn(Option<String>, Option<u64>) -> Fut,
+    Fut: Future<Output = Result<Value>>,
+{
     let mut items = Vec::new();
     let mut cursor: Option<String> = None;
     loop {
@@ -47,9 +57,10 @@ where
         items.len()
     );
     let whole = fetch(None, None).await.unwrap();
+    let stable_of = |list: &[Value]| list.iter().map(&stable).collect::<Vec<_>>();
     assert_eq!(
-        whole["items"].as_array().unwrap(),
-        &items,
+        stable_of(whole["items"].as_array().unwrap()),
+        stable_of(&items),
         "paged and whole lists differ"
     );
     items
@@ -88,4 +99,14 @@ where
 {
     refuses_bad_input(&fetch).await;
     walk(&fetch).await
+}
+
+/// [`refuses_bad_input`] and [`walk_by`] on one route.
+pub async fn check_by<F, Fut>(fetch: F, stable: impl Fn(&Value) -> Value) -> Vec<Value>
+where
+    F: Fn(Option<String>, Option<u64>) -> Fut,
+    Fut: Future<Output = Result<Value>>,
+{
+    refuses_bad_input(&fetch).await;
+    walk_by(&fetch, stable).await
 }
