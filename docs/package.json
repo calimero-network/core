@@ -19,5 +19,9 @@
     "@astrojs/starlight": "^0.41.3",
     "astro": "^7.4.11",
     "sharp": "^0.35.5"
+  },
+  "overrides": {
+    "css-what": "^8.1.0",
+    "semver@>=7 <7.8.6": "^7.8.6"
   }
 }
