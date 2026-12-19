@@ -5,7 +5,10 @@
 //! Spec: [Limits](https://calimero-network.github.io/core/protocol/limits/).
 
 /// How many compute runs one job node takes at once unless it is started with `--job-slots`.
-pub const RUNS_PER_JOB_NODE: usize = 2;
+/// A run holds its slot mostly waiting on its sealed input and output, not on a CPU, and runs
+/// scale to one per vCPU, so a 4 vCPU job node takes 8: half a vCPU and 2 GiB of a 16 GiB node
+/// each, well above the engine's per-run memory caps.
+pub const RUNS_PER_JOB_NODE: usize = 8;
 
 /// Most runs one job node may report taking at once.
 pub const MAX_JOB_SLOTS: usize = 64;
