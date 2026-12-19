@@ -230,7 +230,8 @@ detail.
      instance grants. Every app the upgrade would create, and what each creates
      in turn, is checked before the passkey (the app quota, nesting depth,
      placement); one whose `init` fails is deleted again and the instance stays
-     where it was, so the same upgrade can be retried.
+     where it was, so the same upgrade can be retried. `POST /apps/{app}/upgrade`
+     and an automatic update do the same.
 
    A package of several services (each app instance runs one of them, named by
    `meroctl instance create --service NAME`) gives each with `--service

@@ -38,7 +38,7 @@ pub(crate) async fn move_class(
     app_id: &str,
     release: Option<&PackageRef>,
 ) -> Option<crate::types::UpgradeClass> {
-    class_of(node, app_id, release, false).await
+    class_of(node, app_id, release, (false, true)).await
 }
 
 /// [`move_class`] as the classifier's whole verdict, with what the log does not keep
@@ -48,12 +48,11 @@ pub(crate) async fn move_verdict(
     app_id: &str,
     release: Option<&PackageRef>,
 ) -> Option<calimero_bundle::update::Classification> {
-    verdict_of(node, app_id, release, false).await
+    verdict_of(node, app_id, release, (false, true)).await
 }
 
-/// The class an upgrade run's `UpgradeApp` of `app_id` carries: for the instance of a
-/// unit's run, the whole unit's (its members moving to the run's targets), as apply
-/// judges it ([`crate::system::SystemState::run_update_gate`]); else [`move_class`].
+/// A run's `UpgradeApp` class: the whole unit's for a unit's instance (it creates no member), as
+/// [`crate::system::SystemState::run_update_gate`] judges it; else [`move_class`].
 async fn run_class(
     node: &Node,
     app_id: &str,
@@ -61,17 +60,18 @@ async fn run_class(
     run: Option<&str>,
 ) -> Option<crate::types::UpgradeClass> {
     let whole_unit = node.sys(|s| s.is_unit_instance(run, app_id));
-    class_of(node, app_id, release, whole_unit).await
+    class_of(node, app_id, release, (whole_unit, false)).await
 }
 
-/// [`move_class`], or with `whole_unit` the class of the unit's move (`upgrade-unit`).
+/// [`move_class`], or with `whole_unit` the class of the unit's move (`upgrade-unit`); with
+/// `creates`, counting the members it creates (`egress::update`).
 async fn class_of(
     node: &Node,
     app_id: &str,
     release: Option<&PackageRef>,
-    whole_unit: bool,
+    scope: (bool, bool),
 ) -> Option<crate::types::UpgradeClass> {
-    verdict_of(node, app_id, release, whole_unit)
+    verdict_of(node, app_id, release, scope)
         .await
         .and_then(upgrade_class)
 }
@@ -81,7 +81,7 @@ async fn verdict_of(
     node: &Node,
     app_id: &str,
     release: Option<&PackageRef>,
-    whole_unit: bool,
+    (whole_unit, creates): (bool, bool),
 ) -> Option<calimero_bundle::update::Classification> {
     let to = release?;
     let app = node.sys(|s| s.apps.records.get(app_id).cloned())?;
@@ -96,7 +96,8 @@ async fn verdict_of(
         return None;
     }
     let whole_unit = whole_unit && !moves;
-    match crate::egress::judged_update(node, &app, (&to.package, &to.version), whole_unit).await {
+    let scope = (whole_unit, creates);
+    match crate::egress::judged_update(node, &app, (&to.package, &to.version), scope).await {
         Ok(c) => c,
         Err(e) => {
             warn!(app = %app_id, status = e.status, code = %e.code, "the upgrade was not classified");
@@ -362,7 +363,19 @@ pub(crate) async fn upgrade_app(
     }) {
         return Err(crate::node::rejected(why));
     }
+    let adds = adds_to(node, &app, release.as_ref()).await?;
+    if scope.is_some() && !adds.is_empty() {
+        return Err(ApiError::forbidden(
+            "an upgrade key does not create the apps a release uses: upgrade with a passkey",
+        ));
+    }
+    if let Some(to) = release.as_ref() {
+        let _created = super::apps::judge_adds(node, &app, to, &adds).await?;
+    }
     let mut args = json!({ "bundle": bundle, "migrate": body.migrate, "manifest": manifest });
+    if !adds.is_empty() {
+        args["adds"] = adds_json(&adds);
+    }
     if moving {
         args["moveLineage"] = release
             .as_ref()
@@ -392,6 +405,12 @@ pub(crate) async fn upgrade_app(
         // A fresh passkey assertion over this exact upgrade, logged as consent.
         None => consent(node, p, &app_id, "__upgrade", &args, body.confirm.take()).await?,
     };
+    if let Some(to) = release.as_ref().filter(|_| !adds.is_empty()) {
+        let node = node
+            .shared()
+            .ok_or_else(|| ApiError::unavailable("the node is shutting down"))?;
+        super::apps::add_unit_members(&node, p, &app, to, &adds).await?;
+    }
     run_upgrade(
         node,
         app_id,
@@ -399,6 +418,7 @@ pub(crate) async fn upgrade_app(
             bundle,
             compute_bundle,
             release,
+            class: (!adds.is_empty()).then_some(class),
         },
         body.migrate,
         Upgrader {
@@ -445,6 +465,9 @@ impl Upgrader {
     }
 }
 
+/// By app, the class a run's upgrade carries where it was judged before the run began.
+type Classes = BTreeMap<String, Option<crate::types::UpgradeClass>>;
+
 /// Where an upgrade moves an app.
 struct Target {
     bundle: String,
@@ -452,6 +475,9 @@ struct Target {
     compute_bundle: Option<String>,
     /// The release (`AppRecord::release`); `None` for a raw upload.
     release: Option<PackageRef>,
+    /// The class judged before the members the upgrade creates existed, which counts them
+    /// as joining; `None`: judged when it runs.
+    class: Option<Option<crate::types::UpgradeClass>>,
 }
 
 /// Run an upgrade on the app's group and, once it succeeded, record the new
@@ -475,13 +501,17 @@ async fn run_upgrade(
         bundle,
         compute_bundle,
         release,
+        class,
     } = target;
     // Judged once, before the migration runs; `UpgradeApp` carries this time
     // so `apply` judges the deadline at the same moment and never refuses
     // the record of an upgrade the app's group already ran.
     let begun = super::command_time(node);
     let has_compute = compute_bundle.is_some();
-    let class = run_class(node, &app_id, release.as_ref(), who.run.as_deref()).await;
+    let class = match class {
+        Some(class) => class,
+        None => run_class(node, &app_id, release.as_ref(), who.run.as_deref()).await,
+    };
     // Who may, and where to: judged here, for every path (one app, an
     // organization's run, a publisher's run), before anything runs on the
     // app's group; `UpgradeApp` judges both again.
@@ -672,14 +702,8 @@ async fn run_upgrade(
     })))
 }
 
-/// Apply `to` to `app` on its own under the app's update policy, as the system leader's
-/// pass does (`node::auto_updates`): the release's part for the service the app runs,
-/// judged like any upgrade (runtime, authority, deployment, release deadlines) and by
-/// `SystemState::auto_update_allows` in place of who may, with a restore point first;
-/// `UpgradeApp { auto }` is judged again at apply. Only a failure of the release itself
-/// is noted on the app (the group ran the upgrade and it failed, or refused it): a
-/// refusal or failure before that leaves no record, and the leader tries again after a
-/// backoff (`node::auto_updates`).
+/// Apply `to` to `app` unattended (`node::auto_updates`), judged by `auto_update_allows`, its
+/// missing members created first; only a failure of the release itself is noted on the app.
 pub(crate) async fn auto_upgrade(
     node: &Node,
     app: &crate::types::AppRecord,
@@ -698,9 +722,28 @@ pub(crate) async fn auto_upgrade(
                 bundle: v.app_parts().get(&service).cloned()?,
                 compute_bundle: v.compute.get(&service).cloned(),
                 release: Some(to.clone()),
+                class: None,
             })
         })
         .ok_or_else(|| crate::node::rejected(crate::system::AUTO_UPDATE_REFUSED))?;
+    let mut target = target;
+    let adds = adds_to(node, app, Some(to)).await?;
+    if !adds.is_empty() {
+        target.class = Some(move_class(node, &app.app_id, Some(to)).await);
+        let _created = super::apps::judge_adds(node, app, to, &adds).await?;
+        let node = node
+            .shared()
+            .ok_or_else(|| ApiError::unavailable("the node is shutting down"))?;
+        let system = Principal {
+            caller: Caller::System,
+            session: None,
+            api_key: None,
+            issuer_release: None,
+            consent_page: false,
+            sys_index: None,
+        };
+        super::apps::add_unit_members(&node, &system, app, to, &adds).await?;
+    }
     run_upgrade(
         node,
         app.app_id.clone(),
@@ -860,6 +903,7 @@ fn target_bundle(
             bundle,
             compute_bundle: v.compute.get(&service).cloned(),
             release: Some(release),
+            class: None,
         })
     })
 }
@@ -895,7 +939,15 @@ async fn start_run(
     apps: Vec<crate::types::AppRecord>,
     who: Upgrader,
 ) -> ApiResult {
-    start_run_with(node, org, body, apps, who, BTreeMap::new()).await
+    start_run_with(
+        node,
+        org,
+        body,
+        apps,
+        who,
+        (BTreeMap::new(), BTreeMap::new()),
+    )
+    .await
 }
 
 /// [`start_run`], with a unit's member targets (`UpgradeRun::targets`).
@@ -905,7 +957,7 @@ async fn start_run_with(
     body: OrgUpgradeBody,
     apps: Vec<crate::types::AppRecord>,
     who: Upgrader,
-    targets: BTreeMap<String, crate::types::RunTarget>,
+    (targets, classes): (BTreeMap<String, crate::types::RunTarget>, Classes),
 ) -> ApiResult {
     let run_id = typed_id::<12>();
     let run = crate::types::UpgradeRun {
@@ -949,7 +1001,18 @@ async fn start_run_with(
         for app in apps {
             let app_id = app.app_id.clone();
             let app_org = app.org.clone();
-            run_one(&node, &org, &run_id, app, &body, &who, &migrate, &targets).await;
+            let class = classes.get(&app.app_id).cloned();
+            run_one(
+                &node,
+                &org,
+                &run_id,
+                app,
+                &body,
+                &who,
+                &migrate,
+                (&targets, class),
+            )
+            .await;
             // An app of another organization (a publisher's run) noted its
             // outcome on its own tenant's copy of the run: the run's tenant
             // learns it here.
@@ -1086,7 +1149,10 @@ async fn run_one(
     body: &OrgUpgradeBody,
     who: &Upgrader,
     migrate: &Option<String>,
-    targets: &BTreeMap<String, crate::types::RunTarget>,
+    (targets, class): (
+        &BTreeMap<String, crate::types::RunTarget>,
+        Option<Option<crate::types::UpgradeClass>>,
+    ),
 ) {
     let node = Arc::clone(node);
     let (org, run_id) = (org.to_owned(), run_id.to_owned());
@@ -1134,7 +1200,10 @@ async fn run_one(
             // frontend-only one) may differ, which the directory
             // records; `UpgradeApp` judges who may as for any upgrade,
             // and a refusal is noted on the app and the run.
-            let class = run_class(&node, &app.app_id, t.release.as_ref(), who.run.as_deref()).await;
+            let class = match class {
+                Some(class) => class,
+                None => run_class(&node, &app.app_id, t.release.as_ref(), who.run.as_deref()).await,
+            };
             let written = node
                 .sys_write(&SystemCmd::UpgradeApp {
                     app_id: app.app_id.clone(),
@@ -1165,6 +1234,7 @@ async fn run_one(
             }
         }
         Some(t) => {
+            let t = Target { class, ..t };
             let _r = run_upgrade(&node, app.app_id.clone(), t, migrate.clone(), who.clone()).await;
         }
         None => {
@@ -1527,6 +1597,7 @@ async fn ops_upgrade(
                 bundle: b,
                 compute_bundle: compute,
                 release: None,
+                class: None,
             }
         }
         (None, Some(version)) => {
@@ -1552,6 +1623,7 @@ async fn ops_upgrade(
                     bundle: v.app_parts().get(&service).cloned()?,
                     compute_bundle: v.compute.get(&service).cloned(),
                     release: Some(release),
+                    class: None,
                 })
             })
             .ok_or_else(|| {
@@ -1688,16 +1760,7 @@ pub(crate) async fn unit_plan(
             "this app has no apps of its own, nor would this release create any: upgrade it with /apps/{app}/upgrade",
         ));
     }
-    let adds: BTreeMap<_, _> = unit
-        .members
-        .iter()
-        .filter(|(name, _)| !app.links.contains_key(*name))
-        .map(|(name, m)| (name.clone(), m.clone()))
-        .collect();
-    if !adds.is_empty() {
-        node.require_features(&[crate::system::cluster_version::Feature::UnitJoin])
-            .await?;
-    }
+    let adds = adds_of(node, &app, &unit).await?;
     let mut targets = BTreeMap::new();
     let mut members = Vec::new();
     for (name, member_id) in &app.links {
@@ -1737,6 +1800,40 @@ pub(crate) async fn unit_plan(
     })
 }
 
+/// The members `unit` (a target release's) creates that `app` lacks, by name: package and
+/// release. Refused `409 FEATURE_NOT_ACTIVE` while a node cannot apply a member joining.
+async fn adds_of(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    unit: &super::apps::Unit,
+) -> Result<BTreeMap<String, (String, String)>, ApiError> {
+    let adds: BTreeMap<_, _> = unit
+        .members
+        .iter()
+        .filter(|(name, _)| !app.links.contains_key(*name))
+        .map(|(name, m)| (name.clone(), m.clone()))
+        .collect();
+    if !adds.is_empty() {
+        node.require_features(&[crate::system::cluster_version::Feature::UnitJoin])
+            .await?;
+    }
+    Ok(adds)
+}
+
+/// [`adds_of`] the release `to`, as an upgrade of `app` alone (the route's or an update on
+/// its own) creates them first; none for a raw upload.
+pub(crate) async fn adds_to(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    to: Option<&PackageRef>,
+) -> Result<BTreeMap<String, (String, String)>, ApiError> {
+    let Some(to) = to else {
+        return Ok(BTreeMap::new());
+    };
+    let unit = super::apps::unit_members(node, to, &app.owner, app.deployment.as_deref()).await?;
+    adds_of(node, app, &unit).await
+}
+
 /// Upgrade the unit of `app_id` to `version` as `p`, with `confirm` the step-up's answer:
 /// the route's, and the consent page's for an `upgradeUnit` request.
 pub(crate) async fn upgrade_unit(
@@ -1748,7 +1845,7 @@ pub(crate) async fn upgrade_unit(
 ) -> ApiResult {
     let account = p.account()?;
     let plan = unit_plan(node, &account, app_id, version).await?;
-    unit_gate(node, &plan, &account).await?;
+    let class = unit_gate(node, &plan, &account).await?;
     let _created = super::apps::judge_adds(node, &plan.app, &plan.target, &plan.adds).await?;
     let consent = consent(
         node,
@@ -1785,23 +1882,37 @@ pub(crate) async fn upgrade_unit(
         operator_proof: None,
     };
     let org = plan.app.org.clone();
+    // Judged before the members it creates existed, which it counts as joining.
+    let classes = if plan.adds.is_empty() {
+        BTreeMap::new()
+    } else {
+        BTreeMap::from([(plan.app.app_id.clone(), class)])
+    };
     let mut apps = vec![plan.app];
     apps.extend(plan.members);
-    start_run_with(node, org, run, apps, who, plan.targets).await
+    start_run_with(node, org, run, apps, who, (plan.targets, classes)).await
 }
 
 /// What a unit's upgrade consent states (`__upgrade_unit`): the instance, its release, each
 /// moving member's target and each member it adds.
 fn unit_consent_args(plan: &UnitPlan) -> Value {
-    let adds: BTreeMap<&String, Value> = plan
-        .adds
-        .iter()
-        .map(|(name, (package, version))| (name, json!({ "package": package, "version": version })))
-        .collect();
     json!({
         "app": plan.app.app_id, "package": plan.target.package,
-        "version": plan.target.version, "targets": plan.targets, "adds": adds,
+        "version": plan.target.version, "targets": plan.targets, "adds": adds_json(&plan.adds),
     })
+}
+
+/// The members an upgrade creates, as its consent states them: by name, package and version.
+fn adds_json(adds: &BTreeMap<String, (String, String)>) -> Value {
+    adds.iter()
+        .map(|(name, (package, version))| {
+            (
+                name.clone(),
+                json!({ "package": package, "version": version }),
+            )
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into()
 }
 
 /// A unit's run, judged once as a whole under its instance's policy, as its `UpgradeApp`s
@@ -1810,7 +1921,11 @@ fn unit_consent_args(plan: &UnitPlan) -> Value {
 /// approver and the unit is not green, another owner's or admin's first approval of this
 /// very unit (`upgrade-approvals` with `unit`). Asked before the passkey, by the route
 /// and the consent page alike.
-pub(crate) async fn unit_gate(node: &Node, plan: &UnitPlan, account: &str) -> Result<(), ApiError> {
+pub(crate) async fn unit_gate(
+    node: &Node,
+    plan: &UnitPlan,
+    account: &str,
+) -> Result<Option<crate::types::UpgradeClass>, ApiError> {
     // Every part at once: a member refused after its instance moved would split the unit.
     node.sys(|s| {
         s.within_lineage(&plan.app, Some(&plan.target))?;
@@ -1828,7 +1943,7 @@ pub(crate) async fn unit_gate(node: &Node, plan: &UnitPlan, account: &str) -> Re
         })
     })
     .map_err(crate::node::rejected)?;
-    let class = class_of(node, &plan.app.app_id, Some(&plan.target), true).await;
+    let class = class_of(node, &plan.app.app_id, Some(&plan.target), (true, true)).await;
     let now = command_time(node);
     node.sys(|s| {
         s.update_gate(
@@ -1840,8 +1955,8 @@ pub(crate) async fn unit_gate(node: &Node, plan: &UnitPlan, account: &str) -> Re
             now,
         )
     })
-    .map(|_| ())
-    .map_err(crate::node::rejected)
+    .map_err(crate::node::rejected)?;
+    Ok(class)
 }
 
 /// A unit member is not moved on its own off the range the instance that created it
@@ -2016,7 +2131,9 @@ pub(crate) async fn update_view(
             .as_ref()
             .map(|r| r.package.clone())
             .unwrap_or_default();
-        match crate::egress::judged_update(node, &app, (&package, &version), whole_unit).await {
+        match crate::egress::judged_update(node, &app, (&package, &version), (whole_unit, true))
+            .await
+        {
             Ok(Some(c)) => {
                 let summary = crate::consent_page::update_summary(&c);
                 // Unclassified: what compares the two sides is unknown (`null`), not unchanged.
