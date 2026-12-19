@@ -523,7 +523,10 @@ a backoff it keeps in memory (`AUTO_UPDATE_RETRY_FIRST_SECS`, 60 s, doubling to
 `AUTO_UPDATE_RETRY_MAX_SECS`, 1 hour), and remembers a move it found not green
 for `NOT_GREEN_KEPT_SECS` (1 hour), so the next pass reaches the apps after
 it. Neither is replicated: a new leader starts without them, which only means
-the work is done again. The record says `lastUpgrade.auto: true`. Only the app moves,
+the work is done again. The record says `lastUpgrade.auto: true`.
+An update whose release creates a member the app lacks creates it first, linked before the app moves, and the class counts it with what it creates in turn, so a member that sends data out (`memberAdded`), or creates one that does, makes the update red and it waits for a person.
+Every app it would create is judged before any is made (the quota, nesting, placement); a member whose `init` fails is deleted again, the app stays where it is, and the leader tries again after the backoff.
+Only the app moves,
 so an update whose release would move its members (its lock pins a member at
 another release) is refused and waits for an owner or admin, who moves the unit
 whole (`upgrade-unit`). Below 1.0.0-rc.36 it applied to the app alone and left
@@ -950,6 +953,7 @@ Code: `ApiKeyRecord::upgrades`, `types::UpgradeScope`.
 - It signs in place of the step-up (`proof::sign_key_upgrade`, carried in `UpgradeApp::consent`); `authorize` verifies it under the key the log holds and spends it.
 - `upgrade_key_fits` gates making it (`403` before the passkey), and `CreateApiKey` again at apply.
 - `upgrade_app` and `UpgradeApp` judge each use on the key's account, so a key whose account lost the role upgrades nothing.
+- `upgrade_app` refuses a key an upgrade that would create members (`adds_to`, `403`), before the key signs.
 - `UpgradeRecord::api_key` names the key (`lastUpgrade.apiKey`).
 
 ### Update available
@@ -973,7 +977,8 @@ Code: `egress.rs`; the classifier is `calimero_bundle::update`.
 - `GET /apps/{app}/egress` is `egress::instance_unit`, open to whoever `GET /apps/{app}` admits; each member carries its own `destinations`.
 - `egress::update` gives a `Classification`: `class`, `reasons`, the egress diff (`before`, `after`, `added`, `removed`), `newMethods` and `removedMethods`.
 - The consent sheets add "That includes the apps it created." only when the instance has members, and the `newDestinations` attention for destinations a member adds.
-- A single upgrade keeps members where they are; a unit's moves its direct members as `unit_plan` does.
+- A single upgrade keeps members where they are; a unit's moves its direct members as `unit_plan` does. Both count the members the target creates that the instance lacks as joining, with what those create in turn.
+  An organization's, operator's or publisher's run creates none, so it counts none (`run_class`).
 
 ### Update classes and policies
 

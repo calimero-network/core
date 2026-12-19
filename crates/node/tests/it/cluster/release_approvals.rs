@@ -2,7 +2,7 @@
 //! release deadlines and publishers' packages.
 
 use super::*;
-use crate::common::run_apps;
+use crate::common::{finished_run, run_apps};
 
 async fn strong_view(cl: &Client, app: &str, method: &str, args: Value) -> Value {
     cl.apps()

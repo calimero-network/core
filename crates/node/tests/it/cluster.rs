@@ -427,27 +427,6 @@ async fn account_id(cl: &Client) -> String {
         .to_owned()
 }
 
-async fn finished_run(cl: &Client, org: &str, run: &str) -> Value {
-    harness::poll::eventually(
-        harness::poll::EVENTUALLY,
-        &format!("upgrade run {run} finished"),
-        || async {
-            let r = cl
-                .orgs()
-                .upgrade_status(org, run, None, None)
-                .await
-                .map(wire)
-                .unwrap();
-            if r["finished"] == json!(true) {
-                Ok(r)
-            } else {
-                Err(r)
-            }
-        },
-    )
-    .await
-}
-
 /// A client of node `i` holding the operator's token.
 async fn ops_at(c: &Cluster, i: usize) -> Client {
     let cl = c.client(i);

@@ -103,7 +103,9 @@ def sync_detailed(
     P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as
     additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the
     cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403
-    SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. The
+    SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with.
+    `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one
+    named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). The
     request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
 
     **Who:** anyone.
@@ -151,7 +153,9 @@ def sync(
     P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as
     additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the
     cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403
-    SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. The
+    SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with.
+    `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one
+    named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). The
     request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
 
     **Who:** anyone.
@@ -194,7 +198,9 @@ async def asyncio_detailed(
     P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as
     additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the
     cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403
-    SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. The
+    SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with.
+    `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one
+    named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). The
     request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
 
     **Who:** anyone.
@@ -240,7 +246,9 @@ async def asyncio(
     P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as
     additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the
     cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403
-    SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. The
+    SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with.
+    `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one
+    named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). The
     request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
 
     **Who:** anyone.

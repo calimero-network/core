@@ -27,12 +27,14 @@ class DeploymentAccepted:
             owner (Union['DeployerType0', 'DeployerType1']): An account or an organization.
             from_ (Union['DeployerType0', 'DeployerType1']): An account or an organization.
             secrets_dropped (list[str]):
+            gate_dropped (bool):
     """
 
     deployment: str
     owner: Union["DeployerType0", "DeployerType1"]
     from_: Union["DeployerType0", "DeployerType1"]
     secrets_dropped: list[str]
+    gate_dropped: bool
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -55,6 +57,8 @@ class DeploymentAccepted:
 
         secrets_dropped = self.secrets_dropped
 
+        gate_dropped = self.gate_dropped
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -63,6 +67,7 @@ class DeploymentAccepted:
                 "owner": owner,
                 "from": from_,
                 "secretsDropped": secrets_dropped,
+                "gateDropped": gate_dropped,
             }
         )
 
@@ -112,11 +117,14 @@ class DeploymentAccepted:
 
         secrets_dropped = cast(list[str], d.pop("secretsDropped"))
 
+        gate_dropped = d.pop("gateDropped")
+
         deployment_accepted = cls(
             deployment=deployment,
             owner=owner,
             from_=from_,
             secrets_dropped=secrets_dropped,
+            gate_dropped=gate_dropped,
         )
 
         deployment_accepted.additional_properties = d

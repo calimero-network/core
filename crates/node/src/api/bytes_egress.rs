@@ -123,6 +123,18 @@ pub(super) async fn manager(
     permitted(node, headers, app_id, what, manages_app).await
 }
 
+/// [`manager`] for a caller already known: the consent page's principal on the node's account
+/// page ([`crate::account_page`]).
+pub(super) async fn manager_as(
+    node: &Node,
+    p: &Principal,
+    app_id: &str,
+    what: &str,
+) -> Result<AppRecord, ApiError> {
+    let app = files_app(node, p, app_id).await?;
+    admit(node, p, app, what, manages_app).await
+}
+
 /// [`manager`] with the rule `may` in place of "manages the app".
 async fn permitted(
     node: &Node,
