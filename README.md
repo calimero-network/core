@@ -1,8 +1,10 @@
 # Calimero Core
 
-Calimero Network is a confidential computing platform. Apps run on attested
-Intel TDX hardware with customer-held keys and open-source code, so nobody
-operating the infrastructure, Calimero Network included, can read the data.
+Calimero is the confidential compute platform for companies and developers that
+handle sensitive data: as the cloud took away running servers, attested hardware,
+customer-held keys and open-source code take away trusting whoever runs them.
+Apps run on attested Intel TDX hardware, so nobody operating the infrastructure,
+Calimero included, can read the data.
 Each app gets what a backend platform does (sign-in, a database, functions,
 realtime, storage and hosting) in one deploy, and users don't have to take
 anyone's word for it: their client verifies the node before it sends anything.
@@ -23,6 +25,19 @@ and the docs.
 | Storage | Sealed file storage |
 | Hosting | Your frontend served from the same verified nodes |
 | Typed clients | TypeScript, Python, Swift and Kotlin, generated from your app |
+
+## Confidential products
+
+Calimero Cloud offers them ready to use: Confidential Microservices,
+Confidential Functions, Confidential Pipelines, Confidential Inference (from the
+inference provider you choose), and the stores: Confidential SQL, Confidential
+KV Store, Confidential Docs and Confidential Blob Store.
+
+**Keep your stack. Add confidential compute.** Calimero doesn't replace your
+cloud, database or services. Your apps call it through typed clients and scoped
+API keys, and it calls your existing services over HTTPS to the hosts its owner
+approved, with secrets the node fills in. It runs on Calimero Cloud, a dedicated
+cluster or your own Intel TDX hosts.
 
 ## How it works
 

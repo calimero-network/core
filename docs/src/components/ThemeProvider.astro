@@ -1,0 +1,21 @@
+---
+// Replaces Starlight's ThemeProvider: light is the default and the page never
+// follows the system setting (brand book v1.5, "For the web"). Dark is on only
+// when the reader chose it with the toggle (ThemeSelect.astro), which saves
+// "dark" under Starlight's own storage key.
+---
+
+{/* Inlined, so the saved choice applies before first paint. */}
+<script is:inline>
+	window.StarlightThemeProvider = (() => {
+		let stored = null;
+		try {
+			stored = localStorage.getItem('starlight-theme');
+		} catch {}
+		const theme = stored === 'dark' ? 'dark' : 'light';
+		document.documentElement.dataset.theme = theme;
+		const meta = document.querySelector('meta[name="theme-color"]');
+		if (meta) meta.setAttribute('content', theme === 'dark' ? '#131215' : '#F6F6F2');
+		return { updatePickers() {} };
+	})();
+</script>
