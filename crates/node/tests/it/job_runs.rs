@@ -294,7 +294,16 @@ impl Rig {
 
     /// Starts job node `id`, registers it and attests it as the leader would.
     async fn job(&self, id: u64) -> (JobNode, JobClient) {
-        let job = self.c.start_job_node(id, |_| {}).await;
+        self.job_with(id, |_| {}).await
+    }
+
+    /// A job node started with `configure` applied to its settings.
+    async fn job_with(
+        &self,
+        id: u64,
+        configure: impl Fn(&mut calimero_node::JobConfig),
+    ) -> (JobNode, JobClient) {
+        let job = self.c.start_job_node(id, configure).await;
         self.c.register_job_node(id, &job.url).await;
         let client = self.attest(id, &job.url).await;
         (job, client)
@@ -1070,7 +1079,7 @@ fn rand_run() -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_job_node_takes_two_runs_at_once_and_a_cancel_ends_one_as_cancelled() {
     let rig = Rig::start().await;
-    let (_a, job) = rig.job(JOB_A).await;
+    let (_a, job) = rig.job_with(JOB_A, |cfg| cfg.slots = 2).await;
     let long_spin = RunBudget {
         fuel: 1_000_000_000_000,
         memory_mib: 64,

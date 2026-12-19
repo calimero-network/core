@@ -1,0 +1,327 @@
+//! Bytes on disk per byte of app state the node bills: a 3-node cluster in one
+//! process (the real node, sealed channels, mock attestation, the kv fixture,
+//! merod's Raft timing), one app, `--keys` keys of `--value-bytes` each written
+//! with 64 calls in flight, then overwritten `--rewrites` times. After each phase,
+//! and again after `--settle-secs`, it prints the app's billed state
+//! (`calimero_app_state_bytes`, one replica's key and value bytes) and each node's
+//! data directory by top-level entry, so the ratio of the cluster's disk to the
+//! billed bytes is the state's amplification.
+//!
+//! ```text
+//! cargo bench -p calimero-node --bench state_on_disk --features testing -- \
+//!     [--keys 20000] [--value-bytes 1024] [--rewrites 2] [--settle-secs 75] [--out FILE.json]
+//! ```
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::print_stdout,
+    reason = "a bench's panic is its report, and it prints its measurements"
+)]
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+#[path = "../tests/harness/cluster.rs"]
+#[allow(
+    dead_code,
+    reason = "shared with tests/it/cluster.rs, which uses the parts this bench does not"
+)]
+mod harness;
+
+use harness::{kv_wasm, signed_up, typed, Cluster};
+
+const IN_FLIGHT: usize = 64;
+
+fn du(path: &Path) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.is_dir() {
+        std::fs::read_dir(path)
+            .map(|rd| rd.flatten().map(|e| du(&e.path())).sum())
+            .unwrap_or(0)
+    } else {
+        use std::os::unix::fs::MetadataExt as _;
+        // Allocated blocks, not the apparent length: what the disk holds.
+        meta.blocks() * 512
+    }
+}
+
+/// This process's CPU seconds so far (user + system): the three nodes and the client together.
+fn cpu_secs() -> f64 {
+    let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+    let fields: Vec<&str> = stat.rsplit_once(") ").unwrap().1.split(' ').collect();
+    let ticks: f64 = fields[11].parse::<f64>().unwrap() + fields[12].parse::<f64>().unwrap();
+    ticks / 100.0
+}
+
+/// The files under `dir`, largest first, as "name size" lines.
+fn listing(dir: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    fn walk(d: &Path, out: &mut Vec<(u64, String)>) {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out)
+            } else {
+                out.push((du(&p), p.display().to_string()))
+            }
+        }
+    }
+    walk(dir, &mut files);
+    files.sort_by_key(|a| std::cmp::Reverse(a.0));
+    files
+        .iter()
+        .map(|(b, n)| format!("{:.2} MB {n}", *b as f64 / 1e6))
+        .collect()
+}
+
+fn breakdown(dir: &Path) -> BTreeMap<String, u64> {
+    let mut out = BTreeMap::new();
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        out.insert(e.file_name().to_string_lossy().into_owned(), du(&e.path()));
+    }
+    out
+}
+
+async fn billed_state(c: &Cluster, app: &str) -> Vec<u64> {
+    let http = reqwest::Client::new();
+    let mut out = Vec::new();
+    for r in c.nodes.iter().flatten() {
+        r.node.sample_usage();
+        let addr = r.metrics_addr.unwrap();
+        let text = http
+            .get(format!("http://{addr}/metrics"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let wanted = format!("app=\"{app}\"");
+        let v = text
+            .lines()
+            .filter(|l| l.starts_with("calimero_app_state_bytes{") && l.contains(&wanted))
+            .find_map(|l| l.rsplit_once(' ')?.1.parse::<u64>().ok())
+            .unwrap_or(0);
+        out.push(v);
+    }
+    out
+}
+
+async fn report(c: &Cluster, app: &str, phase: &str, baseline: &[u64]) -> Value {
+    let billed = billed_state(c, app).await;
+    let billed_max = billed.iter().copied().max().unwrap_or(0);
+    let mut nodes = Vec::new();
+    let mut total_growth = 0u64;
+    for (i, d) in c._dirs.iter().enumerate() {
+        let parts = breakdown(d.path());
+        let total: u64 = parts.values().sum();
+        let growth = total.saturating_sub(baseline[i]);
+        total_growth += growth;
+        nodes.push(json!({ "node": i + 1, "bytes": total, "growth": growth, "parts": parts }));
+    }
+    let ratio = if billed_max > 0 {
+        total_growth as f64 / billed_max as f64
+    } else {
+        0.0
+    };
+    println!(
+        "{phase}: billed state {:.2} MB (per replica {:?}); cluster disk growth {:.2} MB; {:.2}x",
+        billed_max as f64 / 1e6,
+        billed,
+        total_growth as f64 / 1e6,
+        ratio
+    );
+    for n in &nodes {
+        println!(
+            "  node {}: {:.2} MB, growth {:.2} MB, {}",
+            n["node"],
+            n["bytes"].as_u64().unwrap() as f64 / 1e6,
+            n["growth"].as_u64().unwrap() as f64 / 1e6,
+            n["parts"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, v)| format!("{k} {:.2} MB", v.as_u64().unwrap() as f64 / 1e6))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    json!({ "phase": phase, "billedBytes": billed_max, "billedPerReplica": billed,
+            "clusterDiskGrowth": total_growth, "amplification": ratio, "nodes": nodes })
+}
+
+async fn write_all(
+    client: Arc<calimero_client::Client>,
+    app: &str,
+    keys: usize,
+    value: Arc<String>,
+    round: usize,
+) -> (f64, usize) {
+    let next = Arc::new(AtomicUsize::new(0));
+    let errors = Arc::new(AtomicUsize::new(0));
+    let start = Instant::now();
+    let cpu0 = cpu_secs();
+    let mut tasks = Vec::new();
+    for _ in 0..IN_FLIGHT {
+        let (client, next, errors, value, app) = (
+            Arc::clone(&client),
+            Arc::clone(&next),
+            Arc::clone(&errors),
+            Arc::clone(&value),
+            app.to_owned(),
+        );
+        tasks.push(tokio::spawn(async move {
+            loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                if i >= keys {
+                    break;
+                }
+                // Same length every round, so the billed size stays put.
+                let mut v = value.as_str().to_owned();
+                v.replace_range(0..1, &((round % 10).to_string()));
+                let args = json!({ "key": format!("k{i:08}"), "value": v });
+                let mut ok = false;
+                for _ in 0..5 {
+                    if client
+                        .apps()
+                        .call(&app, "set", Some(args.clone()), None, None, None)
+                        .await
+                        .is_ok()
+                    {
+                        ok = true;
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                if !ok {
+                    errors.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }));
+    }
+    for t in tasks {
+        t.await.unwrap();
+    }
+    let cpu = cpu_secs() - cpu0;
+    println!(
+        "  process CPU {cpu:.1} s for {keys} writes = {:.2} ms per write",
+        cpu / keys as f64 * 1e3
+    );
+    (
+        start.elapsed().as_secs_f64(),
+        errors.load(Ordering::Relaxed),
+    )
+}
+
+#[tokio::main(flavor = "multi_thread")]
+async fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let arg = |name: &str, default: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+            .unwrap_or_else(|| default.to_owned())
+    };
+    let keys: usize = arg("--keys", "20000").parse().unwrap();
+    let value_bytes: usize = arg("--value-bytes", "1024").parse().unwrap();
+    let rewrites: usize = arg("--rewrites", "2").parse().unwrap();
+    let settle = Duration::from_secs(arg("--settle-secs", "75").parse().unwrap());
+    let out = args
+        .iter()
+        .position(|a| a == "--out")
+        .and_then(|i| args.get(i + 1))
+        .cloned();
+
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.raft = calimero_log::Config::default();
+        cfg.metrics_listen = Some("127.0.0.1:0".parse().unwrap());
+    })
+    .await;
+    let (owner, _pk) = signed_up(&c, 0, "bench").await;
+    let bundle = owner
+        .packages()
+        .bundle_put(kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .expect("uploads");
+    let app = owner
+        .apps()
+        .create(typed(json!({ "name": "state", "bundle": &bundle })))
+        .await
+        .map(|a| a.app_id)
+        .expect("app");
+    let _ = owner
+        .apps()
+        .call(
+            &app,
+            "set",
+            Some(json!({ "key": "warm", "value": "x" })),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("answers");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let baseline: Vec<u64> = c._dirs.iter().map(|d| du(d.path())).collect();
+    println!(
+        "keys {keys}, value {value_bytes} B, rewrites {rewrites}; baseline per node {:?} MB",
+        baseline
+            .iter()
+            .map(|b| format!("{:.2}", *b as f64 / 1e6))
+            .collect::<Vec<_>>()
+    );
+
+    let client = Arc::new(owner);
+    let value = Arc::new("v".repeat(value_bytes));
+    let mut phases = Vec::new();
+    let (secs, errors) = write_all(Arc::clone(&client), &app, keys, Arc::clone(&value), 0).await;
+    println!(
+        "inserted {keys} keys in {secs:.1} s ({:.0} writes/s), {errors} errors",
+        keys as f64 / secs
+    );
+    phases.push(report(&c, &app, "after insert", &baseline).await);
+    for r in 1..=rewrites {
+        let (secs, errors) =
+            write_all(Arc::clone(&client), &app, keys, Arc::clone(&value), r).await;
+        println!("rewrite {r}: {secs:.1} s, {errors} errors");
+        phases.push(report(&c, &app, &format!("after rewrite {r}"), &baseline).await);
+    }
+    println!(
+        "settling {} s (snapshots, backups, compaction)",
+        settle.as_secs()
+    );
+    tokio::time::sleep(settle).await;
+    phases.push(report(&c, &app, "settled", &baseline).await);
+    for (i, d) in c._dirs.iter().enumerate() {
+        for sub in ["snapshots", "backups"] {
+            let l = listing(&d.path().join(sub));
+            println!("node {} {sub}: {} files", i + 1, l.len());
+            for line in l.iter().take(12) {
+                println!("    {line}");
+            }
+        }
+    }
+    let idle0 = cpu_secs();
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    println!("idle cluster CPU: {:.3} cores", (cpu_secs() - idle0) / 20.0);
+
+    if let Some(out) = out {
+        std::fs::write(
+            out,
+            serde_json::to_vec_pretty(&json!({
+                "keys": keys, "valueBytes": value_bytes, "rewrites": rewrites, "phases": phases
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+}

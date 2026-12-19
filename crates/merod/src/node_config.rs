@@ -118,7 +118,7 @@ pub struct NodeArgs {
     #[arg(long, env = "MEROD_CLUSTER_IDENTITY")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cluster_identity: Option<String>,
-    /// With `--job-node`: how many compute runs it takes at once [default: 2].
+    /// With `--job-node`: how many compute runs it takes at once [default: 8].
     #[arg(long, env = "MEROD_JOB_SLOTS")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub job_slots: Option<usize>,

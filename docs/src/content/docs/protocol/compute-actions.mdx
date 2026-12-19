@@ -496,7 +496,7 @@ A job node exposes no usage series.
 | Leader deadline past the wall cap | 60 s | `DEADLINE_GRACE` |
 | A cancel the job node does not confirm | 20 s healthy time (at most 200 s wall time), from the current leader's first sight, then the run ends | `CANCEL_DEADLINE` |
 | A granted run no job node takes | 10 minutes healthy time (at most 20 minutes), from the current leader's first sight, then failed `refused` | `QUEUED_RUN_TIMEOUT` |
-| Runs one job node takes at once | `--job-slots`, default 2 | `RUNS_PER_JOB_NODE` |
+| Runs one job node takes at once | `--job-slots`, default 8 | `RUNS_PER_JOB_NODE` |
 | Most runs one job node may report | 64 | `MAX_JOB_SLOTS` |
 | Concurrent job operations per node | 8 | `MAX_INFLIGHT_JOB_OPS` |
 | Concurrent runs per organization | 4 | `Quotas.maxConcurrentRunsPerOrg` |
@@ -626,7 +626,7 @@ Its refusals, in order:
 1. shape: `400 BAD_ASSIGNMENT` or `BAD_BUDGET`, duplicate input ids, `413 TOO_MANY_INPUTS`, `INPUT_TOO_LARGE` or `INPUTS_TOO_LARGE`;
 2. `403 BAD_SIGNATURE`;
 3. an assignment already held answers its state, or `409 RUN_CONFLICT` if it differs;
-4. `503 BUSY` at `--job-slots` runs waiting or running, or when finished outputs on disk plus what active runs and the new one may still write pass `MAX_FINISHED_BYTES` (nothing is evicted);
+4. `503 BUSY` at `--job-slots` runs waiting or running, or when what the node's runs hold on disk (finished outputs, and each active run's inputs and the outputs it has written so far) plus the new run's inputs pass `MAX_FINISHED_BYTES` (nothing is evicted). Outputs are counted as they are written, not reserved at admission: a write that would pass `MAX_FINISHED_BYTES` fails `Unavailable`, the run ends lost, and its leader runs it on another node;
 5. `409 NEED_BUNDLE`;
 6. `400 NOT_COMPUTE`: the compute ABI does not list the method;
 7. `400 BAD_WRAP`: the noise seed must open now through `unwrap_for_job`, so a seed wrapped for another node, run or attempt never gets in.

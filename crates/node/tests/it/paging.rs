@@ -273,10 +273,26 @@ async fn the_ops_lists_page_by_cursor() {
     assert!(orgs.len() >= 2);
     let groups = check(|cursor, limit| {
         let ops = ops.ops();
-        async move { ops.groups(cursor.as_deref(), limit).await.map(wire) }
+        async move {
+            (ops.groups(cursor.as_deref(), limit).await)
+                .map(wire)
+                .map(group_ids)
+        }
     })
     .await;
     assert!(groups.len() >= 2);
+}
+
+/// A page of groups with each group cut to what names it. Its Raft progress (`applied`, `lag`,
+/// `lastLog`, `term`, `leader`) moves while the pages are read, so the paged and whole lists
+/// are compared by which groups they hold.
+fn group_ids(mut page: serde_json::Value) -> serde_json::Value {
+    if let Some(items) = page["items"].as_array_mut() {
+        for item in items {
+            *item = json!({ "family": item["family"], "key": item["key"], "group": item["group"] });
+        }
+    }
+    page
 }
 
 /// Two origins registered for an instance and two for its package.

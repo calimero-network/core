@@ -193,7 +193,10 @@ async fn the_leader_attests_a_job_node_and_asks_its_load() {
     let peer = node.attest_job(JOB, &record).await.unwrap();
     assert_eq!(peer.release, "1.0.0");
     assert_eq!(peer.job_key, job.running.job_key);
-    assert_eq!(node.job_load(&peer).await.unwrap(), (0, 2));
+    assert_eq!(
+        node.job_load(&peer).await.unwrap(),
+        (0, calimero_node::RUNS_PER_JOB_NODE)
+    );
     assert_eq!(
         job.running.load_signatures_seen(),
         [Some(node.sign_load(JOB))],
@@ -358,7 +361,10 @@ async fn a_job_node_attests_only_its_job_key_so_no_cluster_channel_opens_to_it()
 
     // Its load is still asked over the key its jobs attestation bound.
     let peer = node.attest_job(JOB, &record).await.unwrap();
-    assert_eq!(node.job_load(&peer).await.unwrap(), (0, 2));
+    assert_eq!(
+        node.job_load(&peer).await.unwrap(),
+        (0, calimero_node::RUNS_PER_JOB_NODE)
+    );
 }
 
 /// Nothing carrying the cluster secret goes to an address the directory does not

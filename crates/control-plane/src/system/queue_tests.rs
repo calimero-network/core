@@ -8,7 +8,11 @@ use serde_json::json;
 use super::{
     OrgQuotas, PoolConfig, Quotas, Rejection, RunSlot, SystemCmd, SystemMachine, SystemState,
 };
-use crate::limits::{MAX_JOB_SLOTS, RUNS_PER_JOB_NODE};
+use crate::limits::MAX_JOB_SLOTS;
+
+/// The runs [`job_node`] takes at once. These tests are about the queue's rules, so they fix
+/// it rather than follow the default (`RUNS_PER_JOB_NODE`).
+const SLOTS: usize = 2;
 
 /// Apps `a1`, `a2`, `a3` of org `x`, `b1`, `b2` of org `y` and `p` (personal, owner alice).
 fn machine() -> SystemMachine {
@@ -41,7 +45,7 @@ fn machine() -> SystemMachine {
 }
 
 fn job_node(m: &mut SystemMachine, id: u64) {
-    job_node_with_slots(m, id, RUNS_PER_JOB_NODE as u32);
+    job_node_with_slots(m, id, SLOTS as u32);
 }
 
 /// Registers job node `id` and records that it reported `slots`.
@@ -219,25 +223,21 @@ fn capacity_is_the_job_nodes_places_and_a_removed_node_takes_none_back() {
     for (app, run) in [("a1", "r1"), ("a1", "r2"), ("b1", "r3"), ("b1", "r4")] {
         m.run(acquire(app, run, 1)).unwrap();
     }
-    assert_eq!(granted(&m).len(), RUNS_PER_JOB_NODE);
+    assert_eq!(granted(&m).len(), SLOTS);
     job_node(&mut m, 6);
-    assert_eq!(granted(&m).len(), 2 * RUNS_PER_JOB_NODE);
+    assert_eq!(granted(&m).len(), 2 * SLOTS);
     m.run_authorized(SystemCmd::RemoveNode {
         id: 6,
         proof: serde_json::Value::Null,
     })
     .unwrap();
-    assert_eq!(
-        granted(&m).len(),
-        2 * RUNS_PER_JOB_NODE,
-        "granted runs stay"
-    );
+    assert_eq!(granted(&m).len(), 2 * SLOTS, "granted runs stay");
     m.run(acquire("p", "r5", 1)).unwrap();
     m.run(release("a1", "r1")).unwrap();
     m.run(release("a1", "r2")).unwrap();
     assert_eq!(
         granted(&m).len(),
-        RUNS_PER_JOB_NODE,
+        SLOTS,
         "no new grant while over the capacity left"
     );
 }
@@ -583,11 +583,11 @@ fn no_pools_is_the_legacy_single_pool() {
     let mut m = machine();
     job_node(&mut m, 5);
     assert_eq!(m.state.pool_for(1_000_000), Some(String::new()));
-    assert_eq!(m.state.pool_capacity(""), RUNS_PER_JOB_NODE);
+    assert_eq!(m.state.pool_capacity(""), SLOTS);
     for (app, run) in [("a1", "r1"), ("b1", "r2"), ("p", "r3")] {
         m.run(acquire_mem(app, run, 999_999)).unwrap();
     }
-    assert_eq!(granted(&m).len(), RUNS_PER_JOB_NODE);
+    assert_eq!(granted(&m).len(), SLOTS);
 }
 
 #[test]
