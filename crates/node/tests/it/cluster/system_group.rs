@@ -70,20 +70,29 @@ async fn a_restarted_node_reads_its_system_state_from_its_rows_without_replaying
         .as_str()
         .unwrap()
         .to_owned();
-    // Every write so far has applied on node 1.
-    let leader_index = (0..3)
-        .filter_map(|i| c.nodes[i].as_ref())
-        .map(|r| r.node.system.status())
-        .find(|s| s.is_leader)
-        .and_then(|s| s.last_log)
-        .unwrap();
+    // Every write so far has applied on node 1, root and session groups alike: a restart
+    // re-applies a committed entry it had not, which the held applies below would stop.
     let node = &c.nodes[0].as_ref().unwrap().node;
-    for _ in 0..100 {
-        if node.system.applied() >= leader_index {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    harness::poll::until(
+        harness::poll::EVENTUALLY,
+        "node 1 applied each system group's last entry",
+        || {
+            let mine = node.root_and_session_statuses();
+            let leaders: Vec<_> = c
+                .nodes
+                .iter()
+                .flatten()
+                .flat_map(|r| r.node.root_and_session_statuses())
+                .filter(|s| s.is_leader)
+                .collect();
+            mine.len() == leaders.len()
+                && leaders.iter().all(|l| {
+                    mine.iter()
+                        .any(|m| m.group == l.group && Some(m.applied) >= l.last_log)
+                })
+        },
+    )
+    .await;
     type Seen = (bool, Vec<String>, usize, usize, usize);
     let seen = |states: &[(String, SystemState)]| -> Seen {
         let root = &states[0].1;
