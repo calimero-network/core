@@ -1028,7 +1028,7 @@ pub(crate) async fn judge_adds(
         })
         .collect();
     let org = node.org_of(&instance.org);
-    let now = now_secs();
+    let now = command_time(node);
     let prefix = format!("{}.", instance.name);
     let mut made = BTreeMap::new();
     while let Some((depth, body)) = pending.pop() {
