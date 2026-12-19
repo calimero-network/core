@@ -6,7 +6,7 @@ use calimero_identity::testing::SoftAuthenticator;
 use reqwest::Method;
 use serde_json::json;
 
-use crate::common::paging::{check, refuses_bad_input, refuses_unparsable_limits};
+use crate::common::paging::{check, check_by, refuses_bad_input, refuses_unparsable_limits};
 use crate::common::run_apps;
 use crate::harness::poll::{eventually, EVENTUALLY};
 use crate::harness::{home_org, kv_wasm, signed_up, typed, wire, Cluster, ORIGIN};
@@ -271,10 +271,14 @@ async fn the_ops_lists_page_by_cursor() {
     })
     .await;
     assert!(orgs.len() >= 2);
-    let groups = check(|cursor, limit| {
-        let ops = ops.ops();
-        async move { ops.groups(cursor.as_deref(), limit).await.map(wire) }
-    })
+    // A group's Raft status (log index, lag, term) moves while the list is read.
+    let groups = check_by(
+        |cursor, limit| {
+            let ops = ops.ops();
+            async move { ops.groups(cursor.as_deref(), limit).await.map(wire) }
+        },
+        |g| g["group"].clone(),
+    )
     .await;
     assert!(groups.len() >= 2);
 }
