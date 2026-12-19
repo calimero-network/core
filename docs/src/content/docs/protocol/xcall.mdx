@@ -214,7 +214,9 @@ a component (an app the node no longer runs), the message goes to the source's
 dead letters (the newest 1,000), and the source's `onXcallFailed` runs if its
 ABI has one that allows the system. Anything the target answered, an app error
 or a trap included, is a final answer; so is a refusal because the target's
-developer is over its fuel cap for the day.
+developer is over its fuel cap for the day. The source's leader logs each message
+not delivered as sent at WARN, by code and never with its arguments
+([Observability](/operate/observability/)).
 
 ## Chain budget
 
