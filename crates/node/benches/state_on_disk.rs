@@ -9,8 +9,16 @@
 //!
 //! ```text
 //! cargo bench -p calimero-node --bench state_on_disk --features testing -- \
-//!     [--keys 20000] [--value-bytes 1024] [--rewrites 2] [--settle-secs 75] [--out FILE.json]
+//!     [--keys 20000] [--value-bytes 1024] [--rewrites 2] [--settle-secs 75] \
+//!     [--expire-wait-secs 0] [--out FILE.json]
 //! ```
+//!
+//! With `--expire-wait-secs` past the node's idempotency keys' ten minutes
+//! (`calimero_node::idempotency::NODE_KEY_TTL_MS`), it then writes a few keys again, so apply
+//! expires what aged out, and reports once more: the app's steady state. Last it stops each
+//! node and reads its store as `merod inspect` does: each group's log and state, the state's
+//! rows by tag (the app's keys, idempotency, events), and the store's files by kind (the WAL,
+//! tables, blob files).
 
 #![allow(
     clippy::unwrap_used,
@@ -79,6 +87,26 @@ fn listing(dir: &Path) -> Vec<String> {
         .iter()
         .map(|(b, n)| format!("{:.2} MB {n}", *b as f64 / 1e6))
         .collect()
+}
+
+/// The store's files by kind: `wal` (`*.log`), `sst`, `blob`, `other` (MANIFEST, OPTIONS).
+fn store_files(dir: &Path) -> BTreeMap<&'static str, u64> {
+    let mut out = BTreeMap::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let kind = match name.rsplit_once('.').map(|(_, x)| x) {
+            Some("log") => "wal",
+            Some("sst") => "sst",
+            Some("blob") => "blob",
+            _ => "other",
+        };
+        *out.entry(kind).or_default() += du(&e.path());
+    }
+    out
+}
+
+fn mb(b: u64) -> String {
+    format!("{:.2} MB", b as f64 / 1e6)
 }
 
 fn breakdown(dir: &Path) -> BTreeMap<String, u64> {
@@ -234,13 +262,14 @@ async fn main() {
     let value_bytes: usize = arg("--value-bytes", "1024").parse().unwrap();
     let rewrites: usize = arg("--rewrites", "2").parse().unwrap();
     let settle = Duration::from_secs(arg("--settle-secs", "75").parse().unwrap());
+    let expire_wait = Duration::from_secs(arg("--expire-wait-secs", "0").parse().unwrap());
     let out = args
         .iter()
         .position(|a| a == "--out")
         .and_then(|i| args.get(i + 1))
         .cloned();
 
-    let c = Cluster::start_with(3, |cfg| {
+    let mut c = Cluster::start_with(3, |cfg| {
         cfg.raft = calimero_log::Config::default();
         cfg.metrics_listen = Some("127.0.0.1:0".parse().unwrap());
     })
@@ -314,11 +343,70 @@ async fn main() {
     tokio::time::sleep(Duration::from_secs(20)).await;
     println!("idle cluster CPU: {:.3} cores", (cpu_secs() - idle0) / 20.0);
 
+    if !expire_wait.is_zero() {
+        println!(
+            "waiting {} s for idempotency records to age out",
+            expire_wait.as_secs()
+        );
+        tokio::time::sleep(expire_wait).await;
+        // Each entry's apply drops at most `EXPIRY_STEP` records: enough entries to drop them all.
+        let (secs, errors) = write_all(Arc::clone(&client), &app, 200, Arc::clone(&value), 9).await;
+        println!("200 writes to expire: {secs:.1} s, {errors} errors");
+        tokio::time::sleep(settle).await;
+        phases.push(report(&c, &app, "expired", &baseline).await);
+    }
+
+    let mut stores = Vec::new();
+    for i in 0..c._dirs.len() {
+        c.stop(i).await;
+    }
+    for (i, d) in c._dirs.iter().enumerate() {
+        let files = store_files(&calimero_log::store::store_path(d.path()));
+        let summary = calimero_node::inspect::inspect(d.path(), None).unwrap();
+        println!(
+            "node {} store files: {}",
+            i + 1,
+            files
+                .iter()
+                .map(|(k, v)| format!("{k} {}", mb(*v)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        for (g, s) in summary["groups"].as_object().unwrap() {
+            let n = |f: &str| s[f].as_u64().unwrap_or(0);
+            if n("stateRows") + n("logEntries") < 100 {
+                continue;
+            }
+            println!(
+                "  group {g}: log {} entries {}, state {} rows {}",
+                n("logEntries"),
+                mb(n("logBytes")),
+                n("stateRows"),
+                mb(n("stateBytes"))
+            );
+            for (tag, v) in s["stateByTag"].as_object().unwrap() {
+                println!(
+                    "    {tag}: {} rows {}",
+                    v[0].as_u64().unwrap(),
+                    mb(v[1].as_u64().unwrap())
+                );
+            }
+        }
+        println!(
+            "  blobs {} ({}), snapshots {:?}",
+            summary["blobs"],
+            mb(summary["blobBytes"].as_u64().unwrap_or(0)),
+            summary["snapshots"]
+        );
+        stores.push(json!({ "node": i + 1, "files": files, "summary": summary }));
+    }
+
     if let Some(out) = out {
         std::fs::write(
             out,
             serde_json::to_vec_pretty(&json!({
-                "keys": keys, "valueBytes": value_bytes, "rewrites": rewrites, "phases": phases
+                "keys": keys, "valueBytes": value_bytes, "rewrites": rewrites, "phases": phases,
+                "stores": stores
             }))
             .unwrap(),
         )
