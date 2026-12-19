@@ -2881,6 +2881,22 @@ impl SystemState {
         members.into_iter().collect()
     }
 
+    /// How many instances are above `app_id` in its unit: 0 for an app no unit holds.
+    /// Walks at most [`MAX_UNIT_LINKS_UP`], which bounds a cycle.
+    #[must_use]
+    pub fn unit_depth(&self, app_id: &str) -> usize {
+        let mut depth = 0;
+        let mut up = app_id;
+        while let Some(parent) = self.unit_parent(up) {
+            depth += 1;
+            if depth >= MAX_UNIT_LINKS_UP {
+                break;
+            }
+            up = parent;
+        }
+        depth
+    }
+
     /// The instance whose unit `app_id` is a member of: the app whose `links` name it.
     #[must_use]
     pub fn unit_parent(&self, app_id: &str) -> Option<&str> {
@@ -2889,6 +2905,34 @@ impl SystemState {
             .values()
             .find(|a| a.app_id != app_id && a.links.values().any(|l| l == app_id))
             .map(|a| a.app_id.as_str())
+    }
+
+    /// Whether `app_id` is a unit member its instance's release no longer uses under its link's
+    /// name (an upgrade made it and failed, or a newer release dropped it): it is deleted alone.
+    #[must_use]
+    pub fn spare_member(&self, app_id: &str) -> bool {
+        let Some(instance) = self
+            .unit_parent(app_id)
+            .and_then(|p| self.apps.records.get(p))
+        else {
+            return false;
+        };
+        let Some(name) = instance
+            .links
+            .iter()
+            .find_map(|(name, m)| (m == app_id).then_some(name))
+        else {
+            return false;
+        };
+        let Some(running) = self.running(instance) else {
+            return false;
+        };
+        // Spare only where the logged release shows its `uses`: an uninstalled one is unknown.
+        self.packages
+            .records
+            .get(&running.package)
+            .and_then(|p| p.versions.get(&running.version))
+            .is_some_and(|v| !v.uses.contains_key(name))
     }
 
     /// Removes an app, the file bytes counted against its payer and the compute runs it held.
@@ -7235,6 +7279,9 @@ pub enum SystemCmd {
         /// own release. Absent for an app that is no unit's member.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unit_offer: Option<PackageRef>,
+        /// A member its instance's upgrade adds: the instance it joins, linked in this entry.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        join: Option<crate::types::UnitJoin>,
     },
     UpgradeApp {
         app_id: AppId,

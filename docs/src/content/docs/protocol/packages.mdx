@@ -589,7 +589,7 @@ Code: `api/apps.rs`: `create_instance`, `unit_members`; `api/upgrades.rs`: `app_
   `CreateAppBody::unit_offer` is `serde(skip)`: only the node sets it.
 - `DELETE /apps/{app}` of an instance deletes its unit (`SystemState::unit_of`, over `links` transitively) and answers it in `members`.
   `DeleteApp { members }` must match at apply (`UNIT_NOT_AS_NAMED`), and the actor must be allowed to delete each one.
-- A member (`unit_parent`) deleted alone is `409 UNIT_MEMBER` at the API and `UNIT_MEMBER` at apply.
+- A member (`unit_parent`) deleted alone is `409 UNIT_MEMBER` at the API and `UNIT_MEMBER` at apply, unless it is spare (`SystemState::spare_member`: the release its instance runs does not use its name), which from `unitJoin` on is deleted alone with its link, by one who may delete its instance too (`ONLY_OWNER_OR_ADMIN_DELETES`), and never while that release is one the log no longer holds.
 - The API sends `members` once the cluster version brings the feature, or for an instance with members (else `409 FEATURE_NOT_ACTIVE`).
 - A member finds its instance with `env::unit_of` (WIT `context.unit-of`; `SysDirectory::unit_of`), derived from the system state, so nothing new is stored.
 

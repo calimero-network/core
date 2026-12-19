@@ -830,6 +830,7 @@ async fn create_instance(
             }),
             org: baked_org,
             unit_offer: body.unit_offer,
+            join: None,
         })
         .await;
     // Given back only for an install refused outright; one whose entry may yet be logged
@@ -1177,9 +1178,8 @@ async fn app_list(
     Ok(Json(AppList { items, next }))
 }
 
-/// Delete an app instance: its owner, or an admin of its organization. An instance whose
-/// release created apps with it goes with its whole unit (`members`); a unit's member is not
-/// deleted alone (`409 UNIT_MEMBER`).
+/// Delete an app instance (owner or org admin), with its whole unit (`members`); a unit's member
+/// goes alone only when spare (`SystemState::spare_member`), else `409 UNIT_MEMBER`.
 async fn app_delete(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -1193,7 +1193,12 @@ async fn app_delete(
     p.within(&node, &app)?;
     let (instance, unit) = node.sys(|s| {
         (
-            s.unit_parent(&app_id).map(str::to_owned),
+            s.unit_parent(&app_id)
+                .filter(|_| {
+                    !(s.cluster_brings(crate::system::cluster_version::Feature::UnitJoin)
+                        && s.spare_member(&app_id))
+                })
+                .map(str::to_owned),
             s.unit_of(&app_id),
         )
     });

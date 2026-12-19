@@ -84,6 +84,9 @@ pub enum Feature {
     /// Sign-up through a deployment: the `deployments` policy, a deployment's sign-up setting and
     /// the deployment an account came through. An older node applies such an account as one naming none.
     DeploymentSignUp,
+    /// `CreateApp::join`: a member an instance's upgrade adds is linked into the instance as
+    /// it is created; an older node would create it unlinked.
+    UnitJoin,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -106,6 +109,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::InstanceCaps,
     Feature::ChangeWaits,
     Feature::DeploymentSignUp,
+    Feature::UnitJoin,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -134,6 +138,7 @@ impl Feature {
             Self::InstanceCaps => "instanceCaps",
             Self::ChangeWaits => "changeWaits",
             Self::DeploymentSignUp => "deploymentSignUp",
+            Self::UnitJoin => "unitJoin",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -160,6 +165,7 @@ impl Feature {
             // Above 1.0.1, the newest release shipped.
             Self::ChangeWaits => "1.0.2",
             Self::DeploymentSignUp => "1.0.2",
+            Self::UnitJoin => "1.0.2",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -435,6 +441,7 @@ impl SystemCmd {
             Self::CreateAccount { account, .. } if account.deployment.is_some() => {
                 vec![Feature::DeploymentSignUp]
             }
+            Self::CreateApp { join: Some(_), .. } => vec![Feature::UnitJoin],
             _ => Vec::new(),
         }
     }
@@ -640,6 +647,30 @@ mod tests {
         assert!(account(None).features().is_empty());
         assert!(policy(SignUp::Invite).features().is_empty());
         assert!(policy(SignUp::Open).features().is_empty());
+    }
+
+    /// A member an upgrade adds links into its instance as it is created: an older node
+    /// would create it unlinked, so it is refused below the version that brings it.
+    #[test]
+    fn creating_an_app_that_joins_a_unit_needs_unit_join() {
+        let create = |join: Option<crate::types::UnitJoin>| SystemCmd::CreateApp {
+            app: Box::new(
+                serde_json::from_value(json!({
+                    "appId": "m", "name": "m", "group": 0, "bundle": "b", "owner": "alice",
+                    "org": "o", "replicas": [1], "createdAt": 0
+                }))
+                .unwrap(),
+            ),
+            org: None,
+            unit_offer: None,
+            join,
+        };
+        let join = crate::types::UnitJoin {
+            app: "ws".into(),
+            name: "docs".into(),
+        };
+        assert_eq!(create(Some(join)).features(), vec![Feature::UnitJoin]);
+        assert!(create(None).features().is_empty());
     }
 
     /// A later feature's entry is proposed only after the version that brings it

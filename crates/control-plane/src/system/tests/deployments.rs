@@ -3717,6 +3717,7 @@ fn instance_at(id: &str, deployment: &str, at: u64) -> SystemCmd {
         ),
         org: None,
         unit_offer: None,
+        join: None,
     }
 }
 
